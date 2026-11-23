@@ -1,22 +1,12 @@
 ---
 name: local-run
-description: Локальный запуск Docker Compose без LUKS. Применять, когда работу проверяют на машине разработчика, а не на VDS.
+description: Локальный запуск и безопасная проверка Docker Compose Financial-AI-Agent. Применять на машине разработчика с учебными данными.
 ---
 
 # Локальный запуск
 
-На рабочей машине стек поднимают из корня:
+Используй docs/local.md. Разверни конфигурацию из .env.example, если локального .env ещё нет. Для подготовки значений предназначен scripts/setup_vds_security_env.py. Не заменяй существующее окружение ради проверки. Если требуется проверить Compose, используй docker compose config --quiet, чтобы не печатать развёрнутые переменные.
 
-```bash
-docker compose up -d --build
-```
+Из корня запусти docker compose up -d --build при необходимости живого стенда. Проверь docker compose ps и журналы конкретного сервиса с учётом правил secrets. Проверка /health выполняется внутри контейнера Caddy. Ключ GCP в data/gcp-service-account.json нужен для обращений к Vertex. Внешние шлюзы и их адреса настраиваются отдельно.
 
-`scripts/deploy_vds_prod.sh` локально не вызывают: он останавливается без открытого LUKS.
-
-`.env` получают копированием `.env.example` и запуском `python scripts/setup_vds_security_env.py`. Без `PROXY_INTERNAL_SECRET` Compose не стартует Caddy и серверы, где секрет обязателен.
-
-Ключ GCP для моделей кладут в `data/gcp-service-account.json`. Без него контейнеры поднимаются, вызовы Vertex завершаются ошибкой.
-
-Наполнение баз: `docker compose --profile seed up simulations-seeder`. pgAdmin: `docker compose --profile tools up -d pgadmin`.
-
-Локальный диск не заменяет LUKS. Для боевых данных этот режим не используют.
+Для наполнения учебных БД используется docker compose --profile seed up simulations-seeder, для диагностического pgAdmin — docker compose --profile tools up -d pgadmin. Для остановки используй docker compose down. Локальный режим использует учебные данные. Скрипты боевого выпуска и удаления томов не являются частью проверки.

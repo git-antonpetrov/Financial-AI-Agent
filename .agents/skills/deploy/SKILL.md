@@ -1,18 +1,14 @@
 ---
 name: deploy
-description: Выпуск на VDS. Применять при правке scripts/host_bootstrap.sh, setup_encrypted_volumes.sh, unlock_volumes.sh, deploy_vds_prod.sh, deploy_vds_prod.py и docs/deploy.
+description: Выпуск Financial-AI-Agent на VDS. Применять при изменении bootstrap, LUKS, deploy_vds_prod, workflow выпуска и docs/deploy.
 ---
 
-# Выпуск
+# Выпуск на VDS
 
-Подготовка диска и выпуск приложения разделены.
+Документ процесса — docs/deploy/vds.md. Сверяй его со скриптами host_bootstrap.sh, setup_encrypted_volumes.sh, unlock_volumes.sh, deploy_vds_prod.sh, deploy_vds_prod.py и .github/workflows/deploy.yml.
 
-`sudo bash scripts/host_bootstrap.sh` ставят один раз в интерактивной сессии root. Он создаёт LUKS2 `aes-xts` с ключом 512 бит, переносит `data-root` Docker на `/mnt/fin_agent_encrypted_volumes/docker` и ссылку `/opt/financial-ai-agent`. Парольную фразу на диск не пишет. Docker в автозапуск не ставит.
+Подготовка диска — отдельный интерактивный шаг root. Он настраивает LUKS2 aes-xts с ключом 512 бит, переносит Docker data-root на шифрованный том и готовит /opt/financial-ai-agent. После перезагрузки том открывают через unlock_volumes.sh. Парольную фразу не сохраняют. Docker стартует после разблокировки.
 
-После перезагрузки том открывает `sudo bash scripts/unlock_volumes.sh`.
+Штатный выпуск проверяет, что репозиторий и Docker находятся на одном открытом LUKS-томе, готовит окружение, проверяет режим файла GCP и запускает Compose. Доступность обязательных сервисов и /health проверяется внутри контура. Неготовый healthcheck приводит к ненулевому завершению. GitHub workflow обновляет /opt/financial-ai-agent и запускает выпуск, репозиторный токен хранится на сервере.
 
-`bash scripts/deploy_vds_prod.sh` только ставит `cryptography` и `bcrypt` в `.venv` и вызывает `scripts/deploy_vds_prod.py`. Оркестратор проверяет, что проект и Docker на одном открытом LUKS, заполняет `.env`, требует ключ GCP режима `0600` и поднимает Compose. Неготовый healthcheck завершает процесс с кодом 1.
-
-GitHub Action в `.github/workflows/deploy.yml` только обновляет `/opt/financial-ai-agent` и запускает этот скрипт. Секретов приложения он не создаёт. Токен для `git fetch` живёт на сервере.
-
-Профили `seed` и `tools` сами не стартуют. Шлюзы Cloudflare этот сценарий не выкладывает.
+Профили seed и tools и шлюзы Cloudflare запускаются отдельно. Для проверки правки используй синтаксический разбор, тесты оркестратора и сверку документации. Действия на VDS выполняются по отдельному заданию.
