@@ -229,11 +229,12 @@ export default function Dashboard({ lang, setLang, onLogout }: DashboardProps) {
   // Состояние неизменяемого журнала аудита (Zero-Trust Audit Trail)
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([])
   const [auditVerifyResult, setAuditVerifyResult] = useState<{
-    status: string
-    verified: boolean
+    is_valid?: boolean
+    verified?: boolean
+    total_records?: number
     total_events?: number
     verified_events?: number
-    message?: string
+    details?: string | null
   } | null>(null)
   const [isLoadingAudit, setIsLoadingAudit] = useState(false)
 
@@ -832,7 +833,7 @@ export default function Dashboard({ lang, setLang, onLogout }: DashboardProps) {
               {/* Верхняя статусная панель аудита */}
               <div className="flex flex-wrap items-center justify-between gap-4 mb-6 pb-4 border-b border-purple-500/10">
                 <div className="flex items-center gap-3">
-                  {auditVerifyResult?.verified ? (
+                  {(auditVerifyResult?.is_valid ?? auditVerifyResult?.verified) ? (
                     <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold">
                       <ShieldCheck className="w-4 h-4 text-emerald-400" />
                       <span>{lang === 'en' ? 'Cryptographic Hash-Chain: Verified' : 'Криптографическая цепочка: Подтверждена'}</span>
@@ -849,11 +850,11 @@ export default function Dashboard({ lang, setLang, onLogout }: DashboardProps) {
                     </div>
                   )}
 
-                  {auditVerifyResult?.total_events !== undefined && (
+                  {(auditVerifyResult?.total_records ?? auditVerifyResult?.total_events) !== undefined && (
                     <span className="text-xs text-purple-300/70">
                       {lang === 'en'
-                        ? `Events: ${auditVerifyResult.total_events} (Verified: ${auditVerifyResult.verified_events ?? auditVerifyResult.total_events})`
-                        : `Событий: ${auditVerifyResult.total_events} (Проверено: ${auditVerifyResult.verified_events ?? auditVerifyResult.total_events})`}
+                        ? `Events: ${auditVerifyResult?.total_records ?? auditVerifyResult?.total_events}`
+                        : `Событий: ${auditVerifyResult?.total_records ?? auditVerifyResult?.total_events}`}
                     </span>
                   )}
                 </div>
