@@ -18,9 +18,12 @@
 
 | Разработчик | Ответственность | Профильные навыки |
 | --- | --- | --- |
-| [`backend-developer`](../.codex/agents/backend-developer.toml) | `src/admin_server` и `src/simulations`. Серверный API, RAG, данные, банк, инвестиции, цифровой рубль и воркеры. | `ledger` для денежных операций, `service-boundaries` для контрактов, `security-baseline` и `pki-and-tls` для доверия и TLS. |
+| [`backend-developer`](../.codex/agents/backend-developer.toml) | Python-рантайм агента и его инструменты, `src/admin_server` и `src/simulations`. Серверный API, RAG, данные, банк, инвестиции, цифровой рубль и воркеры. | `ledger` для денежных операций, `service-boundaries` для контрактов, `security-baseline` и `pki-and-tls` для доверия и TLS. |
 | [`desktop-developer`](../.codex/agents/desktop-developer.toml) | `src/admin_client`. React, Rust/Tauri, IPC и локальный Python sidecar. | `desktop-client` для рабочего стола, `service-boundaries` для стыков с сервером, `security-baseline`, `pki-and-tls` и `secrets` по области изменения. |
 | [`platform-developer`](../.codex/agents/platform-developer.toml) | Compose, Caddy, PKI, шлюзы, CI, скрипты эксплуатации и выпуска. | `security-baseline`, `pki-and-tls` и `secrets` для границ доверия, `deploy` и `local-run` для разных сред, `dependencies` для образов и пакетов. |
+| [`enclave-developer`](../.codex/agents/enclave-developer.toml) | Манифест и шаблоны Gramine, сборка и запуск анклава, разрешения его файлов и сети, будущая аттестация. Первый этап использует `gramine-direct` на Linux с учебными данными. | `local-run` для запуска, `service-boundaries` для стыков, `security-baseline`, `pki-and-tls` и `secrets` для границы доверия. |
+
+При разработке рантайма и анклава лид согласует контракт запуска между `backend-developer` и `enclave-developer`. Настройки манифеста и доступа принадлежат `enclave-developer`. Изменения общего периметра и инфраструктуры платформы проходят через `platform-developer` с назначением одного владельца каждого общего файла.
 
 Общие навыки разработки — `financial-ai-code-style` для кода и `testing` для применимых проверок. При изменении контракта или эксплуатации используют `docs-sync`. Общие файлы, тесты и списки зависимостей правит назначенный лидом владелец.
 
