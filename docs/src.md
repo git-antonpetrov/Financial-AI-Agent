@@ -48,6 +48,7 @@ flowchart LR
 | `src/admin_server/core` | Общий для сервера и воркера журнал |
 | `src/admin_client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
 | `src/admin_client/frontend` | Интерфейс на React и оболочка Tauri |
+| `src/agent_runtime` | Python-приложение LangGraph и корневой Supervisor. Локальный запуск описан в [документации рантайма](runtime.md#локальный-запуск-supervisor) |
 | `src/simulations/api` | Единый шлюз банка, инвестиций и цифрового рубля |
 | `src/simulations/db` | Три базы и их модели: `bank`, `invest`, `digital_ruble`. Скрипты наполнения лежат в `scripts` каждой базы |
 | `src/simulations/workers` | Закрытие дня: `bank_eod`, `invest_eod`, `digital_eod`, общая блокировка `advisory_lock.py` |

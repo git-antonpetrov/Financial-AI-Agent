@@ -13,10 +13,10 @@
 | `VERTEX_PROJECT` | Проект Google Cloud |
 | `VERTEX_LOCATION` | Регион моделей. В примере `global` |
 | `VERTEX_BASE_URL` | Базовый адрес шлюза Gemini, а не прямой адрес Google |
-| `MAIN_MODEL_NAME` | Модель основного агента для LiteLLM |
+| `MAIN_MODEL_NAME` | Модель Supervisor в Vertex AI. В примере `vertex_ai/gemini-4-neon` |
 | `MAIN_REASONING_EFFORT` | Усилие рассуждения основной модели |
-| `RAG_DATA_MODEL_NAME` | Модель разбора документов RAG |
-| `RAG_DATA_REASONING_EFFORT` | Усилие рассуждения модели RAG |
+| `RAG_DATA_MODEL_NAME` | Модель разбора документов RAG. В примере `vertex_ai/gemini-4-hydrogen` |
+| `RAG_DATA_REASONING_EFFORT` | Уровень рассуждения модели RAG. Для Gemini 4 Hydrogen доступны `low`, `medium`, `high` и `xhigh` |
 | `TAVILY_API_KEY` | Ключ поискового API |
 | `TAVILY_BASE_URL` | Базовый адрес шлюза Tavily |
 
