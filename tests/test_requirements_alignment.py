@@ -11,6 +11,7 @@ REQUIREMENT_FILES = (
     ROOT / "src" / "admin_client" / "backend" / "requirements.txt",
     ROOT / "src" / "admin_server" / "fastapi" / "requirements.txt",
     ROOT / "src" / "admin_server" / "vectors" / "requirements.txt",
+    ROOT / "src" / "agent_runtime" / "requirements.txt",
     ROOT / "src" / "simulations" / "api" / "requirements.txt",
     ROOT / "src" / "simulations" / "workers" / "bank_eod" / "requirements.txt",
     ROOT / "src" / "simulations" / "workers" / "invest_eod" / "requirements.txt",

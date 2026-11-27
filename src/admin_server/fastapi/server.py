@@ -132,8 +132,31 @@ USER_ROLE_MAPPING: dict[str, Role] = {
 
 
 # --- НАСТРОЙКА LLM (через централизованный LLMClient) ---
-RAG_DATA_MODEL_NAME = os.getenv("RAG_DATA_MODEL_NAME", "vertex_ai/gemini-3.8-flash")
+RAG_DATA_MODEL_NAME = os.getenv("RAG_DATA_MODEL_NAME", "vertex_ai/gemini-4-hydrogen")
 RAG_DATA_REASONING_EFFORT = os.getenv("RAG_DATA_REASONING_EFFORT", "low")
+
+
+def _rag_completion_options(
+    response_schema: type[schemas.LLMAnalyzeResponse | schemas.LLMRepealedResponse],
+) -> dict[str, object]:
+    """Возвращает параметры генерации, совместимые с выбранной моделью RAG."""
+    if not RAG_DATA_MODEL_NAME.startswith("vertex_ai/gemini-4-"):
+        return {"response_format": response_schema, "reasoning_effort": RAG_DATA_REASONING_EFFORT, "temperature": 0.0}
+
+    thinking_level = RAG_DATA_REASONING_EFFORT.strip().upper()
+    if thinking_level not in {"LOW", "MEDIUM", "HIGH", "XHIGH"}:
+        raise ValueError("Для Gemini 4 настройка RAG_DATA_REASONING_EFFORT должна быть low, medium, high или xhigh.")
+
+    # Каталог LiteLLM 1.83.7 не распознаёт поддержку reasoning_effort и response_format у Gemini 4.
+    return {
+        "extra_body": {
+            "generationConfig": {
+                "thinkingConfig": {"thinkingLevel": thinking_level},
+                "responseMimeType": "application/json",
+                "responseJsonSchema": response_schema.model_json_schema(),
+            }
+        }
+    }
 
 
 def get_vertex_api_base(model_name: str) -> str | None:
@@ -1686,7 +1709,8 @@ def extract_json_from_llm(result_text: str | None) -> dict | list:
 async def llm_analyze(
     req: schemas.LLMAnalyzeRequest,
     current_admin: CurrentUser = Depends(require_permission(Permission.DOCUMENTS_WRITE)),
-):
+) -> schemas.LLMAnalyzeResponse:
+    """Возвращает системное и краткое имя нормативного документа."""
     system_prompt = """
     Проанализируй текст нормативного документа и извлеки параметры: system_name и short_name.
     Требования к формату:
@@ -1717,9 +1741,7 @@ async def llm_analyze(
         response = await default_llm_client.acompletion(
             model=RAG_DATA_MODEL_NAME,
             messages=[{"role": "user", "content": prompt}],
-            response_format=schemas.LLMAnalyzeResponse,
-            reasoning_effort=RAG_DATA_REASONING_EFFORT,
-            temperature=0.0,
+            **_rag_completion_options(schemas.LLMAnalyzeResponse),
         )
 
         result_text = response.choices[0].message.content
@@ -1737,7 +1759,8 @@ async def llm_analyze(
 async def llm_find_repealed(
     req: schemas.LLMRepealedRequest,
     current_admin: CurrentUser = Depends(require_permission(Permission.DOCUMENTS_WRITE)),
-):
+) -> schemas.LLMRepealedResponse:
+    """Возвращает краткие имена документов, отменяемых исходным документом."""
     system_prompt = """
     В тексте могут содержаться указания на отмену (утрату силы) старых нормативных актов.
     Твоя задача — найти все документы, которые ОТМЕНЯЮТСЯ (признаются утратившими силу) данным документом.
@@ -1762,9 +1785,7 @@ async def llm_find_repealed(
         response = await default_llm_client.acompletion(
             model=RAG_DATA_MODEL_NAME,
             messages=[{"role": "user", "content": prompt}],
-            response_format=schemas.LLMRepealedResponse,
-            reasoning_effort=RAG_DATA_REASONING_EFFORT,
-            temperature=0.0,
+            **_rag_completion_options(schemas.LLMRepealedResponse),
         )
 
         result_text = response.choices[0].message.content

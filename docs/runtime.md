@@ -22,6 +22,25 @@
 
 [Карта существующих сервисов](src.md) · [Переводы симуляции](../src/simulations/api/routers/bank.py) · [API цифрового рубля](../src/simulations/api/routers/ruble.py)
 
+### Локальный запуск Supervisor
+
+Точка входа в [приложение](../src/agent_runtime/) обрабатывает одно сообщение за запуск. Она читает строку со стандартного ввода и выводит JSON-результат. Установи зависимости в окружении Python 3.11 и запусти приложение из корня репозитория.
+
+```console
+python -m pip install -r src/agent_runtime/requirements.txt
+python -m src.agent_runtime
+```
+
+Supervisor вызывает Gemini через LiteLLM по адресу Vertex AI. Авторизацию обеспечивает Application Default Credentials (ADC) в среде запуска. Передай настройки модели через переменные окружения процесса.
+
+| Переменная | Назначение |
+| --- | --- |
+| `VERTEX_PROJECT` | Идентификатор проекта Vertex AI |
+| `MAIN_MODEL_NAME` | Модель Supervisor. В шаблоне окружения указана `vertex_ai/gemini-4-neon`. [Список моделей Vertex AI](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) |
+| `VERTEX_LOCATION` | Регион Vertex AI. По умолчанию `global` |
+
+Vertex AI получает текст сообщения в `contents` и инструкцию Supervisor в `systemInstruction`. Для локального запуска используй учебные сообщения без персональных данных и реквизитов. Запросы к RAG, банку, инвестициям, цифровому рублю и аналитике завершаются статусом `branch_unavailable`. История между вызовами появится вместе с хранением диалога и проверкой владельца потока. [Авторизация через ADC](https://cloud.google.com/docs/authentication/application-default-credentials) · [Vertex AI в LiteLLM](https://docs.litellm.ai/docs/providers/vertex)
+
 ## 2. Схема компонентов
 
 ```mermaid
@@ -119,7 +138,7 @@ flowchart LR
     Reconcile --> Reply
 ```
 
-Для первого сценария можно собрать плоский граф с ответом, поиском в RAG и банковским чтением. Подграф выделяется, когда ветке понадобятся собственные шаги и состояние. [Graph API LangGraph](https://docs.langchain.com/oss/python/langgraph/graph-api) · [Подграфы LangGraph](https://docs.langchain.com/oss/python/langgraph/use-subgraphs)
+С первого сценария Supervisor остаётся корневым графом: он ведёт диалог, отвечает на простые запросы и выбирает маршрут. Поиск в RAG и банковское чтение сразу оформляются как отдельные подграфы, даже если в каждом пока только один рабочий узел. Каждый подграф определяет собственную схему состояния и явные контракты входа и выхода: Supervisor передаёт только данные задания и получает результат, не обращаясь к промежуточному состоянию ветки. Остальные профильные ветки подключаются по тому же принципу при реализации соответствующих сценариев. [Graph API LangGraph](https://docs.langchain.com/oss/python/langgraph/graph-api) · [Подграфы LangGraph](https://docs.langchain.com/oss/python/langgraph/use-subgraphs)
 
 ### Supervisor и маршрутизация
 
