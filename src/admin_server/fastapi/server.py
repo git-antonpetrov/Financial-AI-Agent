@@ -39,6 +39,8 @@ from security import (
     get_totp_uri,
     is_agent_key_revoked_in_redis,
     oauth2_scheme,
+    parse_mtls_client_certificate,
+    rag_client_fingerprint,
     ReplayStoreUnavailable,
     record_admin_nonce_if_new,
     require_permission,
@@ -281,16 +283,32 @@ app.add_middleware(
 
 
 # SEC-01: Глобальное Middleware принудительной проверки mTLS в Zero-Trust среде
+try:
+    from routers.rag_search import is_rag_read, router as rag_search_router
+except ImportError:
+    from .routers.rag_search import is_rag_read, router as rag_search_router
+
+
 @app.middleware("http")
 async def mtls_enforcement_middleware(request: Request, call_next):
     """
     Глобально обеспечивает взаимную TLS-аутентификацию (mTLS) при REQUIRE_MTLS=true.
     Проверяет валидность и статус отзыва клиентского сертификата для всех непубличных эндпоинтов.
     """
+    path = request.url.path
+    if is_rag_read(request.method, path):
+        return await call_next(request)
+    rag_pin = rag_client_fingerprint()
+    if rag_pin:
+        cert_info = parse_mtls_client_certificate(request)
+        if (cert_info.get("fingerprint") or "").lower() == rag_pin:
+            return JSONResponse(
+                status_code=403, content={"detail": "Сертификат разрешён только для чтения базы знаний"}
+            )
+
     if not settings.REQUIRE_MTLS:
         return await call_next(request)
 
-    path = request.url.path
     public_paths = {
         "/health",
         "/api/auth/public-key",
@@ -326,6 +344,7 @@ except ImportError:
         from src.admin_server.fastapi.routers.rag_documents import router as rag_router
 
 app.include_router(rag_router)
+app.include_router(rag_search_router)
 for r in rag_router.routes:
     if r not in app.routes:
         app.routes.append(r)

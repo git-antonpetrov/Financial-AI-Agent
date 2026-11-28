@@ -43,6 +43,18 @@ def test_caddyfile_mtls_headers_forwarded():
     assert "header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}" in content
 
 
+def test_rag_certificate_der_is_forwarded_by_both_admin_sites():
+    """Проверяет передачу DER-сертификата из TLS после очистки заголовков обоими входами админ-сервера."""
+    content = load_caddyfile()
+    public, other = content.split("\nsimulation-api.internal", 1)
+    simulation, internal = other.split("\nadmin-server.internal", 1)
+    header = "header_up X-Client-Cert-Der {tls_client_certificate_der_base64}"
+    strip = "request_header -X-Client-Cert-*"
+    for admin in (public, internal):
+        assert admin.index(strip) < admin.index(header)
+    assert "X-Client-Cert-Der" not in simulation
+
+
 def test_caddyfile_internal_simulation_routing():
     """Проверяет межконтейнерный контур симуляции со строгим mTLS (client_auth)."""
     content = load_caddyfile()

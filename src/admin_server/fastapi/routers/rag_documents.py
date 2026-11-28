@@ -327,6 +327,7 @@ async def submit_rag_document(
     content_bytes = doc_req.content.encode("utf-8")
     file_hash = hashlib.sha256(content_bytes).hexdigest()
     safe_title = re.sub(r"[^a-zA-Z0-9_\-\.]", "_", doc_req.document_title)
+    short_name = re.sub(r"_[0-9]{8}$", "", safe_title) or safe_title
     filename = f"{safe_title[:64]}.md"
 
     # Определение агента/коллекции
@@ -346,7 +347,7 @@ async def submit_rag_document(
             file_hash=client_orig_hash or file_hash,
             agent_name=agent_name,
             system_name=doc_req.document_title,
-            short_name=safe_title,
+            short_name=short_name,
             message="Документ принят через Zero-Trust API и ожидает индексации",
             filename=client_orig_filename or filename,
             raw_content=doc_req.content,
@@ -687,6 +688,7 @@ async def submit_rag_documents_delete(
                 "RAG Database",
                 f"Не удалось обновить статус отмененного документа {sn} в БД: {e}",
             )
+            raise HTTPException(status_code=503, detail="Не удалось зафиксировать отзыв документа") from e
 
     # Сохранение файла удаления в MinIO (для vector-worker)
     minio_client, _ = _get_external_services()
