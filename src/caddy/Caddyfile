@@ -54,6 +54,7 @@
             header_up X-Client-Cert-Serial {tls_client_serial}
             header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}
             header_up X-Client-Cert-Pem {tls_client_escaped_cert}
+            header_up X-Client-Cert-Der {tls_client_certificate_der_base64}
 
             transport http {
                 response_header_timeout 180s
@@ -171,6 +172,7 @@ admin-server.internal {
             header_up X-Client-Cert-Serial {tls_client_serial}
             header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}
             header_up X-Client-Cert-Pem {tls_client_escaped_cert}
+            header_up X-Client-Cert-Der {tls_client_certificate_der_base64}
 
             transport http {
                 response_header_timeout 180s

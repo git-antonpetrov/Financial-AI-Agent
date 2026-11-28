@@ -1,0 +1,371 @@
+"""Ищет выдержки в актуальных утверждённых документах общего корпуса."""
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Annotated
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from sqlalchemy import Text, and_, case, cast, func, select, type_coerce
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
+from fastapi.responses import JSONResponse, PlainTextResponse
+from src.common.crl import parse_serial_number
+from src.common.rag_wire import request_payload, response_receipt
+
+try:
+    from db.database import get_db
+    from db.models import AuditLog, Document
+    from security import (
+        ReplayStoreUnavailable,
+        record_admin_nonce_if_new,
+        sign_server_receipt,
+        validate_x509_certificate_chain,
+        verify_digital_signature,
+        verify_rag_client_certificate,
+    )
+except ImportError:
+    from ..db.database import get_db
+    from ..db.models import AuditLog, Document
+    from ..security import (
+        ReplayStoreUnavailable,
+        record_admin_nonce_if_new,
+        sign_server_receipt,
+        validate_x509_certificate_chain,
+        verify_digital_signature,
+        verify_rag_client_certificate,
+    )
+
+
+SEARCH_PATH = "/api/v1/rag/search"
+SOURCE_PATH = "/api/v1/rag/sources/{document_id}/{version}"
+_SOURCE_REQUEST = re.compile(r"/api/v1/rag/sources/[1-9][0-9]{0,9}/[0-9a-f]{64}")
+_VERSION = re.compile(r"[0-9a-f]{64}")
+_WORD = re.compile(r"[^\W_]{3,}")
+_CORPUS = "main"
+_MAX_DOCUMENTS = 200
+_MAX_DOCUMENT_SIZE = 1024 * 1024
+_MAX_CORPUS_SIZE = 8 * 1024 * 1024
+_MAX_DELETE_EVENTS = 1000
+_MAX_EVENT_SIZE = 128 * 1024
+_MAX_HITS = 5
+_MAX_SNIPPET = 600
+_MAX_REQUEST_SIZE = 64 * 1024
+_MAX_CERTIFICATE_HEADER = 16 * 1024
+_CLOCK_SKEW_SECONDS = 60
+_NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+_UNAVAILABLE = "Актуальное состояние базы знаний недоступно"
+
+router = APIRouter(tags=["RAG Search"])
+
+
+class SearchRequest(BaseModel):
+    """Принимает поисковый текст без возможности выбрать корпус."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    query: Annotated[str, StringConstraints(min_length=1, max_length=8192, strict=True)]
+
+
+class SearchHit(BaseModel):
+    """Передаёт выдержку и проверяемую ссылку на редакцию документа."""
+
+    document_id: str
+    title: str
+    version: str
+    snippet: str
+    source_url: str
+
+
+class SearchResponse(BaseModel):
+    """Ограничивает выдачу пятью выдержками."""
+
+    hits: list[SearchHit] = Field(max_length=_MAX_HITS)
+
+
+@dataclass(frozen=True, slots=True)
+class _ApprovedDocument:
+    """Хранит принятую редакцию в пределах одного вызова."""
+
+    id: int
+    title: str
+    version: str
+    body: str
+
+
+def is_rag_read(method: str, path: str) -> bool:
+    """Определяет точные методы и пути выделенного клиента поиска."""
+    return (method == "POST" and path == SEARCH_PATH) or (
+        method == "GET" and _SOURCE_REQUEST.fullmatch(path) is not None
+    )
+
+
+def _signed_request(request: Request, body: bytes) -> tuple[str, bytes]:
+    """Проверяет сертификат, привязку подписи к запросу и одноразовость nonce."""
+    cert_info = verify_rag_client_certificate(request)
+    timestamp = request.headers.get("x-timestamp", "")
+    nonce = request.headers.get("x-nonce", "")
+    signature = request.headers.get("x-signature", "")
+    if (
+        request.scope.get("query_string")
+        or re.fullmatch(r"[0-9]{10}", timestamp) is None
+        or abs(int(time.time()) - int(timestamp)) > _CLOCK_SKEW_SECONDS
+        or re.fullmatch(r"[a-zA-Z0-9_-]{43}", nonce) is None
+        or re.fullmatch(r"[a-zA-Z0-9+/=]{1,2048}", signature) is None
+    ):
+        raise HTTPException(status_code=401, detail="Подписанный запрос недействителен", headers=_NO_STORE)
+
+    try:
+        forwarded = request.headers.getlist("x-client-cert-der")
+        if len(forwarded) != 1 or not 0 < len(forwarded[0]) <= _MAX_CERTIFICATE_HEADER:
+            raise ValueError("Ожидается один заголовок с сертификатом")
+        der = base64.b64decode(forwarded[0], validate=True)
+        certificate = x509.load_der_x509_certificate(der)
+    except ValueError:
+        raise HTTPException(
+            status_code=403, detail="Сертификат клиента поиска недействителен", headers=_NO_STORE
+        ) from None
+
+    fingerprint = certificate.fingerprint(hashes.SHA256()).hex()
+    if not hmac.compare_digest(fingerprint, cert_info["fingerprint"].lower()) or (
+        certificate.serial_number not in parse_serial_number(cert_info["serial"])
+    ):
+        raise HTTPException(status_code=403, detail="Сертификат клиента поиска недействителен", headers=_NO_STORE)
+    validate_x509_certificate_chain(certificate)
+    canonical = request_payload(request.method, request.url.path, timestamp, nonce, body)
+    if not verify_digital_signature(certificate, signature, canonical):
+        raise HTTPException(status_code=403, detail="Подпись запроса недействительна", headers=_NO_STORE)
+    try:
+        accepted = record_admin_nonce_if_new(
+            f"rag:{fingerprint}:{nonce}", 2 * _CLOCK_SKEW_SECONDS + 1, require_redis=True
+        )
+    except ReplayStoreUnavailable:
+        raise HTTPException(
+            status_code=503, detail="Проверка одноразовости запроса недоступна", headers=_NO_STORE
+        ) from None
+    if not accepted:
+        raise HTTPException(status_code=409, detail="Повтор подписанного запроса", headers=_NO_STORE)
+    return nonce, canonical
+
+
+async def _request_body(request: Request, limit: int) -> bytes:
+    """Читает ограниченное точное тело, которое проверяет цифровая подпись."""
+    body = bytearray()
+    async for block in request.stream():
+        if len(body) + len(block) > limit:
+            raise HTTPException(status_code=413, detail="Тело запроса превышает допустимый размер", headers=_NO_STORE)
+        body.extend(block)
+    return bytes(body)
+
+
+def _sign_response(response: Response, nonce: str, canonical: bytes) -> Response:
+    """Подписывает код и точные байты ответа квитанцией, привязанной к запросу."""
+    signature, _ = sign_server_receipt(response_receipt(nonce, canonical, response.status_code, response.body))
+    if not signature:
+        raise HTTPException(status_code=503, detail="Подпись ответа недоступна", headers=_NO_STORE)
+    response.headers.update(_NO_STORE)
+    response.headers["X-Server-Signature"] = signature
+    return response
+
+
+def _current_documents(document_id: int | None = None):
+    """Строит ограниченный снимок последних редакций, включая отметки о блокировке старых версий."""
+    dated = Document.system_name.regexp_match(r"_[0-9]{8}$")
+    length = func.length(Document.system_name)
+    name = case((dated, func.substr(Document.system_name, 1, length - 9)), else_=Document.short_name)
+    date = case(
+        (
+            dated,
+            func.substr(Document.system_name, length - 3, 4)
+            .op("||")(func.substr(Document.system_name, length - 5, 2))
+            .op("||")(func.substr(Document.system_name, length - 7, 2)),
+        ),
+        else_="",
+    )
+    revisions = (
+        select(
+            Document.id,
+            Document.created_at,
+            Document.system_name,
+            Document.file_hash,
+            Document.status,
+            Document.raw_content,
+            name.label("document_name"),
+            func.length(cast(Document.raw_content, Text)).label("stored_size"),
+            func.row_number().over(partition_by=name, order_by=(date.desc(), Document.id.desc())).label("version_rank"),
+        )
+        .where(
+            Document.agent_name == _CORPUS,
+            Document.raw_content.is_not(None),
+            Document.status.in_(("completed", "processing", "checking", "error", "repealed")),
+        )
+        .cte("rag_revisions")
+    )
+    approved = select(revisions).where(revisions.c.version_rank == 1, revisions.c.status == "completed")
+    if document_id is not None:
+        approved = approved.where(revisions.c.id == document_id)
+    bounded = approved.order_by(revisions.c.id.desc()).limit(_MAX_DOCUMENTS + 1).cte("rag_bounded")
+    can_read = and_(
+        func.count().over() <= _MAX_DOCUMENTS,
+        bounded.c.stored_size <= _MAX_DOCUMENT_SIZE,
+        func.sum(bounded.c.stored_size).over() <= _MAX_CORPUS_SIZE,
+    )
+    return select(
+        bounded.c.id,
+        bounded.c.created_at,
+        bounded.c.system_name,
+        bounded.c.file_hash,
+        bounded.c.document_name,
+        type_coerce(case((can_read, bounded.c.raw_content)), Document.raw_content.type).label("content"),
+    )
+
+
+async def _historical_revocations(db: AsyncSession, before: datetime) -> dict[str, datetime]:
+    """Учитывает старые удаления, для которых база могла сохранить статус completed."""
+    query = (
+        select(
+            AuditLog.timestamp,
+            case((func.length(AuditLog.details) <= _MAX_EVENT_SIZE, AuditLog.details)).label("details"),
+        )
+        .where(
+            AuditLog.action == "RAG_DOCUMENTS_DELETE_SUBMITTED",
+            AuditLog.status == "SUCCESS",
+            AuditLog.timestamp >= before,
+        )
+        .order_by(AuditLog.id)
+        .limit(_MAX_DELETE_EVENTS + 1)
+    )
+    events = (await db.execute(query)).all()
+    if len(events) > _MAX_DELETE_EVENTS:
+        raise ValueError("Превышен объём журнала отзывов")
+    revoked: dict[str, datetime] = {}
+    for timestamp, details in events:
+        if details is None:
+            raise ValueError("Недоступна запись журнала отзывов")
+        event = json.loads(details)
+        if not isinstance(event, dict) or not isinstance(event.get("agent"), str):
+            raise ValueError("Некорректная запись журнала отзывов")
+        if event["agent"] != _CORPUS:
+            continue
+        names = event.get("short_names")
+        if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+            raise ValueError("Некорректное имя в журнале отзывов")
+        when = _utc(timestamp)
+        for name in names:
+            revoked[name] = max(when, revoked.get(name, when))
+    return revoked
+
+
+def _utc(value: datetime) -> datetime:
+    """Нормализует дату журнала или документа для сравнения."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _body(content: str) -> str:
+    """Извлекает текст принятого Markdown и удаляет служебный заголовок."""
+    return re.sub(r"\A---\r?\n.*?\r?\n---(?:\r?\n|\Z)", "", content, count=1, flags=re.DOTALL).strip()
+
+
+async def _approved_documents(db: AsyncSession, document_id: int | None = None) -> list[_ApprovedDocument]:
+    """Читает утверждённые записи и подтверждает их актуальность и точную версию."""
+    try:
+        rows = (await db.execute(_current_documents(document_id))).all()
+        if not rows:
+            return []
+        if any(row.content is None or not row.created_at or not row.document_name for row in rows):
+            raise ValueError("Снимок корпуса превышает лимит или содержит неполную запись")
+        revoked = await _historical_revocations(db, min(_utc(row.created_at) for row in rows))
+        approved = []
+        for row in rows:
+            revoked_at = revoked.get(row.document_name)
+            if revoked_at is not None and revoked_at >= _utc(row.created_at):
+                continue
+            if (
+                _VERSION.fullmatch(row.file_hash or "") is None
+                or hashlib.sha256(row.content.encode("utf-8")).hexdigest() != row.file_hash
+            ):
+                raise ValueError("Контрольная сумма принятой версии не совпадает")
+            title = " ".join((row.system_name or row.document_name).split())[:160] or str(row.id)
+            approved.append(_ApprovedDocument(row.id, title, row.file_hash, _body(row.content)))
+        return approved
+    except Exception:
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE, headers=_NO_STORE) from None
+
+
+def _terms(text: str) -> set[str]:
+    """Выделяет термины без привязки к регистру и написанию ё."""
+    return {match.casefold().replace("ё", "е") for match in _WORD.findall(text)}
+
+
+def _snippet(document: _ApprovedDocument, terms: set[str]) -> tuple[int, str]:
+    """Возвращает число совпавших терминов и выдержку вокруг первого совпадения."""
+    text = " ".join(document.body.split())
+    matches: set[str] = set()
+    first = None
+    for word in _WORD.finditer(text):
+        normalized = word.group().casefold().replace("ё", "е")
+        if normalized in terms:
+            matches.add(normalized)
+            if first is None:
+                first = word.start()
+    if first is None:
+        return 0, ""
+    start = max(0, first - 100)
+    return len(matches), text[start : start + _MAX_SNIPPET].strip()
+
+
+@router.post(SEARCH_PATH, response_model=SearchResponse)
+async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> Response:
+    """Возвращает наиболее релевантные выдержки из актуальных документов корпуса."""
+    body = await _request_body(request, _MAX_REQUEST_SIZE)
+    nonce, canonical = await run_in_threadpool(_signed_request, request, body)
+    try:
+        query = SearchRequest.model_validate_json(body).query
+    except ValidationError:
+        raise HTTPException(status_code=422, detail="Некорректные параметры поиска", headers=_NO_STORE) from None
+    terms = _terms(query)
+    if not terms:
+        return _sign_response(JSONResponse({"hits": []}), nonce, canonical)
+    scored = []
+    for doc in await _approved_documents(db):
+        score, snippet = _snippet(doc, terms)
+        if score and snippet:
+            scored.append((score, doc.id, doc, snippet))
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    response = SearchResponse(
+        hits=[
+            SearchHit(
+                document_id=str(doc.id),
+                title=doc.title,
+                version=doc.version,
+                snippet=snippet,
+                source_url=SOURCE_PATH.format(document_id=doc.id, version=doc.version),
+            )
+            for _, _, doc, snippet in scored[:_MAX_HITS]
+        ]
+    )
+    return _sign_response(JSONResponse(response.model_dump()), nonce, canonical)
+
+
+@router.get(SOURCE_PATH, response_class=PlainTextResponse)
+async def read_rag_source(
+    request: Request,
+    document_id: Annotated[int, Path(gt=0, le=2_147_483_647)],
+    version: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> Response:
+    """Возвращает точную редакцию источника после повторной проверки её актуальности."""
+    body = await _request_body(request, 0)
+    nonce, canonical = await run_in_threadpool(_signed_request, request, body)
+    docs = await _approved_documents(db, document_id)
+    if not docs or docs[0].version != version:
+        raise HTTPException(status_code=404, detail="Источник недоступен", headers=_NO_STORE)
+    return _sign_response(PlainTextResponse(docs[0].body), nonce, canonical)

@@ -1,10 +1,11 @@
 import hashlib
 import inspect
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -426,7 +427,10 @@ async def mark_document_repealed(
     query = (
         update(models.Document)
         .where(
-            models.Document.short_name == short_name,
+            or_(
+                models.Document.short_name == short_name,
+                models.Document.system_name.regexp_match(rf"^{re.escape(short_name)}_[0-9]{{8}}$"),
+            ),
             models.Document.agent_name == agent_name,
             models.Document.status != "repealed",
         )

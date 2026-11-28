@@ -9,6 +9,7 @@ from langsmith import tracing_context
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .instructions import SUPERVISOR_INSTRUCTION
+from .rag import RagGraph, RagHit, RagSearch, RagStatus
 
 MAX_MESSAGE_LENGTH = 8192
 MAX_DECISION_LENGTH = 16_384
@@ -16,7 +17,7 @@ MAX_REPLY_LENGTH = 3000
 RECURSION_LIMIT = 4
 
 Route = Literal["answer", "clarify", "rag", "bank", "invest", "digital", "analytics"]
-Status = Literal["answer", "clarify", "branch_unavailable", "model_error"]
+Status = Literal["answer", "clarify", "branch_unavailable", "model_error"] | RagStatus
 
 _BRANCH_NAMES: dict[Route, str] = {
     "rag": "Поиск по базе знаний пока недоступен.",
@@ -62,6 +63,7 @@ class SupervisorResult:
     route: Route | None
     message: str
     model_text: str | None = None
+    hits: tuple[RagHit, ...] = ()
 
 
 class _GraphInput(TypedDict):
@@ -86,16 +88,22 @@ class _GraphState(_GraphInput, total=False):
 class Supervisor:
     """Выполняет один независимый запрос через корневой граф LangGraph."""
 
-    def __init__(self, model: SupervisorModel) -> None:
-        """Компилирует граф с заданным модельным клиентом."""
+    def __init__(self, model: SupervisorModel, *, rag_search: RagSearch | None = None) -> None:
+        """Компилирует граф с заданным модельным клиентом и доступным поиском."""
         self._model = model
+        self._rag = RagGraph(rag_search) if rag_search is not None else None
         graph = StateGraph(_GraphState, input_schema=_GraphInput, output_schema=_GraphOutput)
         graph.add_node("decide", self._decide)
         graph.add_node("reply", _reply)
         graph.add_node("branch_unavailable", _branch_unavailable)
         graph.add_node("model_error", _model_error)
         graph.add_edge(START, "decide")
-        graph.add_conditional_edges("decide", _next_node)
+        routes = ["reply", "branch_unavailable", "model_error"]
+        if self._rag is not None:
+            graph.add_node("rag", self._search_rag)
+            graph.add_edge("rag", END)
+            routes.append("rag")
+        graph.add_conditional_edges("decide", self._next_node, routes)
         graph.add_edge("reply", END)
         graph.add_edge("branch_unavailable", END)
         graph.add_edge("model_error", END)
@@ -132,15 +140,22 @@ class Supervisor:
         except (ModelCallError, ValidationError):
             return {"decision": None}
 
+    def _next_node(self, state: _GraphState) -> Literal["reply", "rag", "branch_unavailable", "model_error"]:
+        """Выбирает заданный в коде переход и учитывает доступность поиска."""
+        decision = state["decision"]
+        if decision is None:
+            return "model_error"
+        if decision.route in ("answer", "clarify"):
+            return "reply"
+        if decision.route == "rag" and self._rag is not None:
+            return "rag"
+        return "branch_unavailable"
 
-def _next_node(state: _GraphState) -> Literal["reply", "branch_unavailable", "model_error"]:
-    """Выбирает один из заданных в коде конечных переходов."""
-    decision = state["decision"]
-    if decision is None:
-        return "model_error"
-    if decision.route in ("answer", "clarify"):
-        return "reply"
-    return "branch_unavailable"
+    def _search_rag(self, state: _GraphInput) -> _GraphOutput:
+        """Передаёт подграфу только исходный запрос и возвращает его выдержки."""
+        assert self._rag is not None
+        result = self._rag.run(state["message"])
+        return {"result": SupervisorResult(result.status, "rag", result.message, hits=result.hits)}
 
 
 def _reply(state: _GraphState) -> _GraphOutput:

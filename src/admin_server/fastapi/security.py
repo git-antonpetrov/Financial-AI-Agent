@@ -1654,11 +1654,21 @@ def revoke_certificate_in_redis(
             raise _redis_unavailable("Отзыв сертификата не записан", error) from error
 
 
+def _certificate_revocation_key_exists(client, key: str, *, require_redis: bool) -> bool:
+    """Проверяет ответ Redis для ключа отзыва, отклоняя неоднозначное значение в строгом вызове."""
+    result = client.exists(key)
+    if require_redis and (not isinstance(result, (int, bool)) or result not in (0, 1)):
+        raise ValueError("Некорректный ответ Redis для ключа отзыва")
+    return result in (1, True, "1")
+
+
 def is_certificate_revoked_in_redis(
     serial: str | None = None,
     fingerprint: str | None = None,
     agent_id: str | None = None,
     redis_conn=None,
+    *,
+    require_redis: bool = False,
 ) -> bool:
     """
     Проверяет статус отзыва сертификата по серийному номеру (dec/hex), отпечатку и/или идентификатору агента/CN.
@@ -1670,13 +1680,15 @@ def is_certificate_revoked_in_redis(
             return True
         if client:
             try:
-                res1 = client.exists(f"revoked:cert:serial:{s_clean}")
-                res2 = client.exists(f"revoked:cert:{s_clean}")
-                if res1 in (1, True, "1") or res2 in (1, True, "1"):
+                if _certificate_revocation_key_exists(
+                    client, f"revoked:cert:serial:{s_clean}", require_redis=require_redis
+                ) or _certificate_revocation_key_exists(
+                    client, f"revoked:cert:{s_clean}", require_redis=require_redis
+                ):
                     return True
             except Exception as e:
                 log_warning("PKI", f"Ошибка проверки отзыва сертификата в Redis: {e}")
-                if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
+                if require_redis or _strict_security_enabled():
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail="Проверка отзыва сертификата недоступна",
@@ -1688,12 +1700,13 @@ def is_certificate_revoked_in_redis(
                 return True
             if client:
                 try:
-                    res_hex = client.exists(f"revoked:cert:serial:{hex_val}")
-                    if res_hex in (1, True, "1"):
+                    if _certificate_revocation_key_exists(
+                        client, f"revoked:cert:serial:{hex_val}", require_redis=require_redis
+                    ):
                         return True
                 except Exception as exc:
                     log_warning("PKI", f"Ошибка проверки отзыва сертификата в Redis: {exc}")
-                    if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
+                    if require_redis or _strict_security_enabled():
                         raise HTTPException(
                             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="Проверка отзыва сертификата недоступна",
@@ -1707,13 +1720,15 @@ def is_certificate_revoked_in_redis(
             return True
         if client:
             try:
-                res_fp = client.exists(f"revoked:cert:fp:{fp_clean}")
-                res_fp2 = client.exists(f"revoked:cert:{fp_clean}")
-                if res_fp in (1, True, "1") or res_fp2 in (1, True, "1"):
+                if _certificate_revocation_key_exists(
+                    client, f"revoked:cert:fp:{fp_clean}", require_redis=require_redis
+                ) or _certificate_revocation_key_exists(
+                    client, f"revoked:cert:{fp_clean}", require_redis=require_redis
+                ):
                     return True
             except Exception as e:
                 log_warning("PKI", f"Ошибка проверки отзыва отпечатка в Redis: {e}")
-                if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
+                if require_redis or _strict_security_enabled():
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail="Проверка отзыва сертификата недоступна",
@@ -1725,18 +1740,17 @@ def is_certificate_revoked_in_redis(
             return True
         if client:
             try:
-                res_ag = client.exists(f"revoked:agent:{a_clean}")
-                if res_ag in (1, True, "1"):
+                if _certificate_revocation_key_exists(client, f"revoked:agent:{a_clean}", require_redis=require_redis):
                     return True
             except Exception as e:
                 log_warning("PKI", f"Ошибка проверки отзыва агента в Redis: {e}")
-                if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
+                if require_redis or _strict_security_enabled():
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                         detail="Проверка отзыва сертификата недоступна",
                     ) from e
 
-    if client is None and os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
+    if not client and (require_redis or _strict_security_enabled()):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Проверка отзыва сертификата недоступна",
@@ -1744,7 +1758,7 @@ def is_certificate_revoked_in_redis(
     return False
 
 
-def _reject_revoked_client_certificate(cert_info: dict[str, Any]) -> None:
+def _reject_revoked_client_certificate(cert_info: dict[str, Any], *, require_crl: bool = False) -> None:
     """Отклоняет сертификат, серийный номер которого есть в подписанном списке отзыва.
 
     Аргументы:
@@ -1769,32 +1783,25 @@ def _reject_revoked_client_certificate(cert_info: dict[str, Any]) -> None:
     except HTTPException:
         raise
     except FileNotFoundError as exc:
-        if _strict_security_enabled() and verified:
+        if (require_crl or _strict_security_enabled()) and verified:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Список отзыва сертификатов недоступен",
             ) from exc
     except ValueError as exc:
         log_warning("mTLS", f"Список отзыва сертификатов недействителен: {exc}")
-        if _strict_security_enabled():
+        if require_crl or _strict_security_enabled():
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Список отзыва сертификатов недействителен",
             ) from exc
 
 
-def verify_mtls_client_certificate(request: Request) -> dict[str, Any]:
-    """
-    Зависимость FastAPI для проверки клиентского mTLS-сертификата.
-    Если передан сертификат, проверяет отсутствие в черном списке отзыва (CRL / Redis).
-    Если REQUIRE_MTLS=true, проверяет успешность валидации и соответствие белым спискам.
-    """
-    cert_info = parse_mtls_client_certificate(request)
-
-    # 1. Проверка отзыва сертификата в подписанном CRL и в черном списке Redis
-    _reject_revoked_client_certificate(cert_info)
+def _verify_client_certificate_revocation(cert_info: dict[str, Any], *, strict: bool = False) -> None:
+    """Проверяет отзыв сертификата в подписанном CRL и в Redis."""
+    _reject_revoked_client_certificate(cert_info, require_crl=strict)
     if cert_info.get("serial") or cert_info.get("fingerprint"):
-        if is_certificate_revoked_in_redis(cert_info.get("serial"), cert_info.get("fingerprint")):
+        if is_certificate_revoked_in_redis(cert_info.get("serial"), cert_info.get("fingerprint"), require_redis=strict):
             log_warning(
                 "mTLS",
                 f"Отказ в доступе: клиентский сертификат (serial: {cert_info.get('serial')}) отозван",
@@ -1803,6 +1810,33 @@ def verify_mtls_client_certificate(request: Request) -> dict[str, Any]:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Клиентский сертификат mTLS отозван (Certificate has been revoked)",
             )
+
+
+def rag_client_fingerprint() -> str:
+    """Возвращает настроенный отпечаток отдельного клиента поиска."""
+    value = os.getenv("RAG_CLIENT_CERT_SHA256", "").strip().lower()
+    return value if re.fullmatch(r"[0-9a-f]{64}", value) else ""
+
+
+def verify_rag_client_certificate(request: Request) -> dict[str, Any]:
+    """Требует проверенный Caddy сертификат, выделенный для чтения корпуса."""
+    fingerprint = rag_client_fingerprint()
+    if not fingerprint:
+        raise HTTPException(status_code=503, detail="Поиск по базе знаний не настроен")
+    cert_info = parse_mtls_client_certificate(request)
+    presented = (cert_info.get("fingerprint") or "").lower()
+    if not cert_info["verified"] or not cert_info.get("serial") or not hmac.compare_digest(presented, fingerprint):
+        raise HTTPException(status_code=403, detail="Сертификат клиента поиска не авторизован")
+    if not redis_blacklist:
+        raise HTTPException(status_code=503, detail="Проверка отзыва сертификата недоступна")
+    _verify_client_certificate_revocation(cert_info, strict=True)
+    return cert_info
+
+
+def verify_mtls_client_certificate(request: Request) -> dict[str, Any]:
+    """Проверяет отзыв, валидацию и белые списки сертификатов администратора."""
+    cert_info = parse_mtls_client_certificate(request)
+    _verify_client_certificate_revocation(cert_info)
 
     if not settings.REQUIRE_MTLS:
         return cert_info
@@ -1878,7 +1912,9 @@ _admin_nonces_memory: dict[str, float] = {}
 _admin_nonces_lock = threading.Lock()
 
 
-def record_admin_nonce_if_new(nonce: str, ttl_seconds: int = 300, redis_conn=None) -> bool:
+def record_admin_nonce_if_new(
+    nonce: str, ttl_seconds: int = 300, redis_conn=None, *, require_redis: bool = False
+) -> bool:
     """
     Атомарно фиксирует одноразовый Nonce для защиты от атак повторного воспроизведения (Replay Attacks).
     Возвращает True, если Nonce уникален и успешно записан.
@@ -1897,12 +1933,14 @@ def record_admin_nonce_if_new(nonce: str, ttl_seconds: int = 300, redis_conn=Non
                 return True
             if success in (False, None):
                 return False
+            if require_redis:
+                raise ReplayStoreUnavailable("Некорректный ответ Redis")
         except Exception as e:
             log_warning("ReplayProtection", f"Redis недоступен для проверки nonce ({e})")
-            if _strict_security_enabled():
+            if require_redis or _strict_security_enabled():
                 raise ReplayStoreUnavailable("Проверка nonce недоступна") from e
 
-    if client is None and _strict_security_enabled():
+    if require_redis or (client is None and _strict_security_enabled()):
         raise ReplayStoreUnavailable("Проверка nonce недоступна")
 
     now = time.time()
