@@ -1,3 +1,5 @@
+"""Описывает таблицы счетов, операций и справочников банковской симуляции."""
+
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -97,12 +99,15 @@ class Transaction(Base):
 
 
 class AutoPayment(Base):
+    """Хранит неизменяемые условия поручения и текущую дату исполнения расписания."""
+
     __tablename__ = "auto_payments"
     id = Column(String, primary_key=True, default=generate_uuid)
     account_id = Column(String, ForeignKey("accounts.id"), nullable=False, index=True)
     amount = Column(EncryptedDecimal, nullable=False)
     recipient = Column(EncryptedText, nullable=False)
     schedule = Column(String, nullable=False)  # Периодичность: 'monthly', 'weekly'
+    first_payment_date = Column(Date, nullable=True)
     next_payment_date = Column(Date, nullable=False, index=True)
     is_active = Column(Boolean, default=True, index=True)
     idempotency_key = Column(String, nullable=True, unique=True, index=True)

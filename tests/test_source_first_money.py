@@ -3,15 +3,26 @@
 import asyncio
 import json
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import create_engine, select
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import sessionmaker
 
-from src.simulations.api.routers.bank import AutoPaymentCreate, TransferRequest, create_autopayment, transfer_money
+from src.simulations.api.routers.bank import (
+    AutoPaymentCreate,
+    TransferRequest,
+    create_autopayment,
+    get_autopayments,
+    transfer_money,
+)
 from src.simulations.api.routers.invest import (
     CloseProductRequest,
     OpenProductRequest,
@@ -20,7 +31,15 @@ from src.simulations.api.routers.invest import (
     open_deposit,
 )
 from src.simulations.api.routers.ruble import FundWithdrawRequest, fund_wallet, withdraw_wallet
-from src.simulations.db.bank.db.models import Account, AutoPayment, BankIdempotencyClaim, IdempotencyRecord, Transaction
+from src.simulations.db.bank.db.database import Base as BankBase
+from src.simulations.db.bank.db.models import (
+    Account,
+    AutoPayment,
+    BankIdempotencyClaim,
+    IdempotencyRecord,
+    Tariff,
+    Transaction,
+)
 from src.simulations.db.digital_ruble.db.models import RubleTransaction, Wallet
 from src.simulations.db.invest.db.models import BrokerAccount, Deposit, SavingsAccount
 from src.simulations.workers.bank_eod.tasks import process_auto_payments
@@ -481,10 +500,11 @@ def test_close_savings_commit_failure_reverses_only_this_credit(monkeypatch):
     asyncio.run(_test())
 
 
-def test_create_autopayment_requires_key_and_eod_debits_once(monkeypatch):
-    """Повтор с тем же ключом не создаёт второй автоплатёж, и EOD списывает его один раз."""
+def test_create_autopayment_requires_key_and_eod_debits_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Возвращает исходный автоплатёж после закрытия дня и отклоняет замену исходной даты."""
 
-    async def _test():
+    async def _test() -> None:
+        """Проверяет повторы до и после продвижения действующей даты расписания."""
         session = MemorySession()
         account = Account(id="acc_auto", balance=Decimal("100.00"), status="active")
         session.rows.append(account)
@@ -511,13 +531,66 @@ def test_create_autopayment_requires_key_and_eod_debits_once(monkeypatch):
         current = date(2026, 11, 5)
         await process_auto_payments(session, current)
         await process_auto_payments(session, current)
+        replay = await create_autopayment("acc_auto", AutoPaymentCreate(**payload))
+        with pytest.raises(HTTPException) as advanced_date_conflict:
+            await create_autopayment(
+                "acc_auto",
+                AutoPaymentCreate(**{**payload, "next_payment_date": replay.next_payment_date}),
+            )
 
         assert missing.value.status_code == 400
         assert conflict.value.status_code == 409
-        assert first.id == second.id
+        assert advanced_date_conflict.value.status_code == 409
+        assert first.id == second.id == replay.id
+        assert replay.next_payment_date == date(2026, 12, 1)
         assert len(payments) == 1
+        assert payments[0].first_payment_date == date(2026, 11, 1)
+        assert len([row for row in session.rows if isinstance(row, AutoPayment)]) == 1
         assert account.balance == Decimal("70.00")
         assert len([row for row in session.rows if isinstance(row, Transaction)]) == 1
+
+    asyncio.run(_test())
+
+
+def test_legacy_autopayment_remains_available_without_accepting_unverified_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Сохраняет чтение и исполнение старого расписания без подтверждения неизвестной первой даты."""
+
+    async def _test() -> None:
+        """Читает, исполняет и проверяет отказ повтора устаревшей записи."""
+        session = MemorySession()
+        account = Account(id="acc_legacy", balance=Decimal("100.00"), status="active")
+        payment = AutoPayment(
+            id="ap_legacy",
+            account_id=account.id,
+            amount=Decimal("20.00"),
+            recipient="Связь",
+            schedule="weekly",
+            next_payment_date=date(2026, 11, 1),
+            idempotency_key="legacy-autopay",
+            is_active=True,
+        )
+        session.rows.extend([account, payment])
+        monkeypatch.setattr("src.simulations.api.routers.bank.get_db", lambda: context(session))
+
+        await process_auto_payments(session, date(2026, 11, 2))
+        assert [record.id for record in await get_autopayments(account.id)] == [payment.id]
+        assert payment.next_payment_date == date(2026, 11, 8)
+        with pytest.raises(HTTPException) as conflict:
+            await create_autopayment(
+                account.id,
+                AutoPaymentCreate(
+                    amount=payment.amount,
+                    recipient=payment.recipient,
+                    schedule=payment.schedule,
+                    next_payment_date=payment.next_payment_date,
+                    idempotency_key=payment.idempotency_key,
+                ),
+            )
+        assert conflict.value.status_code == 409
+        assert account.balance == Decimal("80.00")
+        assert [row for row in session.rows if isinstance(row, AutoPayment)] == [payment]
 
     asyncio.run(_test())
 
@@ -743,6 +816,84 @@ def test_transfer_rejects_key_of_another_operation(monkeypatch):
         assert receiver.balance == Decimal("20.00")
 
     asyncio.run(_test())
+
+
+def test_transfer_flushes_deferred_ids_without_committing_on_signer_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Получает ORM-идентификатор до подписи и откатывает проводки при сбое подписанта."""
+    engine = create_engine("sqlite://")
+    session_factory = sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    key = "transfer-deferred-id"
+    request = TransferRequest(
+        from_account_id="sender",
+        amount=Decimal("30.00"),
+        transfer_type="account",
+        destination="40817810000000000002",
+        idempotency_key=key,
+    )
+
+    @asynccontextmanager
+    async def get_db() -> AsyncIterator[SimpleNamespace]:
+        """Предоставляет роутеру асинхронный интерфейс реальной сессии SQLAlchemy."""
+        with session_factory() as session:
+            yield SimpleNamespace(
+                add=session.add,
+                scalar=AsyncMock(wraps=session.scalar),
+                execute=AsyncMock(wraps=session.execute),
+                flush=AsyncMock(wraps=session.flush),
+                commit=AsyncMock(wraps=session.commit),
+            )
+
+    def fail_signing(*, data: dict[str, object], **_kwargs: object) -> None:
+        """Подтверждает наличие назначенного ORM идентификатора и прерывает подпись."""
+        assert uuid.UUID(str(data["transaction_id"]))
+        raise RuntimeError("Подписант недоступен")
+
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+            BankBase.metadata.create_all(connection)
+        with session_factory.begin() as session:
+            session.add(Tariff(id="test-tariff", name="Тестовый тариф"))
+            session.flush()
+            session.add_all(
+                [
+                    Account(
+                        id="sender",
+                        account_number="40817810000000000001",
+                        client_id="sender-client",
+                        balance=Decimal("100.00"),
+                        currency="RUB",
+                        tariff_id="test-tariff",
+                        status="active",
+                    ),
+                    Account(
+                        id="receiver",
+                        account_number=request.destination,
+                        client_id="receiver-client",
+                        balance=Decimal("10.00"),
+                        currency="RUB",
+                        tariff_id="test-tariff",
+                        status="active",
+                    ),
+                ]
+            )
+        monkeypatch.setattr("src.simulations.api.routers.bank.get_db", get_db)
+        with monkeypatch.context() as signing_patch:
+            signing_patch.setattr(
+                "src.simulations.api.routers.bank.get_receipt_signer",
+                lambda: SimpleNamespace(create_and_sign_receipt=fail_signing),
+            )
+            with pytest.raises(RuntimeError, match="Подписант недоступен"):
+                asyncio.run(transfer_money(request))
+
+        with session_factory() as session:
+            assert session.get(Account, "sender").balance == Decimal("100.00")
+            assert session.get(Account, "receiver").balance == Decimal("10.00")
+            assert session.scalar(select(Transaction)) is None
+            assert session.get(BankIdempotencyClaim, key) is None
+            assert session.scalar(select(IdempotencyRecord)) is None
+    finally:
+        engine.dispose()
 
 
 def test_fund_does_not_reverse_a_withdraw_with_the_same_key(monkeypatch):

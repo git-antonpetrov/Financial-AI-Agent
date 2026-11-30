@@ -46,7 +46,17 @@ class RagSearch(Protocol):
     """Определяет доступ рантайма к поиску по утверждённому корпусу."""
 
     def search(self, query: str) -> tuple[RagHit, ...]:
-        """Возвращает ограниченный набор выдержек или сообщает о сбое RagSearchError."""
+        """Возвращает ограниченный набор выдержек или сообщает о сбое RagSearchError.
+
+        Аргументы:
+            query: Строка поискового запроса.
+
+        Возвращает:
+            Кортеж проверенных фрагментов ``RagHit``.
+
+        Вызывает:
+            RagSearchError: Поисковый сервис недоступен или вернул некорректный ответ.
+        """
 
 
 RagStatus = Literal["rag_results", "rag_no_results", "rag_error"]
@@ -81,7 +91,11 @@ class RagGraph:
     """Выполняет ограниченный поиск без вызова модели или обработки указаний в документах."""
 
     def __init__(self, search: RagSearch) -> None:
-        """Компилирует отдельный граф с переданным источником утверждённых документов."""
+        """Компилирует отдельный граф с переданным источником утверждённых документов.
+
+        Аргументы:
+            search: Реализация протокола ``RagSearch``.
+        """
         self._search = search
         graph = StateGraph(_RagState, input_schema=_RagInput, output_schema=_RagOutput)
         graph.add_node("search", self._lookup)
@@ -90,7 +104,14 @@ class RagGraph:
         self._graph = graph.compile()
 
     def run(self, query: str) -> RagResult:
-        """Возвращает результат ограниченного поиска по переданному тексту."""
+        """Возвращает результат ограниченного поиска по переданному тексту.
+
+        Аргументы:
+            query: Поисковый запрос пользователя.
+
+        Возвращает:
+            Итог поиска ``RagResult`` с найденными выдержками или безопасным статусом ошибки.
+        """
         output = self._graph.invoke({"query": query}, config={"recursion_limit": 3})
         return output["result"]
 

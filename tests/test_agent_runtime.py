@@ -1,16 +1,21 @@
 """Проверяет граф Supervisor и границу вызова Vertex AI."""
 
+import concurrent.futures
 import json
 import logging
 import os
+from pathlib import Path
+import sqlite3
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
 from langsmith.utils import tracing_is_enabled
 
-from src.agent_runtime import Supervisor
+from src.agent_runtime import InMemoryBankOperationStore, SqliteBankOperationStore, SqliteCheckpointSaver, Supervisor
+from src.agent_runtime import __main__ as cli
 from src.agent_runtime.instructions import SUPERVISOR_INSTRUCTION
 from src.agent_runtime.supervisor import MAX_MESSAGE_LENGTH, ModelCallError
 from src.agent_runtime.vertex import VertexModel, VertexModelConfig, _load_litellm
@@ -264,3 +269,157 @@ def test_vertex_hides_failed_or_unexpected_sdk_output(stub_sdk: SimpleNamespace,
 
     assert "служебные данные SDK" not in str(error.value)
     assert stub_sdk.error_logs == {}
+
+
+def test_vertex_generate_structured_passes_custom_schema_and_keeps_guards(
+    stub_sdk: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Передаёт произвольную JSON-схему и сохраняет защиты ADC, TLS, перенаправлений и отлова ошибок."""
+    calls: list[dict[str, object]] = []
+    schema = {
+        "type": "object",
+        "required": ["action"],
+        "properties": {"action": {"type": "string", "enum": ["get_accounts", "transfer"]}},
+        "additionalProperties": False,
+    }
+    reply = '{"action":"get_accounts"}'
+
+    def complete(**kwargs: object) -> SimpleNamespace:
+        """Регистрирует аргументы вызова и возвращает структурированный JSON."""
+        calls.append(kwargs)
+        message = SimpleNamespace(role="assistant", content=reply, tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=message)])
+
+    stub_sdk.completion = complete
+    model = VertexModel(VertexModelConfig(project="test-project", model=_VERTEX_MODEL))
+
+    assert (
+        model.generate_structured("Банковская инструкция", '{"user_message":"Счета"}', response_schema=schema) == reply
+    )
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["extra_body"]["systemInstruction"] == {"parts": [{"text": "Банковская инструкция"}]}
+    config = call["extra_body"]["generationConfig"]
+    assert config["responseMimeType"] == "application/json"
+    assert config["responseJsonSchema"] == schema
+    assert call["num_retries"] == 0 and call["no-log"] is True
+    assert call["client"].follow_redirects is False and call["client"].trust_env is False
+    assert call["client"].is_closed is True
+    assert {"api_key", "api_base", "tools", "vertex_credentials", "response_format"}.isdisjoint(call)
+
+    monkeypatch.setenv("VERTEXAI_API_BASE", "https://evil.example.test")
+    with pytest.raises(ModelCallError, match="Модель Vertex AI не вернула пригодный ответ"):
+        model.generate_structured("Банковская инструкция", "Запрос", response_schema=schema)
+    monkeypatch.delenv("VERTEXAI_API_BASE", raising=False)
+
+    stub_sdk.input_callback.append("custom_hook")
+    with pytest.raises(ModelCallError, match="Модель Vertex AI не вернула пригодный ответ"):
+        model.generate_structured("Банковская инструкция", "Запрос", response_schema=schema)
+    stub_sdk.input_callback.clear()
+
+    def broken_complete(**kwargs: object) -> SimpleNamespace:
+        """Имитирует сбой транспорта SDK с утечкой служебной строки."""
+        stub_sdk.error_logs["POST_CALL"] = "секретный-текст-sdk"
+        raise RuntimeError("секретный-текст-sdk")
+
+    stub_sdk.completion = broken_complete
+    with pytest.raises(ModelCallError, match="Модель Vertex AI не вернула пригодный ответ") as error:
+        model.generate_structured("Банковская инструкция", "Запрос", response_schema=schema)
+    assert "секретный-текст-sdk" not in str(error.value)
+    assert stub_sdk.error_logs == {}
+
+
+@pytest.mark.parametrize("decision_flag", ["--confirm", "--reject"])
+def test_cli_rejects_rag_source_with_confirm_or_reject(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    decision_flag: str,
+) -> None:
+    """Отклоняет несовместимое сочетание --rag-source с --confirm или --reject с кодом 2."""
+    monkeypatch.setattr(sys, "argv", ["agent_runtime", "--rag-source", "7", "a" * 64, decision_flag])
+    assert cli.main() == 2
+    assert "нельзя совмещать" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+def test_supervisor_run_claims_first_thread_owner_atomically(backend: str, tmp_path) -> None:
+    """Закрепляет первого владельца thread_id при конкурентных запусках и блокирует чужой доступ."""
+
+    class SlowAnswerModel:
+        """Задерживает ответ модели для воспроизведения гонки первичного закрепления потока."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate(self, instruction: str, message: str) -> str:
+            """Имитирует длительный вызов модели."""
+            self.calls += 1
+            threading.Event().wait(0.05)
+            return '{"route":"answer","text":"Готово"}'
+
+    store = InMemoryBankOperationStore() if backend == "memory" else SqliteBankOperationStore(tmp_path / "owners.db")
+    try:
+        sup = Supervisor(SlowAnswerModel(), operation_store=store)
+        barrier = threading.Barrier(2)
+
+        def worker(cid: str) -> str:
+            """Пытается стартовать поток от имени указанного клиента."""
+            barrier.wait(timeout=3.0)
+            try:
+                res = sup.run("Привет", client_id=cid, thread_id="shared-thread-1")
+                return res.status
+            except PermissionError:
+                return "permission_error"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(worker, "client-a")
+            f2 = pool.submit(worker, "client-b")
+            outcomes = {f1.result(timeout=5.0), f2.result(timeout=5.0)}
+
+        assert outcomes == {"answer", "permission_error"}
+        # Также проверяем межэкземплярную защиту на общем store.
+        sup2 = Supervisor(SlowAnswerModel(), operation_store=store)
+        with pytest.raises(PermissionError):
+            sup2.run("Попытка перехвата", client_id="client-c", thread_id="shared-thread-1")
+    finally:
+        if isinstance(store, SqliteBankOperationStore):
+            store.close()
+
+
+def test_supervisor_reply_masks_pan_and_root_checkpoint_hides_pan_in_message(tmp_path: Path) -> None:
+    """Маскирует номера карт в тексте ответа модели и до записи состояния в SqliteCheckpointSaver."""
+
+    class EchoModel:
+        """Записывает полученный вход и возвращает текст с номером карты."""
+
+        def __init__(self) -> None:
+            """Инициализирует журнал входных сообщений."""
+            self.inputs: list[str] = []
+
+        def generate(self, instruction: str, message: str) -> str:
+            """Возвращает диалоговый ответ с номером карты 16 цифр."""
+            self.inputs.append(message)
+            return '{"route":"answer","text":"По карте 4276123456789012 уточняй выписку."}'
+
+    db_file = tmp_path / "root_pan.sqlite3"
+    cp = SqliteCheckpointSaver(db_file)
+    try:
+        model = EchoModel()
+        sup = Supervisor(model, checkpointer=cp)
+        res = sup.run("Статус карты 4276999900001111", thread_id="t-root-pan")
+        assert res.status == "answer"
+        assert res.model_text is not None
+        assert "4276123456789012" not in res.model_text
+        assert "4276********9012" in res.model_text
+        assert model.inputs == ["Статус карты 4276********1111"]
+
+        with sqlite3.connect(db_file) as conn:
+            blobs = b"".join(r[0] for r in conn.execute("SELECT blob FROM checkpoint_blobs WHERE blob IS NOT NULL"))
+            writes = b"".join(r[0] for r in conn.execute("SELECT blob FROM checkpoint_writes WHERE blob IS NOT NULL"))
+            assert b"4276999900001111" not in blobs
+            assert b"4276999900001111" not in writes
+            assert b"4276123456789012" not in blobs
+            assert b"4276123456789012" not in writes
+    finally:
+        cp.close()

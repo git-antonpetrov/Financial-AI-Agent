@@ -1,23 +1,40 @@
-"""Собирает корневой граф Supervisor и формирует итог одного запроса."""
+"""Собирает корневой граф Supervisor, подграфы и жизненный цикл подтверждения операций."""
 
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from contextvars import Context
-from dataclasses import dataclass
-from typing import Literal, Protocol, TypedDict
+import copy
+from dataclasses import asdict, dataclass
+import secrets
+from string import hexdigits
+import threading
+from typing import Any, Literal, Protocol, TypedDict
+import uuid
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
 from langsmith import tracing_context
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .bank import BankGraph, BankRuntimeContext, outcome_from_record
+from .bank_models import BankModel, BankService, BankStatus, ModelCallError, sanitize_card_text, validate_identifier
+from .bank_store import BankOperationStore, InMemoryBankOperationStore, SqliteCheckpointSaver
+from .bank_tools import draft_hash_matches
 from .instructions import SUPERVISOR_INSTRUCTION
 from .rag import RagGraph, RagHit, RagSearch, RagStatus
 
 MAX_MESSAGE_LENGTH = 8192
 MAX_DECISION_LENGTH = 16_384
 MAX_REPLY_LENGTH = 3000
-RECURSION_LIMIT = 4
+RECURSION_LIMIT = 24
 
 Route = Literal["answer", "clarify", "rag", "bank", "invest", "digital", "analytics"]
-Status = Literal["answer", "clarify", "branch_unavailable", "model_error"] | RagStatus
+Status = Literal["answer", "clarify", "branch_unavailable", "model_error"] | RagStatus | BankStatus
 
 _BRANCH_NAMES: dict[Route, str] = {
     "rag": "Поиск по базе знаний пока недоступен.",
@@ -28,15 +45,22 @@ _BRANCH_NAMES: dict[Route, str] = {
 }
 
 
-class ModelCallError(Exception):
-    """Обозначает отказ транспорта или непригодный ответ модельного сервиса."""
-
-
 class SupervisorModel(Protocol):
     """Определяет границу вызова модели с отдельной системной инструкцией."""
 
     def generate(self, instruction: str, message: str) -> str:
-        """Возвращает одно JSON-решение или вызывает ModelCallError при сбое модели."""
+        """Возвращает одно JSON-решение или вызывает ModelCallError при сбое модели.
+
+        Аргументы:
+            instruction: Системная инструкция маршрутизатора.
+            message: Пользовательское сообщение.
+
+        Возвращает:
+            Строку JSON с выбранным маршрутом и необязательным текстом.
+
+        Вызывает:
+            ModelCallError: Вызов модели завершился ошибкой или вернул непригодный ответ.
+        """
 
 
 class _Decision(BaseModel):
@@ -57,63 +81,162 @@ class _Decision(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class SupervisorResult:
-    """Хранит статус графа и явно отделяет текст модели от ответа рантайма."""
+    """Хранит статус графа и явно отделяет текст модели от данных инструментов и подтверждений."""
 
     status: Status
     route: Route | None
     message: str
     model_text: str | None = None
     hits: tuple[RagHit, ...] = ()
+    thread_id: str | None = None
+    requires_confirmation: bool = False
+    confirmation: dict[str, Any] | None = None
+    bank_data: dict[str, Any] | None = None
 
 
 class _GraphInput(TypedDict):
-    """Ограничивает публичный вход графа одним сообщением."""
+    """Принимает сообщение, проверенного владельца и идентификатор потока."""
 
     message: str
+    owner_client_id: str | None
+    thread_id: str
 
 
 class _GraphOutput(TypedDict):
-    """Ограничивает результат графа пользовательским ответом."""
+    """Возвращает сериализуемый итог корневого графа."""
 
-    result: SupervisorResult
+    result_payload: dict[str, Any] | None
 
 
-class _GraphState(_GraphInput, total=False):
-    """Хранит промежуточное решение и итог текущего запуска."""
+class _GraphState(_GraphInput, _GraphOutput, total=False):
+    """Хранит промежуточные решения и контракты подграфов строго в JSON-словарях."""
 
-    decision: _Decision | None
-    result: SupervisorResult
+    decision_data: dict[str, Any] | None
+    bank_input: dict[str, Any] | None
+    bank_output: dict[str, Any] | None
+    active_operation_id: str | None
 
 
 class Supervisor:
-    """Выполняет один независимый запрос через корневой граф LangGraph."""
+    """Выполняет маршрутизацию, подграфы и возобновление операций через корневой граф LangGraph."""
 
-    def __init__(self, model: SupervisorModel, *, rag_search: RagSearch | None = None) -> None:
-        """Компилирует граф с заданным модельным клиентом и доступным поиском."""
+    def __init__(
+        self,
+        model: SupervisorModel | None = None,
+        *,
+        rag_search: RagSearch | None = None,
+        bank_service: BankService | None = None,
+        bank_model: BankModel | None = None,
+        checkpointer: BaseCheckpointSaver[Any] | None = None,
+        operation_store: BankOperationStore | None = None,
+    ) -> None:
+        """Компилирует граф с заданной моделью, адаптерами, checkpointer и хранилищем операций.
+
+        Аргументы:
+            model: Модель маршрутизатора (может также реализовывать ``BankModel``).
+            rag_search: Адаптер поиска по утверждённой базе знаний или ``None``.
+            bank_service: Банковский адаптер или ``None``.
+            bank_model: Отдельная структурированная модель для банковской ветки или ``None``.
+            checkpointer: Постоянный или оперативный checkpointer LangGraph.
+            operation_store: Постоянное или оперативное хранилище банковских операций.
+        """
         self._model = model
         self._rag = RagGraph(rag_search) if rag_search is not None else None
-        graph = StateGraph(_GraphState, input_schema=_GraphInput, output_schema=_GraphOutput)
+        self._bank_service = bank_service
+        if bank_model is not None:
+            self._bank_model: BankModel | None = bank_model
+        elif isinstance(model, BankModel):
+            self._bank_model = model
+        else:
+            self._bank_model = None
+        self._bank = BankGraph() if bank_service is not None else None
+        self._checkpointer: BaseCheckpointSaver[Any] = (
+            checkpointer
+            if checkpointer is not None
+            else InMemorySaver(serde=JsonPlusSerializer(pickle_fallback=False, allowed_msgpack_modules=None))
+        )
+        self._operation_store: BankOperationStore = (
+            operation_store if operation_store is not None else InMemoryBankOperationStore()
+        )
+        self._thread_locks_guard = threading.Lock()
+        self._thread_locks: dict[str, tuple[threading.RLock, int]] = {}
+
+        graph = StateGraph(
+            _GraphState,
+            context_schema=BankRuntimeContext,
+            input_schema=_GraphInput,
+            output_schema=_GraphOutput,
+        )
         graph.add_node("decide", self._decide)
         graph.add_node("reply", _reply)
         graph.add_node("branch_unavailable", _branch_unavailable)
+        graph.add_node("bank_missing_client", _bank_missing_client)
         graph.add_node("model_error", _model_error)
         graph.add_edge(START, "decide")
-        routes = ["reply", "branch_unavailable", "model_error"]
+        routes = ["reply", "branch_unavailable", "bank_missing_client", "model_error"]
         if self._rag is not None:
             graph.add_node("rag", self._search_rag)
             graph.add_edge("rag", END)
             routes.append("rag")
+        if self._bank is not None:
+            graph.add_node("bank", self._bank.compiled)
+            graph.add_node("bank_reply", _bank_reply)
+            graph.add_edge("bank", "bank_reply")
+            graph.add_edge("bank_reply", END)
+            routes.append("bank")
         graph.add_conditional_edges("decide", self._next_node, routes)
         graph.add_edge("reply", END)
         graph.add_edge("branch_unavailable", END)
+        graph.add_edge("bank_missing_client", END)
         graph.add_edge("model_error", END)
-        self._graph = graph.compile()
+        self._graph = graph.compile(checkpointer=self._checkpointer)
 
-    def run(self, message: str) -> SupervisorResult:
-        """Возвращает результат, ограничивает размер входа и отключает трассировку графа.
+    @contextmanager
+    def _acquire_thread_lock(self, thread_id: str) -> Iterator[None]:
+        """Сериализует операции графа в одном ``thread_id``."""
+        with self._thread_locks_guard:
+            lock, refcount = self._thread_locks.get(thread_id, (threading.RLock(), 0))
+            self._thread_locks[thread_id] = (lock, refcount + 1)
+        lock.acquire()
+        try:
+            file_lock = (
+                self._checkpointer.lock_thread(thread_id)
+                if isinstance(self._checkpointer, SqliteCheckpointSaver)
+                else nullcontext()
+            )
+            with file_lock:
+                yield
+        finally:
+            lock.release()
+            with self._thread_locks_guard:
+                current = self._thread_locks.get(thread_id)
+                if current is not None:
+                    cur_lock, cur_count = current
+                    if cur_count <= 1:
+                        self._thread_locks.pop(thread_id, None)
+                    else:
+                        self._thread_locks[thread_id] = (cur_lock, cur_count - 1)
+
+    def run(
+        self,
+        message: str,
+        *,
+        client_id: str | None = None,
+        thread_id: str | None = None,
+    ) -> SupervisorResult:
+        """Запускает обработку сообщения и при необходимости приостанавливает поток для согласия.
+
+        Аргументы:
+            message: Пользовательское сообщение UTF-8 длиной до ``MAX_MESSAGE_LENGTH`` символов.
+            client_id: Идентификатор клиента из доверенного контекста запуска или ``None``.
+            thread_id: Необязательный идентификатор потока диалога.
+
+        Возвращает:
+            Структурированный результат ``SupervisorResult``.
 
         Вызывает:
-            ValueError: Сообщение пустое, содержит некорректный Unicode или превышает предел.
+            ValueError: Сообщение, клиент или поток имеют недопустимый формат.
+            PermissionError: Указанный поток уже принадлежит другому клиенту.
         """
         if not isinstance(message, str) or len(message) > MAX_MESSAGE_LENGTH or not message.strip():
             raise ValueError(f"Введи непустое сообщение длиной до {MAX_MESSAGE_LENGTH} символов.")
@@ -122,63 +245,564 @@ class Supervisor:
         except UnicodeEncodeError:
             raise ValueError("Сообщение должно содержать корректный текст UTF-8.") from None
 
-        return Context().run(self._invoke, message)
+        clean_client_id = validate_identifier(client_id, field_name="client_id") if client_id is not None else None
+        resolved_thread_id = (
+            validate_identifier(thread_id, field_name="thread_id") if thread_id is not None else str(uuid.uuid4())
+        )
+        config = {"configurable": {"thread_id": resolved_thread_id}}
 
-    def _invoke(self, message: str) -> SupervisorResult:
-        """Изолирует запуск от унаследованных наблюдателей вызова."""
+        with self._acquire_thread_lock(resolved_thread_id):
+            snapshot = self._graph.get_state(config)
+            if snapshot.values:
+                existing_owner = snapshot.values.get("owner_client_id")
+                if existing_owner != clean_client_id:
+                    raise PermissionError("Идентификатор потока принадлежит другому клиенту.")
+
+            existing_op = self._operation_store.get_by_thread(resolved_thread_id)
+            if existing_op is not None and existing_op.client_id != clean_client_id:
+                raise PermissionError("Идентификатор потока принадлежит другому клиенту.")
+
+            if not self._operation_store.claim_thread_owner(resolved_thread_id, clean_client_id):
+                raise PermissionError("Идентификатор потока принадлежит другому клиенту.")
+
+            if existing_op is not None and existing_op.status == "draft":
+                self._operation_store.mark_rejected(
+                    existing_op.operation_id,
+                    reason="Отменено новым запросом пользователя в потоке.",
+                    expected_statuses=("draft",),
+                )
+
+            safe_message = sanitize_card_text(message) or ""
+            return Context().run(self._invoke_run, safe_message, message, clean_client_id, resolved_thread_id)
+
+    def resume(
+        self,
+        *,
+        thread_id: str,
+        client_id: str,
+        approved: bool,
+        operation_id: str | None = None,
+        draft_hash: str | None = None,
+    ) -> SupervisorResult:
+        """Возобновляет приостановленный поток, возвращает завершённый итог или сверяет сбойную операцию.
+
+        Аргументы:
+            thread_id: Идентификатор ранее созданного потока диалога.
+            client_id: Доверенный идентификатор владельца потока.
+            approved: Явное согласие (``True``) или отклонение (``False``) операции.
+            operation_id: Контрольный идентификатор подтверждаемой операции.
+            draft_hash: Контрольный SHA-256 хэш проекта операции. Для решения нужен хотя бы один реквизит.
+
+        Возвращает:
+            Структурированный результат ``SupervisorResult``.
+
+        Вызывает:
+            ValueError: Поток не найден, реквизиты не совпадают или сервис не настроен.
+            PermissionError: Поток или операция принадлежат другому клиенту.
+        """
+        clean_thread_id = validate_identifier(thread_id, field_name="thread_id")
+        clean_client_id = validate_identifier(client_id, field_name="client_id")
+        clean_op_id = validate_identifier(operation_id, field_name="operation_id") if operation_id is not None else None
+        clean_hash = _validate_optional_hash(draft_hash)
+
+        config = {"configurable": {"thread_id": clean_thread_id}}
+        with self._acquire_thread_lock(clean_thread_id):
+            snapshot = self._graph.get_state(config)
+            if not snapshot.values and snapshot.created_at is None:
+                raise ValueError("Указанный поток диалога не найден.")
+
+            existing_owner = snapshot.values.get("owner_client_id")
+            if existing_owner != clean_client_id:
+                raise PermissionError("Доступ к чужому потоку запрещён.")
+
+            confirmation = snapshot.interrupts[0].value if snapshot.interrupts else None
+            pending_id = confirmation.get("operation_id") if isinstance(confirmation, dict) else None
+            if snapshot.interrupts and (not isinstance(pending_id, str) or not pending_id):
+                raise ValueError("Поток содержит подтверждение без идентификатора операции.")
+            if pending_id is not None and clean_op_id in (None, pending_id):
+                pending_hash = confirmation.get("draft_hash")
+                if clean_op_id is None and clean_hash is None:
+                    raise ValueError("Для решения укажи operation_id или draft_hash из подтверждения.")
+                if clean_hash is not None and (
+                    not isinstance(pending_hash, str) or not secrets.compare_digest(clean_hash, pending_hash)
+                ):
+                    raise ValueError("Переданный draft_hash не совпадает с операцией потока.")
+                if clean_op_id is None:
+                    pending_record = self._operation_store.get(pending_id)
+                    if pending_record is None or not draft_hash_matches(pending_record, require_operation_id=True):
+                        raise ValueError("Для этого черновика требуется явный operation_id.")
+                if self._bank_service is None:
+                    raise ValueError("Банковский сервис не настроен для возобновления операции.")
+                return Context().run(
+                    self._invoke_resume,
+                    clean_client_id,
+                    clean_thread_id,
+                    bool(approved),
+                    pending_id,
+                    clean_hash,
+                )
+
+            if clean_op_id is not None:
+                existing_op = self._operation_store.get(clean_op_id)
+                if existing_op is None:
+                    raise ValueError("В указанном потоке нет операции с переданными реквизитами.")
+                if existing_op.client_id != clean_client_id:
+                    raise PermissionError("Доступ к чужой операции запрещён.")
+                if existing_op.thread_id != clean_thread_id:
+                    raise ValueError("Переданный operation_id не принадлежит указанному потоку.")
+            else:
+                active_op_id = snapshot.values.get("active_operation_id")
+                existing_op = (
+                    self._operation_store.get(active_op_id) if isinstance(active_op_id, str) and active_op_id else None
+                )
+                if existing_op is not None and (
+                    existing_op.client_id != clean_client_id or existing_op.thread_id != clean_thread_id
+                ):
+                    raise PermissionError("Доступ к чужой операции запрещён.")
+
+            if existing_op is not None:
+                if clean_hash is not None and not secrets.compare_digest(clean_hash, existing_op.draft_hash):
+                    raise ValueError("Переданный draft_hash не совпадает с операцией потока.")
+                if existing_op.status not in ("completed", "rejected") and clean_op_id is None:
+                    if clean_hash is None:
+                        raise ValueError("Для решения укажи operation_id или draft_hash из подтверждения.")
+                    if not draft_hash_matches(existing_op, require_operation_id=True):
+                        raise ValueError("Для этого черновика требуется явный operation_id.")
+                if existing_op.status == "draft":
+                    if pending_id is not None or existing_op.operation_id != snapshot.values.get("active_operation_id"):
+                        raise ValueError("Указанный черновик больше не ожидает решения в этом потоке.")
+                    if self._bank is None or self._bank_service is None:
+                        raise ValueError("Банковский сервис не настроен для возобновления операции.")
+                    bank_context = self._build_bank_context(clean_client_id)
+                    outcome = Context().run(
+                        self._invoke_resume_draft,
+                        self._bank,
+                        existing_op.operation_id,
+                        bool(approved),
+                        clean_hash,
+                        bank_context,
+                    )
+                    result_payload = {
+                        "status": outcome["status"],
+                        "route": "bank",
+                        "message": outcome["message"],
+                        "model_text": None,
+                        "hits": [],
+                        "bank_data": copy.deepcopy(outcome.get("bank_data")),
+                    }
+                    self._graph.update_state(
+                        config,
+                        {
+                            "bank_output": copy.deepcopy(outcome),
+                            "result_payload": result_payload,
+                            "active_operation_id": existing_op.operation_id,
+                        },
+                        as_node="bank_reply",
+                    )
+                    return _result_from_payload(result_payload, thread_id=clean_thread_id)
+                if existing_op.status in ("uncertain", "executing", "reconciling"):
+                    if approved:
+                        return self.reconcile_operation(
+                            operation_id=existing_op.operation_id, client_id=clean_client_id
+                        )
+                    target = existing_op
+                    if existing_op.status in ("executing", "reconciling"):
+                        target = self._operation_store.wait_until_settled(existing_op.operation_id) or existing_op
+                    status, message, data = outcome_from_record(target)
+                    return SupervisorResult(
+                        status=status,
+                        route="bank",
+                        message=message,
+                        thread_id=clean_thread_id,
+                        bank_data=data,
+                    )
+                if existing_op.status in ("completed", "rejected"):
+                    status, message, data = outcome_from_record(existing_op)
+                    return SupervisorResult(
+                        status=status,
+                        route="bank",
+                        message=message,
+                        thread_id=clean_thread_id,
+                        bank_data=data,
+                    )
+            elif clean_hash is not None:
+                raise ValueError("В указанном потоке нет операции с переданными реквизитами.")
+
+            saved_payload = snapshot.values.get("result_payload")
+            if isinstance(saved_payload, dict):
+                return _result_from_payload(saved_payload, thread_id=clean_thread_id)
+            raise ValueError("Поток не содержит ожидающего подтверждения или сохранённого результата.")
+
+    def reconcile_operation(self, *, operation_id: str, client_id: str) -> SupervisorResult:
+        """Сверяет зависшую операцию в банке для проверенного владельца.
+
+        Аргументы:
+            operation_id: Идентификатор операции в журнале ``BankOperationStore``.
+            client_id: Доверенный идентификатор владельца операции.
+
+        Возвращает:
+            Структурированный результат ``SupervisorResult`` со статусом сверки.
+
+        Вызывает:
+            ValueError: Операция не найдена или идентификатор некорректен.
+            PermissionError: Операция принадлежит другому клиенту.
+        """
+        clean_op_id = validate_identifier(operation_id, field_name="operation_id")
+        clean_client_id = validate_identifier(client_id, field_name="client_id")
+        record = self._operation_store.get(clean_op_id)
+        if record is None:
+            raise ValueError("Операция не найдена.")
+        if record.client_id != clean_client_id:
+            raise PermissionError("Доступ к чужой операции запрещён.")
+        if self._bank_service is None:
+            return SupervisorResult(
+                status="branch_unavailable",
+                route="bank",
+                message=_BRANCH_NAMES["bank"],
+                thread_id=record.thread_id,
+            )
+        bank_graph = self._bank or BankGraph()
+        bank_context = BankRuntimeContext(
+            client_id=clean_client_id,
+            bank_service=self._bank_service,
+            bank_model=self._bank_model,
+            operation_store=self._operation_store,
+        )
+        outcome = Context().run(self._invoke_reconcile, bank_graph, clean_op_id, bank_context)
+        return SupervisorResult(
+            status=outcome["status"],
+            route="bank",
+            message=outcome["message"],
+            thread_id=record.thread_id,
+            bank_data=copy.deepcopy(outcome.get("bank_data")),
+        )
+
+    def _invoke_run(
+        self,
+        safe_message: str,
+        raw_message: str,
+        client_id: str | None,
+        thread_id: str,
+    ) -> SupervisorResult:
+        """Запускает граф с маскированным сообщением и несериализуемым банковским текстом в контексте."""
+        config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
+        context = (
+            self._build_bank_context(client_id, transient_message=raw_message)
+            if client_id is not None and self._bank_service is not None
+            else None
+        )
         with tracing_context(enabled=False, parent=False):
-            output = self._graph.invoke({"message": message}, config={"recursion_limit": RECURSION_LIMIT})
-        return output["result"]
+            output = self._graph.invoke(
+                {"message": safe_message, "owner_client_id": client_id, "thread_id": thread_id},
+                config=config,
+                context=context,
+            )
+        return self._extract_output_result(output, thread_id=thread_id)
 
-    def _decide(self, state: _GraphState) -> dict[str, _Decision | None]:
-        """Однократно получает и проверяет решение модели."""
+    def _invoke_resume(
+        self,
+        client_id: str,
+        thread_id: str,
+        approved: bool,
+        operation_id: str | None,
+        draft_hash: str | None,
+    ) -> SupervisorResult:
+        """Возобновляет прерванный граф без наследования внешней трассировки."""
+        config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
+        context = self._build_bank_context(client_id)
+        resume_payload = {
+            "approved": approved,
+            "operation_id": operation_id,
+            "draft_hash": draft_hash,
+        }
+        with tracing_context(enabled=False, parent=False):
+            output = self._graph.invoke(
+                Command(resume=resume_payload),
+                config=config,
+                context=context,
+            )
+        return self._extract_output_result(output, thread_id=thread_id)
+
+    def _invoke_resume_draft(
+        self,
+        bank_graph: BankGraph,
+        operation_id: str,
+        approved: bool,
+        draft_hash: str | None,
+        context: BankRuntimeContext,
+    ) -> dict[str, Any]:
+        """Возобновляет сохранённый черновик с отключённой внешней трассировкой."""
+        with tracing_context(enabled=False, parent=False):
+            return bank_graph.resume_draft(
+                operation_id,
+                approved=approved,
+                draft_hash=draft_hash,
+                context=context,
+            )
+
+    def _invoke_reconcile(
+        self,
+        bank_graph: BankGraph,
+        operation_id: str,
+        context: BankRuntimeContext,
+    ) -> dict[str, Any]:
+        """Запускает сверку банковской операции с отключённой трассировкой."""
+        with tracing_context(enabled=False, parent=False):
+            return bank_graph.reconcile_operation(operation_id, context=context)
+
+    def _build_bank_context(
+        self,
+        client_id: str,
+        *,
+        transient_message: str | None = None,
+    ) -> BankRuntimeContext:
+        """Собирает контекст запуска для банковского подграфа."""
+        if self._bank_service is None:
+            raise ValueError("Банковский сервис не настроен.")
+        return BankRuntimeContext(
+            client_id=client_id,
+            bank_service=self._bank_service,
+            bank_model=self._bank_model,
+            operation_store=self._operation_store,
+            transient_message=transient_message,
+        )
+
+    def _extract_output_result(self, output: dict[str, Any], *, thread_id: str) -> SupervisorResult:
+        """Преобразует выход графа либо событие ``__interrupt__`` в ``SupervisorResult``."""
+        interrupts = output.get("__interrupt__")
+        if interrupts:
+            raw_value = interrupts[0].value
+            confirmation = copy.deepcopy(raw_value) if isinstance(raw_value, dict) else {}
+            op_id = confirmation.get("operation_id")
+            draft_hash = confirmation.get("draft_hash")
+            purpose = confirmation.get("purpose")
+            record = self._operation_store.get(op_id) if isinstance(op_id, str) else None
+            message = (
+                f"Подготовлена операция: {purpose}. Требуется подтверждение."
+                if purpose
+                else "Подготовлена банковская операция. Требуется подтверждение."
+            )
+            bank_data = {
+                "operation_id": op_id,
+                "draft_hash": draft_hash,
+                "display": copy.deepcopy(record.display) if record is not None else None,
+            }
+            return SupervisorResult(
+                status="awaiting_confirmation",
+                route="bank",
+                message=message,
+                thread_id=thread_id,
+                requires_confirmation=True,
+                confirmation=confirmation,
+                bank_data=bank_data,
+            )
+
+        payload = output.get("result_payload")
+        if not isinstance(payload, dict):
+            return SupervisorResult(
+                status="model_error",
+                route=None,
+                message="Не удалось обработать запрос.",
+                thread_id=thread_id,
+            )
+        return _result_from_payload(payload, thread_id=thread_id)
+
+    def _decide(self, state: _GraphState) -> dict[str, Any]:
+        """Однократно получает и проверяет решение модели, сбрасывая данные прошлого шага."""
+        reset: dict[str, Any] = {
+            "decision_data": None,
+            "bank_input": None,
+            "bank_output": None,
+            "result_payload": None,
+            "active_operation_id": None,
+        }
+        if self._model is None:
+            return reset
         try:
             raw_decision = self._model.generate(SUPERVISOR_INSTRUCTION, state["message"])
             if not isinstance(raw_decision, str) or len(raw_decision) > MAX_DECISION_LENGTH:
-                return {"decision": None}
-            return {"decision": _Decision.model_validate_json(raw_decision)}
+                return reset
+            decision = _Decision.model_validate_json(raw_decision)
+            decision_dict = decision.model_dump(mode="json")
+            if isinstance(decision_dict.get("text"), str):
+                decision_dict["text"] = sanitize_card_text(decision_dict["text"])
+            if (
+                decision.route == "bank"
+                and self._bank is not None
+                and self._bank_model is not None
+                and state.get("owner_client_id") is not None
+            ):
+                reset["bank_input"] = {
+                    "message": state["message"],
+                    "thread_id": state["thread_id"],
+                }
+            return {**reset, "decision_data": decision_dict}
         except (ModelCallError, ValidationError):
-            return {"decision": None}
+            return reset
 
-    def _next_node(self, state: _GraphState) -> Literal["reply", "rag", "branch_unavailable", "model_error"]:
-        """Выбирает заданный в коде переход и учитывает доступность поиска."""
-        decision = state["decision"]
-        if decision is None:
+    def _next_node(
+        self,
+        state: _GraphState,
+    ) -> Literal["reply", "rag", "bank", "bank_missing_client", "branch_unavailable", "model_error"]:
+        """Выбирает заданный в коде переход с учётом доступности веток и наличия клиента."""
+        decision = state.get("decision_data")
+        if not isinstance(decision, dict):
             return "model_error"
-        if decision.route in ("answer", "clarify"):
+        route = decision.get("route")
+        if route in ("answer", "clarify"):
             return "reply"
-        if decision.route == "rag" and self._rag is not None:
+        if route == "rag" and self._rag is not None:
             return "rag"
+        if route == "bank" and self._bank is not None and self._bank_model is not None:
+            if state.get("owner_client_id") is None:
+                return "bank_missing_client"
+            return "bank"
         return "branch_unavailable"
 
-    def _search_rag(self, state: _GraphInput) -> _GraphOutput:
-        """Передаёт подграфу только исходный запрос и возвращает его выдержки."""
-        assert self._rag is not None
+    def _search_rag(self, state: _GraphState) -> _GraphOutput:
+        """Передаёт подграфу RAG только исходный запрос и сохраняет сериализованные выдержки."""
+        if self._rag is None:
+            return _branch_unavailable_output("rag")
         result = self._rag.run(state["message"])
-        return {"result": SupervisorResult(result.status, "rag", result.message, hits=result.hits)}
+        return {
+            "result_payload": {
+                "status": result.status,
+                "route": "rag",
+                "message": result.message,
+                "model_text": None,
+                "hits": [asdict(hit) for hit in result.hits],
+                "bank_data": None,
+            }
+        }
 
 
 def _reply(state: _GraphState) -> _GraphOutput:
-    """Возвращает текст модели с фиксированной маркировкой источника."""
-    decision = state["decision"]
-    assert decision is not None and decision.route in ("answer", "clarify")
+    """Возвращает текст модели с фиксированной маркировкой источника и маскированием карт."""
+    decision = state.get("decision_data")
+    if not isinstance(decision, dict) or decision.get("route") not in ("answer", "clarify"):
+        return _model_error(state)
+    route = decision["route"]
+    raw_text = decision.get("text")
+    safe_text = sanitize_card_text(raw_text) if isinstance(raw_text, str) else None
     return {
-        "result": SupervisorResult(
-            status=decision.route,
-            route=decision.route,
-            message="Текст модели. Данные счетов и статус операций не проверялись.",
-            model_text=decision.text,
-        ),
+        "result_payload": {
+            "status": route,
+            "route": route,
+            "message": "Текст модели. Данные счетов и статус операций не проверялись.",
+            "model_text": safe_text,
+            "hits": [],
+            "bank_data": None,
+        }
+    }
+
+
+def _bank_reply(state: _GraphState) -> dict[str, Any]:
+    """Преобразует выход банковского подграфа в сериализуемый итог корневого графа."""
+    bank_output = state.get("bank_output")
+    if not isinstance(bank_output, dict):
+        return {
+            "result_payload": {
+                "status": "bank_error",
+                "route": "bank",
+                "message": "Банковская ветка не вернула результат.",
+                "model_text": None,
+                "hits": [],
+                "bank_data": None,
+            },
+            "active_operation_id": None,
+        }
+    bank_data = bank_output.get("bank_data")
+    op_id = (
+        bank_data.get("operation_id")
+        if isinstance(bank_data, dict) and isinstance(bank_data.get("operation_id"), str)
+        else None
+    )
+    return {
+        "result_payload": {
+            "status": bank_output.get("status", "bank_error"),
+            "route": "bank",
+            "message": bank_output.get("message", "Не удалось обработать банковский запрос."),
+            "model_text": None,
+            "hits": [],
+            "bank_data": copy.deepcopy(bank_data),
+        },
+        "active_operation_id": op_id,
+    }
+
+
+def _bank_missing_client(_: _GraphState) -> _GraphOutput:
+    """Отклоняет банковский запрос без доверенного идентификатора клиента."""
+    return {
+        "result_payload": {
+            "status": "bank_rejected",
+            "route": "bank",
+            "message": "Для банковских операций необходимо указать идентификатор клиента.",
+            "model_text": None,
+            "hits": [],
+            "bank_data": None,
+        }
     }
 
 
 def _branch_unavailable(state: _GraphState) -> _GraphOutput:
     """Сообщает о недоступной ветке без передачи её модельного текста."""
-    decision = state["decision"]
-    assert decision is not None
-    return {"result": SupervisorResult("branch_unavailable", decision.route, _BRANCH_NAMES[decision.route])}
+    decision = state.get("decision_data")
+    if not isinstance(decision, dict) or decision.get("route") not in _BRANCH_NAMES:
+        return _model_error(state)
+    route: Route = decision["route"]
+    return _branch_unavailable_output(route)
+
+
+def _branch_unavailable_output(route: Route) -> _GraphOutput:
+    """Формирует стандартный выход графа о недоступности выбранной ветки."""
+    return {
+        "result_payload": {
+            "status": "branch_unavailable",
+            "route": route,
+            "message": _BRANCH_NAMES[route],
+            "model_text": None,
+            "hits": [],
+            "bank_data": None,
+        }
+    }
 
 
 def _model_error(_: _GraphState) -> _GraphOutput:
     """Завершает граф сообщением без ответа модели и деталей транспорта."""
-    return {"result": SupervisorResult("model_error", None, "Не удалось обработать запрос с помощью модели.")}
+    return {
+        "result_payload": {
+            "status": "model_error",
+            "route": None,
+            "message": "Не удалось обработать запрос с помощью модели.",
+            "model_text": None,
+            "hits": [],
+            "bank_data": None,
+        }
+    }
+
+
+def _result_from_payload(payload: dict[str, Any], *, thread_id: str) -> SupervisorResult:
+    """Восстанавливает ``SupervisorResult`` из JSON-совместимого словаря состояния."""
+    raw_hits = payload.get("hits") or []
+    hits = tuple(RagHit(**hit) for hit in raw_hits)
+    return SupervisorResult(
+        status=payload["status"],
+        route=payload.get("route"),
+        message=payload["message"],
+        model_text=payload.get("model_text"),
+        hits=hits,
+        thread_id=thread_id,
+        requires_confirmation=bool(payload.get("requires_confirmation", False)),
+        confirmation=copy.deepcopy(payload.get("confirmation")),
+        bank_data=copy.deepcopy(payload.get("bank_data")),
+    )
+
+
+def _validate_optional_hash(value: str | None) -> str | None:
+    """Принимает необязательный SHA-256 в шестнадцатеричном представлении."""
+    if value is None:
+        return None
+    clean = value.strip() if isinstance(value, str) else ""
+    if len(clean) != 64 or any(character not in hexdigits for character in clean):
+        raise ValueError("Поле draft_hash должно содержать 64 шестнадцатеричных символа.")
+    return clean.lower()

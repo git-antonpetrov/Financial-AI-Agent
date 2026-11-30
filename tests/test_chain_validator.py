@@ -7,12 +7,13 @@ import time
 import base64
 import uuid
 import datetime
+from pathlib import Path
 import pytest
 
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa, padding
+from cryptography.hazmat.primitives.asymmetric import ec, rsa, padding
 
 from src.simulations.core.crypto.bank_ca import (
     BankCertificateAuthority,
@@ -351,3 +352,145 @@ def test_receipt_signer_contains_bank_cert_serial(ca_and_leaf):
     # Проверка валидности чека
     is_valid, _ = ReceiptSigner.verify_receipt(receipt)
     assert is_valid is True
+
+
+def test_parse_certificate_supports_base64_and_preserves_legacy_inputs(ca_and_leaf, tmp_path):
+    """Проверяет разбор Base64 DER/PEM в строке и байтах, а также обратную совместимость и отказы."""
+    ca_cert, _, leaf_cert, _ = ca_and_leaf
+    validator = X509ChainValidator(root_ca_cert=ca_cert)
+
+    pem_bytes = leaf_cert.public_bytes(serialization.Encoding.PEM)
+    der_bytes = leaf_cert.public_bytes(serialization.Encoding.DER)
+    b64_der_str = base64.b64encode(der_bytes).decode("ascii")
+    b64_pem_str = base64.b64encode(pem_bytes).decode("ascii")
+
+    pem_file = tmp_path / "leaf.pem"
+    pem_file.write_bytes(pem_bytes)
+    der_file = tmp_path / "leaf.der"
+    der_file.write_bytes(der_bytes)
+
+    expected_der = leaf_cert.public_bytes(serialization.Encoding.DER)
+    for valid_input in (
+        leaf_cert,
+        pem_bytes.decode("utf-8"),
+        pem_bytes,
+        der_bytes,
+        pem_file,
+        str(pem_file),
+        der_file,
+        b64_der_str,
+        b64_pem_str,
+        b64_der_str.encode("ascii"),
+        b64_pem_str.encode("ascii"),
+    ):
+        parsed = validator.parse_certificate(valid_input)
+        assert parsed is not None
+        assert parsed.public_bytes(serialization.Encoding.DER) == expected_der
+
+    for invalid_input in ("", "   ", b"", b"   ", "not-valid-base64!!!", b"not-valid-der", tmp_path / "missing.pem"):
+        assert validator.parse_certificate(invalid_input) is None
+
+
+def test_parse_certificate_preserves_der_signature_tail(ca_and_leaf, tmp_path: Path) -> None:
+    """Сохраняет хвостовой пробельный байт DER-подписи при чтении каждого двоичного представления."""
+    ca_cert, ca_key, leaf_cert, _ = ca_and_leaf
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(leaf_cert.subject)
+        .issuer_name(ca_cert.subject)
+        .public_key(leaf_cert.public_key())
+        .not_valid_before(leaf_cert.not_valid_before_utc)
+        .not_valid_after(leaf_cert.not_valid_after_utc)
+    )
+    for serial_number in range(1, 2049):
+        candidate = builder.serial_number(serial_number).sign(ca_key, hashes.SHA256())
+        der_bytes = candidate.public_bytes(serialization.Encoding.DER)
+        if der_bytes[-1:].isspace():
+            break
+    else:
+        pytest.fail("Тестовая подпись не содержит пробельного байта в конце DER.")
+
+    validator = X509ChainValidator(root_ca_cert=ca_cert)
+    der_file = tmp_path / "leaf.der"
+    der_file.write_bytes(der_bytes)
+    for source in (der_bytes, bytearray(der_bytes), der_file, str(der_file), base64.b64encode(der_bytes)):
+        parsed = validator.parse_certificate(source)
+        assert parsed is not None
+        assert parsed.public_bytes(serialization.Encoding.DER) == der_bytes
+
+
+def test_parse_certificate_supports_short_base64_ecdsa_and_rejects_paths_when_disabled(ca_and_leaf, tmp_path):
+    """Разбирает короткую Base64-строку ECDSA (< 1024 символов) и отклоняет локальные пути при allow_path=False."""
+    ca_cert, _, _, _ = ca_and_leaf
+    validator = X509ChainValidator(root_ca_cert=ca_cert)
+
+    ec_key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.datetime.now(datetime.timezone.utc)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ec-agent")])
+    ec_cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(ec_key.public_key())
+        .serial_number(2002)
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .sign(ec_key, hashes.SHA256())
+    )
+
+    pem_bytes = ec_cert.public_bytes(serialization.Encoding.PEM)
+    der_bytes = ec_cert.public_bytes(serialization.Encoding.DER)
+    b64_der = base64.b64encode(der_bytes).decode("ascii")
+    b64_pem = base64.b64encode(pem_bytes).decode("ascii")
+    assert len(b64_der) < 1024
+    assert len(b64_pem) < 1024
+
+    for short_b64 in (b64_der, b64_pem):
+        parsed = validator.parse_certificate(short_b64, allow_path=False)
+        assert parsed is not None
+        assert parsed.public_bytes(serialization.Encoding.DER) == der_bytes
+
+    pem_file = tmp_path / "ec_leaf.pem"
+    pem_file.write_bytes(pem_bytes)
+    der_file = tmp_path / "ec_leaf.der"
+    der_file.write_bytes(der_bytes)
+
+    assert validator.parse_certificate(pem_file, allow_path=True) is not None
+    assert validator.parse_certificate(str(pem_file), allow_path=True) is not None
+    for path_input in (pem_file, str(pem_file), der_file, str(der_file)):
+        assert validator.parse_certificate(path_input, allow_path=False) is None
+
+
+@pytest.mark.parametrize("bad_timestamp", ["nan", float("nan"), "inf", float("inf"), "-inf", float("-inf")])
+def test_verify_request_rejects_non_finite_timestamps(ca_and_leaf, bad_timestamp):
+    """Отклоняет нечисловые значения NaN/Infinity в X-Timestamp при проверке подписи."""
+    ca_cert, _, leaf_cert, leaf_key = ca_and_leaf
+    validator = X509ChainValidator(root_ca_cert=ca_cert)
+    body = b'{"amount":"10.00"}'
+    canonical = validator.compute_canonical_digest(
+        timestamp=int(time.time()),
+        nonce="nonce-nf-chain",
+        body_bytes=body,
+        method="POST",
+        path="/bank/transfers",
+    )
+    signature = leaf_key.sign(
+        canonical,
+        padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+        hashes.SHA256(),
+    )
+    sig_b64 = base64.b64encode(signature).decode("ascii")
+    leaf_pem = leaf_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
+
+    ok, msg = validator.verify_request(
+        timestamp_val=bad_timestamp,
+        nonce="nonce-nf-chain",
+        body_bytes=body,
+        signature_b64=sig_b64,
+        leaf_cert_pem=leaf_pem,
+        method="POST",
+        path="/bank/transfers",
+    )
+    assert ok is False
+    assert "Некорректный формат метки времени" in msg
