@@ -1,3 +1,5 @@
+"""Настраивает соединения и инициализирует схему банковской базы."""
+
 import os
 from functools import lru_cache
 
@@ -36,11 +38,12 @@ def get_async_session_maker():
     return async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False, autoflush=False)
 
 
-async def init_db(reset: bool = False):
-    """
-    Создает таблицы в базе данных bank_db.
-    Удаление существующих таблиц выполняется только при явном флаге reset=True
-    или переменной окружения DROP_EXISTING_TABLES=true.
+async def init_db(reset: bool = False) -> None:
+    """Создаёт и обновляет таблицы банковской базы.
+
+    Удаляет таблицы при явном флаге ``reset=True`` или переменной окружения
+    ``DROP_EXISTING_TABLES=true``. Сохраняет прежние автоплатежи без исходной
+    даты, поскольку текущая дата могла измениться при закрытии дня.
     """
     should_drop = reset or os.getenv("DROP_EXISTING_TABLES", "false").lower() in ("true", "1")
     engine = get_async_engine()
@@ -55,6 +58,9 @@ async def init_db(reset: bool = False):
                     "ALTER TABLE IF EXISTS auto_payments "
                     "ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR"
                 )
+            )
+            await conn.execute(
+                text("ALTER TABLE IF EXISTS auto_payments ADD COLUMN IF NOT EXISTS first_payment_date DATE")
             )
             await conn.execute(
                 text(

@@ -1,4 +1,5 @@
 import hashlib
+import math
 import os
 import secrets
 import time
@@ -250,6 +251,11 @@ async def check_enclave_or_token_auth(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Некорректный формат метки времени X-Timestamp",
             )
+        if not math.isfinite(req_ts):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Некорректный формат метки времени X-Timestamp",
+            )
         if abs(now - req_ts) > 300:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -274,7 +280,7 @@ async def check_enclave_or_token_auth(
 
         try:
             chain_val = get_chain_validator()
-            leaf_cert = chain_val.parse_certificate(agent_cert)
+            leaf_cert = chain_val.parse_certificate(agent_cert, allow_path=False)
             if not leaf_cert:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -282,7 +288,7 @@ async def check_enclave_or_token_auth(
                 )
 
             if enclave_cert:
-                enc_cert = chain_val.parse_certificate(enclave_cert)
+                enc_cert = chain_val.parse_certificate(enclave_cert, allow_path=False)
                 if not enc_cert:
                     raise HTTPException(
                         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -321,7 +327,7 @@ async def check_enclave_or_token_auth(
 
             # 5.1 Проверка родительского сертификата Анклава на отзыв (при наличии)
             if enclave_cert:
-                enc_obj = chain_val.parse_certificate(enclave_cert)
+                enc_obj = chain_val.parse_certificate(enclave_cert, allow_path=False)
                 if enc_obj:
                     enc_serial = str(enc_obj.serial_number)
                     enc_fp = f"sha256:{hashlib.sha256(enc_obj.public_bytes(serialization.Encoding.DER)).hexdigest()}"

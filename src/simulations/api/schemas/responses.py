@@ -1,3 +1,5 @@
+"""Определяет схемы ответов API симуляций."""
+
 import datetime as dt
 from decimal import Decimal
 
@@ -69,11 +71,14 @@ class TransactionResponse(BaseResponseModel):
 
 
 class AutoPaymentResponse(BaseResponseModel):
+    """Возвращает исходную и текущую даты автоплатежа, если они известны."""
+
     id: str | None = None
     account_id: str | None = None
     amount: Decimal | None = Field(default=Decimal("0.00"))
     recipient: str | None = None
     schedule: str | None = None
+    first_payment_date: dt.date | None = None
     next_payment_date: dt.date | None = None
     is_active: bool | None = True
 

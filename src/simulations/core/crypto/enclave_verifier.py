@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import math
 import os
 import threading
 import time
@@ -267,6 +268,8 @@ class EnclaveVerifier:
         try:
             ts_float = float(timestamp_val)
         except (ValueError, TypeError):
+            return False, "Неверный формат временной метки X-Timestamp"
+        if not math.isfinite(ts_float):
             return False, "Неверный формат временной метки X-Timestamp"
 
         now = time.time()

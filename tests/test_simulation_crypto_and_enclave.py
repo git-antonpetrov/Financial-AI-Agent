@@ -462,3 +462,66 @@ def test_enclave_signed_request_and_replay_protection():
     res2 = client.get(path, headers=headers)
     assert res2.status_code == 409
     assert "Replay Attack" in res2.json()["detail"]
+
+
+@pytest.mark.parametrize("bad_ts", ["nan", "inf", "-inf", float("nan"), float("inf"), float("-inf")])
+def test_enclave_verifier_rejects_non_finite_timestamps_without_consuming_nonce(bad_ts):
+    """Отклоняет NaN/Infinity в X-Timestamp в Scenario 2 до записи nonce в NonceStore."""
+    key_mgr = EnclaveKeyManager()
+    nonce_store = NonceStore(default_ttl=60)
+    verifier = EnclaveVerifier(key_manager=key_mgr, nonce_store=nonce_store)
+    priv_key = key_mgr.get_private_key()
+    nonce = "nonce-nonfinite-keep"
+    body = b"{}"
+
+    bad_digest = verifier.compute_payload_digest(
+        method="POST",
+        path="/bank/transfers",
+        timestamp=bad_ts,
+        nonce=nonce,
+        body_bytes=body,
+    )
+    bad_sig = base64.b64encode(
+        priv_key.sign(
+            bad_digest,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA256(),
+        )
+    ).decode("ascii")
+
+    ok, msg = verifier.verify_request(
+        method="POST",
+        path="/bank/transfers",
+        timestamp_val=bad_ts,
+        nonce=nonce,
+        body_bytes=body,
+        signature_b64=bad_sig,
+    )
+    assert ok is False
+    assert "X-Timestamp" in msg
+
+    # Nonce не должен быть потрачен отклоненной некорректной меткой времени
+    valid_ts = int(time.time())
+    good_digest = verifier.compute_payload_digest(
+        method="POST",
+        path="/bank/transfers",
+        timestamp=valid_ts,
+        nonce=nonce,
+        body_bytes=body,
+    )
+    good_sig = base64.b64encode(
+        priv_key.sign(
+            good_digest,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA256(),
+        )
+    ).decode("ascii")
+    ok_after, _ = verifier.verify_request(
+        method="POST",
+        path="/bank/transfers",
+        timestamp_val=valid_ts,
+        nonce=nonce,
+        body_bytes=body,
+        signature_b64=good_sig,
+    )
+    assert ok_after is True

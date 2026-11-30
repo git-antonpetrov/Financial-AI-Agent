@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 import ssl
 import sys
 import time
@@ -521,3 +522,62 @@ def test_rag_client_rechecks_signing_certificate_lifetime_on_reply(
 
     with pytest.raises(RagSearchError, match="Сервис поиска не вернул пригодный результат"):
         client.search("Найди регламент.")
+
+
+@pytest.mark.usefixtures("configured_tls")
+def test_rag_configuration_strips_env_and_validates_client_certificate(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    authority: tuple[x509.Certificate, rsa.RSAPrivateKey],
+    client_key: rsa.RSAPrivateKey,
+) -> None:
+    """Очищает пробелы в env и отклоняет просроченный, чужой или несоответствующий ключу клиентский сертификат."""
+    for name in _TLS_ENV:
+        monkeypatch.setenv(name, f"  {os.environ[name]}  ")
+    client = HttpRagSearch.from_env()
+    assert client is not None
+
+    # 1. Просроченный клиентский сертификат
+    expired_cert = _issue_certificate(client_key, "agent-expired", authority, expired=True)
+    expired_path = tmp_path / "client-expired.pem"
+    expired_path.write_bytes(expired_cert.public_bytes(serialization.Encoding.PEM))
+    monkeypatch.setenv("AGENT_RUNTIME_RAG_CLIENT_CERT", str(expired_path))
+    with pytest.raises(ValueError, match="Клиентский сертификат поиска сейчас недействителен"):
+        HttpRagSearch.from_env()
+
+    # 2. Клиентский сертификат от чужого CA
+    foreign_ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    foreign_auth = (_issue_certificate(foreign_ca_key, "Foreign RAG CA"), foreign_ca_key)
+    foreign_cert = _issue_certificate(client_key, "agent-foreign", foreign_auth)
+    foreign_path = tmp_path / "client-foreign.pem"
+    foreign_path.write_bytes(foreign_cert.public_bytes(serialization.Encoding.PEM))
+    monkeypatch.setenv("AGENT_RUNTIME_RAG_CLIENT_CERT", str(foreign_path))
+    with pytest.raises(ValueError, match="Клиентский сертификат поиска должен быть выдан доверенным центром"):
+        HttpRagSearch.from_env()
+
+    # 3. Сертификат другого открытого ключа (при том же client_key)
+    other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    mismatch_cert = _issue_certificate(other_key, "agent-mismatch", authority)
+    mismatch_path = tmp_path / "client-mismatch.pem"
+    mismatch_path.write_bytes(mismatch_cert.public_bytes(serialization.Encoding.PEM))
+    monkeypatch.setenv("AGENT_RUNTIME_RAG_CLIENT_CERT", str(mismatch_path))
+    with pytest.raises(ValueError, match="Не удалось загрузить сертификаты или закрытый ключ поиска"):
+        HttpRagSearch.from_env()
+
+    from src.agent_runtime import http_pki
+
+    valid_server_cert = _issue_certificate(client_key, "server-valid", authority)
+    dummy_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    dummy_tls.minimum_version = ssl.TLSVersion.TLSv1_3
+    monkeypatch.setattr(
+        "src.agent_runtime.rag_http.load_mtls_materials",
+        lambda **kwargs: http_pki.LoadedMtlsMaterials(
+            tls=dummy_tls,
+            trusted_cas=(authority[0],),
+            client_certificate=mismatch_cert,
+            client_key=client_key,
+            server_certificate=valid_server_cert,
+        ),
+    )
+    with pytest.raises(ValueError, match="Клиентский сертификат поиска не соответствует закрытому ключу"):
+        HttpRagSearch.from_env()

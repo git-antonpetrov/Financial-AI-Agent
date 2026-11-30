@@ -1,21 +1,35 @@
 """Подключает модель Gemini в Vertex AI через LiteLLM и Google ADC."""
 
+from dataclasses import dataclass
+from importlib import import_module
 import logging
 import os
 import re
-from dataclasses import dataclass
-from importlib import import_module
 from types import ModuleType
-from typing import get_args
+from typing import Any, get_args
 
 import httpx
 
-from .supervisor import ModelCallError, Route
+from .bank_models import ModelCallError
+from .supervisor import Route
 
 _TIMEOUT_SECONDS = 20.0
 _MAX_OUTPUT_TOKENS = 1024
 _REQUEST_ERROR = "Модель Vertex AI не вернула пригодный ответ."
 _VERTEX_OVERRIDES = ("VERTEXAI_CREDENTIALS", "VERTEXAI_API_BASE")
+
+
+def _default_route_schema() -> dict[str, Any]:
+    """Возвращает JSON-схему ответа маршрутизатора Supervisor."""
+    return {
+        "type": "object",
+        "required": ["route"],
+        "properties": {
+            "route": {"type": "string", "enum": list(get_args(Route))},
+            "text": {"type": "string"},
+        },
+        "additionalProperties": False,
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +41,11 @@ class VertexModelConfig:
     location: str = "global"
 
     def __post_init__(self) -> None:
-        """Ограничивает модель Gemini и проверяет компоненты пути Vertex AI."""
+        """Ограничивает модель Gemini и проверяет компоненты пути Vertex AI.
+
+        Вызывает:
+            ValueError: Имя модели, проект или регион не соответствуют формату Vertex AI.
+        """
         if re.fullmatch(r"vertex_ai/gemini-[a-z0-9][a-z0-9.-]{0,110}", self.model) is None:
             raise ValueError("Укажи MAIN_MODEL_NAME в формате vertex_ai/gemini-…")
         identifier = r"[a-z0-9][a-z0-9-]{0,127}"
@@ -36,7 +54,14 @@ class VertexModelConfig:
 
     @classmethod
     def from_env(cls) -> "VertexModelConfig":
-        """Читает параметры из окружения процесса и оставляет выбор ADC библиотеке Google."""
+        """Читает параметры из окружения процесса и оставляет выбор ADC библиотеке Google.
+
+        Возвращает:
+            Проверенный экземпляр ``VertexModelConfig``.
+
+        Вызывает:
+            ValueError: Обязательные переменные окружения не заданы или имеют неверный формат.
+        """
         return cls(
             project=os.environ.get("VERTEX_PROJECT", ""),
             model=os.environ.get("MAIN_MODEL_NAME", ""),
@@ -48,12 +73,49 @@ class VertexModel:
     """Выполняет одно обращение к Gemini в выделенном процессе рантайма."""
 
     def __init__(self, config: VertexModelConfig) -> None:
-        """Настраивает LiteLLM для работы без внешних журналов и телеметрии."""
+        """Настраивает LiteLLM для работы без внешних журналов и телеметрии.
+
+        Аргументы:
+            config: Проверенная конфигурация проекта, модели и региона Vertex AI.
+        """
         self._config = config
         self._sdk = _load_litellm()
 
     def generate(self, instruction: str, message: str) -> str:
-        """Возвращает JSON-текст завершённого ответа или вызывает ModelCallError."""
+        """Возвращает JSON-текст завершённого ответа маршрутизатора или вызывает ModelCallError.
+
+        Аргументы:
+            instruction: Системная инструкция маршрутизатора.
+            message: Пользовательский запрос.
+
+        Возвращает:
+            JSON-строку ответа по схеме ``Route``.
+
+        Вызывает:
+            ModelCallError: Вызов SDK прерван, переопределён или вернул некорректный ответ.
+        """
+        return self.generate_structured(instruction, message, response_schema=_default_route_schema())
+
+    def generate_structured(
+        self,
+        instruction: str,
+        message: str,
+        *,
+        response_schema: dict[str, Any],
+    ) -> str:
+        """Возвращает JSON-текст завершённого ответа по переданной JSON-схеме.
+
+        Аргументы:
+            instruction: Системная инструкция целевого узла.
+            message: Данные или запрос пользователя.
+            response_schema: JSON-схема для принудительного структурированного вывода Gemini.
+
+        Возвращает:
+            JSON-строку завершённого ответа ассистента без вызовов инструментов.
+
+        Вызывает:
+            ModelCallError: Обнаружено переопределение маршрута/обработчиков или отказ модели.
+        """
         if (
             any(os.environ.get(name) for name in _VERTEX_OVERRIDES)
             or self._sdk.api_base
@@ -68,7 +130,7 @@ class VertexModel:
 
         try:
             with httpx.Client(timeout=_TIMEOUT_SECONDS, verify=True, follow_redirects=False, trust_env=False) as http:
-                response = self._complete(_http_handler(http), instruction, message)
+                response = self._complete(_http_handler(http), instruction, message, response_schema=response_schema)
             if len(response.choices) != 1 or response.choices[0].finish_reason != "stop":
                 raise ModelCallError(_REQUEST_ERROR)
             reply = response.choices[0].message
@@ -85,8 +147,16 @@ class VertexModel:
         finally:
             self._sdk.error_logs.clear()
 
-    def _complete(self, client: object, instruction: str, message: str):
+    def _complete(
+        self,
+        client: object,
+        instruction: str,
+        message: str,
+        *,
+        response_schema: dict[str, Any] | None = None,
+    ):
         """Передаёт LiteLLM параметры модели и схему решения без инструментов."""
+        schema = response_schema or _default_route_schema()
         return self._sdk.completion(
             model=self._config.model,
             vertex_project=self._config.project,
@@ -97,15 +167,7 @@ class VertexModel:
                 "systemInstruction": {"parts": [{"text": instruction}]},
                 "generationConfig": {
                     "responseMimeType": "application/json",
-                    "responseJsonSchema": {
-                        "type": "object",
-                        "required": ["route"],
-                        "properties": {
-                            "route": {"type": "string", "enum": list(get_args(Route))},
-                            "text": {"type": "string"},
-                        },
-                        "additionalProperties": False,
-                    },
+                    "responseJsonSchema": schema,
                 },
             },
             max_tokens=_MAX_OUTPUT_TOKENS,

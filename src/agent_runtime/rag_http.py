@@ -1,24 +1,33 @@
 """Подключает подграф к чтению документов по mTLS с подписями запросов и квитанций."""
 
 import base64
+from datetime import UTC, datetime
 import json
 import os
 import re
 import secrets
 import ssl
 import time
-from datetime import UTC, datetime
-from pathlib import Path
-from urllib.parse import urlsplit
 
-import httpx
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+import httpx
 
 from src.common.rag_wire import receipt_payload, request_payload, response_receipt
 
+from .http_pki import (
+    certificate_is_current,
+    extract_media_type,
+    load_mtls_materials,
+    read_limited_identity_body,
+    rsa_pss_padding,
+    validate_https_origin,
+    validate_mtls_context,
+    validate_rsa_client_certificate,
+    verify_certificate_issued_by_ca,
+)
 from .rag import MAX_RAG_HITS, RagHit, RagSearchError
 
 _URL_ENV = "AGENT_RUNTIME_RAG_URL"
@@ -46,15 +55,23 @@ class HttpRagSearch:
         client_key: rsa.RSAPrivateKey,
         server_certificate: x509.Certificate,
     ) -> None:
-        """Принимает доверенный HTTPS origin и ключи проверки подписей."""
-        self._origin = _validate_origin(origin)
-        if (
-            not tls.check_hostname
-            or tls.verify_mode != ssl.CERT_REQUIRED
-            or tls.minimum_version < ssl.TLSVersion.TLSv1_3
-        ):
-            raise ValueError("Для поиска необходим TLS 1.3 с проверкой имени и сертификата сервера.")
-        if not _certificate_is_current(server_certificate, datetime.now(UTC)):
+        """Принимает доверенный HTTPS origin и ключи проверки подписей.
+
+        Аргументы:
+            origin: Базовый HTTPS-адрес шлюза или админ-сервера без пути.
+            tls: Настроенный клиентский контекст TLS 1.3 с проверкой хоста и сервера.
+            client_key: Закрытый RSA-ключ для подписи исходящих запросов.
+            server_certificate: Доверенный сертификат подписи сервера поиска.
+
+        Вызывает:
+            ValueError: Адрес, настройки TLS, срок сертификата или тип ключа некорректны.
+        """
+        self._origin = validate_https_origin(origin, env_name=_URL_ENV)
+        validate_mtls_context(
+            tls,
+            error_message="Для поиска необходим TLS 1.3 с проверкой имени и сертификата сервера.",
+        )
+        if not certificate_is_current(server_certificate, datetime.now(UTC)):
             raise ValueError("Сертификат подписи сервера сейчас недействителен.")
         server_key = server_certificate.public_key()
         if not isinstance(server_key, (rsa.RSAPublicKey, ec.EllipticCurvePublicKey)):
@@ -66,33 +83,67 @@ class HttpRagSearch:
 
     @classmethod
     def from_env(cls) -> "HttpRagSearch | None":
-        """Создаёт клиент из окружения при наличии полного комплекта параметров."""
+        """Создаёт клиент из окружения при наличии полного комплекта параметров.
+
+        Возвращает:
+            Экземпляр ``HttpRagSearch`` или ``None``, если переменные поиска не заданы.
+
+        Вызывает:
+            ValueError: Задан неполный комплект настроек или сертификаты/ключи недействительны.
+        """
         settings = tuple(
-            os.environ.get(name, "") for name in (_URL_ENV, _CA_ENV, _CERT_ENV, _KEY_ENV, _SERVER_CERT_ENV)
+            os.environ.get(name, "").strip() for name in (_URL_ENV, _CA_ENV, _CERT_ENV, _KEY_ENV, _SERVER_CERT_ENV)
         )
         if not any(settings):
             return None
         if not all(settings):
             raise ValueError("Для поиска задай адрес, CA, клиентский сертификат и ключ, сертификат подписи сервера.")
         origin, ca, certificate, key, server_certificate = settings
-        try:
-            ca_bundle = Path(ca).read_bytes()
-            trusted_cas = x509.load_pem_x509_certificates(ca_bundle)
-            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            tls.minimum_version = ssl.TLSVersion.TLSv1_3
-            tls.load_verify_locations(cadata=ca_bundle.decode("ascii"))
-            tls.load_cert_chain(certfile=certificate, keyfile=key, password="")
-            client_key = serialization.load_pem_private_key(Path(key).read_bytes(), password=None)
-            signing_certificate = x509.load_pem_x509_certificate(Path(server_certificate).read_bytes())
-        except (OSError, TypeError, UnsupportedAlgorithm, ValueError):
-            raise ValueError("Не удалось загрузить сертификаты или закрытый ключ поиска.") from None
-        if not isinstance(client_key, rsa.RSAPrivateKey):
-            raise ValueError("Ключ подписи клиента должен быть RSA.")
-        _verify_signing_certificate(signing_certificate, trusted_cas)
-        return cls(origin, tls, client_key=client_key, server_certificate=signing_certificate)
+        materials = load_mtls_materials(
+            ca_path=ca,
+            cert_path=certificate,
+            key_path=key,
+            server_cert_path=server_certificate,
+            load_error_message="Не удалось загрузить сертификаты или закрытый ключ поиска.",
+            key_type_error_message="Ключ подписи клиента должен быть RSA.",
+        )
+        now = datetime.now(UTC)
+        validate_rsa_client_certificate(
+            materials.client_certificate,
+            materials.client_key,
+            materials.trusted_cas,
+            now=now,
+            expired_error="Клиентский сертификат поиска сейчас недействителен.",
+            key_mismatch_error="Клиентский сертификат поиска не соответствует закрытому ключу.",
+            untrusted_error="Клиентский сертификат поиска должен быть выдан доверенным центром платформы.",
+        )
+        if not certificate_is_current(materials.server_certificate, now):
+            raise ValueError("Сертификат подписи сервера сейчас недействителен.")
+        verify_certificate_issued_by_ca(
+            materials.server_certificate,
+            materials.trusted_cas,
+            now=now,
+            error_message="Сертификат подписи сервера должен быть выдан доверенным центром платформы.",
+        )
+        return cls(
+            origin,
+            materials.tls,
+            client_key=materials.client_key,
+            server_certificate=materials.server_certificate,
+        )
 
     def search(self, query: str) -> tuple[RagHit, ...]:
-        """Вызывает поиск и возвращает проверенные выдержки без раскрытия ошибок транспорта."""
+        """Вызывает поиск и возвращает проверенные выдержки без раскрытия ошибок транспорта.
+
+        Аргументы:
+            query: Поисковый запрос пользователя.
+
+        Возвращает:
+            Кортеж проверенных фрагментов ``RagHit``.
+
+        Вызывает:
+            RagSearchError: Запрос некорректен, транспорт отказал или подпись сервера неверна.
+        """
         if not isinstance(query, str) or len(query) > _MAX_QUERY_LENGTH or not query.strip():
             raise RagSearchError(_SEARCH_ERROR)
         try:
@@ -103,7 +154,18 @@ class HttpRagSearch:
             raise RagSearchError(_SEARCH_ERROR) from None
 
     def read_source(self, document_id: str, version: str) -> str:
-        """Возвращает проверенный UTF-8-текст конкретной версии источника."""
+        """Возвращает проверенный UTF-8-текст конкретной версии источника.
+
+        Аргументы:
+            document_id: Строковый числовой идентификатор документа.
+            version: SHA-256-хэш версии документа.
+
+        Возвращает:
+            Текстовое содержимое источника в кодировке UTF-8.
+
+        Вызывает:
+            RagSearchError: Идентификаторы неверны или сервер не подтвердил подпись ответа.
+        """
         try:
             path = _source_path(document_id, version)
             body = self._request("GET", path, b"", "text/plain", _MAX_SOURCE_BYTES)
@@ -117,7 +179,7 @@ class HttpRagSearch:
             timestamp = str(int(time.time()))
             nonce = secrets.token_urlsafe(32)
             signed_request = request_payload(method, path, timestamp, nonce, content)
-            signature = self._client_key.sign(signed_request, _rsa_padding(), hashes.SHA256())
+            signature = self._client_key.sign(signed_request, rsa_pss_padding(), hashes.SHA256())
             headers = {
                 "X-Signature": base64.b64encode(signature).decode("ascii"),
                 "X-Timestamp": timestamp,
@@ -129,11 +191,15 @@ class HttpRagSearch:
                 headers["Content-Type"] = "application/json"
             with httpx.Client(verify=self._tls, timeout=_TIMEOUT, trust_env=False, follow_redirects=False) as client:
                 with client.stream(method, f"{self._origin}{path}", content=content, headers=headers) as response:
-                    body = _read_reply(response, limit)
+                    body = read_limited_identity_body(
+                        response,
+                        limit,
+                        compressed_error="Запрещено сжатие ответа сервиса поиска.",
+                        size_error="Размер ответа сервиса поиска превышает допустимый предел.",
+                    )
                     self._verify_reply(response, nonce, signed_request, body)
                     response.raise_for_status()
-                    content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-                    if content_type != media_type:
+                    if extract_media_type(response.headers) != media_type:
                         raise ValueError
                     return body
         except (httpx.HTTPError, InvalidSignature, OSError, UnsupportedAlgorithm, ValueError):
@@ -141,7 +207,7 @@ class HttpRagSearch:
 
     def _verify_reply(self, response: httpx.Response, nonce: str, signed_request: bytes, body: bytes) -> None:
         """Проверяет единственную квитанцию ключом, установленным в окружении рантайма."""
-        if not _certificate_is_current(self._server_certificate, datetime.now(UTC)):
+        if not certificate_is_current(self._server_certificate, datetime.now(UTC)):
             raise InvalidSignature
         values = response.headers.get_list("x-server-signature")
         if len(values) != 1 or not values[0] or len(values[0]) > 2048:
@@ -149,7 +215,7 @@ class HttpRagSearch:
         signature = base64.b64decode(values[0], validate=True)
         payload = receipt_payload(response_receipt(nonce, signed_request, response.status_code, body))
         if isinstance(self._server_key, rsa.RSAPublicKey):
-            self._server_key.verify(signature, payload, _rsa_padding(), hashes.SHA256())
+            self._server_key.verify(signature, payload, rsa_pss_padding(), hashes.SHA256())
         else:
             self._server_key.verify(signature, payload, ec.ECDSA(hashes.SHA256()))
 
@@ -173,34 +239,6 @@ class HttpRagSearch:
         return RagHit(**(hit | {"source_url": f"{self._origin}{path}"}))
 
 
-def _certificate_is_current(certificate: x509.Certificate, now: datetime) -> bool:
-    """Проверяет, что время входит в период действия сертификата."""
-    return certificate.not_valid_before_utc <= now <= certificate.not_valid_after_utc
-
-
-def _verify_signing_certificate(certificate: x509.Certificate, trusted_cas: list[x509.Certificate]) -> None:
-    """Проверяет текущий сертификат подписи, выпущенный доверенным CA напрямую."""
-    now = datetime.now(UTC)
-    if not _certificate_is_current(certificate, now):
-        raise ValueError("Сертификат подписи сервера сейчас недействителен.")
-    for ca in trusted_cas:
-        try:
-            if not ca.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
-                continue
-            if not _certificate_is_current(ca, now):
-                continue
-            certificate.verify_directly_issued_by(ca)
-            return
-        except (InvalidSignature, UnsupportedAlgorithm, ValueError, x509.ExtensionNotFound):
-            continue
-    raise ValueError("Сертификат подписи сервера должен быть выдан доверенным центром платформы.")
-
-
-def _rsa_padding() -> padding.PSS:
-    """Возвращает согласованные параметры подписи RSA-PSS SHA-256."""
-    return padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH)
-
-
 def _source_path(document_id: object, version: object) -> str:
     """Составляет путь из положительного идентификатора и хеша версии."""
     if (
@@ -211,40 +249,3 @@ def _source_path(document_id: object, version: object) -> str:
     ):
         raise ValueError
     return _SOURCE_PATH.format(document_id=document_id, version=version)
-
-
-def _validate_origin(value: str) -> str:
-    """Принимает HTTPS origin без параметров, пользовательских данных или пути."""
-    error = f"{_URL_ENV} должен содержать HTTPS-адрес без пути и учётных данных."
-    try:
-        target = urlsplit(value)
-        if (
-            target.scheme != "https"
-            or not target.hostname
-            or target.username is not None
-            or target.password is not None
-            or target.path not in ("", "/")
-            or any(character in value for character in "?#\\")
-            or any(ord(character) <= 32 or ord(character) == 127 for character in value)
-        ):
-            raise ValueError
-        normalized = httpx.URL(value)
-        normalized_port = normalized.port
-        if not normalized.host or (normalized_port is not None and not 1 <= normalized_port <= 65535):
-            raise ValueError
-    except (ValueError, httpx.InvalidURL):
-        raise ValueError(error) from None
-    return str(normalized).removesuffix("/")
-
-
-def _read_reply(response: httpx.Response, limit: int) -> bytes:
-    """Читает ограниченное число точных байтов ответа без распаковки."""
-    encoding = response.headers.get("content-encoding", "identity").lower()
-    if encoding != "identity":
-        raise ValueError
-    body = bytearray()
-    for chunk in response.iter_raw(chunk_size=4096):
-        if len(body) + len(chunk) > limit:
-            raise ValueError
-        body.extend(chunk)
-    return bytes(body)

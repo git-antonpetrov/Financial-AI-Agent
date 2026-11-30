@@ -1,3 +1,5 @@
+"""Обслуживает счета, карты, переводы и автоплатежи банковской симуляции."""
+
 from __future__ import annotations
 
 import json
@@ -409,14 +411,14 @@ def _same_autopayment(existing: AutoPayment, account_id: str, data: AutoPaymentC
         data: Тело повторного запроса.
 
     Возвращает:
-        True, если счёт, сумма, получатель и расписание совпадают.
+        True, если счёт, сумма, получатель, периодичность и исходная дата совпадают.
     """
     return (
         str(existing.account_id) == str(account_id)
         and Decimal(str(existing.amount)) == data.amount
         and str(existing.recipient) == data.recipient
         and str(existing.schedule) == data.schedule
-        and existing.next_payment_date == data.next_payment_date
+        and existing.first_payment_date == data.next_payment_date
     )
 
 
@@ -445,7 +447,8 @@ async def create_autopayment(
     """Создаёт автоплатёж один раз для ключа идемпотентности.
 
     Повтор с тем же ключом возвращает первую строку и не создаёт вторую,
-    поэтому закрытие дня не списывает одну и ту же инструкцию дважды.
+    поэтому закрытие дня не списывает одну и ту же инструкцию дважды. Для
+    сопоставления запроса используется исходная дата создания расписания.
 
     Аргументы:
         account_id: Счёт, с которого списывается автоплатёж.
@@ -473,6 +476,7 @@ async def create_autopayment(
             amount=data.amount,
             recipient=data.recipient,
             schedule=data.schedule,
+            first_payment_date=data.next_payment_date,
             next_payment_date=data.next_payment_date,
             idempotency_key=key,
         )
@@ -499,15 +503,12 @@ async def transfer_money(
     request: Request = None,
     response: Response = None,
     x_idempotency_key: str | None = Header(None, alias="X-Idempotency-Key"),
-):
-    """
-    Универсальный эндпоинт для перевода средств внутри банка.
-    Поддерживает переводы по номеру счета, карты или телефона.
-    Реализует строгую идемпотентность через заголовок X-Idempotency-Key или поле idempotency_key.
-    Использует пессимистическую блокировку строк (SELECT FOR UPDATE)
-    в детерминированном порядке ID для защиты от состояния гонки и взаимных блокировок.
-    Проверка и валидация счета получателя выполняются безопасно внутри заблокированной транзакции.
-    Подписывает сформированный чек-ответ приватным ключом Банка (Блок 5 схемы arch.txt).
+) -> dict[str, object]:
+    """Переводит средства по номеру счёта, карты или телефона с ключом идемпотентности.
+
+    Блокирует оба счёта в порядке их идентификаторов и проверяет получателя под
+    блокировкой. Получает идентификатор расходной проводки до подписания квитанции.
+    Сохраняет балансы, проводки и идемпотентный ответ в одной транзакции.
     """
     header_key = None
     if request is not None:
@@ -589,7 +590,7 @@ async def transfer_money(
                 if client_exists:
                     log_error(
                         "BankAPI",
-                        f"У клиента {data.destination} нет активных рублевых счетов для зачисления",
+                        "У получателя нет активных рублёвых счетов для зачисления перевода",
                     )
                     raise HTTPException(
                         400,
@@ -597,10 +598,7 @@ async def transfer_money(
                     )
 
         if not receiver_acc:
-            log_error(
-                "BankAPI",
-                f"Получатель не найден. Тип: {data.transfer_type}, Назначение: {data.destination}",
-            )
+            log_error("BankAPI", "Получатель перевода не найден")
             raise HTTPException(404, "Получатель не найден")
 
         if str(data.from_account_id) == str(receiver_acc.id):
@@ -693,6 +691,7 @@ async def transfer_money(
             amount=data.amount,
             direction="expense",
         )
+        await db.flush()
 
         # Криптографическое подписание чека приватным ключом Банка (Блок 5 схемы arch.txt)
         request_nonce = None

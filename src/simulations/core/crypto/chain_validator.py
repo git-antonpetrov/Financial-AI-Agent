@@ -7,6 +7,7 @@
 import base64
 import datetime
 import hashlib
+import math
 import os
 import time
 from pathlib import Path
@@ -19,6 +20,16 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 from src.simulations.core.crypto.bank_ca import get_bank_ca
 from src.simulations.core.utils.console_logger import log_warning
+
+
+def _load_binary_certificate(cert_bytes: bytes) -> x509.Certificate:
+    """Разбирает PEM или DER, сохраняя исходные байты двоичной подписи."""
+    try:
+        return x509.load_der_x509_certificate(cert_bytes, default_backend())
+    except ValueError:
+        if b"BEGIN CERTIFICATE" in cert_bytes:
+            return x509.load_pem_x509_certificate(cert_bytes.strip(), default_backend())
+        raise
 
 
 class X509ChainValidator:
@@ -112,45 +123,68 @@ class X509ChainValidator:
 
         return None
 
-    def parse_certificate(self, cert_input: x509.Certificate | str | bytes | Path) -> x509.Certificate | None:
-        """Парсит X.509 сертификат из объекта, пути к файлу, PEM-строки или байт."""
+    def parse_certificate(
+        self,
+        cert_input: x509.Certificate | str | bytes | Path,
+        *,
+        allow_path: bool = True,
+    ) -> x509.Certificate | None:
+        """Разбирает сертификат X.509 из объекта, файла, PEM, DER или Base64-строки.
+
+        Аргументы:
+            cert_input: Объект сертификата, путь к файлу, PEM-строка, байты DER либо
+                Base64-кодированное представление DER или PEM (например, из HTTP-заголовка).
+            allow_path: Разрешать ли чтение локального файла, если передан ``Path`` или строка пути.
+                Для данных из HTTP-заголовков должно передаваться ``False``.
+
+        Возвращает:
+            Объект ``x509.Certificate`` или ``None``, если данные не удаётся распознать.
+        """
         if isinstance(cert_input, x509.Certificate):
             return cert_input
 
         try:
-            # 1. Если это PEM-строка с заголовком
+            # 1. Если это PEM-строка с заголовком.
             if isinstance(cert_input, str) and "BEGIN CERTIFICATE" in cert_input:
                 return x509.load_pem_x509_certificate(cert_input.strip().encode("utf-8"), default_backend())
 
-            # 2. Если это байты
+            # 2. Если это байты (PEM, raw DER или Base64 от DER/PEM).
             if isinstance(cert_input, (bytes, bytearray)):
-                cert_bytes = bytes(cert_input).strip()
-                if b"BEGIN CERTIFICATE" in cert_bytes:
-                    return x509.load_pem_x509_certificate(cert_bytes, default_backend())
-                else:
-                    return x509.load_der_x509_certificate(cert_bytes, default_backend())
+                cert_bytes = bytes(cert_input)
+                if not cert_bytes:
+                    return None
+                try:
+                    return _load_binary_certificate(cert_bytes)
+                except ValueError:
+                    encoded = cert_bytes.strip()
+                    if not encoded:
+                        return None
+                    return _load_binary_certificate(base64.b64decode(encoded, validate=True))
 
-            # 3. Если передан Path или короткая строка пути к файлу (без переносов строк)
-            if isinstance(cert_input, (str, Path)):
-                cert_str = str(cert_input).strip()
-                if len(cert_str) < 1024 and "\n" not in cert_str:
-                    try:
-                        p = Path(cert_input)
-                        if p.exists() and p.is_file():
-                            file_bytes = p.read_bytes().strip()
-                            if b"BEGIN CERTIFICATE" in file_bytes:
-                                return x509.load_pem_x509_certificate(file_bytes, default_backend())
-                            else:
-                                return x509.load_der_x509_certificate(file_bytes, default_backend())
-                    except (OSError, ValueError):
-                        pass
+            # 3. Если передан Path: читаем только при allow_path=True и с ограничением размера файла.
+            if isinstance(cert_input, Path):
+                if not allow_path:
+                    return None
+                if cert_input.is_file() and cert_input.stat().st_size <= 65536:
+                    return _load_binary_certificate(cert_input.read_bytes())
+                return None
 
-                # Резервная попытка парсинга строки
-                cert_bytes = cert_str.encode("utf-8")
-                if b"BEGIN CERTIFICATE" in cert_bytes:
-                    return x509.load_pem_x509_certificate(cert_bytes, default_backend())
-                else:
-                    return x509.load_der_x509_certificate(cert_bytes, default_backend())
+            # 4. Если передана строка: сначала Base64 (DER или PEM), затем путь к файлу при allow_path=True.
+            if isinstance(cert_input, str):
+                cert_str = cert_input.strip()
+                if not cert_str:
+                    return None
+                try:
+                    decoded_str = base64.b64decode(cert_str.encode("ascii"), validate=True)
+                    return _load_binary_certificate(decoded_str)
+                except (UnicodeEncodeError, ValueError):
+                    pass
+
+                if allow_path and len(cert_str) < 1024 and "\n" not in cert_str:
+                    p = Path(cert_str)
+                    if p.is_file() and p.stat().st_size <= 65536:
+                        return _load_binary_certificate(p.read_bytes())
+                return None
 
         except Exception as e:
             log_warning("ChainValidator", f"Ошибка парсинга X.509 сертификата: {e}")
@@ -454,6 +488,8 @@ class X509ChainValidator:
         try:
             req_ts = float(timestamp_val)
         except (ValueError, TypeError):
+            return False, "Некорректный формат метки времени"
+        if not math.isfinite(req_ts):
             return False, "Некорректный формат метки времени"
 
         drift = abs(now - req_ts)
