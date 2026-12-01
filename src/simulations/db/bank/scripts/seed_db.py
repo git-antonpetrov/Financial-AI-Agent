@@ -72,7 +72,8 @@ async def create_database_if_not_exists():
         log_warning("Bank DB", f"Ошибка при создании БД (возможно она уже есть или нет прав): {e}")
 
 
-async def seed_data():
+async def seed_data() -> None:
+    """Заполняет банковскую базу учебными тарифами, счетами и операциями."""
     from src.simulations.core.utils.console_logger import log_info
     log_info("Bank DB", "Создание таблиц базы данных банка...")
     await init_db()
@@ -158,12 +159,14 @@ async def seed_data():
 
                 # Автоплатежи (50% шанс)
                 if random.random() > 0.5:
+                    first_payment_date = date.today() + timedelta(days=random.randint(1, 10))
                     ap = AutoPayment(
                         account_id=account.id,
                         amount=Decimal(str(round(random.uniform(500, 5000), 2))),
                         recipient=random.choice(merchants),
                         schedule="monthly",
-                        next_payment_date=date.today() + timedelta(days=random.randint(1, 10)),
+                        first_payment_date=first_payment_date,
+                        next_payment_date=first_payment_date,
                     )
                     session.add(ap)
 
