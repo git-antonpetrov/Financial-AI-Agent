@@ -10,8 +10,7 @@ from typing import Any, get_args
 
 import httpx
 
-from .bank_models import ModelCallError
-from .supervisor import Route
+from .models import ModelCallError, Route
 
 _TIMEOUT_SECONDS = 20.0
 _MAX_OUTPUT_TOKENS = 1024

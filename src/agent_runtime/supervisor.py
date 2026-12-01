@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 import secrets
 from string import hexdigits
 import threading
-from typing import Any, Literal, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict
 import uuid
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -21,20 +21,25 @@ from langgraph.types import Command
 from langsmith import tracing_context
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from .bank import BankGraph, BankRuntimeContext, outcome_from_record
-from .bank_models import BankModel, BankService, BankStatus, ModelCallError, sanitize_card_text, validate_identifier
-from .bank_store import BankOperationStore, InMemoryBankOperationStore, SqliteCheckpointSaver
-from .bank_tools import draft_hash_matches
+from .bank.graph import BankGraph, BankRuntimeContext, outcome_from_record
+from .bank.models import BankModel, BankService, BankStatus, sanitize_card_text
+from .bank.store import BankOperationStore, InMemoryBankOperationStore
+from .bank.tools import draft_hash_matches
 from .instructions import SUPERVISOR_INSTRUCTION
-from .rag import RagGraph, RagHit, RagSearch, RagStatus
+from .invest.models import InvestResult, InvestStatus
+from .rag.graph import RagGraph, RagHit, RagSearch, RagStatus
+from .shared.models import ModelCallError, Route, validate_identifier
+from .shared.sqlite_checkpointer import SqliteCheckpointSaver
+
+if TYPE_CHECKING:
+    from .invest.graph import InvestRuntime
 
 MAX_MESSAGE_LENGTH = 8192
 MAX_DECISION_LENGTH = 16_384
 MAX_REPLY_LENGTH = 3000
 RECURSION_LIMIT = 24
 
-Route = Literal["answer", "clarify", "rag", "bank", "invest", "digital", "analytics"]
-Status = Literal["answer", "clarify", "branch_unavailable", "model_error"] | RagStatus | BankStatus
+Status = Literal["answer", "clarify", "branch_unavailable", "model_error"] | RagStatus | BankStatus | InvestStatus
 
 _BRANCH_NAMES: dict[Route, str] = {
     "rag": "Поиск по базе знаний пока недоступен.",
@@ -92,6 +97,7 @@ class SupervisorResult:
     requires_confirmation: bool = False
     confirmation: dict[str, Any] | None = None
     bank_data: dict[str, Any] | None = None
+    invest_data: dict[str, Any] | None = None
 
 
 class _GraphInput(TypedDict):
@@ -127,6 +133,7 @@ class Supervisor:
         rag_search: RagSearch | None = None,
         bank_service: BankService | None = None,
         bank_model: BankModel | None = None,
+        invest_runtime: InvestRuntime | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         operation_store: BankOperationStore | None = None,
     ) -> None:
@@ -137,12 +144,14 @@ class Supervisor:
             rag_search: Адаптер поиска по утверждённой базе знаний или ``None``.
             bank_service: Банковский адаптер или ``None``.
             bank_model: Отдельная структурированная модель для банковской ветки или ``None``.
+            invest_runtime: Настроенный инвестиционный подграф или ``None``.
             checkpointer: Постоянный или оперативный checkpointer LangGraph.
             operation_store: Постоянное или оперативное хранилище банковских операций.
         """
         self._model = model
         self._rag = RagGraph(rag_search) if rag_search is not None else None
         self._bank_service = bank_service
+        self._invest = invest_runtime
         if bank_model is not None:
             self._bank_model: BankModel | None = bank_model
         elif isinstance(model, BankModel):
@@ -171,9 +180,10 @@ class Supervisor:
         graph.add_node("reply", _reply)
         graph.add_node("branch_unavailable", _branch_unavailable)
         graph.add_node("bank_missing_client", _bank_missing_client)
+        graph.add_node("invest_missing_client", _invest_missing_client)
         graph.add_node("model_error", _model_error)
         graph.add_edge(START, "decide")
-        routes = ["reply", "branch_unavailable", "bank_missing_client", "model_error"]
+        routes = ["reply", "branch_unavailable", "bank_missing_client", "invest_missing_client", "model_error"]
         if self._rag is not None:
             graph.add_node("rag", self._search_rag)
             graph.add_edge("rag", END)
@@ -184,10 +194,15 @@ class Supervisor:
             graph.add_edge("bank", "bank_reply")
             graph.add_edge("bank_reply", END)
             routes.append("bank")
+        if self._invest is not None:
+            graph.add_node("invest", self._run_invest)
+            graph.add_edge("invest", END)
+            routes.append("invest")
         graph.add_conditional_edges("decide", self._next_node, routes)
         graph.add_edge("reply", END)
         graph.add_edge("branch_unavailable", END)
         graph.add_edge("bank_missing_client", END)
+        graph.add_edge("invest_missing_client", END)
         graph.add_edge("model_error", END)
         self._graph = graph.compile(checkpointer=self._checkpointer)
 
@@ -315,6 +330,11 @@ class Supervisor:
             if existing_owner != clean_client_id:
                 raise PermissionError("Доступ к чужому потоку запрещён.")
 
+            if self._is_invest_operation(clean_thread_id, clean_client_id, clean_op_id, clean_hash):
+                return Context().run(
+                    self._resume_invest, clean_thread_id, clean_client_id, bool(approved), clean_op_id, clean_hash
+                )
+
             confirmation = snapshot.interrupts[0].value if snapshot.interrupts else None
             pending_id = confirmation.get("operation_id") if isinstance(confirmation, dict) else None
             if snapshot.interrupts and (not isinstance(pending_id, str) or not pending_id):
@@ -434,10 +454,10 @@ class Supervisor:
             raise ValueError("Поток не содержит ожидающего подтверждения или сохранённого результата.")
 
     def reconcile_operation(self, *, operation_id: str, client_id: str) -> SupervisorResult:
-        """Сверяет зависшую операцию в банке для проверенного владельца.
+        """Сверяет зависшую банковскую или инвестиционную операцию для проверенного владельца.
 
         Аргументы:
-            operation_id: Идентификатор операции в журнале ``BankOperationStore``.
+            operation_id: Идентификатор операции в журнале соответствующей ветки.
             client_id: Доверенный идентификатор владельца операции.
 
         Возвращает:
@@ -449,6 +469,12 @@ class Supervisor:
         """
         clean_op_id = validate_identifier(operation_id, field_name="operation_id")
         clean_client_id = validate_identifier(client_id, field_name="client_id")
+        if self._invest is not None and self._invest.owns_operation(
+            operation_id=clean_op_id, client_id=clean_client_id
+        ):
+            with tracing_context(enabled=False, parent=False):
+                outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
+            return _result_from_payload(_invest_payload(outcome), thread_id=outcome.get("thread_id"))
         record = self._operation_store.get(clean_op_id)
         if record is None:
             raise ValueError("Операция не найдена.")
@@ -476,6 +502,43 @@ class Supervisor:
             thread_id=record.thread_id,
             bank_data=copy.deepcopy(outcome.get("bank_data")),
         )
+
+    def _is_invest_operation(
+        self,
+        thread_id: str,
+        client_id: str,
+        operation_id: str | None,
+        draft_hash: str | None,
+    ) -> bool:
+        """Определяет ветку решения по точному реквизиту владельца."""
+        if self._invest is None:
+            return False
+        if operation_id is not None:
+            return self._invest.owns_operation(operation_id=operation_id, client_id=client_id)
+        return draft_hash is not None and self._invest.has_operation(
+            thread_id, client_id=client_id, draft_hash=draft_hash
+        )
+
+    def _resume_invest(
+        self,
+        thread_id: str,
+        client_id: str,
+        approved: bool,
+        operation_id: str | None,
+        draft_hash: str | None,
+    ) -> SupervisorResult:
+        """Передаёт явное решение инвестиционному графу с выключенной трассировкой."""
+        if self._invest is None:
+            raise ValueError("Инвестиционный сервис не настроен для возобновления операции.")
+        with tracing_context(enabled=False, parent=False):
+            outcome = self._invest.resume(
+                client_id=client_id,
+                thread_id=thread_id,
+                operation_id=operation_id,
+                draft_hash=draft_hash,
+                approved=approved,
+            )
+        return _result_from_payload(_invest_payload(outcome), thread_id=thread_id)
 
     def _invoke_run(
         self,
@@ -643,7 +706,10 @@ class Supervisor:
     def _next_node(
         self,
         state: _GraphState,
-    ) -> Literal["reply", "rag", "bank", "bank_missing_client", "branch_unavailable", "model_error"]:
+    ) -> Literal[
+        "reply", "rag", "bank", "invest", "bank_missing_client", "invest_missing_client",
+        "branch_unavailable", "model_error",
+    ]:
         """Выбирает заданный в коде переход с учётом доступности веток и наличия клиента."""
         decision = state.get("decision_data")
         if not isinstance(decision, dict):
@@ -657,7 +723,21 @@ class Supervisor:
             if state.get("owner_client_id") is None:
                 return "bank_missing_client"
             return "bank"
+        if route == "invest" and self._invest is not None:
+            if state.get("owner_client_id") is None:
+                return "invest_missing_client"
+            return "invest"
         return "branch_unavailable"
+
+    def _run_invest(self, state: _GraphState) -> _GraphOutput:
+        """Передаёт запрос и доверенного владельца настроенному инвестиционному подграфу."""
+        if self._invest is None:
+            return _branch_unavailable_output("invest")
+        client_id = state.get("owner_client_id")
+        if client_id is None:
+            return _invest_missing_client(state)
+        outcome = self._invest.run(state["message"], client_id=client_id, thread_id=state["thread_id"])
+        return {"result_payload": _invest_payload(outcome)}
 
     def _search_rag(self, state: _GraphState) -> _GraphOutput:
         """Передаёт подграфу RAG только исходный запрос и сохраняет сериализованные выдержки."""
@@ -744,6 +824,30 @@ def _bank_missing_client(_: _GraphState) -> _GraphOutput:
     }
 
 
+def _invest_missing_client(_: _GraphState) -> _GraphOutput:
+    """Отклоняет инвестиционный запрос без доверенного идентификатора клиента."""
+    return {
+        "result_payload": {
+            "status": "invest_rejected",
+            "route": "invest",
+            "message": "Для инвестиционных операций необходимо указать идентификатор клиента.",
+        }
+    }
+
+
+def _invest_payload(outcome: InvestResult) -> dict[str, Any]:
+    """Преобразует итог инвестиционного подграфа в сериализуемый выход Supervisor."""
+    confirmation = outcome.get("confirmation")
+    return {
+        "status": outcome["status"],
+        "route": "invest",
+        "message": outcome["message"],
+        "requires_confirmation": isinstance(confirmation, dict),
+        "confirmation": confirmation,
+        "invest_data": outcome.get("invest_data"),
+    }
+
+
 def _branch_unavailable(state: _GraphState) -> _GraphOutput:
     """Сообщает о недоступной ветке без передачи её модельного текста."""
     decision = state.get("decision_data")
@@ -781,7 +885,7 @@ def _model_error(_: _GraphState) -> _GraphOutput:
     }
 
 
-def _result_from_payload(payload: dict[str, Any], *, thread_id: str) -> SupervisorResult:
+def _result_from_payload(payload: dict[str, Any], *, thread_id: str | None) -> SupervisorResult:
     """Восстанавливает ``SupervisorResult`` из JSON-совместимого словаря состояния."""
     raw_hits = payload.get("hits") or []
     hits = tuple(RagHit(**hit) for hit in raw_hits)
@@ -795,6 +899,7 @@ def _result_from_payload(payload: dict[str, Any], *, thread_id: str) -> Supervis
         requires_confirmation=bool(payload.get("requires_confirmation", False)),
         confirmation=copy.deepcopy(payload.get("confirmation")),
         bank_data=copy.deepcopy(payload.get("bank_data")),
+        invest_data=copy.deepcopy(payload.get("invest_data")),
     )
 
 

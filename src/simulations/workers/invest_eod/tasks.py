@@ -191,7 +191,10 @@ async def process_deposits(session: AsyncSession, current_date: date) -> None:
             async with _item_savepoint(session):
                 if dep.status != "active":
                     continue
-                if dep.payout_key and not str(dep.payout_key).startswith("eod-mature:"):
+                if dep.payout_key and (
+                    getattr(dep, "payout_account_id", None) is not None
+                    or not str(dep.payout_key).startswith("eod-mature:")
+                ):
                     continue
                 periods = 0
                 while dep.status == "active" and dep.next_payment_date <= current_datetime and periods < 240:

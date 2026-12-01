@@ -2,6 +2,7 @@
 
 import datetime as dt
 from decimal import Decimal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -84,6 +85,35 @@ class AutoPaymentResponse(BaseResponseModel):
 
 
 # ============================================================================
+# СХЕМЫ КРИПТОГРАФИЧЕСКИХ ЧЕКОВ И СЕРТИФИКАТОВ (БЛОК 5 АРХИТЕКТУРЫ)
+# ============================================================================
+
+
+class SignedReceiptData(BaseResponseModel):
+    """Описывает каноническое тело подписанной банковской квитанции."""
+
+    receipt_id: str
+    action: str
+    status: str = "completed"
+    timestamp: str
+    request_nonce: str | None = None
+    data: dict = Field(default_factory=dict)
+
+
+class SignedReceiptResponse(BaseResponseModel):
+    """Возвращает подпись квитанции и сертификаты для её проверки."""
+
+    receipt: SignedReceiptData
+    signature: str
+    algorithm: str = "SHA256withRSA-PSS"
+    signer_cn: str = "Financial AI Simulation Bank"
+    cert_fingerprint: str
+    bank_cert_serial: str | None = None
+    bank_cert_pem: str
+    ca_cert_pem: str | None = None
+
+
+# ============================================================================
 # СХЕМЫ ИНВЕСТИЦИОННЫХ ОТВЕТОВ
 # ============================================================================
 
@@ -98,6 +128,8 @@ class InvestmentStrategyResponse(BaseResponseModel):
 
 
 class SavingsAccountResponse(BaseResponseModel):
+    """Возвращает накопительный счёт и квитанцию при его открытии."""
+
     id: str | None = None
     client_id: str | None = None
     account_number: str | None = None
@@ -107,9 +139,12 @@ class SavingsAccountResponse(BaseResponseModel):
     next_payment_date: dt.datetime | None = None
     next_payment_amount: Decimal | None = Field(default=Decimal("0.00"))
     opened_at: dt.datetime | None = None
+    signed_receipt: SignedReceiptResponse | dict[str, Any] | None = None
 
 
 class DepositResponse(BaseResponseModel):
+    """Возвращает вклад и квитанцию при его открытии."""
+
     id: str | None = None
     client_id: str | None = None
     account_number: str | None = None
@@ -120,9 +155,12 @@ class DepositResponse(BaseResponseModel):
     next_payment_date: dt.datetime | None = None
     next_payment_amount: Decimal | None = Field(default=Decimal("0.00"))
     opened_at: dt.datetime | None = None
+    signed_receipt: SignedReceiptResponse | dict[str, Any] | None = None
 
 
 class BrokerAccountResponse(BaseResponseModel):
+    """Возвращает брокерский счёт и квитанцию при его открытии."""
+
     id: str | None = None
     client_id: str | None = None
     account_number: str | None = None
@@ -132,6 +170,7 @@ class BrokerAccountResponse(BaseResponseModel):
     status: str | None = "active"
     next_commission_date: dt.datetime | None = None
     opened_at: dt.datetime | None = None
+    signed_receipt: SignedReceiptResponse | dict[str, Any] | None = None
 
 
 class PortfolioResponse(BaseResponseModel):
@@ -181,27 +220,8 @@ class SmartContractResponse(BaseResponseModel):
 
 
 # ============================================================================
-# СХЕМЫ КРИПТОГРАФИЧЕСКИХ ЧЕКОВ И СЕРТИФИКАТОВ (БЛОК 5 АРХИТЕКТУРЫ)
+# СХЕМЫ СЕРТИФИКАТОВ И УСПЕШНЫХ ОПЕРАЦИЙ (БЛОК 5 АРХИТЕКТУРЫ)
 # ============================================================================
-
-
-class SignedReceiptData(BaseResponseModel):
-    receipt_id: str
-    action: str
-    status: str = "completed"
-    timestamp: str
-    request_nonce: str | None = None
-    data: dict = Field(default_factory=dict)
-
-
-class SignedReceiptResponse(BaseResponseModel):
-    receipt: SignedReceiptData
-    signature: str
-    algorithm: str = "SHA256withRSA-PSS"
-    signer_cn: str = "Financial AI Simulation Bank"
-    cert_fingerprint: str
-    bank_cert_pem: str
-    ca_cert_pem: str | None = None
 
 
 class TransferSuccessResponse(BaseResponseModel):

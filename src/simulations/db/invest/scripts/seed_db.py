@@ -77,7 +77,8 @@ async def create_database_if_not_exists():
         log_warning("Invest DB", f"Ошибка при создании БД: {e}")
 
 
-async def seed_data():
+async def seed_data() -> None:
+    """Заполняет свежую схему учебными продуктами без вымышленных квитанций и намерений."""
     from src.simulations.core.utils.console_logger import log_info
     log_info("Invest DB", "Создание таблиц базы данных инвестиций...")
     await init_db()
@@ -145,6 +146,7 @@ async def seed_data():
                     next_payment_date=random_next_payment_date(),
                     next_payment_amount=Decimal(str(round(random.uniform(50, 5000), 2))),
                     opened_at=random_date_past_months(12),
+                    response_payload=None,
                 )
                 session.add(sa)
 
@@ -159,6 +161,7 @@ async def seed_data():
                     next_payment_date=random_next_payment_date(),
                     next_payment_amount=Decimal(str(round(random.uniform(500, 20000), 2))),
                     opened_at=random_date_past_months(6),
+                    response_payload=None,
                 )
                 session.add(dep)
 

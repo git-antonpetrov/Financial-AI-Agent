@@ -1,45 +1,20 @@
-"""Реализует потокобезопасное хранилище банковских операций и SQLite-checkpointer LangGraph."""
+"""Реализует потокобезопасный журнал банковских операций в памяти и в SQLite."""
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import AbstractContextManager, nullcontext
 import copy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import json
-import os
 from pathlib import Path
-import random
 import secrets
-import sqlite3
-import stat
-import tempfile
 import threading
 import time
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
-from langgraph.checkpoint.base import (
-    WRITES_IDX_MAP,
-    BaseCheckpointSaver,
-    ChannelVersions,
-    Checkpoint,
-    CheckpointMetadata,
-    CheckpointTuple,
-    get_checkpoint_id,
-    get_checkpoint_metadata,
-    writes_sort_key,
-)
-from langgraph.checkpoint.serde.base import SerializerProtocol
-from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-
-from .bank_models import BankEnvironment, BankOperationRecord, BankOperationStatus, sanitize_card_text
-from .thread_lock import lock_sqlite_thread
-
-if TYPE_CHECKING:
-    from langchain_core.runnables import RunnableConfig
+from ..shared import sqlite_utils
+from .models import BankEnvironment, BankOperationRecord, BankOperationStatus, sanitize_card_text
 
 _PENDING_REQUEST_WINDOW = timedelta(seconds=305)
 
@@ -49,18 +24,12 @@ _DEFAULT_REJECTABLE_STATUSES: tuple[BankOperationStatus, ...] = (
     "reconciling",
     "uncertain",
 )
-_PROTECTED_POSIX_DIRS: tuple[str, ...] = (
-    "/",
-    "/tmp",
-    "/var",
-    "/var/tmp",
-    "/dev",
-    "/dev/shm",
-    "/run",
-    "/etc",
-    "/usr",
-    "/home",
-    "/root",
+
+_OPERATION_COLUMNS = (
+    "operation_id, thread_id, client_id, action, connection_id, environment, "
+    "idempotency_key, draft_hash, execution_params_json, display_json, confirmation_json, "
+    "supports_idempotency, supports_reconcile, status, attempt_count, created_at, "
+    "expires_at, updated_at, external_id, result_payload_json, error_message, pending_request_until"
 )
 
 
@@ -329,7 +298,7 @@ class InMemoryBankOperationStore:
                 rec,
                 status="executing",
                 attempt_count=rec.attempt_count + 1,
-                updated_at=_now_iso(),
+                updated_at=sqlite_utils._now_iso(),
             )
             self._records[operation_id] = updated
             return True, _clone_record(updated)
@@ -422,7 +391,7 @@ class InMemoryBankOperationStore:
                 external_id=external_id,
                 result_payload=copy.deepcopy(result_payload),
                 error_message=None,
-                updated_at=_now_iso(),
+                updated_at=sqlite_utils._now_iso(),
             )
             self._records[operation_id] = updated
             self._cond.notify_all()
@@ -466,7 +435,7 @@ class InMemoryBankOperationStore:
                 status="rejected",
                 execution_params=sanitized_params,
                 error_message=reason,
-                updated_at=_now_iso(),
+                updated_at=sqlite_utils._now_iso(),
             )
             self._records[operation_id] = updated
             self._cond.notify_all()
@@ -503,7 +472,7 @@ class InMemoryBankOperationStore:
                 rec,
                 status="uncertain",
                 error_message=reason,
-                updated_at=_now_iso(),
+                updated_at=sqlite_utils._now_iso(),
                 pending_request_until=previous_pending_request_until or rec.pending_request_until,
             )
             self._records[operation_id] = updated
@@ -546,8 +515,8 @@ class SqliteBankOperationStore:
         """
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
-        self._db_path = _resolve_file_db_path(path)
-        self._conn = _open_sqlite(path)
+        self._db_path = sqlite_utils._resolve_file_db_path(path)
+        self._conn = sqlite_utils._open_sqlite(path)
         self._closed = False
         try:
             self._conn.execute(
@@ -584,10 +553,10 @@ class SqliteBankOperationStore:
                 columns = {row[1] for row in self._conn.execute("PRAGMA table_info(bank_operations)")}
                 if "pending_request_until" not in columns:
                     self._conn.execute("ALTER TABLE bank_operations ADD COLUMN pending_request_until TEXT")
-                _restrict_sqlite_files(self._db_path)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
             except Exception:
-                _rollback_if_active(self._conn)
+                sqlite_utils._rollback_if_active(self._conn)
                 raise
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_bank_operations_thread ON bank_operations (thread_id, seq DESC)"
@@ -601,7 +570,7 @@ class SqliteBankOperationStore:
                 )
                 """
             )
-            _restrict_sqlite_files(self._db_path)
+            sqlite_utils._restrict_sqlite_files(self._db_path)
         except BaseException:
             self._conn.close()
             raise
@@ -634,7 +603,7 @@ class SqliteBankOperationStore:
         with self._lock:
             if not self._closed:
                 try:
-                    _restrict_sqlite_files(self._db_path)
+                    sqlite_utils._restrict_sqlite_files(self._db_path)
                 finally:
                     self._conn.close()
                     self._closed = True
@@ -661,13 +630,13 @@ class SqliteBankOperationStore:
                     return row[0] == client_id
                 self._conn.execute(
                     "INSERT INTO thread_owners (thread_id, client_id, created_at) VALUES (?, ?, ?)",
-                    (thread_id, client_id, _now_iso()),
+                    (thread_id, client_id, sqlite_utils._now_iso()),
                 )
-                _restrict_sqlite_files(self._db_path)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
                 return True
             except Exception:
-                _rollback_if_active(self._conn)
+                sqlite_utils._rollback_if_active(self._conn)
                 raise
 
     def save_draft(self, record: BankOperationRecord) -> None:
@@ -726,10 +695,10 @@ class SqliteBankOperationStore:
                         record.error_message,
                     ),
                 )
-                _restrict_sqlite_files(self._db_path)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
             except Exception:
-                _rollback_if_active(self._conn)
+                sqlite_utils._rollback_if_active(self._conn)
                 raise
 
     def get(self, operation_id: str) -> BankOperationRecord | None:
@@ -802,7 +771,7 @@ class SqliteBankOperationStore:
                 ):
                     self._conn.execute("COMMIT")
                     return False, rec
-                now_iso = _now_iso()
+                now_iso = sqlite_utils._now_iso()
                 next_attempts = rec.attempt_count + 1
                 self._conn.execute(
                     """
@@ -812,11 +781,11 @@ class SqliteBankOperationStore:
                     """,
                     (next_attempts, now_iso, operation_id),
                 )
-                _restrict_sqlite_files(self._db_path)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
                 return True, replace(rec, status="executing", attempt_count=next_attempts, updated_at=now_iso)
             except Exception:
-                _rollback_if_active(self._conn)
+                sqlite_utils._rollback_if_active(self._conn)
                 raise
 
     def try_begin_reconcile(
@@ -870,7 +839,7 @@ class SqliteBankOperationStore:
                     """,
                     (next_attempts, now_iso, deadline, operation_id),
                 )
-                _restrict_sqlite_files(self._db_path)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
                 return True, replace(
                     rec,
@@ -880,7 +849,7 @@ class SqliteBankOperationStore:
                     pending_request_until=deadline,
                 )
             except Exception:
-                _rollback_if_active(self._conn)
+                sqlite_utils._rollback_if_active(self._conn)
                 raise
 
     def try_record_post(self, operation_id: str, *, expected_attempt: int) -> bool:
@@ -900,11 +869,11 @@ class SqliteBankOperationStore:
                     "UPDATE bank_operations SET pending_request_until = ? WHERE operation_id = ?",
                     (_new_post_deadline(_row_to_record(row)), operation_id),
                 )
-                _restrict_sqlite_files(self._db_path)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
                 return True
             except Exception:
-                _rollback_if_active(self._conn)
+                sqlite_utils._rollback_if_active(self._conn)
                 raise
 
     def mark_completed(
@@ -943,7 +912,7 @@ class SqliteBankOperationStore:
                 if expected_attempt is not None and rec.attempt_count != expected_attempt:
                     self._conn.execute("COMMIT")
                     return rec
-                now_iso = _now_iso()
+                now_iso = sqlite_utils._now_iso()
                 sanitized_params = _sanitize_execution_params_pans(rec.execution_params)
                 params_json = json.dumps(sanitized_params, ensure_ascii=False)
                 payload_json = json.dumps(result_payload, ensure_ascii=False) if result_payload is not None else None
@@ -956,7 +925,7 @@ class SqliteBankOperationStore:
                     """,
                     (params_json, external_id, payload_json, now_iso, operation_id),
                 )
-                _restrict_sqlite_files(self._db_path)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
                 self._cond.notify_all()
                 return replace(
@@ -969,7 +938,7 @@ class SqliteBankOperationStore:
                     updated_at=now_iso,
                 )
             except Exception:
-                _rollback_if_active(self._conn)
+                sqlite_utils._rollback_if_active(self._conn)
                 raise
 
     def mark_rejected(
@@ -1013,7 +982,7 @@ class SqliteBankOperationStore:
                 if expected_attempt is not None and rec.attempt_count != expected_attempt:
                     self._conn.execute("COMMIT")
                     return rec
-                now_iso = _now_iso()
+                now_iso = sqlite_utils._now_iso()
                 sanitized_params = _sanitize_execution_params_pans(rec.execution_params)
                 params_json = json.dumps(sanitized_params, ensure_ascii=False)
                 self._conn.execute(
@@ -1024,7 +993,7 @@ class SqliteBankOperationStore:
                     """,
                     (params_json, reason, now_iso, operation_id),
                 )
-                _restrict_sqlite_files(self._db_path)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
                 self._cond.notify_all()
                 return replace(
@@ -1035,7 +1004,7 @@ class SqliteBankOperationStore:
                     updated_at=now_iso,
                 )
             except Exception:
-                _rollback_if_active(self._conn)
+                sqlite_utils._rollback_if_active(self._conn)
                 raise
 
     def mark_uncertain(
@@ -1074,7 +1043,7 @@ class SqliteBankOperationStore:
                 if expected_attempt is not None and rec.attempt_count != expected_attempt:
                     self._conn.execute("COMMIT")
                     return rec
-                now_iso = _now_iso()
+                now_iso = sqlite_utils._now_iso()
                 deadline = previous_pending_request_until or rec.pending_request_until
                 self._conn.execute(
                     """
@@ -1084,7 +1053,7 @@ class SqliteBankOperationStore:
                     """,
                     (reason, now_iso, deadline, operation_id),
                 )
-                _restrict_sqlite_files(self._db_path)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
                 self._cond.notify_all()
                 return replace(
@@ -1095,7 +1064,7 @@ class SqliteBankOperationStore:
                     pending_request_until=deadline,
                 )
             except Exception:
-                _rollback_if_active(self._conn)
+                sqlite_utils._rollback_if_active(self._conn)
                 raise
 
     def wait_until_settled(self, operation_id: str, timeout: float = 5.0) -> BankOperationRecord | None:
@@ -1120,635 +1089,6 @@ class SqliteBankOperationStore:
                 self._cond.wait(timeout=min(0.05, remaining))
 
 
-class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
-    """Сохраняет контрольные точки LangGraph в SQLite без pickle-десериализации."""
-
-    def __init__(
-        self,
-        path: str | Path = ":memory:",
-        *,
-        serde: SerializerProtocol | None = None,
-    ) -> None:
-        """Инициализирует таблицы контрольных точек и безопасный JSON/msgpack-сериализатор.
-
-        Аргументы:
-            path: Путь к файлу SQLite или ``:memory:``.
-            serde: Необязательный сериализатор; по умолчанию ``JsonPlusSerializer(pickle_fallback=False)``.
-
-        Побочные эффекты:
-            Создаёт таблицы контрольных точек и ограничивает права доступа к файлам БД.
-        """
-        effective_serde = serde or JsonPlusSerializer(pickle_fallback=False, allowed_msgpack_modules=None)
-        super().__init__(serde=effective_serde)
-        self._lock = threading.RLock()
-        self._db_path = _resolve_file_db_path(path)
-        self._conn = _open_sqlite(path)
-        self._closed = False
-        try:
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS checkpoints (
-                    thread_id TEXT NOT NULL,
-                    checkpoint_ns TEXT NOT NULL DEFAULT '',
-                    checkpoint_id TEXT NOT NULL,
-                    parent_checkpoint_id TEXT,
-                    type TEXT NOT NULL,
-                    checkpoint BLOB NOT NULL,
-                    metadata_type TEXT NOT NULL,
-                    metadata BLOB NOT NULL,
-                    PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
-                )
-                """
-            )
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS checkpoint_blobs (
-                    thread_id TEXT NOT NULL,
-                    checkpoint_ns TEXT NOT NULL DEFAULT '',
-                    channel TEXT NOT NULL,
-                    version TEXT NOT NULL,
-                    type TEXT NOT NULL,
-                    blob BLOB,
-                    PRIMARY KEY (thread_id, checkpoint_ns, channel, version)
-                )
-                """
-            )
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS checkpoint_writes (
-                    thread_id TEXT NOT NULL,
-                    checkpoint_ns TEXT NOT NULL DEFAULT '',
-                    checkpoint_id TEXT NOT NULL,
-                    task_id TEXT NOT NULL,
-                    idx INTEGER NOT NULL,
-                    channel TEXT NOT NULL,
-                    type TEXT NOT NULL,
-                    blob BLOB NOT NULL,
-                    task_path TEXT NOT NULL DEFAULT '',
-                    PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
-                )
-                """
-            )
-            _restrict_sqlite_files(self._db_path)
-        except BaseException:
-            self._conn.close()
-            raise
-
-    def lock_thread(self, thread_id: str) -> AbstractContextManager[None]:
-        """Сериализует чтение и запись графа одного потока файловой БД между процессами."""
-        if self._db_path is None:
-            return nullcontext()
-        return lock_sqlite_thread(self._db_path, thread_id)
-
-    def __enter__(self) -> "SqliteCheckpointSaver":
-        """Поддерживает контекстный менеджер для закрытия соединения SQLite.
-
-        Возвращает:
-            Текущий экземпляр ``SqliteCheckpointSaver``.
-        """
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        """Закрывает соединение SQLite при выходе из блока ``with``.
-
-        Аргументы:
-            exc_type: Класс возникшего исключения или ``None``.
-            exc_value: Экземпляр исключения или ``None``.
-            traceback: Трассировка исключения или ``None``.
-        """
-        self.close()
-
-    def close(self) -> None:
-        """Закрывает соединение SQLite, если оно ещё открыто."""
-        with self._lock:
-            if not self._closed:
-                try:
-                    _restrict_sqlite_files(self._db_path)
-                finally:
-                    self._conn.close()
-                    self._closed = True
-
-    def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
-        """Возвращает сохранённую контрольную точку по конфигурации или последнюю для потока.
-
-        Аргументы:
-            config: Конфигурация запуска с ключом ``configurable.thread_id``.
-
-        Возвращает:
-            Кортеж ``CheckpointTuple`` или ``None``, если точка не найдена.
-
-        Вызывает:
-            ValueError: В БД встречен запрещённый формат сериализации ``pickle``.
-        """
-        thread_id = str(config["configurable"]["thread_id"])
-        checkpoint_ns = str(config["configurable"].get("checkpoint_ns", ""))
-        checkpoint_id = get_checkpoint_id(config)
-        with self._lock:
-            if checkpoint_id:
-                row = self._conn.execute(
-                    """
-                    SELECT checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata_type, metadata
-                    FROM checkpoints
-                    WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?
-                    """,
-                    (thread_id, checkpoint_ns, checkpoint_id),
-                ).fetchone()
-            else:
-                row = self._conn.execute(
-                    """
-                    SELECT checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata_type, metadata
-                    FROM checkpoints
-                    WHERE thread_id = ? AND checkpoint_ns = ?
-                    ORDER BY checkpoint_id DESC
-                    LIMIT 1
-                    """,
-                    (thread_id, checkpoint_ns),
-                ).fetchone()
-            if row is None:
-                return None
-
-            resolved_id, parent_id, ckpt_type, ckpt_blob, meta_type, meta_blob = row
-            checkpoint_: Checkpoint = self._loads_safe(ckpt_type, ckpt_blob)
-            metadata: CheckpointMetadata = self._loads_safe(meta_type, meta_blob)
-            channel_values = self._load_blobs(thread_id, checkpoint_ns, checkpoint_["channel_versions"])
-            pending_writes = self._load_ordered_writes(thread_id, checkpoint_ns, resolved_id)
-            resolved_config: RunnableConfig = (
-                config
-                if checkpoint_id
-                else {
-                    "configurable": {
-                        "thread_id": thread_id,
-                        "checkpoint_ns": checkpoint_ns,
-                        "checkpoint_id": resolved_id,
-                    }
-                }
-            )
-            parent_config: RunnableConfig | None = (
-                {
-                    "configurable": {
-                        "thread_id": thread_id,
-                        "checkpoint_ns": checkpoint_ns,
-                        "checkpoint_id": parent_id,
-                    }
-                }
-                if parent_id
-                else None
-            )
-            return CheckpointTuple(
-                config=resolved_config,
-                checkpoint={**checkpoint_, "channel_values": channel_values},
-                metadata=metadata,
-                parent_config=parent_config,
-                pending_writes=pending_writes,
-            )
-
-    def list(
-        self,
-        config: RunnableConfig | None,
-        *,
-        filter: dict[str, Any] | None = None,
-        before: RunnableConfig | None = None,
-        limit: int | None = None,
-    ) -> Iterator[CheckpointTuple]:
-        """Перечисляет контрольные точки в обратном порядке с фильтрацией по метаданным и границе.
-
-        Аргументы:
-            config: Необязательная конфигурация фильтрации по потоку и пространству имён.
-            filter: Необязательный фильтр по ключам метаданных.
-            before: Необязательная верхняя граница ``checkpoint_id``.
-            limit: Максимальное количество возвращаемых точек.
-
-        Возвращает:
-            Итератор по объектам ``CheckpointTuple``.
-
-        Вызывает:
-            ValueError: В БД встречен запрещённый формат сериализации ``pickle``.
-        """
-        clauses: list[str] = []
-        params: list[Any] = []
-        if config is not None:
-            clauses.append("thread_id = ?")
-            params.append(str(config["configurable"]["thread_id"]))
-            if "checkpoint_ns" in config["configurable"]:
-                clauses.append("checkpoint_ns = ?")
-                params.append(str(config["configurable"]["checkpoint_ns"]))
-            if config_checkpoint_id := get_checkpoint_id(config):
-                clauses.append("checkpoint_id = ?")
-                params.append(config_checkpoint_id)
-        if before is not None and (before_id := get_checkpoint_id(before)):
-            clauses.append("checkpoint_id < ?")
-            params.append(before_id)
-
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        results: list[CheckpointTuple] = []
-        with self._lock:
-            rows = self._conn.execute(
-                f"""
-                SELECT thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id,
-                       type, checkpoint, metadata_type, metadata
-                FROM checkpoints
-                {where_sql}
-                ORDER BY checkpoint_id DESC
-                """,
-                params,
-            ).fetchall()
-
-            remaining = limit
-            for row in rows:
-                thread_id, checkpoint_ns, checkpoint_id, parent_id, ckpt_type, ckpt_blob, meta_type, meta_blob = row
-                metadata = self._loads_safe(meta_type, meta_blob)
-                if filter and not all(metadata.get(key) == value for key, value in filter.items()):
-                    continue
-                if remaining is not None:
-                    if remaining <= 0:
-                        break
-                    remaining -= 1
-                checkpoint_: Checkpoint = self._loads_safe(ckpt_type, ckpt_blob)
-                channel_values = self._load_blobs(thread_id, checkpoint_ns, checkpoint_["channel_versions"])
-                pending_writes = self._load_ordered_writes(thread_id, checkpoint_ns, checkpoint_id)
-                results.append(
-                    CheckpointTuple(
-                        config={
-                            "configurable": {
-                                "thread_id": thread_id,
-                                "checkpoint_ns": checkpoint_ns,
-                                "checkpoint_id": checkpoint_id,
-                            }
-                        },
-                        checkpoint={**checkpoint_, "channel_values": channel_values},
-                        metadata=metadata,
-                        parent_config=(
-                            {
-                                "configurable": {
-                                    "thread_id": thread_id,
-                                    "checkpoint_ns": checkpoint_ns,
-                                    "checkpoint_id": parent_id,
-                                }
-                            }
-                            if parent_id
-                            else None
-                        ),
-                        pending_writes=pending_writes,
-                    )
-                )
-        yield from results
-
-    def put(
-        self,
-        config: RunnableConfig,
-        checkpoint: Checkpoint,
-        metadata: CheckpointMetadata,
-        new_versions: ChannelVersions,
-    ) -> RunnableConfig:
-        """Сохраняет контрольную точку и новые версии каналов в одной транзакции SQLite.
-
-        Аргументы:
-            config: Конфигурация потока и родительской точки.
-            checkpoint: Снимок состояния графа.
-            metadata: Метаданные шага выполнения.
-            new_versions: Новые версии изменённых каналов.
-
-        Возвращает:
-            Обновлённую конфигурацию с новым ``checkpoint_id``.
-        """
-        copied = dict(checkpoint)
-        thread_id = str(config["configurable"]["thread_id"])
-        checkpoint_ns = str(config["configurable"].get("checkpoint_ns", ""))
-        parent_checkpoint_id = config["configurable"].get("checkpoint_id")
-        raw_values = copied.pop("channel_values", {})
-        values: dict[str, Any] = dict(raw_values) if isinstance(raw_values, dict) else {}
-
-        ckpt_type, ckpt_blob = self.serde.dumps_typed(copied)
-        meta_type, meta_blob = self.serde.dumps_typed(get_checkpoint_metadata(config, metadata))
-
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                for channel, version in new_versions.items():
-                    if channel in values:
-                        blob_type, blob_bytes = self.serde.dumps_typed(values[channel])
-                    else:
-                        blob_type, blob_bytes = ("empty", b"")
-                    self._conn.execute(
-                        """
-                        INSERT OR REPLACE INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type, blob)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        (thread_id, checkpoint_ns, channel, str(version), blob_type, blob_bytes),
-                    )
-                self._conn.execute(
-                    """
-                    INSERT OR REPLACE INTO checkpoints (
-                        thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id,
-                        type, checkpoint, metadata_type, metadata
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        thread_id,
-                        checkpoint_ns,
-                        copied["id"],
-                        parent_checkpoint_id,
-                        ckpt_type,
-                        ckpt_blob,
-                        meta_type,
-                        meta_blob,
-                    ),
-                )
-                _restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
-            except Exception:
-                _rollback_if_active(self._conn)
-                raise
-
-        return {
-            "configurable": {
-                "thread_id": thread_id,
-                "checkpoint_ns": checkpoint_ns,
-                "checkpoint_id": copied["id"],
-            }
-        }
-
-    def put_writes(
-        self,
-        config: RunnableConfig,
-        writes: Sequence[tuple[str, Any]],
-        task_id: str,
-        task_path: str = "",
-    ) -> None:
-        """Сохраняет промежуточные записи узлов с соблюдением порядка и идемпотентности.
-
-        Аргументы:
-            config: Конфигурация потока и контрольной точки.
-            writes: Последовательность пар ``(канал, значение)``.
-            task_id: Идентификатор задачи LangGraph.
-            task_path: Необязательный путь вложенной задачи.
-        """
-        thread_id = str(config["configurable"]["thread_id"])
-        checkpoint_ns = str(config["configurable"].get("checkpoint_ns", ""))
-        checkpoint_id = str(config["configurable"]["checkpoint_id"])
-
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                for idx, (channel, value) in enumerate(writes):
-                    mapped_idx = WRITES_IDX_MAP.get(channel, idx)
-                    write_type, write_blob = self.serde.dumps_typed(value)
-                    sql = (
-                        """
-                        INSERT OR IGNORE INTO checkpoint_writes (
-                            thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, blob, task_path
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """
-                        if mapped_idx >= 0
-                        else """
-                        INSERT OR REPLACE INTO checkpoint_writes (
-                            thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, blob, task_path
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """
-                    )
-                    self._conn.execute(
-                        sql,
-                        (
-                            thread_id,
-                            checkpoint_ns,
-                            checkpoint_id,
-                            task_id,
-                            mapped_idx,
-                            channel,
-                            write_type,
-                            write_blob,
-                            task_path,
-                        ),
-                    )
-                _restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
-            except Exception:
-                _rollback_if_active(self._conn)
-                raise
-
-    def delete_thread(self, thread_id: str) -> None:
-        """Удаляет все контрольные точки, блобы и записи указанного потока.
-
-        Аргументы:
-            thread_id: Идентификатор очищаемого потока диалога.
-        """
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                self._conn.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,))
-                self._conn.execute("DELETE FROM checkpoint_blobs WHERE thread_id = ?", (thread_id,))
-                self._conn.execute("DELETE FROM checkpoint_writes WHERE thread_id = ?", (thread_id,))
-                _restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
-            except Exception:
-                _rollback_if_active(self._conn)
-                raise
-
-    def get_next_version(self, current: str | None, channel: None) -> str:
-        """Формирует монотонно возрастающую строковую версию канала.
-
-        Аргументы:
-            current: Текущая строка версии канала или ``None``.
-            channel: Неиспользуемый аргумент интерфейса LangGraph.
-
-        Возвращает:
-            Новую лексикографически возрастающую строку версии.
-        """
-        if current is None:
-            current_v = 0
-        elif isinstance(current, int):
-            current_v = current
-        else:
-            current_v = int(str(current).split(".")[0])
-        next_v = current_v + 1
-        next_h = random.random()
-        return f"{next_v:032}.{next_h:016}"
-
-    async def aget_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
-        """Асинхронно возвращает контрольную точку в рабочем потоке."""
-        return await asyncio.to_thread(self.get_tuple, config)
-
-    async def alist(
-        self,
-        config: RunnableConfig | None,
-        *,
-        filter: dict[str, Any] | None = None,
-        before: RunnableConfig | None = None,
-        limit: int | None = None,
-    ) -> AsyncIterator[CheckpointTuple]:
-        """Асинхронно перечисляет контрольные точки в рабочем потоке."""
-        items = await asyncio.to_thread(lambda: list(self.list(config, filter=filter, before=before, limit=limit)))
-        for item in items:
-            yield item
-
-    async def aput(
-        self,
-        config: RunnableConfig,
-        checkpoint: Checkpoint,
-        metadata: CheckpointMetadata,
-        new_versions: ChannelVersions,
-    ) -> RunnableConfig:
-        """Асинхронно сохраняет контрольную точку в рабочем потоке."""
-        return await asyncio.to_thread(self.put, config, checkpoint, metadata, new_versions)
-
-    async def aput_writes(
-        self,
-        config: RunnableConfig,
-        writes: Sequence[tuple[str, Any]],
-        task_id: str,
-        task_path: str = "",
-    ) -> None:
-        """Асинхронно сохраняет промежуточные записи узлов в рабочем потоке."""
-        await asyncio.to_thread(self.put_writes, config, writes, task_id, task_path)
-
-    async def adelete_thread(self, thread_id: str) -> None:
-        """Асинхронно удаляет все данные потока из SQLite."""
-        await asyncio.to_thread(self.delete_thread, thread_id)
-
-    def _loads_safe(self, type_name: str, payload: bytes) -> Any:
-        """Десериализует данные контрольной точки с явным отклонением формата ``pickle``."""
-        if type_name == "pickle":
-            raise ValueError("Десериализация формата pickle запрещена.")
-        return self.serde.loads_typed((type_name, payload))
-
-    def _load_blobs(self, thread_id: str, checkpoint_ns: str, versions: ChannelVersions) -> dict[str, Any]:
-        """Загружает непустые значения каналов для версий указанной контрольной точки."""
-        result: dict[str, Any] = {}
-        for channel, version in versions.items():
-            row = self._conn.execute(
-                """
-                SELECT type, blob
-                FROM checkpoint_blobs
-                WHERE thread_id = ? AND checkpoint_ns = ? AND channel = ? AND version = ?
-                """,
-                (thread_id, checkpoint_ns, channel, str(version)),
-            ).fetchone()
-            if row is None or row[0] == "empty":
-                continue
-            result[channel] = self._loads_safe(row[0], row[1])
-        return result
-
-    def _load_ordered_writes(
-        self,
-        thread_id: str,
-        checkpoint_ns: str,
-        checkpoint_id: str,
-    ) -> list[tuple[str, str, Any]]:
-        """Загружает и сортирует отложенные записи узлов в каноническом порядке ``writes_sort_key``."""
-        rows = self._conn.execute(
-            """
-            SELECT task_id, idx, channel, type, blob, task_path
-            FROM checkpoint_writes
-            WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?
-            """,
-            (thread_id, checkpoint_ns, checkpoint_id),
-        ).fetchall()
-        ordered = sorted(rows, key=lambda item: writes_sort_key(item[5], item[0], item[1]))
-        return [
-            (task_id, channel, self._loads_safe(write_type, write_blob))
-            for task_id, _, channel, write_type, write_blob, _ in ordered
-        ]
-
-
-_OPERATION_COLUMNS = (
-    "operation_id, thread_id, client_id, action, connection_id, environment, "
-    "idempotency_key, draft_hash, execution_params_json, display_json, confirmation_json, "
-    "supports_idempotency, supports_reconcile, status, attempt_count, created_at, "
-    "expires_at, updated_at, external_id, result_payload_json, error_message, pending_request_until"
-)
-
-
-def _resolve_file_db_path(path: str | Path) -> Path | None:
-    """Возвращает путь к файлу SQLite или ``None`` для базы в памяти и отклоняет ``file:`` URI."""
-    raw = str(path)
-    if raw.strip().lower().startswith("file:"):
-        raise ValueError("URI SQLite с префиксом file: не поддерживаются.")
-    if raw == ":memory:":
-        return None
-    return Path(path).resolve()
-
-
-def _should_restrict_directory(directory: Path, *, existed_before: bool) -> bool:
-    """Определяет, безопасно ли сузить права каталога БД до ``0o700``."""
-    resolved = directory.resolve()
-    if resolved == resolved.parent:
-        return False
-    if resolved == Path.home().resolve() or resolved == Path(tempfile.gettempdir()).resolve():
-        return False
-    if existed_before and resolved == Path.cwd().resolve():
-        return False
-    if os.name == "posix":
-        protected = {Path(item).resolve() for item in _PROTECTED_POSIX_DIRS}
-        if resolved in protected:
-            return False
-        st = resolved.stat()
-        if st.st_mode & stat.S_ISVTX:
-            return False
-        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
-            return False
-    return True
-
-
-def _restrict_sqlite_files(target: Path | None) -> None:
-    """Выставляет права ``0o600`` на файл SQLite, WAL, SHM и откатный журнал."""
-    if target is None:
-        return
-    os.chmod(target, 0o600)
-    for suffix in ("-wal", "-shm", "-journal"):
-        try:
-            os.chmod(Path(f"{target}{suffix}"), 0o600)
-        except FileNotFoundError:
-            continue
-
-
-def _open_sqlite(path: str | Path) -> sqlite3.Connection:
-    """Открывает соединение SQLite, создаёт каталог с правами ``0o700`` и включает WAL для файловой БД."""
-    raw = str(path)
-    target = _resolve_file_db_path(path)
-    if target is not None:
-        parent = target.parent
-        missing_dirs: list[Path] = []
-        cursor = parent
-        while not cursor.exists():
-            missing_dirs.append(cursor)
-            if cursor.parent == cursor:
-                break
-            cursor = cursor.parent
-        for directory in reversed(missing_dirs):
-            directory.mkdir(mode=0o700, exist_ok=True)
-            if _should_restrict_directory(directory, existed_before=False):
-                os.chmod(directory, 0o700)
-        if not missing_dirs and _should_restrict_directory(parent, existed_before=True):
-            os.chmod(parent, 0o700)
-        if os.name == "posix" and not target.exists():
-            fd = os.open(target, os.O_RDWR | os.O_CREAT, 0o600)
-            os.close(fd)
-        if target.exists():
-            os.chmod(target, 0o600)
-    conn = sqlite3.connect(raw, check_same_thread=False, timeout=30.0, isolation_level=None)
-    try:
-        conn.execute("PRAGMA busy_timeout=5000")
-        if target is not None:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            _restrict_sqlite_files(target)
-    except Exception:
-        conn.close()
-        raise
-    return conn
-
-
-def _rollback_if_active(conn: sqlite3.Connection) -> None:
-    """Откатывает транзакцию SQLite только при наличии активной транзакции."""
-    if conn.in_transaction:
-        conn.execute("ROLLBACK")
-
-
 def _sanitize_execution_params_pans(execution_params: dict[str, Any]) -> dict[str, Any]:
     """Маскирует номера карт в текстовых полях ``execution_params`` при финализации операции."""
     copied = copy.deepcopy(execution_params)
@@ -1761,11 +1101,11 @@ def _sanitize_execution_params_pans(execution_params: dict[str, Any]) -> dict[st
 
 def _pending_request_deadline(record: BankOperationRecord, *, now: datetime) -> str:
     """Сохраняет срок предыдущего POST или восстанавливает его для старой записи без отметки отправки."""
-    known_deadline = _parse_iso_utc(record.pending_request_until)
+    known_deadline = sqlite_utils._parse_iso_utc(record.pending_request_until)
     if known_deadline is not None:
         return known_deadline.isoformat()
     if record.status in ("executing", "reconciling", "uncertain") and record.attempt_count > 0:
-        started_at = _parse_iso_utc(record.updated_at) or now
+        started_at = sqlite_utils._parse_iso_utc(record.updated_at) or now
         return (started_at + _PENDING_REQUEST_WINDOW).isoformat()
     return now.isoformat()
 
@@ -1773,21 +1113,8 @@ def _pending_request_deadline(record: BankOperationRecord, *, now: datetime) -> 
 def _new_post_deadline(record: BankOperationRecord) -> str:
     """Продлевает окно только при фактическом допуске новой отправки."""
     new_deadline = datetime.now(UTC) + _PENDING_REQUEST_WINDOW
-    known_deadline = _parse_iso_utc(record.pending_request_until)
+    known_deadline = sqlite_utils._parse_iso_utc(record.pending_request_until)
     return max(new_deadline, known_deadline or new_deadline).isoformat()
-
-
-def _parse_iso_utc(raw: str | None) -> datetime | None:
-    """Разбирает строку времени ISO-8601 и нормализует её в часовой пояс UTC."""
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw.strip())
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def _can_capture_reconcile(
@@ -1808,17 +1135,12 @@ def _can_capture_reconcile(
     if rec.status == "uncertain":
         return True
     if rec.status in ("executing", "reconciling"):
-        updated_dt = _parse_iso_utc(rec.updated_at)
+        updated_dt = sqlite_utils._parse_iso_utc(rec.updated_at)
         if updated_dt is None:
             return False
         lease = timedelta(seconds=max(0.0, stale_after_seconds))
         return (now - updated_dt) >= lease
     return False
-
-
-def _now_iso() -> str:
-    """Возвращает текущее время UTC в формате ISO-8601."""
-    return datetime.now(UTC).isoformat()
 
 
 def _clone_record(record: BankOperationRecord) -> BankOperationRecord:

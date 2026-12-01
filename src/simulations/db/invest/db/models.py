@@ -30,6 +30,8 @@ class InvestmentStrategy(Base):
 
 
 class SavingsAccount(Base):
+    """Хранит накопительный счёт и зафиксированные реквизиты выплаты."""
+
     __tablename__ = "savings_accounts"
     id = Column(String, primary_key=True, default=generate_uuid)
     client_id = Column(String, nullable=False, index=True)
@@ -46,9 +48,13 @@ class SavingsAccount(Base):
     close_response_payload = Column(EncryptedText, nullable=True)
     payout_key = Column(String, nullable=True, index=True)
     payout_amount = Column(EncryptedDecimal, nullable=True)
+    payout_account_id = Column(String, nullable=True)
+    payout_nonce = Column(String, nullable=True)
 
 
 class Deposit(Base):
+    """Хранит вклад и зафиксированные реквизиты выплаты."""
+
     __tablename__ = "deposits"
     id = Column(String, primary_key=True, default=generate_uuid)
     client_id = Column(String, nullable=False, index=True)
@@ -61,10 +67,13 @@ class Deposit(Base):
     next_payment_amount = Column(EncryptedDecimal, default=Decimal("0.00"))
     opened_at = Column(DateTime, default=get_moscow_now)
     idempotency_key = Column(String, nullable=True, unique=True, index=True)
+    response_payload = Column(EncryptedText, nullable=True)
     close_idempotency_key = Column(String, nullable=True, unique=True, index=True)
     close_response_payload = Column(EncryptedText, nullable=True)
     payout_key = Column(String, nullable=True, index=True)
     payout_amount = Column(EncryptedDecimal, nullable=True)
+    payout_account_id = Column(String, nullable=True)
+    payout_nonce = Column(String, nullable=True)
 
 
 class BrokerAccount(Base):
@@ -82,3 +91,35 @@ class BrokerAccount(Base):
     response_payload = Column(EncryptedText, nullable=True)
 
     strategy = relationship("InvestmentStrategy", back_populates="broker_accounts")
+
+
+class StrategyOperation(Base):
+    """Хранит точный результат отдельной операции каталожной подписки."""
+
+    __tablename__ = "strategy_operations"
+    idempotency_key = Column(String, primary_key=True)
+    client_id = Column(String, index=True, nullable=False)
+    response_payload = Column(EncryptedText, nullable=False)
+
+
+class InvestmentOpenIntent(Base):
+    """Фиксирует согласованные условия до списания из отдельной банковской базы."""
+
+    __tablename__ = "investment_open_intents"
+    idempotency_key = Column(String, primary_key=True)
+    request_payload = Column(EncryptedText, nullable=False)
+    request_nonce = Column(String, nullable=False)
+
+
+class InvestmentCloseAttempt(Base):
+    """Резервирует ключ подписанного закрытия и хранит окончательный отказ.
+
+    После подтверждённого отказа ключ остаётся занятым, а продукт снова доступен.
+    """
+
+    __tablename__ = "investment_close_attempts"
+    idempotency_key = Column(String, primary_key=True)
+    client_id = Column(String, nullable=False)
+    product_id = Column(String, nullable=False)
+    action = Column(String, nullable=False)
+    rejection_payload = Column(EncryptedText, nullable=True)

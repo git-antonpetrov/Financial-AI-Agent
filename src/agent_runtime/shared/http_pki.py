@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import base64
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+import hashlib
+import json
 from pathlib import Path
 import ssl
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -35,6 +39,127 @@ def rsa_pss_padding() -> padding.PSS:
         Объект отступов ``padding.PSS`` с максимальной длиной соли.
     """
     return padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH)
+
+
+def signed_simulation_headers(
+    method: str,
+    path: str,
+    content: bytes,
+    *,
+    client_key: rsa.RSAPrivateKey,
+    client_certificate_b64: str,
+    timestamp: str,
+    nonce: str,
+    idempotency_key: str | None = None,
+) -> dict[str, str]:
+    """Подписывает канонический запрос симуляции и формирует его заголовки.
+
+    Принимает точный HTTP-путь, отправляемые байты тела, Unix-время в секундах
+    и одноразовый nonce. Сертификат передаётся как DER в Base64.
+    """
+    body_hash = hashlib.sha256(content).hexdigest()
+    canonical = f"{method}\n{path}\n{timestamp}\n{nonce}\n{body_hash}".encode("utf-8")
+    signature = client_key.sign(canonical, rsa_pss_padding(), hashes.SHA256())
+    headers = {
+        "X-Agent-Cert": client_certificate_b64,
+        "X-Timestamp": timestamp,
+        "X-Nonce": nonce,
+        "X-Signature": base64.b64encode(signature).decode("ascii"),
+        "Accept": "application/json",
+        "Accept-Encoding": "identity",
+    }
+    if content:
+        headers["Content-Type"] = "application/json"
+    if idempotency_key is not None:
+        headers["X-Idempotency-Key"] = idempotency_key
+    return headers
+
+
+def verify_simulation_receipt(
+    signed_receipt: object,
+    *,
+    headers: httpx.Headers,
+    server_certificate: x509.Certificate,
+    trusted_cas: Sequence[x509.Certificate],
+    now: datetime,
+    expected_action: str,
+    allowed_statuses: Collection[str] = ("completed",),
+    receipt_not_before: datetime | None = None,
+    allowed_nonces: Collection[str] | None = None,
+) -> dict[str, Any]:
+    """Возвращает проверенную квитанцию с допустимым итогом операции симуляции.
+
+    Проверяет закреплённый сертификат, доверенный CA, подпись, время, действие и итог.
+    При наличии allowed_nonces требует принадлежности nonce этому набору.
+    Проверку предметных полей и ключа операции выполняет вызывающий адаптер.
+    """
+    if not certificate_is_current(server_certificate, now):
+        raise InvalidSignature
+    if not isinstance(signed_receipt, dict):
+        raise ValueError
+
+    receipt = signed_receipt.get("receipt")
+    signature_b64 = signed_receipt.get("signature")
+    bank_cert_pem = signed_receipt.get("bank_cert_pem")
+    algorithm = signed_receipt.get("algorithm")
+    if (
+        not isinstance(receipt, dict)
+        or not isinstance(signature_b64, str)
+        or not signature_b64.strip()
+        or len(signature_b64) > 4096
+        or not isinstance(bank_cert_pem, str)
+        or "BEGIN CERTIFICATE" not in bank_cert_pem
+        or algorithm not in (None, "SHA256withRSA-PSS")
+    ):
+        raise ValueError
+
+    header_signatures = headers.get_list("x-bank-signature")
+    if header_signatures and header_signatures != [signature_b64]:
+        raise InvalidSignature
+
+    receipt_cert = x509.load_pem_x509_certificate(bank_cert_pem.encode("utf-8"))
+    if (
+        not certificate_is_current(receipt_cert, now)
+        or receipt_cert.public_bytes(serialization.Encoding.DER)
+        != server_certificate.public_bytes(serialization.Encoding.DER)
+    ):
+        raise InvalidSignature
+    verify_certificate_issued_by_ca(
+        receipt_cert,
+        trusted_cas,
+        now=now,
+        error_message="Сертификат квитанции не подтверждён доверенным CA.",
+    )
+    server_public_key = server_certificate.public_key()
+    if not isinstance(server_public_key, rsa.RSAPublicKey):
+        raise InvalidSignature
+    signature = base64.b64decode(signature_b64.encode("ascii"), validate=True)
+    canonical_receipt = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    server_public_key.verify(signature, canonical_receipt, rsa_pss_padding(), hashes.SHA256())
+
+    status = receipt.get("status")
+    if receipt.get("action") != expected_action or not isinstance(status, str) or status not in allowed_statuses:
+        raise ValueError
+    raw_timestamp = receipt.get("timestamp")
+    if not isinstance(raw_timestamp, str) or not raw_timestamp.strip():
+        raise ValueError
+    parsed_ts = datetime.fromisoformat(raw_timestamp.strip())
+    if parsed_ts.tzinfo is None:
+        raise ValueError
+    receipt_ts = parsed_ts.astimezone(UTC)
+    if receipt_ts > now + timedelta(seconds=300):
+        raise ValueError
+    if receipt_not_before is not None and receipt_ts < receipt_not_before.astimezone(UTC):
+        raise ValueError
+
+    receipt_nonce = receipt.get("request_nonce")
+    if not isinstance(receipt_nonce, str) or not receipt_nonce.strip():
+        raise ValueError
+    if allowed_nonces is not None and receipt_nonce not in allowed_nonces:
+        raise ValueError
+    if not isinstance(receipt.get("data"), dict):
+        raise ValueError
+    return receipt
 
 
 def certificate_is_current(certificate: x509.Certificate, now: datetime) -> bool:

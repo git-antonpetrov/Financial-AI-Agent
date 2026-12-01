@@ -17,7 +17,7 @@ import httpx
 
 from src.common.rag_wire import receipt_payload, request_payload, response_receipt
 
-from .http_pki import (
+from ..shared.http_pki import (
     certificate_is_current,
     extract_media_type,
     load_mtls_materials,
@@ -28,7 +28,7 @@ from .http_pki import (
     validate_rsa_client_certificate,
     verify_certificate_issued_by_ca,
 )
-from .rag import MAX_RAG_HITS, RagHit, RagSearchError
+from .graph import MAX_RAG_HITS, RagHit, RagSearchError
 
 _URL_ENV = "AGENT_RUNTIME_RAG_URL"
 _CA_ENV = "AGENT_RUNTIME_RAG_CA"

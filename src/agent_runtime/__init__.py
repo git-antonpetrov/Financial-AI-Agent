@@ -1,8 +1,6 @@
 """Предоставляет внутрипроцессную точку входа рантайма финансового агента."""
 
-from .bank import BankGraph, BankRuntimeContext
-from .bank_http import HttpBankClient
-from .bank_models import (
+from .bank import (
     BANK_INTENT_JSON_SCHEMA,
     BANK_TOOL_REGISTRY,
     BankAccount,
@@ -12,10 +10,13 @@ from .bank_models import (
     BankCard,
     BankCardActionResult,
     BankCloseAccountResult,
+    BankGraph,
     BankIntent,
     BankModel,
     BankOperationRecord,
     BankOperationStatus,
+    BankOperationStore,
+    BankRuntimeContext,
     BankService,
     BankServiceAmbiguousError,
     BankServiceError,
@@ -25,15 +26,17 @@ from .bank_models import (
     BankTariff,
     BankTransaction,
     BankTransferResult,
-    ModelCallError,
-)
-from .bank_store import (
-    BankOperationStore,
+    HttpBankClient,
     InMemoryBankOperationStore,
     SqliteBankOperationStore,
-    SqliteCheckpointSaver,
 )
+from .invest.graph import InvestRuntime
+from .invest.http import HttpInvestClient
+from .invest.models import InvestModel, InvestService, TradingAdapter
+from .invest.store import InvestStore
+from .invest.trading import PaperTradingAdapter
 from .rag import RagHit, RagSearch, RagSearchError
+from .shared import ModelCallError, SqliteCheckpointSaver
 from .supervisor import Supervisor, SupervisorResult
 
 __all__ = [
@@ -63,8 +66,14 @@ __all__ = [
     "BankTransaction",
     "BankTransferResult",
     "HttpBankClient",
+    "HttpInvestClient",
     "InMemoryBankOperationStore",
+    "InvestModel",
+    "InvestRuntime",
+    "InvestService",
+    "InvestStore",
     "ModelCallError",
+    "PaperTradingAdapter",
     "RagHit",
     "RagSearch",
     "RagSearchError",
@@ -72,4 +81,5 @@ __all__ = [
     "SqliteCheckpointSaver",
     "Supervisor",
     "SupervisorResult",
+    "TradingAdapter",
 ]

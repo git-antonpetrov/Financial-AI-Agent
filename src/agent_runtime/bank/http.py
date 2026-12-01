@@ -8,7 +8,7 @@ from collections.abc import Sequence
 import copy
 from dataclasses import replace
 import datetime as dt
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 import hashlib
 import json
@@ -21,11 +21,23 @@ from typing import Any
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 import httpx
 
-from .bank_models import (
+from ..shared.http_pki import (
+    certificate_is_current,
+    extract_media_type,
+    load_mtls_materials,
+    read_limited_identity_body,
+    signed_simulation_headers,
+    validate_https_origin,
+    validate_mtls_context,
+    validate_rsa_client_certificate,
+    verify_certificate_issued_by_ca,
+    verify_simulation_receipt,
+)
+from .models import (
     BankAccount,
     BankAdapterCapabilities,
     BankAutoPayment,
@@ -45,17 +57,6 @@ from .bank_models import (
     sanitize_signed_receipt,
     validate_identifier,
     validate_money,
-)
-from .http_pki import (
-    certificate_is_current,
-    extract_media_type,
-    load_mtls_materials,
-    read_limited_identity_body,
-    rsa_pss_padding,
-    validate_https_origin,
-    validate_mtls_context,
-    validate_rsa_client_certificate,
-    verify_certificate_issued_by_ca,
 )
 
 _URL_ENV = "AGENT_RUNTIME_BANK_URL"
@@ -167,7 +168,6 @@ class HttpBankClient:
         self._client_key = client_key
         self._server_certificate = server_certificate
         self._server_cert_der = server_certificate.public_bytes(serialization.Encoding.DER)
-        self._server_public_key = server_public
         self._trusted_cas = ca_list
         self._capabilities = capabilities or BankAdapterCapabilities()
         self._environment: BankEnvironment = environment
@@ -837,22 +837,16 @@ class HttpBankClient:
         """Подписывает канонические данные запроса и читает ограниченный нераспакованный ответ."""
         timestamp = str(int(time.time()))
         effective_nonce = nonce or secrets.token_urlsafe(32)
-        body_hash = hashlib.sha256(content).hexdigest()
-        canonical = f"{method}\n{path}\n{timestamp}\n{effective_nonce}\n{body_hash}".encode("utf-8")
-        signature = self._client_key.sign(canonical, rsa_pss_padding(), hashes.SHA256())
-
-        headers = {
-            "X-Agent-Cert": self._client_cert_b64,
-            "X-Timestamp": timestamp,
-            "X-Nonce": effective_nonce,
-            "X-Signature": base64.b64encode(signature).decode("ascii"),
-            "Accept": "application/json",
-            "Accept-Encoding": "identity",
-        }
-        if content:
-            headers["Content-Type"] = "application/json"
-        if idempotency_key is not None:
-            headers["X-Idempotency-Key"] = idempotency_key
+        headers = signed_simulation_headers(
+            method,
+            path,
+            content,
+            client_key=self._client_key,
+            client_certificate_b64=self._client_cert_b64,
+            timestamp=timestamp,
+            nonce=effective_nonce,
+            idempotency_key=idempotency_key,
+        )
 
         with httpx.Client(verify=self._tls, timeout=_TIMEOUT, trust_env=False, follow_redirects=False) as client:
             with client.stream(method, f"{self._origin}{path}", content=content, headers=headers) as response:
@@ -878,82 +872,17 @@ class HttpBankClient:
         receipt_not_before: datetime | None,
     ) -> dict[str, Any]:
         """Проверяет сертификат банка, заголовок подписи, RSA-PSS подпись, время и поля квитанции."""
-        now = datetime.now(UTC)
-        if not certificate_is_current(self._server_certificate, now):
-            raise InvalidSignature
-
-        if not isinstance(signed_receipt, dict):
-            raise ValueError
-        receipt = signed_receipt.get("receipt")
-        signature_b64 = signed_receipt.get("signature")
-        bank_cert_pem = signed_receipt.get("bank_cert_pem")
-        algorithm = signed_receipt.get("algorithm")
-        if (
-            not isinstance(receipt, dict)
-            or not isinstance(signature_b64, str)
-            or not signature_b64.strip()
-            or len(signature_b64) > 4096
-            or not isinstance(bank_cert_pem, str)
-            or "BEGIN CERTIFICATE" not in bank_cert_pem
-        ):
-            raise ValueError
-        if algorithm is not None and algorithm != "SHA256withRSA-PSS":
-            raise ValueError
-
-        header_signatures = headers.get_list("x-bank-signature")
-        if header_signatures:
-            if len(header_signatures) != 1 or header_signatures[0] != signature_b64:
-                raise InvalidSignature
-
-        receipt_cert = x509.load_pem_x509_certificate(bank_cert_pem.encode("utf-8"))
-        if not certificate_is_current(receipt_cert, now):
-            raise InvalidSignature
-        if receipt_cert.public_bytes(serialization.Encoding.DER) != self._server_cert_der:
-            raise InvalidSignature
-        verify_certificate_issued_by_ca(
-            receipt_cert,
-            self._trusted_cas,
-            now=now,
-            error_message="Сертификат квитанции не подтверждён доверенным CA.",
+        return verify_simulation_receipt(
+            signed_receipt,
+            headers=headers,
+            server_certificate=self._server_certificate,
+            trusted_cas=self._trusted_cas,
+            now=datetime.now(UTC),
+            expected_action=expected_action,
+            receipt_not_before=receipt_not_before,
+            allowed_nonces=allowed_retry_nonces if is_retry else (request_nonce,),
         )
 
-        signature = base64.b64decode(signature_b64.encode("ascii"), validate=True)
-        canonical_receipt = json.dumps(
-            receipt,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        ).encode("utf-8")
-        self._server_public_key.verify(signature, canonical_receipt, rsa_pss_padding(), hashes.SHA256())
-
-        if receipt.get("action") != expected_action or receipt.get("status") != "completed":
-            raise ValueError
-
-        raw_timestamp = receipt.get("timestamp")
-        if not isinstance(raw_timestamp, str) or not raw_timestamp.strip():
-            raise ValueError
-        parsed_ts = datetime.fromisoformat(raw_timestamp.strip())
-        if parsed_ts.tzinfo is None:
-            raise ValueError
-        receipt_ts = parsed_ts.astimezone(UTC)
-        if receipt_ts > now + timedelta(seconds=300):
-            raise ValueError
-        if receipt_not_before is not None and receipt_ts < receipt_not_before.astimezone(UTC):
-            raise ValueError
-
-        receipt_nonce = receipt.get("request_nonce")
-        if is_retry:
-            if not isinstance(receipt_nonce, str) or not receipt_nonce.strip():
-                raise ValueError
-            if allowed_retry_nonces is not None and receipt_nonce not in allowed_retry_nonces:
-                raise ValueError
-        elif receipt_nonce != request_nonce:
-            raise ValueError
-
-        data_section = receipt.get("data")
-        if not isinstance(data_section, dict):
-            raise ValueError
-        return receipt
 
 
 def _sanitize_rejection_message(status_code: int, body: bytes) -> str:

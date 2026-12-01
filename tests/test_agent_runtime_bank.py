@@ -56,7 +56,7 @@ from src.agent_runtime import (
     Supervisor,
 )
 from src.agent_runtime import __main__ as cli
-from src.agent_runtime.bank_models import (
+from src.agent_runtime.bank.models import (
     BankIntent,
     BankOperationRecord,
     BankTransferType,
@@ -68,7 +68,7 @@ from src.agent_runtime.bank_models import (
     validate_identifier,
     validate_money,
 )
-from src.agent_runtime.bank_tools import _mask_transfer_recipient, admit_bank_operation, compute_statement_summary
+from src.agent_runtime.bank.tools import _mask_transfer_recipient, admit_bank_operation, compute_statement_summary
 from tests.memory_redis import MemoryRedis
 
 _BANK_ORIGIN = "https://bank.example.test:8443"
@@ -646,7 +646,7 @@ def _mock_bank_http(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Re
         assert kwargs["follow_redirects"] is False
         return orig_client(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr("src.agent_runtime.bank_http.httpx.Client", build)
+    monkeypatch.setattr("src.agent_runtime.bank.http.httpx.Client", build)
 
 
 @pytest.fixture
@@ -1016,7 +1016,7 @@ def test_bank_rejects_user_decline_and_expired_draft(monkeypatch: pytest.MonkeyP
             """Возвращает момент времени после истечения срока черновика."""
             return future
 
-    monkeypatch.setattr("src.agent_runtime.bank_tools.datetime", _LaterDatetime)
+    monkeypatch.setattr("src.agent_runtime.bank.tools.datetime", _LaterDatetime)
     expired_res = sup.resume(
         thread_id="t-expired", client_id="client-1", approved=True, operation_id=paused_exp.confirmation["operation_id"]
     )
@@ -1741,7 +1741,7 @@ def test_http_bank_client_signs_requests_verifies_receipts_and_classifies_errors
             """Возвращает момент времени после истечения срока серверного сертификата."""
             return shifted_now
 
-    monkeypatch.setattr("src.agent_runtime.bank_http.datetime", _ServerExpiredNow)
+    monkeypatch.setattr("src.agent_runtime.bank.http.datetime", _ServerExpiredNow)
     with pytest.raises(BankServiceAmbiguousError):
         client.transfer(
             from_account_id="acc-1",
@@ -3538,19 +3538,24 @@ def test_cli_edge_errors_pickle_rejection_and_sqlite_permissions(
         chmod_calls.append((str(Path(path).resolve()), mode))
         orig_chmod(path, mode)
 
-    monkeypatch.setattr("src.agent_runtime.bank_store.os.chmod", spy_chmod)
+    monkeypatch.setattr("src.agent_runtime.shared.sqlite_utils.os.chmod", spy_chmod)
     perm_dir = tmp_path / "perm_isolated"
     perm_db = perm_dir / "runtime.sqlite3"
     perm_cp = SqliteCheckpointSaver(perm_db)
-    perm_store = SqliteBankOperationStore(perm_db)
+    perm_store: SqliteBankOperationStore | None = None
     try:
+        assert (str(perm_dir.resolve()), 0o700) in chmod_calls
+        assert (str(perm_db.resolve()), 0o600) in chmod_calls
+        chmod_calls.clear()
+        perm_store = SqliteBankOperationStore(perm_db)
         if os.name == "posix":
             assert stat.S_IMODE(perm_dir.stat().st_mode) == 0o700
             assert stat.S_IMODE(perm_db.stat().st_mode) == 0o600
         assert (str(perm_dir.resolve()), 0o700) in chmod_calls
         assert (str(perm_db.resolve()), 0o600) in chmod_calls
     finally:
-        perm_store.close()
+        if perm_store is not None:
+            perm_store.close()
         perm_cp.close()
 
     # 7. SqliteCheckpointSaver явно отклоняет type='pickle'
@@ -3810,7 +3815,7 @@ def test_expired_client_cert_reconcile_and_autopayment_retry(
 
     # Сначала создаём второй черновик до истечения сертификата, затем сдвигаем время вперёд
     paused_fresh = sup.run("Новый перевод", client_id="client-1", thread_id="t-cert-primary")
-    monkeypatch.setattr("src.agent_runtime.bank_http.datetime", _ExpiredNow)
+    monkeypatch.setattr("src.agent_runtime.bank.http.datetime", _ExpiredNow)
     reconciled = sup.reconcile_operation(operation_id=op_id, client_id="client-1")
     assert reconciled.status == "operation_uncertain"
     assert store.get(op_id).status == "uncertain"
@@ -4233,7 +4238,7 @@ def test_sqlite_closes_connection_when_permissions_fail(
         """Имитирует отказ файловой системы при выставлении прав."""
         raise PermissionError("chmod")
 
-    monkeypatch.setattr("src.agent_runtime.bank_store._restrict_sqlite_files", deny_permissions)
+    monkeypatch.setattr("src.agent_runtime.shared.sqlite_utils._restrict_sqlite_files", deny_permissions)
     with pytest.raises(PermissionError, match="chmod"):
         store.close()
     with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
