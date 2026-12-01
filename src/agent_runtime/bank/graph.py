@@ -16,7 +16,9 @@ from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
-from .bank_models import (
+from ..shared.models import ModelCallError, validate_identifier
+from .instructions import BANK_AGENT_INSTRUCTION
+from .models import (
     BANK_INTENT_JSON_SCHEMA,
     BANK_TOOL_REGISTRY,
     BankIntent,
@@ -27,22 +29,19 @@ from .bank_models import (
     BankServiceReadError,
     BankServiceRejectionError,
     BankStatus,
-    ModelCallError,
     format_money,
     mask_card_references,
     sanitize_card_text,
     sanitize_signed_receipt,
-    validate_identifier,
 )
-from .bank_store import BankOperationStore
-from .bank_tools import (
+from .store import BankOperationStore
+from .tools import (
     admit_bank_operation,
     draft_hash_matches,
     prepare_bank_action,
     serialize_account,
     serialize_card,
 )
-from .instructions import BANK_AGENT_INSTRUCTION
 
 _MAX_INTENT_LENGTH = 16_384
 _NON_RETRYABLE_UNCERTAIN_STATUS_CODES = (401, 403, 408, 429)
@@ -91,11 +90,15 @@ class _BankState(_BankInput, _BankOutput, total=False):
 class BankGraph:
     """Исполняет банковские чтения, подтверждаемые мутации и сверку незавершённых операций."""
 
-    def __init__(self) -> None:
-        """Компилирует подграф с узлами prepare, pause, admit, send, reconcile и reply."""
+    def __init__(self, *, context_schema: type[Any] = BankRuntimeContext) -> None:
+        """Компилирует подграф с узлами prepare, pause, admit, send, reconcile и reply.
+
+        Аргументы:
+            context_schema: Необязательная схема runtime-контекста для встраивания в Supervisor.
+        """
         graph = StateGraph(
             _BankState,
-            context_schema=BankRuntimeContext,
+            context_schema=context_schema,
             input_schema=_BankInput,
             output_schema=_BankOutput,
         )

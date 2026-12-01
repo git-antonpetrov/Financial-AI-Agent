@@ -51,7 +51,7 @@ flowchart LR
 | `src/admin_server/core` | Общий для сервера и воркера журнал |
 | `src/admin_client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
 | `src/admin_client/frontend` | Интерфейс на React и оболочка Tauri |
-| `src/agent_runtime` | Python-приложение LangGraph: корневой Supervisor, подграфы RAG и банковской ветки, Zero-Trust HTTP-адаптеры, журнал операций и SQLite-checkpointer. Локальный запуск описан в [документации рантайма](runtime.md#локальный-запуск-supervisor) |
+| `src/agent_runtime` | Python-приложение LangGraph с `supervisor.py` и CLI в корне. В `rag/`, `bank/` и `invest/` лежат подграфы и их предметные адаптеры. В `shared/` лежат общие инструменты PKI, вызов модели, блокировка потоков и SQLite-checkpointer. [Локальный запуск](runtime.md#локальный-запуск-supervisor) |
 | `src/simulations/api` | Единый шлюз банка, инвестиций и цифрового рубля |
 | `src/simulations/db` | Три базы и их модели: `bank`, `invest`, `digital_ruble`. Скрипты наполнения лежат в `scripts` каждой базы |
 | `src/simulations/workers` | Закрытие дня: `bank_eod`, `invest_eod`, `digital_eod`, общая блокировка `advisory_lock.py` |
@@ -63,6 +63,8 @@ flowchart LR
 ## 3. Как сервисы связаны
 
 Административный клиент ходит на Caddy. Caddy проверяет клиентский сертификат и передаёт запрос на `admin-server`. К банковскому шлюзу Caddy ходит по внутренним именам.
+
+Инвестиционный подграф вызывает `/invest/*` шлюза симуляции через Caddy. Вклады, накопительные и брокерские счета используют штатные транзакции симуляции. Учебные биржевые поручения обслуживает адаптер `invest/` с локальным SQLite. [Инвестиционная ветка](runtime.md#инвестиции)
 
 `root-ca` не обслуживает запросы приложений. Он один раз заполняет тома `admin_certs`, `bank_certs`, `postgres_certs`, `redis_certs`, `minio_certs` и `ca_public`.
 

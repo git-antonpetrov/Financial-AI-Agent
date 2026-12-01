@@ -18,7 +18,7 @@ from src.agent_runtime import InMemoryBankOperationStore, SqliteBankOperationSto
 from src.agent_runtime import __main__ as cli
 from src.agent_runtime.instructions import SUPERVISOR_INSTRUCTION
 from src.agent_runtime.supervisor import MAX_MESSAGE_LENGTH, ModelCallError
-from src.agent_runtime.vertex import VertexModel, VertexModelConfig, _load_litellm
+from src.agent_runtime.shared.vertex import VertexModel, VertexModelConfig, _load_litellm
 
 _VERTEX_MODEL = "vertex_ai/gemini-4-neon"
 
@@ -140,7 +140,7 @@ def test_vertex_loader_unsets_empty_sdk_overrides_before_import(monkeypatch: pyt
         assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "synthetic-adc.json"
         return SimpleNamespace()
 
-    monkeypatch.setattr("src.agent_runtime.vertex.import_module", load)
+    monkeypatch.setattr("src.agent_runtime.shared.vertex.import_module", load)
 
     _load_litellm()
 
@@ -160,8 +160,8 @@ def stub_sdk(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         global_disable_no_log_param=False,
         error_logs={},
     )
-    monkeypatch.setattr("src.agent_runtime.vertex._load_litellm", lambda: sdk)
-    monkeypatch.setattr("src.agent_runtime.vertex._http_handler", lambda http: http)
+    monkeypatch.setattr("src.agent_runtime.shared.vertex._load_litellm", lambda: sdk)
+    monkeypatch.setattr("src.agent_runtime.shared.vertex._http_handler", lambda http: http)
     return sdk
 
 

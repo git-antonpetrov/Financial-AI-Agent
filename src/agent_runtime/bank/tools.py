@@ -14,7 +14,7 @@ import secrets
 from typing import Any
 import uuid
 
-from .bank_models import (
+from .models import (
     BANK_TOOL_REGISTRY,
     BankAccount,
     BankAdapterCapabilities,

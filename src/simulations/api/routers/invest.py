@@ -1,14 +1,29 @@
+"""Обслуживает чтение портфеля и операции учебного инвестиционного контура."""
+
+import asyncio
 import json
 import random
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from weakref import WeakValueDictionary
 
 from dateutil.relativedelta import relativedelta
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.future import select
 
+from src.simulations.api.core.auth import verify_invest_token
+from src.simulations.api.schemas.responses import (
+    AccountResponse,
+    BrokerAccountResponse,
+    DepositResponse,
+    InvestmentStrategyResponse,
+    PortfolioResponse,
+    SavingsAccountResponse,
+)
 from src.simulations.core.bank_claims import (
     begin_bank_movement,
     canonical_amount,
@@ -17,16 +32,8 @@ from src.simulations.core.bank_claims import (
     remember_bank_movement,
     same_amount,
 )
-from src.simulations.api.core.auth import verify_invest_token
-from src.simulations.api.schemas.responses import (
-    BrokerAccountResponse,
-    DepositResponse,
-    InvestmentStrategyResponse,
-    PortfolioResponse,
-    SavingsAccountResponse,
-)
 from src.simulations.core.crypto import get_receipt_signer
-from src.simulations.core.utils.console_logger import log_error, log_info, log_success
+from src.simulations.core.utils.console_logger import log_error, log_info
 from src.simulations.db.bank.db.client import (
     get_async_session_maker as get_bank_session,
 )
@@ -37,11 +44,17 @@ from src.simulations.db.invest.db.client import (
 from src.simulations.db.invest.db.models import (
     BrokerAccount,
     Deposit,
+    InvestmentCloseAttempt,
+    InvestmentOpenIntent,
     InvestmentStrategy,
     SavingsAccount,
+    StrategyOperation,
+    get_moscow_now,
 )
 
 router = APIRouter(dependencies=[Depends(verify_invest_token)])
+_KEY_CONFLICT = "Ключ идемпотентности уже использован другой операцией"
+_open_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
 def invest_db():
@@ -73,6 +86,8 @@ def require_idempotency_key(request: Request | None, explicit: str | None) -> st
         if isinstance(raw_header, str) and raw_header.strip():
             header = raw_header.strip()
     body = explicit.strip() if isinstance(explicit, str) and explicit.strip() else None
+    if header and body and header != body:
+        raise HTTPException(400, "Ключ идемпотентности в заголовке и теле запроса различается")
     key = header or body
     if not key:
         raise HTTPException(400, "Требуется заголовок X-Idempotency-Key")
@@ -129,39 +144,49 @@ def _receipt_data(stored: dict) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _open_receipt_matches(stored: dict, req: "OpenProductRequest") -> bool:
+def _open_receipt_matches(stored: dict, req: "OpenProductRequest", *, require_term: bool) -> bool:
     """Проверяет, что сохранённый ответ открытия описывает тот же запрос.
 
     Аргументы:
         stored: Сохранённый JSON ответа.
-        req: Текущий запрос открытия копилки или брокерского счёта.
+        req: Текущий запрос открытия продукта.
+        require_term: Признак вклада с обязательным сроком.
 
     Возвращает:
-        True, если клиент, сумма и счёт списания совпадают.
+        True, если реквизиты запроса совпадают с сохранённой квитанцией.
     """
     data = _receipt_data(stored)
     if str(data.get("client_id", "")) != str(req.client_id):
         return False
     if not same_amount(data.get("amount"), req.initial_amount):
         return False
-    from_account = data.get("from_bank_account_id")
-    if from_account is not None and str(from_account) != str(req.from_bank_account_id):
+    if data.get("from_bank_account_id") != req.from_bank_account_id:
         return False
-    return True
+    if require_term and data.get("term_months") != req.term_months:
+        return False
+    return req.expected_rate is None or same_amount(data.get("rate"), req.expected_rate)
 
 
-def _close_receipt_matches(stored: dict, to_bank_account_id: str) -> bool:
+def _close_receipt_matches(stored: dict, req: "CloseProductRequest", owner_client_id: str) -> bool:
     """Проверяет, что сохранённое закрытие вело на тот же счёт.
 
     Аргументы:
         stored: Сохранённый JSON закрытия.
-        to_bank_account_id: Счёт зачисления текущего запроса.
+        req: Реквизиты текущего запроса закрытия.
+        owner_client_id: Владелец продукта в базе.
 
     Возвращает:
-        True, если счёт зачисления совпадает.
+        True, если владелец, счёт и ожидаемая сумма совпадают.
     """
     data = _receipt_data(stored)
-    return str(data.get("to_bank_account_id", "")) == str(to_bank_account_id)
+    matches_amount = req.expected_returned_amount is None or same_amount(
+        data.get("returned_amount"), req.expected_returned_amount
+    )
+    return (
+        data.get("to_bank_account_id") == req.to_bank_account_id
+        and (req.client_id is None or req.client_id == data.get("client_id", owner_client_id))
+        and matches_amount
+    )
 
 
 def apply_receipt_headers(response: Response | None, receipt: dict) -> None:
@@ -183,25 +208,11 @@ def apply_receipt_headers(response: Response | None, receipt: dict) -> None:
             response.headers["X-Receipt-ID"] = str(receipt_id)
 
 
-async def store_product_response(model_cls: type, row_id: str, key: str, payload: dict) -> None:
-    """Записывает подписанный ответ в строку продукта.
-
-    Аргументы:
-        model_cls: Модель копилки или брокерского счёта.
-        row_id: Идентификатор строки, снятый до закрытия предыдущей сессии.
-        key: Ключ идемпотентности.
-        payload: Ответ с полем signed_receipt.
-
-    Побочные эффекты:
-        Обновляет response_payload. Пропускает запись, если повторная загрузка не находит эту строку.
-    """
-    raw = json.dumps(payload, ensure_ascii=False)
-    async with invest_db() as idb:
-        row = await idb.scalar(select(model_cls).where(model_cls.id == row_id))
-        if getattr(row, "idempotency_key", None) != key:
-            return
-        row.response_payload = raw
-        await idb.commit()
+def _request_nonce(request: Request | None) -> str | None:
+    """Возвращает nonce запроса, который подписывается в квитанции."""
+    if request is None:
+        return None
+    return getattr(request.state, "enclave_nonce", None) or request.headers.get("X-Nonce")
 
 
 async def assert_bank_funds(account_id: str, client_id: str, amount: Decimal, currency_error: str) -> None:
@@ -236,6 +247,9 @@ async def debit_bank_once(
     key: str,
     operation_type: str,
     description: str,
+    *,
+    client_id: str,
+    currency_error: str,
 ) -> None:
     """Списывает сумму один раз для ключа идемпотентности.
 
@@ -247,6 +261,8 @@ async def debit_bank_once(
         key: Ключ идемпотентности проводки.
         operation_type: Тип банковской операции.
         description: Назначение проводки.
+        client_id: Владелец банковского счёта.
+        currency_error: Текст отказа при другой валюте.
 
     Вызывает:
         HTTPException: Счёт исчез или средств уже недостаточно.
@@ -265,6 +281,12 @@ async def debit_bank_once(
         acc = await bdb.scalar(select(Account).where(Account.id == account_id).with_for_update())
         if not acc:
             raise HTTPException(404, "Банковский счет не найден")
+        if acc.client_id and str(acc.client_id) != client_id:
+            raise HTTPException(403, "Банковский счет списания не принадлежит указанному клиенту")
+        if acc.status and acc.status != "active":
+            raise HTTPException(400, "Банковский счет списания недоступен")
+        if acc.currency and acc.currency != "RUB":
+            raise HTTPException(400, currency_error)
         balance = Decimal(str(acc.balance))
         if balance < amount:
             raise HTTPException(400, "Недостаточно средств на банковском счете")
@@ -324,6 +346,8 @@ async def _bank_movement_state(
     account_id: str,
     amount: Decimal,
     direction: str,
+    *,
+    for_close_recovery: bool = False,
 ) -> str:
     """Читает состояние банковского движения, не меняя баланс.
 
@@ -333,17 +357,24 @@ async def _bank_movement_state(
         account_id: Счёт движения.
         amount: Сумма.
         direction: ``expense`` или ``income``.
+        for_close_recovery: Дожидается банковской транзакции и возвращает её доказанный конфликт.
 
     Возвращает:
-        ``posted``, ``absent`` или ``unknown``.
+        ``posted``, ``absent`` или ``unknown``. При сверке закрытия также возвращает ``conflict``.
 
     Вызывает:
-        HTTPException: Ключ уже занят другой операцией.
+        HTTPException: Ключ уже занят другой операцией вне сверки закрытия.
     """
     async with bank_db() as bdb:
-        row = await bdb.scalar(select(BankIdempotencyClaim).where(BankIdempotencyClaim.key == key))
+        claim_query = select(BankIdempotencyClaim).where(BankIdempotencyClaim.key == key)
+        if for_close_recovery:
+            await bdb.scalar(select(Account.id).where(Account.id == account_id).with_for_update())
+            claim_query = claim_query.with_for_update()
+        row = await bdb.scalar(claim_query)
+        if for_close_recovery and row is not None and not isinstance(row, BankIdempotencyClaim):
+            return "unknown"
         state = movement_state(row, key, operation_type, account_id, amount, direction)
-    if state == "conflict":
+    if state == "conflict" and not for_close_recovery:
         raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
     return state
 
@@ -398,6 +429,9 @@ async def compensate_bank_debit(account_id: str, amount: Decimal, key: str) -> N
 async def take_source_funds(
     model_cls: type,
     *,
+    invest_session,
+    locked_intent: bool,
+    prechecked_state: str | None,
     key: str,
     client_id: str,
     account_id: str,
@@ -413,6 +447,9 @@ async def take_source_funds(
 
     Аргументы:
         model_cls: Модель вклада, копилки или брокерского счёта.
+        invest_session: Сессия, в которой записывается продукт.
+        locked_intent: Признак удержания блокировки подписанного намерения.
+        prechecked_state: Состояние после банковской проверки старого запроса, если она уже выполнена.
         key: Ключ идемпотентности открытия.
         client_id: Клиент, которому должен принадлежать счёт.
         account_id: Счёт списания.
@@ -430,24 +467,35 @@ async def take_source_funds(
     Побочные эффекты:
         Списывает банк один раз. Неоплаченный активный продукт перестаёт быть активным.
     """
-    state = await _bank_movement_state(key, operation_type, account_id, amount, "expense")
-    if state != "posted":
-        await assert_bank_funds(account_id, client_id, amount, currency_error)
+    state = prechecked_state
+    if state is None:
+        state = await _bank_movement_state(key, operation_type, account_id, amount, "expense")
+        if state != "posted":
+            await assert_bank_funds(account_id, client_id, amount, currency_error)
     existing_id = None
-    async with invest_db() as idb:
-        existing = await idb.scalar(select(model_cls).where(model_cls.idempotency_key == key))
-        if getattr(existing, "idempotency_key", None) != key:
-            existing = None
-        if existing is not None and existing.id is None:
+    existing = await invest_session.scalar(select(model_cls).where(model_cls.idempotency_key == key))
+    if getattr(existing, "idempotency_key", None) != key:
+        existing = None
+    if existing is not None:
+        if str(existing.client_id) != client_id:
+            raise HTTPException(409, _KEY_CONFLICT)
+        if existing.id is None:
             existing.id = str(uuid.uuid4())
-        if existing is not None:
-            existing_id = str(existing.id)
-        if existing is not None and getattr(existing, "status", None) == "active" and state in {"posted", "unknown"}:
+        existing_id = str(existing.id)
+        if existing.status not in {"active", "unfunded"}:
+            raise HTTPException(409, "Операция по этому ключу больше недоступна")
+        if existing.status == "active" and state in {"posted", "unknown"}:
             return _FundedOpen(existing_id, existing)
-        if existing is not None and getattr(existing, "status", None) == "active" and state == "absent":
+        if existing.status == "active" and state == "absent":
             _quiesce_unfunded(existing)
-            await idb.commit()
-    await debit_bank_once(account_id, amount, key, operation_type, description)
+            if locked_intent:
+                raise HTTPException(409, "Списание для сохранённого продукта не подтверждено")
+            await invest_session.commit()
+    if state == "posted" and existing is None:
+        await assert_bank_funds(account_id, client_id, Decimal("0.00"), currency_error)
+    await debit_bank_once(
+        account_id, amount, key, operation_type, description, client_id=client_id, currency_error=currency_error
+    )
     return _FundedOpen(existing_id, None)
 
 
@@ -518,21 +566,33 @@ class OpenProductRequest(BaseModel):
 
     client_id: str
     from_bank_account_id: str
-    initial_amount: Decimal = Field(..., gt=Decimal("0.00"), description="Начальная сумма (строго больше нуля)")
+    initial_amount: Decimal = Field(..., gt=0, decimal_places=2, description="Начальная сумма в рублях")
     term_months: int | None = Field(None, gt=0, description="Срок вклада в месяцах (строго больше нуля)")
+    expected_rate: Decimal | None = Field(None, ge=0, decimal_places=2)
     idempotency_key: str | None = None
 
 
-class StrategySubscription(BaseModel):
-    """Схема для управления подпиской на инвестиционную стратегию."""
+class StrategyClientRequest(BaseModel):
+    """Описывает владельца и прежнее состояние каталожной подписки."""
+
+    client_id: str | None = None
+    previous_strategy_id: str | None = None
+    idempotency_key: str | None = None
+
+
+class StrategySubscription(StrategyClientRequest):
+    """Добавляет идентификатор новой каталожной стратегии."""
 
     strategy_id: str | None = None
+    expected_strategy_terms: InvestmentStrategyResponse | None = None
 
 
 class CloseProductRequest(BaseModel):
     """Схема для закрытия продукта."""
 
     to_bank_account_id: str
+    client_id: str | None = None
+    expected_returned_amount: Decimal | None = Field(None, ge=0, decimal_places=2)
     idempotency_key: str | None = None
 
 
@@ -564,6 +624,8 @@ def get_product_terms() -> dict:
     return {
         "key_rate": PRODUCT_CONDITIONS["key_rate"],
         "deposit_rates": {k: v for k, v in PRODUCT_CONDITIONS["deposit_rates"].items()},
+        "supported_deposit_terms": [int(key.removesuffix("_months")) for key in PRODUCT_CONDITIONS["deposit_rates"]],
+        "default_deposit_rate": PRODUCT_CONDITIONS["default_deposit_rate"],
         "savings_account_rate": PRODUCT_CONDITIONS["savings_account_rate"],
     }
 
@@ -583,9 +645,17 @@ def calculate_savings_rate() -> Decimal:
 
 
 @router.get("/products/terms")
-async def get_terms():
+async def get_terms() -> dict:
     """Возвращает текущие ставки и сроки продуктов."""
     return get_product_terms()
+
+
+@router.get("/clients/{client_id}/bank-accounts", response_model=list[AccountResponse])
+async def get_funding_accounts(client_id: str) -> list[AccountResponse]:
+    """Возвращает счета указанного клиента для проверки источника и получателя средств."""
+    async with bank_db() as db:
+        accounts = (await db.execute(select(Account).where(Account.client_id == client_id))).scalars().all()
+        return [AccountResponse.model_validate(account) for account in accounts]
 
 
 @router.get("/portfolio/{client_id}", response_model=PortfolioResponse)
@@ -606,344 +676,303 @@ async def get_portfolio(client_id: str) -> PortfolioResponse:
         )
 
 
-@router.post("/deposits/open", response_model=DepositResponse)
-async def open_deposit(
-    req: OpenProductRequest,
-    request: Request = None,
-    response: Response = None,
-) -> DepositResponse:
-    """Списывает банк и только затем открывает вклад.
+@dataclass(frozen=True)
+class _OpenProduct:
+    """Описывает модель, способ оплаты и формат результата открытия."""
 
-    Повтор после списания и до записи вклада не списывает сумму второй раз.
-    Если запись вклада не сохранилась, списание компенсируется.
-    Неоплаченный вклад не остаётся активным и не выплачивается как оплаченный.
+    model: type[Deposit] | type[SavingsAccount] | type[BrokerAccount]
+    response_model: type[DepositResponse] | type[SavingsAccountResponse] | type[BrokerAccountResponse]
+    kind: str
+    number_prefix: str
+    operation_type: str
+    description: str
+    failure_detail: str
 
-    Аргументы:
-        req: Клиент, счёт списания, сумма, срок и ключ идемпотентности.
-        request: HTTP-запрос. В модульном тесте может отсутствовать.
-        response: Ответ, в заголовки которого записывается подпись чека.
+    @property
+    def action(self) -> str:
+        """Возвращает имя действия в подписанной квитанции."""
+        return f"invest_{self.kind}_open"
 
-    Возвращает:
-        Открытый вклад.
 
-    Вызывает:
-        HTTPException: Нет срока или ключа, счёт недоступен, либо вклад не записан.
+_DEPOSIT = _OpenProduct(Deposit, DepositResponse, "deposit", "4230", "transfer_out_invest",
+                        "Открытие вклада", "Ошибка создания вклада")
+_SAVINGS = _OpenProduct(SavingsAccount, SavingsAccountResponse, "savings", "4081", "transfer_out_savings",
+                        "Открытие накопительного счета", "Ошибка создания накопительного счета")
+_BROKER = _OpenProduct(BrokerAccount, BrokerAccountResponse, "broker", "3060", "transfer_out_broker",
+                       "Пополнение брокерского счета", "Ошибка создания брокерского счета")
 
-    Побочные эффекты:
-        Списывает банк и создаёт активный вклад на ту же сумму.
-    """
-    if not req.term_months:
-        log_error("InvestAPI", "Попытка открыть вклад без указания срока (term_months)")
-        raise HTTPException(400, "Для вклада необходимо указать срок (term_months)")
-    idem_key = require_idempotency_key(request, req.idempotency_key)
-    funding = await take_source_funds(
-        Deposit,
-        key=idem_key,
-        client_id=req.client_id,
-        account_id=req.from_bank_account_id,
-        amount=req.initial_amount,
-        operation_type="transfer_out_invest",
-        description="Открытие вклада",
-        currency_error="Открытие вклада возможно только со счета в валюте RUB",
-    )
-    if funding.ready_row is not None:
-        return DepositResponse.model_validate(funding.ready_row)
+
+def _open_terms(spec: _OpenProduct, req: OpenProductRequest) -> dict:
+    """Фиксирует ставку и срок, которые использует последующее открытие."""
+    if spec is _BROKER:
+        return {}
+    rate = calculate_deposit_rate(req.term_months) if spec is _DEPOSIT else calculate_savings_rate()
+    terms = {"rate": canonical_amount(rate)}
+    if spec is _DEPOSIT:
+        terms["term_months"] = req.term_months
+    return terms
+
+
+def _rate_matches_confirmation(req: OpenProductRequest, terms: dict) -> bool:
+    """Проверяет ставку из банковского снимка против согласованной ставки."""
+    return req.expected_rate is None or same_amount(terms.get("rate"), req.expected_rate)
+
+
+def _open_parameters(spec: _OpenProduct, req: OpenProductRequest) -> dict:
+    """Канонизирует поля, определяющие неизменность намерения."""
+    return {
+        "action": spec.action,
+        "client_id": req.client_id,
+        "from_bank_account_id": req.from_bank_account_id,
+        "amount": canonical_amount(req.initial_amount),
+        "term_months": req.term_months,
+        "expected_rate": canonical_amount(req.expected_rate) if req.expected_rate is not None else None,
+    }
+
+
+async def _store_open_intent(spec: _OpenProduct, req: OpenProductRequest, key: str, nonce: str) -> None:
+    """Фиксирует подписанное намерение раньше банковской проводки."""
     try:
         async with invest_db() as idb:
-            dep = None
-            if funding.row_id:
-                dep = await idb.scalar(select(Deposit).where(Deposit.id == funding.row_id))
-            interest_rate = calculate_deposit_rate(req.term_months)
-            monthly_rate = interest_rate / Decimal(100) / Decimal(12)
-            first_payment = (req.initial_amount * monthly_rate).quantize(Decimal("0.01"))
-            next_pay_date = datetime.now() + relativedelta(months=1)
-            if dep is None:
-                account_number = await generate_unique_invest_account_number(idb, Deposit, "4230")
-                dep = Deposit(
-                    client_id=req.client_id,
-                    account_number=account_number,
-                    balance=req.initial_amount,
-                    interest_rate=interest_rate,
-                    term_months=req.term_months,
-                    next_payment_date=next_pay_date,
-                    next_payment_amount=first_payment,
-                    idempotency_key=idem_key,
-                    status="active",
+            existing = await idb.scalar(
+                select(InvestmentOpenIntent).where(InvestmentOpenIntent.idempotency_key == key)
+            )
+            if existing is not None:
+                return
+            idb.add(
+                InvestmentOpenIntent(
+                    idempotency_key=key,
+                    request_payload=json.dumps(
+                        {"parameters": _open_parameters(spec, req), "terms": _open_terms(spec, req)},
+                        ensure_ascii=False,
+                    ),
+                    request_nonce=nonce,
                 )
-                if dep.id is None:
-                    dep.id = str(uuid.uuid4())
-                idb.add(dep)
-            else:
-                dep.status = "active"
-                dep.balance = req.initial_amount
-                dep.interest_rate = interest_rate
-                dep.term_months = req.term_months
-                dep.next_payment_date = next_pay_date
-                dep.next_payment_amount = first_payment
-            await _commit_funded_product(idb, dep)
-            await idb.refresh(dep)
-            result = DepositResponse.model_validate(dep)
-            deposit_id = str(dep.id)
-    except Exception as exc:
-        log_error("InvestAPI", f"Ошибка записи вклада после списания банка: {exc}")
-        await _open_failure(
-            exc,
-            active=await _product_is_active(Deposit, idem_key),
-            account_id=req.from_bank_account_id,
-            amount=req.initial_amount,
-            key=idem_key,
-            detail=f"Ошибка создания вклада: {exc}",
-        )
-    request_nonce = None
-    if request is not None:
-        request_nonce = getattr(request.state, "enclave_nonce", None) or request.headers.get("X-Nonce")
-    receipt = get_receipt_signer().create_and_sign_receipt(
-        action="invest_deposit_open",
-        data={
-            "client_id": req.client_id,
-            "amount": str(req.initial_amount),
-            "term_months": req.term_months,
-            "deposit_id": deposit_id,
-            "account_number": result.account_number,
-        },
-        request_nonce=request_nonce,
+            )
+            await idb.commit()
+    except IntegrityError:
+        # Победившее намерение и его реквизиты сверяются под блокировкой ниже.
+        return
+
+
+async def _locked_open_intent(idb, key: str) -> InvestmentOpenIntent | None:
+    """Блокирует устойчивое намерение до окончания продуктовой транзакции."""
+    return await idb.scalar(
+        select(InvestmentOpenIntent).where(InvestmentOpenIntent.idempotency_key == key).with_for_update()
     )
-    if response is not None:
-        response.headers["X-Bank-Signature"] = receipt["signature"]
-        response.headers["X-Receipt-ID"] = receipt["receipt"]["receipt_id"]
-    log_success("InvestAPI", f"Вклад {result.account_number} открыт для клиента {req.client_id}")
-    return result
+
+
+async def _open_payment_state(spec: _OpenProduct, req: OpenProductRequest, key: str) -> str:
+    """Сверяет доказательство точного уже проведённого списания."""
+    return await _bank_movement_state(key, spec.operation_type, req.from_bank_account_id, req.initial_amount, "expense")
+
+
+def _open_product_values(spec: _OpenProduct, terms: dict, req: OpenProductRequest) -> dict:
+    """Рассчитывает даты и начисления по зафиксированным условиям."""
+    next_date = datetime.now() + relativedelta(months=1)
+    if spec is _BROKER:
+        return {"next_commission_date": next_date, "monthly_income": Decimal("0.00")}
+    rate = Decimal(terms["rate"])
+    first_payment = (req.initial_amount * rate / Decimal(1200)).quantize(Decimal("0.01"))
+    values = {
+        "interest_rate": rate,
+        "next_payment_date": next_date,
+        "next_payment_amount": first_payment,
+    }
+    if spec is _DEPOSIT:
+        values["term_months"] = terms["term_months"]
+    return values
+
+
+def _signed_open_payload(
+    spec: _OpenProduct, req: OpenProductRequest, key: str, terms: dict, result: BaseModel, nonce: str | None
+) -> dict:
+    """Подписывает клиентские реквизиты, параметры продукта и ключ открытия."""
+    receipt = get_receipt_signer().create_and_sign_receipt(
+        action=spec.action,
+        data={
+            "idempotency_key": key,
+            "client_id": req.client_id,
+            "from_bank_account_id": req.from_bank_account_id,
+            "amount": canonical_amount(req.initial_amount),
+            f"{spec.kind}_id": result.id,
+            "account_number": result.account_number,
+            **terms,
+        },
+        request_nonce=nonce,
+    )
+    return {"body": result.model_dump(mode="json", exclude={"signed_receipt"}), "signed_receipt": receipt}
+
+
+def _emit_open_response(spec: _OpenProduct, payload: dict, response: Response | None) -> BaseModel:
+    """Возвращает тело первой операции и переносит её подпись в заголовки."""
+    receipt = payload["signed_receipt"]
+    apply_receipt_headers(response, receipt)
+    return spec.response_model.model_validate({**payload["body"], "signed_receipt": receipt})
+
+
+async def _recover_open_response(
+    idb, row, spec: _OpenProduct, req: OpenProductRequest, key: str, nonce: str | None
+) -> dict:
+    """Достраивает старую квитанцию только для продукта с доказанным списанием."""
+    if await _open_payment_state(spec, req, key) != "posted":
+        raise HTTPException(409, "Списание для сохранённого продукта не подтверждено")
+    if row.client_id != req.client_id or row.status != "active":
+        raise HTTPException(409, _KEY_CONFLICT)
+    terms = {}
+    if spec is not _BROKER:
+        if req.expected_rate is not None and row.interest_rate != req.expected_rate:
+            raise HTTPException(409, _KEY_CONFLICT)
+        terms["rate"] = str(row.interest_rate)
+    if spec is _DEPOSIT:
+        if row.term_months != req.term_months:
+            raise HTTPException(409, _KEY_CONFLICT)
+        terms["term_months"] = req.term_months
+    result = spec.response_model.model_validate(row)
+    payload = _signed_open_payload(spec, req, key, terms, result, nonce)
+    row.response_payload = json.dumps(payload, ensure_ascii=False)
+    await idb.commit()
+    return payload
+
+
+async def _persist_open_product(
+    idb, spec: _OpenProduct, req: OpenProductRequest, key: str, terms: dict, nonce: str | None, row_id: str | None
+) -> dict:
+    """Создаёт оплаченный продукт и квитанцию в одной транзакции инвестиций."""
+    row = None
+    if row_id:
+        row = await idb.scalar(select(spec.model).where(spec.model.id == row_id).with_for_update())
+    values = _open_product_values(spec, terms, req)
+    if row is None:
+        row = spec.model(
+            id=str(uuid.uuid4()),
+            client_id=req.client_id,
+            account_number=await generate_unique_invest_account_number(idb, spec.model, spec.number_prefix),
+            idempotency_key=key,
+            opened_at=get_moscow_now(),
+        )
+        idb.add(row)
+    row.status = "active"
+    row.balance = req.initial_amount
+    for name, value in values.items():
+        setattr(row, name, value)
+    result = spec.response_model.model_validate(row)
+    payload = _signed_open_payload(spec, req, key, terms, result, nonce)
+    row.response_payload = json.dumps(payload, ensure_ascii=False)
+    await _commit_funded_product(idb, row)
+    return payload
+
+
+async def _open_product(
+    spec: _OpenProduct, req: OpenProductRequest, request: Request | None, response: Response | None
+) -> BaseModel:
+    """Проверяет повтор, списывает средства и сохраняет продукт с квитанцией."""
+    key = require_idempotency_key(request, req.idempotency_key)
+    nonce = _request_nonce(request)
+    durable = nonce is not None and req.idempotency_key is not None
+    lock = _open_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        currency_error = "Открытие продукта возможно только со счета в валюте RUB"
+        prechecked_state = None
+        if durable:
+            await _store_open_intent(spec, req, key, nonce)
+        else:
+            prechecked_state = await _open_payment_state(spec, req, key)
+            if prechecked_state != "posted":
+                await assert_bank_funds(req.from_bank_account_id, req.client_id, req.initial_amount, currency_error)
+
+        funding = None
+        try:
+            async with invest_db() as idb:
+                if durable:
+                    intent = await _locked_open_intent(idb, key)
+                    if intent is None:
+                        raise HTTPException(503, "Не удалось зафиксировать намерение открытия")
+                    initial = json.loads(intent.request_payload)
+                    if initial["parameters"] != _open_parameters(spec, req):
+                        raise HTTPException(409, _KEY_CONFLICT)
+                    original_nonce = intent.request_nonce
+                else:
+                    original_nonce = nonce
+
+                existing = await idb.scalar(select(spec.model).where(spec.model.idempotency_key == key))
+                stored = signed_response(existing, key)
+                if stored is not None:
+                    if not _open_receipt_matches(stored, req, require_term=spec is _DEPOSIT):
+                        raise HTTPException(409, _KEY_CONFLICT)
+                    return _emit_open_response(spec, stored, response)
+
+                if durable:
+                    terms = initial["terms"]
+                    state = await _open_payment_state(spec, req, key)
+                    if state != "posted":
+                        if _open_terms(spec, req) != terms or not _rate_matches_confirmation(req, terms):
+                            code = 412 if state == "absent" else 409
+                            raise HTTPException(code, "Условия изменились после подтверждения")
+                    elif not _rate_matches_confirmation(req, terms):
+                        raise HTTPException(409, _KEY_CONFLICT)
+                else:
+                    terms = _open_terms(spec, req)
+                    if not _rate_matches_confirmation(req, terms):
+                        raise HTTPException(409, "Ставка изменилась после подтверждения")
+                funding = await take_source_funds(
+                    spec.model,
+                    invest_session=idb,
+                    locked_intent=durable,
+                    prechecked_state=prechecked_state,
+                    key=key,
+                    client_id=req.client_id,
+                    account_id=req.from_bank_account_id,
+                    amount=req.initial_amount,
+                    operation_type=spec.operation_type,
+                    description=spec.description,
+                    currency_error=currency_error,
+                )
+                if funding.ready_row is not None:
+                    payload = await _recover_open_response(idb, funding.ready_row, spec, req, key, original_nonce)
+                else:
+                    payload = await _persist_open_product(idb, spec, req, key, terms, original_nonce, funding.row_id)
+        except Exception as exc:
+            if isinstance(exc, HTTPException) and (funding is None or funding.ready_row is not None):
+                raise
+            log_error("InvestAPI", spec.failure_detail)
+            if funding is None or funding.ready_row is not None or durable:
+                raise HTTPException(503, "Результат открытия продукта требует сверки") from exc
+            await _open_failure(
+                exc,
+                active=await _product_is_active(spec.model, key),
+                account_id=req.from_bank_account_id,
+                amount=req.initial_amount,
+                key=key,
+                detail=spec.failure_detail,
+            )
+    return _emit_open_response(spec, payload, response)
+
+
+@router.post("/deposits/open", response_model=DepositResponse)
+async def open_deposit(
+    req: OpenProductRequest, request: Request = None, response: Response = None
+) -> DepositResponse:
+    """Открывает вклад с указанным сроком и возвращает подписанную квитанцию."""
+    if not req.term_months:
+        raise HTTPException(400, "Для вклада необходимо указать срок (term_months)")
+    return await _open_product(_DEPOSIT, req, request, response)
 
 
 @router.post("/savings/open", response_model=SavingsAccountResponse)
 async def open_savings(
-    req: OpenProductRequest,
-    request: Request = None,
-    response: Response = None,
+    req: OpenProductRequest, request: Request = None, response: Response = None
 ) -> SavingsAccountResponse:
-    """Списывает банк и только затем открывает копилку.
-
-    Повтор с тем же ключом возвращает сохранённый чек и не создаёт второе списание.
-    Повтор после списания и до записи копилки только создаёт её.
-    Если запись не сохранилась, списание компенсируется.
-    Неоплаченная копилка не остаётся активной.
-
-    Аргументы:
-        req: Клиент, счёт списания, сумма и ключ идемпотентности.
-        request: HTTP-запрос. В модульном тесте может отсутствовать.
-        response: Ответ, в заголовки которого записывается подпись чека.
-
-    Возвращает:
-        Открытый накопительный счёт.
-
-    Вызывает:
-        HTTPException: Нет ключа, счёт недоступен, либо копилка не записана.
-
-    Побочные эффекты:
-        Списывает банк и создаёт активную копилку на ту же сумму.
-    """
-    idem_key = require_idempotency_key(request, req.idempotency_key)
-    async with invest_db() as idb:
-        existing = await idb.scalar(select(SavingsAccount).where(SavingsAccount.idempotency_key == idem_key))
-        stored = signed_response(existing, idem_key)
-    if stored is not None:
-        if not _open_receipt_matches(stored, req):
-            raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
-        await _bank_movement_state(
-            idem_key,
-            "transfer_out_savings",
-            req.from_bank_account_id,
-            req.initial_amount,
-            "expense",
-        )
-        apply_receipt_headers(response, stored["signed_receipt"])
-        return SavingsAccountResponse.model_validate(stored["body"])
-    funding = await take_source_funds(
-        SavingsAccount,
-        key=idem_key,
-        client_id=req.client_id,
-        account_id=req.from_bank_account_id,
-        amount=req.initial_amount,
-        operation_type="transfer_out_savings",
-        description="Открытие накопительного счета",
-        currency_error="Открытие накопительного счета возможно только со счета в валюте RUB",
-    )
-    if funding.ready_row is not None:
-        return SavingsAccountResponse.model_validate(funding.ready_row)
-    try:
-        async with invest_db() as idb:
-            sav = None
-            if funding.row_id:
-                sav = await idb.scalar(select(SavingsAccount).where(SavingsAccount.id == funding.row_id))
-            interest_rate = calculate_savings_rate()
-            monthly_rate = interest_rate / Decimal(100) / Decimal(12)
-            first_payment = (req.initial_amount * monthly_rate).quantize(Decimal("0.01"))
-            next_pay_date = datetime.now() + relativedelta(months=1)
-            if sav is None:
-                account_number = await generate_unique_invest_account_number(idb, SavingsAccount, "4081")
-                sav = SavingsAccount(
-                    client_id=req.client_id,
-                    account_number=account_number,
-                    balance=req.initial_amount,
-                    interest_rate=interest_rate,
-                    next_payment_date=next_pay_date,
-                    next_payment_amount=first_payment,
-                    idempotency_key=idem_key,
-                    status="active",
-                )
-                if sav.id is None:
-                    sav.id = str(uuid.uuid4())
-                idb.add(sav)
-            else:
-                sav.status = "active"
-                sav.balance = req.initial_amount
-                sav.interest_rate = interest_rate
-                sav.next_payment_date = next_pay_date
-                sav.next_payment_amount = first_payment
-            await _commit_funded_product(idb, sav)
-            await idb.refresh(sav)
-            result = SavingsAccountResponse.model_validate(sav)
-            savings_id = str(sav.id)
-    except Exception as exc:
-        log_error("InvestAPI", f"Ошибка записи копилки после списания банка: {exc}")
-        await _open_failure(
-            exc,
-            active=await _product_is_active(SavingsAccount, idem_key),
-            account_id=req.from_bank_account_id,
-            amount=req.initial_amount,
-            key=idem_key,
-            detail=f"Ошибка создания накопительного счета: {exc}",
-        )
-    request_nonce = None
-    if request is not None:
-        request_nonce = getattr(request.state, "enclave_nonce", None) or request.headers.get("X-Nonce")
-    receipt = get_receipt_signer().create_and_sign_receipt(
-        action="invest_savings_open",
-        data={
-            "client_id": req.client_id,
-            "from_bank_account_id": req.from_bank_account_id,
-            "amount": str(req.initial_amount),
-            "savings_id": savings_id,
-            "account_number": result.account_number,
-        },
-        request_nonce=request_nonce,
-    )
-    payload = {"body": result.model_dump(mode="json"), "signed_receipt": receipt}
-    await store_product_response(SavingsAccount, savings_id, idem_key, payload)
-    apply_receipt_headers(response, receipt)
-    return result
+    """Открывает накопительный счёт и возвращает подписанную квитанцию."""
+    return await _open_product(_SAVINGS, req, request, response)
 
 
 @router.post("/broker-accounts/open", response_model=BrokerAccountResponse)
 async def open_broker_account(
-    req: OpenProductRequest,
-    request: Request = None,
-    response: Response = None,
+    req: OpenProductRequest, request: Request = None, response: Response = None
 ) -> BrokerAccountResponse:
-    """Списывает банк и только затем открывает брокерский счёт.
-
-    Повтор с тем же ключом возвращает сохранённый чек и не списывает сумму второй раз.
-    Повтор после списания и до записи счёта только создаёт его.
-    Если запись не сохранилась, списание компенсируется.
-    Неоплаченный счёт не остаётся активным.
-
-    Аргументы:
-        req: Клиент, счёт списания, сумма и ключ идемпотентности.
-        request: HTTP-запрос. В модульном тесте может отсутствовать.
-        response: Ответ, в заголовки которого записывается подпись чека.
-
-    Возвращает:
-        Открытый брокерский счёт.
-
-    Вызывает:
-        HTTPException: Нет ключа, счёт недоступен, либо брокерский счёт не записан.
-
-    Побочные эффекты:
-        Списывает банк и создаёт активный брокерский счёт на ту же сумму.
-    """
-    idem_key = require_idempotency_key(request, req.idempotency_key)
-    async with invest_db() as idb:
-        existing = await idb.scalar(select(BrokerAccount).where(BrokerAccount.idempotency_key == idem_key))
-        stored = signed_response(existing, idem_key)
-    if stored is not None:
-        if not _open_receipt_matches(stored, req):
-            raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
-        await _bank_movement_state(
-            idem_key,
-            "transfer_out_broker",
-            req.from_bank_account_id,
-            req.initial_amount,
-            "expense",
-        )
-        apply_receipt_headers(response, stored["signed_receipt"])
-        return BrokerAccountResponse.model_validate(stored["body"])
-    funding = await take_source_funds(
-        BrokerAccount,
-        key=idem_key,
-        client_id=req.client_id,
-        account_id=req.from_bank_account_id,
-        amount=req.initial_amount,
-        operation_type="transfer_out_broker",
-        description="Пополнение брокерского счета",
-        currency_error="Пополнение брокерского счета возможно только со счета в валюте RUB",
-    )
-    if funding.ready_row is not None:
-        return BrokerAccountResponse.model_validate(funding.ready_row)
-    try:
-        async with invest_db() as idb:
-            broker = None
-            if funding.row_id:
-                broker = await idb.scalar(select(BrokerAccount).where(BrokerAccount.id == funding.row_id))
-            next_comm_date = datetime.now() + relativedelta(months=1)
-            if broker is None:
-                account_number = await generate_unique_invest_account_number(idb, BrokerAccount, "3060")
-                broker = BrokerAccount(
-                    client_id=req.client_id,
-                    account_number=account_number,
-                    balance=req.initial_amount,
-                    next_commission_date=next_comm_date,
-                    idempotency_key=idem_key,
-                    status="active",
-                )
-                if broker.id is None:
-                    broker.id = str(uuid.uuid4())
-                idb.add(broker)
-            else:
-                broker.status = "active"
-                broker.balance = req.initial_amount
-                broker.next_commission_date = next_comm_date
-            await _commit_funded_product(idb, broker)
-            await idb.refresh(broker)
-            result = BrokerAccountResponse.model_validate(broker)
-            broker_id = str(broker.id)
-    except Exception as exc:
-        log_error("InvestAPI", f"Ошибка записи брокерского счёта после списания банка: {exc}")
-        await _open_failure(
-            exc,
-            active=await _product_is_active(BrokerAccount, idem_key),
-            account_id=req.from_bank_account_id,
-            amount=req.initial_amount,
-            key=idem_key,
-            detail=f"Ошибка создания брокерского счета: {exc}",
-        )
-    request_nonce = None
-    if request is not None:
-        request_nonce = getattr(request.state, "enclave_nonce", None) or request.headers.get("X-Nonce")
-    receipt = get_receipt_signer().create_and_sign_receipt(
-        action="invest_broker_open",
-        data={
-            "client_id": req.client_id,
-            "from_bank_account_id": req.from_bank_account_id,
-            "amount": str(req.initial_amount),
-            "broker_id": broker_id,
-            "account_number": result.account_number,
-        },
-        request_nonce=request_nonce,
-    )
-    payload = {"body": result.model_dump(mode="json"), "signed_receipt": receipt}
-    await store_product_response(BrokerAccount, broker_id, idem_key, payload)
-    apply_receipt_headers(response, receipt)
-    return result
+    """Открывает брокерский счёт и возвращает подписанную квитанцию."""
+    return await _open_product(_BROKER, req, request, response)
 
 
 async def _bank_claim_exists(key: str) -> bool:
@@ -964,11 +993,12 @@ async def _bank_claim_exists(key: str) -> bool:
     return getattr(existing, "key", None) == key
 
 
-async def _income_claim_matches(key: str, amount: Decimal) -> bool:
+async def _income_claim_matches(key: str, account_id: str, amount: Decimal) -> bool:
     """Сообщает, что по ключу уже зачислена та же сумма.
 
     Аргументы:
         key: Ключ идемпотентности выплаты.
+        account_id: Счёт, на который должна быть отправлена выплата.
         amount: Сумма, которую закрытие собиралось вернуть.
 
     Возвращает:
@@ -981,7 +1011,11 @@ async def _income_claim_matches(key: str, amount: Decimal) -> bool:
         return False
     if getattr(existing, "key", None) != key or getattr(existing, "direction", None) != "income":
         return False
-    return same_amount(getattr(existing, "amount", None), amount)
+    return (
+        getattr(existing, "operation_type", None) == "eod_deposit_return"
+        and getattr(existing, "account_id", None) == account_id
+        and same_amount(getattr(existing, "amount", None), amount)
+    )
 
 
 async def _eod_deposit_already_paid(deposit_id: str) -> bool:
@@ -1017,13 +1051,21 @@ async def _clear_payout_intent(model_cls: type, row_id: str, key: str) -> None:
         if await _bank_claim_exists(key):
             return
         if getattr(row, "payout_key", None) == key and getattr(row, "status", None) != "closed":
-            row.payout_key = None
-            row.payout_amount = None
+            _release_payout_intent(row)
             await idb.commit()
 
 
+def _release_payout_intent(row: Deposit | SavingsAccount) -> None:
+    """Освобождает продукт после доказанного отсутствия банковской выплаты."""
+    row.payout_key = None
+    row.close_idempotency_key = None
+    row.payout_amount = None
+    row.payout_account_id = None
+    row.payout_nonce = None
+
+
 def emit_close_response(payload: dict, response: Response | None) -> dict:
-    """Возвращает сохранённый ответ закрытия вклада с суммой в Decimal.
+    """Возвращает подписанный исход закрытия, сохраняя Decimal успешного ответа.
 
     Аргументы:
         payload: JSON первого выполнения. Сумма в нём хранится строкой.
@@ -1033,11 +1075,40 @@ def emit_close_response(payload: dict, response: Response | None) -> dict:
         Статус, сумма возврата и подписанный чек.
     """
     apply_receipt_headers(response, payload["signed_receipt"])
+    if payload.get("status") == "rejected":
+        return payload
     return {
         "status": "success",
         "returned_amount": Decimal(str(payload["returned_amount"])),
         "signed_receipt": payload["signed_receipt"],
     }
+
+
+def _signed_close_payload(
+    kind: str, product_id: str, owner: str, account_id: str, amount: Decimal, key: str, nonce: str | None,
+    *,
+    rejection_reason: str | None = None,
+) -> dict:
+    """Подписывает результат выплаты либо подтверждённое отсутствие движения."""
+    rejected = rejection_reason is not None
+    value = canonical_amount(amount)
+    amount_field = "requested_amount" if rejected else "returned_amount"
+    data = {
+        "idempotency_key": key,
+        "client_id": owner,
+        f"{kind}_id": product_id,
+        amount_field: value,
+        "to_bank_account_id": account_id,
+    }
+    if rejection_reason is not None:
+        data["reason"] = rejection_reason
+    receipt = get_receipt_signer().create_and_sign_receipt(
+        action=f"invest_{kind}_close",
+        data=data,
+        request_nonce=nonce,
+        status="rejected" if rejected else "completed",
+    )
+    return {"status": "rejected" if rejected else "success", amount_field: value, "signed_receipt": receipt}
 
 
 async def credit_deposit_return(
@@ -1173,13 +1244,16 @@ def _is_recorded_close_error(exc: HTTPException) -> bool:
     return exc.status_code in {400, 409} and "уже закрыт" in detail
 
 
-async def _recorded_close_result(model_cls: type, row_id: str, key: str, response: Response | None) -> dict | None:
+async def _recorded_close_result(
+    model_cls: type, row_id: str, key: str, req: CloseProductRequest, response: Response | None
+) -> dict | None:
     """Возвращает сохранённый ответ, если продукт уже закрыт.
 
     Аргументы:
         model_cls: Модель вклада или копилки.
         row_id: Идентификатор строки.
         key: Ключ идемпотентности закрытия.
+        req: Реквизиты, которые должен подтверждать сохранённый ответ.
         response: HTTP-ответ для подписи чека.
 
     Возвращает:
@@ -1194,6 +1268,8 @@ async def _recorded_close_result(model_cls: type, row_id: str, key: str, respons
             return None
         stored = signed_response(row, key, "close_idempotency_key", "close_response_payload")
         if stored is not None:
+            if not _close_receipt_matches(stored, req, str(row.client_id or "")):
+                raise HTTPException(409, _KEY_CONFLICT)
             return emit_close_response(stored, response)
     raise HTTPException(409, "Продукт уже закрыт, выплата не повторяется")
 
@@ -1236,6 +1312,7 @@ async def _settle_failed_close(
     key: str,
     model_cls: type,
     row_id: str,
+    req: CloseProductRequest,
     response: Response | None,
     operation_type: str,
     description: str,
@@ -1254,6 +1331,7 @@ async def _settle_failed_close(
         key: Ключ идемпотентности закрытия.
         model_cls: Модель вклада или копилки.
         row_id: Идентификатор продукта.
+        req: Реквизиты исходного закрытия.
         response: HTTP-ответ для подписи чека.
         operation_type: Тип проводки отката.
         description: Назначение отката.
@@ -1269,7 +1347,7 @@ async def _settle_failed_close(
         Уменьшает баланс банка только когда выплата этого запроса не закреплена закрытием.
     """
     if isinstance(exc, HTTPException) and _is_recorded_close_error(exc):
-        recorded = await _recorded_close_result(model_cls, row_id, key, response)
+        recorded = await _recorded_close_result(model_cls, row_id, key, req, response)
         if recorded is not None:
             return recorded
         if inserted:
@@ -1282,7 +1360,7 @@ async def _settle_failed_close(
             )
         raise exc
     try:
-        recorded = await _recorded_close_result(model_cls, row_id, key, response)
+        recorded = await _recorded_close_result(model_cls, row_id, key, req, response)
     except HTTPException:
         raise
     if recorded is not None:
@@ -1298,6 +1376,123 @@ async def _settle_failed_close(
     if isinstance(exc, HTTPException):
         raise exc
     raise HTTPException(500, failure_detail) from exc
+
+
+def _prepare_close_intent(
+    row: Deposit | SavingsAccount, req: CloseProductRequest, key: str, request: Request | None
+) -> Decimal:
+    """Привязывает выплату к реквизитам под блокировкой строки продукта."""
+    nonce = _request_nonce(request) if req.client_id is not None else None
+    if row.payout_nonce is not None and (nonce is None or req.client_id is None):
+        raise HTTPException(409, _KEY_CONFLICT)
+    if row.payout_account_id and row.payout_account_id != req.to_bank_account_id:
+        raise HTTPException(409, _KEY_CONFLICT)
+    amount = Decimal(str(row.balance if row.payout_amount is None else row.payout_amount))
+    if req.expected_returned_amount is not None and req.expected_returned_amount != amount:
+        code = 412 if req.client_id is not None and row.payout_key is None else 409
+        raise HTTPException(code, "Сумма возврата изменилась после подтверждения")
+    row.payout_key = key
+    row.close_idempotency_key = key
+    row.payout_amount = canonical_amount(amount)
+    row.payout_account_id = req.to_bank_account_id
+    if row.payout_nonce is None:
+        row.payout_nonce = nonce
+    return amount
+
+
+async def _commit_close_intent(session) -> None:
+    """Резервирует ключ за одним продуктом до проводки возврата в банке."""
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        raise HTTPException(409, _KEY_CONFLICT) from exc
+
+
+async def _read_close_attempt(idb, key: str) -> InvestmentCloseAttempt | None:
+    """Читает постоянную привязку ключа закрытия к продукту."""
+    row = await idb.scalar(select(InvestmentCloseAttempt).where(InvestmentCloseAttempt.idempotency_key == key))
+    return row if isinstance(row, InvestmentCloseAttempt) else None
+
+
+def _rejected_close_replay(
+    attempt: InvestmentCloseAttempt | None, kind: str, product_id: str, req: CloseProductRequest, *, signed: bool
+) -> dict | None:
+    """Возвращает отказ при точном повторе и запрещает повторное использование ключа."""
+    if attempt is None:
+        return None
+    if (
+        not signed
+        or attempt.client_id != req.client_id
+        or attempt.product_id != product_id
+        or attempt.action != f"invest_{kind}_close"
+    ):
+        raise HTTPException(409, _KEY_CONFLICT)
+    payload = signed_response(attempt, attempt.idempotency_key, payload_attr="rejection_payload")
+    if payload is None:
+        return None
+    data = _receipt_data(payload)
+    if data.get("to_bank_account_id") != req.to_bank_account_id or (
+        req.expected_returned_amount is not None
+        and not same_amount(data.get("requested_amount"), req.expected_returned_amount)
+    ):
+        raise HTTPException(409, _KEY_CONFLICT)
+    return payload
+
+
+def _reserve_close_attempt(idb, kind: str, product_id: str, owner: str, key: str) -> None:
+    """Резервирует подписанный ключ до фиксации намерения выплаты."""
+    idb.add(InvestmentCloseAttempt(
+        idempotency_key=key, client_id=owner, product_id=product_id, action=f"invest_{kind}_close"
+    ))
+
+
+async def _settle_signed_close(
+    model: type[Deposit] | type[SavingsAccount], product_id: str, key: str, req: CloseProductRequest,
+    response: Response | None,
+) -> dict:
+    """Удерживает блокировку намерения до банковской проводки и записи квитанции."""
+    async with invest_db() as idb:
+        row = await idb.scalar(select(model).where(model.id == product_id).with_for_update())
+        if row is None:
+            raise HTTPException(404, "Инвестиционный продукт не найден")
+        owner = str(row.client_id)
+        kind = "deposit" if model is Deposit else "savings"
+        attempt = await _read_close_attempt(idb, key)
+        rejection = _rejected_close_replay(attempt, kind, product_id, req, signed=True)
+        if rejection is not None:
+            return emit_close_response(rejection, response)
+        stored = signed_response(row, key, "close_idempotency_key", "close_response_payload")
+        if stored is not None:
+            if not _close_receipt_matches(stored, req, owner):
+                raise HTTPException(409, _KEY_CONFLICT)
+            return emit_close_response(stored, response)
+        if row.status != "active" or row.payout_key != key or row.payout_nonce is None or owner != req.client_id:
+            raise HTTPException(409, "Исходное намерение закрытия недоступно")
+        if row.payout_account_id != req.to_bank_account_id or row.payout_amount is None:
+            raise HTTPException(409, _KEY_CONFLICT)
+        amount = Decimal(str(row.payout_amount))
+        if req.expected_returned_amount is not None and req.expected_returned_amount != amount:
+            raise HTTPException(409, _KEY_CONFLICT)
+
+        if model is Deposit and await _eod_deposit_already_paid(product_id):
+            raise HTTPException(503, "Результат закрытия продукта требует сверки")
+        operation_type = "transfer_in_invest" if model is Deposit else "transfer_in_savings"
+        description = "Закрытие вклада" if model is Deposit else "Закрытие накопительного счета"
+        try:
+            await credit_deposit_return(
+                req.to_bank_account_id, amount, key, owner, description=description, operation_type=operation_type
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Банковское зачисление требует сверки") from exc
+
+        try:
+            payload = _signed_close_payload(
+                kind, product_id, owner, req.to_bank_account_id, amount, key, row.payout_nonce
+            )
+            await _commit_product_close(idb, row, key, payload)
+        except Exception as exc:
+            raise HTTPException(503, "Результат закрытия продукта требует сверки") from exc
+    return emit_close_response(payload, response)
 
 
 @router.post("/deposits/{deposit_id}/close")
@@ -1329,34 +1524,49 @@ async def close_deposit(
         Создаёт доходную проводку банка и переводит вклад в статус closed.
     """
     idem_key = require_idempotency_key(request, req.idempotency_key)
+    signed = req.client_id is not None and _request_nonce(request) is not None
     async with invest_db() as idb:
         dep = await idb.scalar(select(Deposit).where(Deposit.id == deposit_id).with_for_update())
         if not dep:
             raise HTTPException(404, "Вклад не найден")
+        owner_client_id = str(dep.client_id or "")
+        attempt = await _read_close_attempt(idb, idem_key)
+        rejection = _rejected_close_replay(attempt, "deposit", deposit_id, req, signed=signed)
+        if rejection is not None:
+            return emit_close_response(rejection, response)
         stored = signed_response(dep, idem_key, "close_idempotency_key", "close_response_payload")
         if stored is not None:
-            if not _close_receipt_matches(stored, req.to_bank_account_id):
-                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+            if not _close_receipt_matches(stored, req, owner_client_id):
+                raise HTTPException(409, _KEY_CONFLICT)
             return emit_close_response(stored, response)
+        if req.client_id is not None and owner_client_id != req.client_id:
+            raise HTTPException(403, "Вклад не принадлежит указанному клиенту")
         if dep.status == "closed":
             raise HTTPException(409, "Вклад уже закрыт, выплата не повторяется")
         if dep.status != "active":
             raise HTTPException(409, "Вклад не оплачен")
-        amount_to_return = Decimal(str(dep.balance))
-        owner_client_id = str(dep.client_id) if dep.client_id else ""
+        if await _eod_deposit_already_paid(deposit_id):
+            raise HTTPException(409, "Выплата по вкладу уже выполнена при закрытии дня")
         if dep.payout_key and dep.payout_key != idem_key:
-            unpaid_eod = str(dep.payout_key).startswith("eod-mature:") and not await _bank_claim_exists(dep.payout_key)
+            unpaid_eod = (
+                dep.payout_account_id is None
+                and str(dep.payout_key).startswith("eod-mature:")
+                and not await _bank_claim_exists(dep.payout_key)
+            )
             if not unpaid_eod:
                 raise HTTPException(409, "Выплата по вкладу уже начата другим ключом")
-            dep.payout_key = idem_key
-        if not dep.payout_key:
-            dep.payout_key = idem_key
-            dep.payout_amount = canonical_amount(amount_to_return)
-        else:
-            amount_to_return = Decimal(str(dep.payout_amount))
-        await idb.commit()
+        amount_to_return = _prepare_close_intent(dep, req, idem_key, request)
+        if signed and attempt is None:
+            _reserve_close_attempt(idb, "deposit", deposit_id, owner_client_id, idem_key)
+        await _commit_close_intent(idb)
+
+    if signed:
+        return await _settle_signed_close(Deposit, deposit_id, idem_key, req, response)
 
     if await _eod_deposit_already_paid(deposit_id):
+        if req.client_id is not None:
+            await _clear_payout_intent(Deposit, deposit_id, idem_key)
+            raise HTTPException(409, "Выплата по вкладу уже выполнена при закрытии дня")
         inserted = False
     else:
         inserted = False
@@ -1368,7 +1578,11 @@ async def close_deposit(
                 owner_client_id,
             )
         except HTTPException as exc:
-            if exc.status_code == 409 and await _income_claim_matches(idem_key, amount_to_return):
+            if (
+                req.client_id is None
+                and exc.status_code == 409
+                and await _income_claim_matches(idem_key, req.to_bank_account_id, amount_to_return)
+            ):
                 inserted = False
             else:
                 if exc.status_code != 409 or not await _bank_claim_exists(idem_key):
@@ -1386,6 +1600,8 @@ async def close_deposit(
                 raise HTTPException(404, "Вклад не найден")
             stored = signed_response(dep, idem_key, "close_idempotency_key", "close_response_payload")
             if stored is not None:
+                if not _close_receipt_matches(stored, req, str(dep.client_id or "")):
+                    raise HTTPException(409, _KEY_CONFLICT)
                 return emit_close_response(stored, response)
             if dep.status == "closed":
                 raise HTTPException(409, "Вклад уже закрыт, выплата не повторяется")
@@ -1393,24 +1609,11 @@ async def close_deposit(
                 raise HTTPException(409, "Вклад не оплачен")
             if dep.payout_key != idem_key and not await _eod_deposit_already_paid(deposit_id):
                 raise HTTPException(409, "Выплата по вкладу уже начата другим ключом")
-            amount_now = Decimal(str(dep.payout_amount or dep.balance))
-            request_nonce = None
-            if request is not None:
-                request_nonce = getattr(request.state, "enclave_nonce", None) or request.headers.get("X-Nonce")
-            receipt = get_receipt_signer().create_and_sign_receipt(
-                action="invest_deposit_close",
-                data={
-                    "deposit_id": deposit_id,
-                    "returned_amount": str(amount_now),
-                    "to_bank_account_id": req.to_bank_account_id,
-                },
-                request_nonce=request_nonce,
+            amount_now = Decimal(str(dep.balance if dep.payout_amount is None else dep.payout_amount))
+            payload = _signed_close_payload(
+                "deposit", deposit_id, owner_client_id, req.to_bank_account_id, amount_now, idem_key,
+                dep.payout_nonce or _request_nonce(request),
             )
-            payload = {
-                "status": "success",
-                "returned_amount": str(amount_now),
-                "signed_receipt": receipt,
-            }
             await _commit_product_close(idb, dep, idem_key, payload)
     except Exception as exc:
         return await _settle_failed_close(
@@ -1421,6 +1624,7 @@ async def close_deposit(
             key=idem_key,
             model_cls=Deposit,
             row_id=deposit_id,
+            req=req,
             response=response,
             operation_type="compensation_deposit_close",
             description="Откат зачисления: закрытие вклада не зафиксировано",
@@ -1460,29 +1664,36 @@ async def close_savings(
         Создаёт доходную проводку банка и переводит копилку в статус closed.
     """
     idem_key = require_idempotency_key(request, req.idempotency_key)
+    signed = req.client_id is not None and _request_nonce(request) is not None
     async with invest_db() as idb:
         sav = await idb.scalar(select(SavingsAccount).where(SavingsAccount.id == savings_id).with_for_update())
         if not sav:
             raise HTTPException(404, "Накопительный счет не найден")
+        owner_client_id = str(sav.client_id or "")
+        attempt = await _read_close_attempt(idb, idem_key)
+        rejection = _rejected_close_replay(attempt, "savings", savings_id, req, signed=signed)
+        if rejection is not None:
+            return emit_close_response(rejection, response)
         stored = signed_response(sav, idem_key, "close_idempotency_key", "close_response_payload")
         if stored is not None:
-            if not _close_receipt_matches(stored, req.to_bank_account_id):
-                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+            if not _close_receipt_matches(stored, req, owner_client_id):
+                raise HTTPException(409, _KEY_CONFLICT)
             return emit_close_response(stored, response)
+        if req.client_id is not None and owner_client_id != req.client_id:
+            raise HTTPException(403, "Накопительный счет не принадлежит указанному клиенту")
         if sav.status == "closed":
             raise HTTPException(409, "Счет уже закрыт, выплата не повторяется")
         if sav.status != "active":
             raise HTTPException(409, "Копилка не оплачена")
-        amount_to_return = Decimal(str(sav.balance))
-        owner_client_id = str(sav.client_id) if sav.client_id else ""
         if sav.payout_key and sav.payout_key != idem_key:
             raise HTTPException(409, "Выплата по копилке уже начата другим ключом")
-        if not sav.payout_key:
-            sav.payout_key = idem_key
-            sav.payout_amount = canonical_amount(amount_to_return)
-        else:
-            amount_to_return = Decimal(str(sav.payout_amount))
-        await idb.commit()
+        amount_to_return = _prepare_close_intent(sav, req, idem_key, request)
+        if signed and attempt is None:
+            _reserve_close_attempt(idb, "savings", savings_id, owner_client_id, idem_key)
+        await _commit_close_intent(idb)
+
+    if signed:
+        return await _settle_signed_close(SavingsAccount, savings_id, idem_key, req, response)
 
     inserted = False
     try:
@@ -1497,12 +1708,9 @@ async def close_savings(
             operation_type="transfer_in_savings",
         )
     except HTTPException as exc:
-        if exc.status_code == 409 and await _income_claim_matches(idem_key, amount_to_return):
-            inserted = False
-        else:
-            if exc.status_code != 409 or not await _bank_claim_exists(idem_key):
-                await _clear_payout_intent(SavingsAccount, savings_id, idem_key)
-            raise
+        if exc.status_code != 409 or not await _bank_claim_exists(idem_key):
+            await _clear_payout_intent(SavingsAccount, savings_id, idem_key)
+        raise
     except Exception as exc:
         if not await _bank_claim_exists(idem_key):
             await _clear_payout_intent(SavingsAccount, savings_id, idem_key)
@@ -1515,6 +1723,8 @@ async def close_savings(
                 raise HTTPException(404, "Накопительный счет не найден")
             stored = signed_response(sav, idem_key, "close_idempotency_key", "close_response_payload")
             if stored is not None:
+                if not _close_receipt_matches(stored, req, str(sav.client_id or "")):
+                    raise HTTPException(409, _KEY_CONFLICT)
                 return emit_close_response(stored, response)
             if sav.status == "closed":
                 raise HTTPException(409, "Счет уже закрыт, выплата не повторяется")
@@ -1522,24 +1732,11 @@ async def close_savings(
                 raise HTTPException(409, "Копилка не оплачена")
             if sav.payout_key != idem_key:
                 raise HTTPException(409, "Выплата по копилке уже начата другим ключом")
-            amount_now = Decimal(str(sav.payout_amount or sav.balance))
-            request_nonce = None
-            if request is not None:
-                request_nonce = getattr(request.state, "enclave_nonce", None) or request.headers.get("X-Nonce")
-            receipt = get_receipt_signer().create_and_sign_receipt(
-                action="invest_savings_close",
-                data={
-                    "savings_id": savings_id,
-                    "returned_amount": str(amount_now),
-                    "to_bank_account_id": req.to_bank_account_id,
-                },
-                request_nonce=request_nonce,
+            amount_now = Decimal(str(sav.balance if sav.payout_amount is None else sav.payout_amount))
+            payload = _signed_close_payload(
+                "savings", savings_id, owner_client_id, req.to_bank_account_id, amount_now, idem_key,
+                sav.payout_nonce or _request_nonce(request),
             )
-            payload = {
-                "status": "success",
-                "returned_amount": str(amount_now),
-                "signed_receipt": receipt,
-            }
             await _commit_product_close(idb, sav, idem_key, payload)
     except Exception as exc:
         return await _settle_failed_close(
@@ -1550,6 +1747,7 @@ async def close_savings(
             key=idem_key,
             model_cls=SavingsAccount,
             row_id=savings_id,
+            req=req,
             response=response,
             operation_type="compensation_savings_close",
             description="Откат зачисления: закрытие копилки не зафиксировано",
@@ -1560,39 +1758,275 @@ async def close_savings(
     return emit_close_response(payload, response)
 
 
-@router.post("/broker-accounts/{account_id}/strategy/subscribe")
-async def subscribe_strategy(account_id: str, req: StrategySubscription):
-    """
-    Подключить брокерский счет к инвестиционной стратегии.
-    Воркеры будут использовать эту стратегию для начисления доходности.
-    """
+def _strategy_snapshot(strategy: InvestmentStrategy) -> dict:
+    """Сериализует условия каталога для сверки и квитанции подписки."""
+    return InvestmentStrategyResponse.model_validate(strategy).model_dump(mode="json")
+
+
+def _strategy_replay(
+    row: StrategyOperation, req: StrategyClientRequest, account_id: str, action: str, strategy_id: str | None
+) -> dict:
+    """Проверяет реквизиты повтора каталожной операции."""
+    stored = signed_response(row, str(row.idempotency_key))
+    data = _receipt_data(stored)
+    receipt = stored["signed_receipt"].get("receipt", {})
+    expected_previous = "previous_strategy_id" in req.model_fields_set
+    expected_terms = getattr(req, "expected_strategy_terms", None)
+    if (
+        receipt.get("action") != action
+        or data.get("client_id") != req.client_id
+        or data.get("broker_id") != account_id
+        or data.get("strategy_id") != strategy_id
+        or (expected_previous and data.get("previous_strategy_id") != req.previous_strategy_id)
+        or (
+            expected_terms is not None
+            and InvestmentStrategyResponse.model_validate(data.get("strategy_terms")) != expected_terms
+        )
+    ):
+        raise HTTPException(409, _KEY_CONFLICT)
+    return stored
+
+
+async def _change_strategy(
+    account_id: str,
+    req: StrategyClientRequest,
+    strategy_id: str | None,
+    request: Request | None,
+    response: Response | None,
+) -> dict:
+    """Меняет каталожную подписку и сохраняет квитанцию в той же транзакции."""
+    key = None
+    if req.idempotency_key is not None or (request is not None and request.headers.get("X-Idempotency-Key")):
+        key = require_idempotency_key(request, req.idempotency_key)
+        if not req.client_id:
+            raise HTTPException(400, "Для подписанной операции требуется client_id")
+
+    action = "invest_strategy_subscribe" if strategy_id is not None else "invest_strategy_unsubscribe"
     async with invest_db() as idb:
-        acc = await idb.scalar(select(BrokerAccount).where(BrokerAccount.id == account_id))
+        acc = await idb.scalar(select(BrokerAccount).where(BrokerAccount.id == account_id).with_for_update())
         if not acc:
             raise HTTPException(404, "Брокерский счет не найден")
+        if key is not None:
+            previous = await idb.scalar(select(StrategyOperation).where(StrategyOperation.idempotency_key == key))
+            if previous is not None:
+                payload = _strategy_replay(previous, req, account_id, action, strategy_id)
+                apply_receipt_headers(response, payload["signed_receipt"])
+                return payload
+        if req.client_id is not None and str(acc.client_id or "") != req.client_id:
+            raise HTTPException(403, "Брокерский счет не принадлежит указанному клиенту")
+        if acc.status not in {None, "active"}:
+            raise HTTPException(409, "Брокерский счет неактивен")
+        previous_strategy_id = acc.strategy_id
+        if "previous_strategy_id" in req.model_fields_set and previous_strategy_id != req.previous_strategy_id:
+            raise HTTPException(412 if key is not None else 409, "Каталожная подписка изменилась после подтверждения")
 
-        acc.strategy_id = req.strategy_id
-        if not acc.next_commission_date:
-            acc.next_commission_date = datetime.now() + relativedelta(months=1)
-        await idb.commit()
-        log_info(
-            "InvestAPI",
-            f"Брокерский счет {account_id} подписан на стратегию {req.strategy_id}",
-        )
-        return {"status": "success"}
+        terms = None
+        if strategy_id is not None:
+            strat = await idb.get(InvestmentStrategy, strategy_id, with_for_update=True)
+            if strat is None:
+                raise HTTPException(404, "Инвестиционная стратегия не найдена")
+            if key is not None:
+                terms = _strategy_snapshot(strat)
+                expected_terms = getattr(req, "expected_strategy_terms", None)
+                if expected_terms is not None and InvestmentStrategyResponse.model_validate(terms) != expected_terms:
+                    raise HTTPException(412, "Условия каталожной стратегии изменились после подтверждения")
+            if not acc.next_commission_date:
+                acc.next_commission_date = datetime.now() + relativedelta(months=1)
+
+        acc.strategy_id = strategy_id
+        payload = {"status": "success"}
+        if key is not None:
+            receipt = get_receipt_signer().create_and_sign_receipt(
+                action=action,
+                data={
+                    "idempotency_key": key,
+                    "client_id": req.client_id,
+                    "broker_id": account_id,
+                    "strategy_id": strategy_id,
+                    "previous_strategy_id": previous_strategy_id,
+                    "strategy_terms": terms,
+                },
+                request_nonce=_request_nonce(request),
+            )
+            payload["signed_receipt"] = receipt
+            idb.add(
+                StrategyOperation(
+                    idempotency_key=key,
+                    client_id=req.client_id,
+                    response_payload=json.dumps(payload, ensure_ascii=False),
+                )
+            )
+        try:
+            await idb.commit()
+        except IntegrityError as exc:
+            raise HTTPException(409, _KEY_CONFLICT) from exc
+    if key is not None:
+        apply_receipt_headers(response, payload["signed_receipt"])
+    return payload
+
+
+@router.post("/broker-accounts/{account_id}/strategy/subscribe")
+async def subscribe_strategy(
+    account_id: str, req: StrategySubscription, request: Request = None, response: Response = None
+) -> dict:
+    """Подключает указанный брокерский счёт к существующей стратегии каталога."""
+    if not req.strategy_id:
+        raise HTTPException(400, "Требуется идентификатор каталожной стратегии")
+    return await _change_strategy(account_id, req, req.strategy_id, request, response)
 
 
 @router.post("/broker-accounts/{account_id}/strategy/unsubscribe")
-async def unsubscribe_strategy(account_id: str):
-    """
-    Отключить брокерский счет от текущей инвестиционной стратегии.
-    """
-    async with invest_db() as idb:
-        acc = await idb.scalar(select(BrokerAccount).where(BrokerAccount.id == account_id))
-        if not acc:
-            raise HTTPException(404, "Брокерский счет не найден")
+async def unsubscribe_strategy(
+    account_id: str, req: StrategyClientRequest | None = None, request: Request = None, response: Response = None
+) -> dict:
+    """Отключает счёт от текущей стратегии каталога."""
+    return await _change_strategy(account_id, req or StrategyClientRequest(), None, request, response)
 
-        acc.strategy_id = None
+
+_OPERATION_STORAGE = {
+    _DEPOSIT.action: (Deposit, "idempotency_key", "response_payload"),
+    _SAVINGS.action: (SavingsAccount, "idempotency_key", "response_payload"),
+    _BROKER.action: (BrokerAccount, "idempotency_key", "response_payload"),
+    "invest_deposit_close": (Deposit, "close_idempotency_key", "close_response_payload"),
+    "invest_savings_close": (SavingsAccount, "close_idempotency_key", "close_response_payload"),
+    "invest_strategy_subscribe": (StrategyOperation, "idempotency_key", "response_payload"),
+    "invest_strategy_unsubscribe": (StrategyOperation, "idempotency_key", "response_payload"),
+}
+
+_OPEN_BY_ACTION = {spec.action: spec for spec in (_DEPOSIT, _SAVINGS, _BROKER)}
+_CLOSE_BY_ACTION = {
+    "invest_deposit_close": (Deposit, "deposit", "transfer_in_invest"),
+    "invest_savings_close": (SavingsAccount, "savings", "transfer_in_savings"),
+}
+
+
+@router.get("/clients/{client_id}/operations/{action}/{idempotency_key}")
+async def get_operation_receipt(client_id: str, action: str, idempotency_key: str, response: Response) -> dict:
+    """Возвращает сохранённую квитанцию одного клиента без повторного движения."""
+    async with invest_db() as idb:
+        receipt = await _find_operation_receipt(idb, client_id, action, idempotency_key)
+    return _operation_receipt_response(receipt, response)
+
+
+async def _find_operation_receipt(idb, client_id: str, action: str, key: str) -> dict | None:
+    """Читает завершённую квитанцию ровно с указанными владельцем и действием."""
+    storage = _OPERATION_STORAGE.get(action)
+    if storage is None:
+        return None
+    model, key_attr, payload_attr = storage
+    stmt = select(model).where(getattr(model, key_attr) == key, model.client_id == client_id)
+    row = await idb.scalar(stmt)
+    stored = signed_response(row, key, key_attr, payload_attr)
+    if stored is None and action in _CLOSE_BY_ACTION:
+        attempt = await _read_close_attempt(idb, key)
+        if attempt is not None and attempt.client_id == client_id and attempt.action == action:
+            stored = signed_response(attempt, key, payload_attr="rejection_payload")
+    if stored is None:
+        return None
+    receipt = stored["signed_receipt"]
+    data = _receipt_data(stored)
+    if (
+        receipt.get("receipt", {}).get("action") != action
+        or data.get("client_id") != client_id
+        or data.get("idempotency_key") != key
+    ):
+        return None
+    return receipt
+
+
+def _operation_receipt_response(receipt: dict | None, response: Response) -> dict:
+    """Возвращает доказательство либо нейтральное отсутствие результата."""
+    if receipt is None:
+        raise HTTPException(404, "Подписанная квитанция операции не найдена")
+    apply_receipt_headers(response, receipt)
+    return {"signed_receipt": receipt}
+
+
+async def _complete_posted_open(idb, spec: _OpenProduct, client_id: str, key: str) -> dict | None:
+    """Доводит оплаченное открытие под блокировкой без команды списания."""
+    intent = await _locked_open_intent(idb, key)
+    if intent is None:
+        return None
+    initial = json.loads(intent.request_payload)
+    params = initial["parameters"]
+    if params["client_id"] != client_id or params["action"] != spec.action:
+        return None
+    receipt = await _find_operation_receipt(idb, client_id, spec.action, key)
+    if receipt is not None:
+        return receipt
+    req = OpenProductRequest(
+        client_id=params["client_id"],
+        from_bank_account_id=params["from_bank_account_id"],
+        initial_amount=params["amount"],
+        term_months=params["term_months"],
+        expected_rate=params["expected_rate"],
+        idempotency_key=key,
+    )
+    if not _rate_matches_confirmation(req, initial["terms"]) or await _open_payment_state(spec, req, key) != "posted":
+        return None
+    row = await idb.scalar(select(spec.model).where(spec.model.idempotency_key == key).with_for_update())
+    if row is not None and row.client_id != client_id:
+        raise HTTPException(409, _KEY_CONFLICT)
+    if row is not None and row.status == "active":
+        payload = await _recover_open_response(idb, row, spec, req, key, intent.request_nonce)
+    elif row is None or row.status == "unfunded":
+        payload = await _persist_open_product(
+            idb, spec, req, key, initial["terms"], intent.request_nonce, row.id if row is not None else None
+        )
+    else:
+        return None
+    return payload["signed_receipt"]
+
+
+async def _resolve_close_attempt(idb, action: str, client_id: str, key: str) -> dict | None:
+    """Фиксирует доказанный исход закрытия под блокировкой продукта."""
+    model, kind, operation_type = _CLOSE_BY_ACTION[action]
+    stmt = select(model).where(model.close_idempotency_key == key, model.client_id == client_id).with_for_update()
+    row = await idb.scalar(stmt)
+    if row is None or row.status == "closed":
+        return await _find_operation_receipt(idb, client_id, action, key)
+    if (
+        row.status != "active"
+        or row.payout_key != key
+        or row.payout_account_id is None
+        or row.payout_nonce is None
+        or row.payout_amount is None
+    ):
+        return None
+    amount = Decimal(str(row.payout_amount))
+    state = await _bank_movement_state(
+        key, operation_type, row.payout_account_id, amount, "income", for_close_recovery=True
+    )
+    if state == "posted":
+        payload = _signed_close_payload(kind, row.id, client_id, row.payout_account_id, amount, key, row.payout_nonce)
+        await _commit_product_close(idb, row, key, payload)
+        return payload["signed_receipt"]
+    if state in {"absent", "conflict"}:
+        attempt = await _read_close_attempt(idb, key)
+        if attempt is None or (attempt.action, attempt.client_id, attempt.product_id) != (action, client_id, row.id):
+            return None
+        reason = "bank_idempotency_conflict" if state == "conflict" else "bank_movement_absent"
+        payload = _signed_close_payload(
+            kind, row.id, client_id, row.payout_account_id, amount, key, row.payout_nonce, rejection_reason=reason
+        )
+        attempt.rejection_payload = json.dumps(payload, ensure_ascii=False)
+        _release_payout_intent(row)
         await idb.commit()
-        log_info("InvestAPI", f"Брокерский счет {account_id} отписан от стратегии")
-        return {"status": "success"}
+        return payload["signed_receipt"]
+    return None
+
+
+@router.post("/clients/{client_id}/operations/{action}/{idempotency_key}/recover")
+async def recover_operation(
+    client_id: str, action: str, idempotency_key: str, request: Request, response: Response
+) -> dict:
+    """Фиксирует доказанный результат исходного намерения без нового движения."""
+    if not getattr(request.state, "enclave_nonce", None):
+        raise HTTPException(403, "Для восстановления инвестиционной операции требуется подписанный запрос")
+    async with invest_db() as idb:
+        receipt = await _find_operation_receipt(idb, client_id, action, idempotency_key)
+        if receipt is None and action in _OPEN_BY_ACTION:
+            receipt = await _complete_posted_open(idb, _OPEN_BY_ACTION[action], client_id, idempotency_key)
+        elif receipt is None and action in _CLOSE_BY_ACTION:
+            receipt = await _resolve_close_attempt(idb, action, client_id, idempotency_key)
+    return _operation_receipt_response(receipt, response)

@@ -1,4 +1,4 @@
-"""Сериализует вызовы одного потока файлового checkpointer между процессами."""
+"""Сериализует вызовы одного потока файловой БД SQLite между процессами."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,7 +17,19 @@ else:
 
 @contextmanager
 def lock_sqlite_thread(db_path: Path, thread_id: str) -> Iterator[None]:
-    """Удерживает блокировку ОС для пары файловой БД и потока до закрытия дескриптора."""
+    """Удерживает блокировку ОС для пары файловой БД и потока до закрытия дескриптора.
+
+    Аргументы:
+        db_path: Путь к файлу SQLite.
+        thread_id: Идентификатор потока выполнения графа.
+
+    Возвращает:
+        Контекстный менеджер, освобождающий блокировку при выходе.
+
+    Вызывает:
+        PermissionError: Каталог или файл блокировок является символической ссылкой либо невалидным объектом.
+        ValueError: Блокировка потока занята другим вызовом дольше допустимого ожидания.
+    """
     directory = db_path.with_name(f"{db_path.name}.runtime-locks")
     directory.mkdir(mode=0o700, exist_ok=True)
     if directory.is_symlink() or not directory.is_dir():

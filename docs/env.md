@@ -45,9 +45,21 @@ CLI читает настройки из окружения процесса. Д
 | `AGENT_RUNTIME_BANK_CLIENT_KEY` | В окружении CLI. Путь к PEM-файлу закрытого RSA-ключа клиентского сертификата |
 | `AGENT_RUNTIME_BANK_SERVER_CERT` | В окружении CLI. Путь к доверенному PEM-сертификату банка для проверки подписанных квитанций |
 | `AGENT_RUNTIME_CLIENT_ID` | В окружении CLI. Необязательный идентификатор клиента по умолчанию для доверенного контекста (переопределяется флагом `--client-id`) |
-| `AGENT_RUNTIME_STATE_DB` | В окружении CLI. Путь к локальному файлу SQLite для `SqliteCheckpointSaver` и `SqliteBankOperationStore`. Обязателен при `--confirm` и `--reject` |
+| `AGENT_RUNTIME_STATE_DB` | В окружении CLI. Путь к локальному файлу SQLite для чекпоинтов Supervisor, журналов банка и инвестиций, учебных стратегий и поручений. Файл обязателен для инвестиционных черновиков и для `--confirm` и `--reject` |
 
 Для подключения банковской ветки задай полный комплект из пяти `AGENT_RUNTIME_BANK_*` (доверенные CA в `AGENT_RUNTIME_BANK_CA` обязательны). Если не задана ни одна из пяти переменных, банковский подграф остаётся выключенным (`branch_unavailable`); неполный комплект отклоняется при запуске. Для `https://simulation-api.internal` включи в PEM-набор `AGENT_RUNTIME_BANK_CA` и корень платформы, и внутренний корень Caddy. Клиент не передаёт `X-Proxy-Secret`: его добавляет Caddy после проверки клиентского TLS-сертификата. При создании файловой БД в `AGENT_RUNTIME_STATE_DB` рантайм ограничивает права выделенного каталога до `0o700` и файла БД (включая `-wal`/`-shm`) до `0o600` на POSIX.
+
+### Настройки инвестиционной ветки
+
+| Переменная | Где задаётся и для чего |
+| --- | --- |
+| `AGENT_RUNTIME_INVEST_URL` | В окружении CLI. HTTPS origin Caddy для локальной симуляции, например `https://simulation-api.internal` |
+| `AGENT_RUNTIME_INVEST_CA` | Путь к PEM-набору CA для проверки TLS и сертификата подписи квитанций. Для `simulation-api.internal` нужны корень платформы и внутренний корень Caddy |
+| `AGENT_RUNTIME_INVEST_CLIENT_CERT` | Путь к клиентскому PEM-сертификату с ролью `invest_operator`, `bank_operator` или `AI Autonomous Financial Agent` в `OU` |
+| `AGENT_RUNTIME_INVEST_CLIENT_KEY` | Путь к закрытому RSA-ключу клиентского сертификата |
+| `AGENT_RUNTIME_INVEST_SERVER_CERT` | Путь к доверенному PEM-сертификату подписи шлюза симуляции (`bank.crt` на учебном стенде) |
+
+Задай либо все пять переменных, либо оставь их пустыми для выключения ветки. Рантайм получает клиента из `--client-id` или `AGENT_RUNTIME_CLIENT_ID`. Для изменений и повторной сверки используй тот же файл `AGENT_RUNTIME_STATE_DB`. Учебный торговый адаптер хранит поручения там же. [Запуск инвестиционной ветки](runtime.md#локальный-запуск-supervisor)
 
 ---
 

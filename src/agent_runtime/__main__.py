@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 import sys
 from dataclasses import asdict
 
-from .bank_http import HttpBankClient
-from .bank_store import SqliteBankOperationStore, SqliteCheckpointSaver
-from .rag import RagSearchError
-from .rag_http import HttpRagSearch
+from .bank.http import HttpBankClient
+from .bank.store import SqliteBankOperationStore
+from .invest.graph import InvestRuntime
+from .invest.http import HttpInvestClient
+from .invest.store import InvestStore
+from .rag.graph import RagSearchError
+from .rag.http import HttpRagSearch
+from .shared.sqlite_checkpointer import SqliteCheckpointSaver
+from .shared.vertex import VertexModel, VertexModelConfig
 from .supervisor import MAX_MESSAGE_LENGTH, Supervisor
-from .vertex import VertexModel, VertexModelConfig
 
 _MAX_INPUT_BYTES = MAX_MESSAGE_LENGTH * 4
 _CLIENT_ID_ENV = "AGENT_RUNTIME_CLIENT_ID"
@@ -24,7 +29,7 @@ def main() -> int:
     """Обрабатывает запрос Supervisor, подтверждение операции или чтение источника RAG.
 
     Возвращает:
-        Код завершения процесса: ``0`` при успехе, ``1`` при ошибке модели/RAG/банка,
+        Код завершения процесса: ``0`` при успехе, ``1`` при ошибке модели или подграфа,
         ``2`` при неверных параметрах или нарушении прав, ``130`` при прерывании.
 
     Побочные эффекты:
@@ -46,8 +51,7 @@ def main() -> int:
     parser.add_argument("--draft-hash", help="Контрольный SHA-256 хэш проекта операции.")
     arguments = parser.parse_args()
 
-    checkpointer: SqliteCheckpointSaver | None = None
-    operation_store: SqliteBankOperationStore | None = None
+    stores = ExitStack()
     try:
         if arguments.rag_source is not None:
             if arguments.confirm or arguments.reject:
@@ -61,31 +65,17 @@ def main() -> int:
 
         client_id = _resolve_client_id(arguments.client_id)
 
-        if arguments.confirm or arguments.reject:
+        is_decision = arguments.confirm or arguments.reject
+        if is_decision:
             if not arguments.thread_id:
                 raise ValueError("Для --confirm и --reject необходимо указать --thread-id.")
             if not client_id:
                 raise ValueError("Для --confirm и --reject необходимо указать --client-id или AGENT_RUNTIME_CLIENT_ID.")
             if arguments.operation_id is None and arguments.draft_hash is None:
                 raise ValueError("Для --confirm и --reject необходимо указать --operation-id или --draft-hash.")
-            checkpointer, operation_store = _open_state_stores()
-            if checkpointer is None or operation_store is None:
-                raise ValueError("Для --confirm и --reject необходимо задать AGENT_RUNTIME_STATE_DB.")
-            bank_service = HttpBankClient.from_env()
-            supervisor = Supervisor(
-                None,
-                bank_service=bank_service,
-                checkpointer=checkpointer,
-                operation_store=operation_store,
-            )
-            result = supervisor.resume(
-                thread_id=arguments.thread_id,
-                client_id=client_id,
-                approved=bool(arguments.confirm),
-                operation_id=arguments.operation_id,
-                draft_hash=arguments.draft_hash,
-            )
-            print(json.dumps(asdict(result)))
+            rag_search = None
+            model = None
+            message = None
         else:
             if arguments.operation_id is not None or arguments.draft_hash is not None:
                 raise ValueError(
@@ -95,16 +85,34 @@ def main() -> int:
             rag_search = HttpRagSearch.from_env()
             bank_service = HttpBankClient.from_env()
             model = VertexModel(VertexModelConfig.from_env())
-            checkpointer, operation_store = _open_state_stores()
-            supervisor = Supervisor(
-                model,
-                rag_search=rag_search,
-                bank_service=bank_service,
-                checkpointer=checkpointer,
-                operation_store=operation_store,
+
+        checkpointer, operation_store = _open_state_stores(stores)
+        if is_decision:
+            if checkpointer is None:
+                raise ValueError("Для --confirm и --reject необходимо задать AGENT_RUNTIME_STATE_DB.")
+            bank_service = HttpBankClient.from_env()
+        supervisor = Supervisor(
+            model,
+            rag_search=rag_search,
+            bank_service=bank_service,
+            invest_runtime=_open_invest_runtime(stores, model),
+            checkpointer=checkpointer,
+            operation_store=operation_store,
+        )
+        if message is None:
+            result = supervisor.resume(
+                thread_id=arguments.thread_id,
+                client_id=client_id,
+                approved=bool(arguments.confirm),
+                operation_id=arguments.operation_id,
+                draft_hash=arguments.draft_hash,
             )
+        else:
             result = supervisor.run(message, client_id=client_id, thread_id=arguments.thread_id)
-            print(json.dumps(asdict(result)))
+        payload = asdict(result)
+        if result.route != "invest":
+            payload.pop("invest_data")
+        print(json.dumps(payload))
     except (ValueError, PermissionError) as error:
         print(str(error), file=sys.stderr)
         return 2
@@ -114,13 +122,8 @@ def main() -> int:
     except KeyboardInterrupt:
         return 130
     finally:
-        try:
-            if operation_store is not None:
-                operation_store.close()
-        finally:
-            if checkpointer is not None:
-                checkpointer.close()
-    return 1 if result.status in ("model_error", "rag_error", "bank_error") else 0
+        stores.close()
+    return 1 if result.status in ("model_error", "rag_error", "bank_error", "invest_error") else 0
 
 
 def _resolve_client_id(explicit: str | None) -> str | None:
@@ -134,18 +137,27 @@ def _resolve_client_id(explicit: str | None) -> str | None:
     return env_value or None
 
 
-def _open_state_stores() -> tuple[SqliteCheckpointSaver | None, SqliteBankOperationStore | None]:
+def _open_state_stores(stores: ExitStack) -> tuple[SqliteCheckpointSaver | None, SqliteBankOperationStore | None]:
     """Открывает постоянные SQLite-хранилища, если задана переменная ``AGENT_RUNTIME_STATE_DB``."""
     raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
     if not raw_path:
         return None, None
     checkpointer = SqliteCheckpointSaver(raw_path)
-    try:
-        operation_store = SqliteBankOperationStore(raw_path)
-    except Exception:
-        checkpointer.close()
-        raise
+    stores.callback(checkpointer.close)
+    operation_store = SqliteBankOperationStore(raw_path)
+    stores.callback(operation_store.close)
     return checkpointer, operation_store
+
+
+def _open_invest_runtime(stores: ExitStack, model: VertexModel | None) -> InvestRuntime | None:
+    """Открывает инвестиционную ветку и разрешает черновики при постоянном хранилище."""
+    service = HttpInvestClient.from_env()
+    if service is None:
+        return None
+    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
+    store = InvestStore(raw_path or ":memory:")
+    stores.callback(store.close)
+    return InvestRuntime(service, store, model, allow_drafts=bool(raw_path and raw_path != ":memory:"))
 
 
 def _read_message() -> str:

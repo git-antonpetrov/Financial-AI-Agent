@@ -21,8 +21,8 @@ from pydantic import ValidationError
 
 from src.agent_runtime import RagHit, RagSearchError, Supervisor
 from src.agent_runtime import __main__ as cli
-from src.agent_runtime.rag import MAX_RAG_HITS
-from src.agent_runtime.rag_http import HttpRagSearch
+from src.agent_runtime.rag.graph import MAX_RAG_HITS
+from src.agent_runtime.rag.http import HttpRagSearch
 from src.common.rag_wire import receipt_payload, request_payload, response_receipt
 
 _ORIGIN = "https://rag.example.test:8443"
@@ -158,7 +158,7 @@ def _mock_http_client(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.
         assert kwargs["follow_redirects"] is False
         return client(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr("src.agent_runtime.rag_http.httpx.Client", build)
+    monkeypatch.setattr("src.agent_runtime.rag.http.httpx.Client", build)
 
 
 @pytest.fixture(scope="module")
@@ -517,7 +517,7 @@ def test_rag_client_rechecks_signing_certificate_lifetime_on_reply(
             """Возвращает время после истечения срока тестового сертификата."""
             return after_expiration
 
-    monkeypatch.setattr("src.agent_runtime.rag_http.datetime", Later)
+    monkeypatch.setattr("src.agent_runtime.rag.http.datetime", Later)
     _mock_http_client(monkeypatch, lambda request: _json_reply(request, receipt_key, {"hits": []}))
 
     with pytest.raises(RagSearchError, match="Сервис поиска не вернул пригодный результат"):
@@ -564,13 +564,13 @@ def test_rag_configuration_strips_env_and_validates_client_certificate(
     with pytest.raises(ValueError, match="Не удалось загрузить сертификаты или закрытый ключ поиска"):
         HttpRagSearch.from_env()
 
-    from src.agent_runtime import http_pki
+    from src.agent_runtime.shared import http_pki
 
     valid_server_cert = _issue_certificate(client_key, "server-valid", authority)
     dummy_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     dummy_tls.minimum_version = ssl.TLSVersion.TLSv1_3
     monkeypatch.setattr(
-        "src.agent_runtime.rag_http.load_mtls_materials",
+        "src.agent_runtime.rag.http.load_mtls_materials",
         lambda **kwargs: http_pki.LoadedMtlsMaterials(
             tls=dummy_tls,
             trusted_cas=(authority[0],),
