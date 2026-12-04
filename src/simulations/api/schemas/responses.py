@@ -1,10 +1,12 @@
 """Определяет схемы ответов API симуляций."""
 
 import datetime as dt
+import json
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import inspect as sa_inspect
 
 
 class BaseResponseModel(BaseModel):
@@ -184,7 +186,26 @@ class PortfolioResponse(BaseResponseModel):
 # ============================================================================
 
 
+def _parse_contract_spec(raw_spec: Any) -> dict[str, Any] | None:
+    """Преобразует JSON-строку спецификации контракта в словарь или возвращает None."""
+    if raw_spec is None:
+        return None
+    if isinstance(raw_spec, dict):
+        return raw_spec
+    if isinstance(raw_spec, str):
+        text = raw_spec.strip()
+        if not text:
+            return None
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict):
+            raise ValueError("contract_spec должен быть JSON-объектом")
+        return parsed
+    raise ValueError("Некорректный тип contract_spec")
+
+
 class WalletResponse(BaseResponseModel):
+    """Возвращает полные сведения о кошельке цифрового рубля."""
+
     id: str | None = None
     client_id: str | None = None
     wallet_number: str | None = None
@@ -194,7 +215,18 @@ class WalletResponse(BaseResponseModel):
     opened_at: dt.datetime | None = None
 
 
+class WalletLookupResponse(BaseResponseModel):
+    """Возвращает публичные реквизиты получателя без раскрытия остатка."""
+
+    id: str | None = None
+    client_id: str | None = None
+    wallet_number: str | None = None
+    status: str | None = "active"
+
+
 class RubleTransactionResponse(BaseResponseModel):
+    """Возвращает операцию цифрового рубля и опциональную подписанную квитанцию."""
+
     id: str | None = None
     sender_wallet_id: str | None = None
     receiver_wallet_id: str | None = None
@@ -203,20 +235,111 @@ class RubleTransactionResponse(BaseResponseModel):
     smart_contract_id: str | None = None
     signature: str | None = None
     timestamp: dt.datetime | None = None
+    signed_receipt: SignedReceiptResponse | dict[str, Any] | None = None
+
+
+class SmartContractEventResponse(BaseResponseModel):
+    """Возвращает подтверждённое внешнее событие смарт-контракта."""
+
+    id: str | None = None
+    contract_id: str | None = None
+    event_type: str | None = None
+    status: str | None = None
+    oracle_name: str | None = None
+    reason: str | None = None
+    occurred_at: dt.datetime | None = None
 
 
 class SmartContractResponse(BaseResponseModel):
+    """Возвращает смарт-контракт с безопасным чтением событий и разбором спецификации."""
+
     id: str | None = None
     creator_wallet_id: str | None = None
     receiver_wallet_id: str | None = None
     amount: Decimal | None = Field(default=Decimal("0.00"))
     condition_type: str | None = None
     contract_code: str | None = None
+    contract_spec: dict[str, Any] | None = None
+    contract_hash: str | None = None
+    template_id: str | None = None
+    template_version: str | None = None
+    timezone: str | None = None
+    scheduled_at: dt.datetime | None = None
+    expires_at: dt.datetime | None = None
+    cancelled_at: dt.datetime | None = None
+    allow_cancel: bool = True
     condition_status: str | None = "pending"
     status: str | None = "active"
     error_message: str | None = None
     created_at: dt.datetime | None = None
     executed_at: dt.datetime | None = None
+    events: list[SmartContractEventResponse] = Field(default_factory=list)
+    signed_receipt: SignedReceiptResponse | dict[str, Any] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _prepare_orm_or_dict(cls, value: Any) -> Any:
+        """Избегает ленивой догрузки unloaded-связей async SQLAlchemy и разбирает contract_spec."""
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, dict):
+            data = dict(value)
+            data["contract_spec"] = _parse_contract_spec(data.get("contract_spec"))
+            if data.get("allow_cancel") is None:
+                data["allow_cancel"] = True
+            if data.get("events") is None:
+                data["events"] = []
+            return data
+
+        insp = sa_inspect(value, raiseerr=False)
+        unloaded = getattr(insp, "unloaded", set()) if insp is not None else set()
+        is_transient = bool(getattr(insp, "transient", False)) if insp is not None else True
+
+        scalar_fields = (
+            "id",
+            "creator_wallet_id",
+            "receiver_wallet_id",
+            "amount",
+            "condition_type",
+            "contract_code",
+            "contract_spec",
+            "contract_hash",
+            "template_id",
+            "template_version",
+            "timezone",
+            "scheduled_at",
+            "expires_at",
+            "cancelled_at",
+            "allow_cancel",
+            "condition_status",
+            "status",
+            "error_message",
+            "created_at",
+            "executed_at",
+        )
+        extracted: dict[str, Any] = {}
+        for field in scalar_fields:
+            if insp is None or is_transient or field not in unloaded:
+                extracted[field] = getattr(value, field, None)
+            else:
+                extracted[field] = None
+
+        extracted["contract_spec"] = _parse_contract_spec(extracted.get("contract_spec"))
+        if extracted.get("allow_cancel") is None:
+            extracted["allow_cancel"] = True
+
+        if insp is None:
+            raw_events = getattr(value, "events", None)
+            extracted["events"] = list(raw_events) if isinstance(raw_events, (list, tuple)) else []
+        elif "events" not in unloaded:
+            raw_events = getattr(value, "events", None)
+            extracted["events"] = list(raw_events) if isinstance(raw_events, (list, tuple)) else []
+        else:
+            extracted["events"] = []
+
+        raw_receipt = getattr(value, "signed_receipt", None)
+        extracted["signed_receipt"] = raw_receipt if isinstance(raw_receipt, (dict, SignedReceiptResponse)) else None
+        return extracted
 
 
 # ============================================================================

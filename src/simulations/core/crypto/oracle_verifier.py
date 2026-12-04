@@ -1,5 +1,7 @@
 import base64
+import math
 import os
+import re
 import time
 
 from cryptography.exceptions import InvalidSignature
@@ -8,6 +10,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from src.simulations.core.crypto.enclave_verifier import NonceStore
+from src.simulations.smart_contracts.oracle_policy import contract_event_name, contract_oracle_name
+
+_SIGNED_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,256}")
 
 
 class OracleKeyManager:
@@ -99,9 +104,10 @@ class OracleVerifier:
         key_manager: OracleKeyManager | None = None,
         nonce_store: NonceStore | None = None,
         max_drift_seconds: int = 300,
-    ):
+    ) -> None:
+        """Настраивает ключ и выделенный журнал nonce для подписей оракула."""
         self.key_manager = key_manager or OracleKeyManager()
-        self.nonce_store = nonce_store or NonceStore()
+        self.nonce_store = nonce_store if nonce_store is not None else NonceStore(namespace="oracle")
         self.max_drift_seconds = max_drift_seconds
 
     @staticmethod
@@ -111,16 +117,42 @@ class OracleVerifier:
         oracle_name: str | None,
         nonce: str | None = None,
         timestamp: float | str | None = None,
+        event_type: str | None = None,
     ) -> bytes:
-        name = oracle_name or "default_oracle"
+        """Формирует канонический набор байтов обновления условия или события оракула.
+
+        Аргументы:
+            contract_id: Идентификатор смарт-контракта.
+            status: Статус условия или события.
+            oracle_name: Имя источника события.
+            nonce: Одноразовый маркер запроса.
+            timestamp: Временная метка Unix.
+            event_type: Тип конкретного события или None для legacy-подписи.
+
+        Возвращает:
+            Байтовое представление канонической строки в UTF-8.
+
+        Вызывает:
+            ValueError: Поле подписи нельзя однозначно представить в канонической строке.
+        """
+        if _SIGNED_TOKEN.fullmatch(contract_id) is None or status not in ("fulfilled", "failed"):
+            raise ValueError("Некорректный идентификатор или статус события оракула")
+        name = contract_oracle_name(oracle_name)
+        event_part = f":event={contract_event_name(event_type)}" if event_type is not None else ""
         if nonce is not None or timestamp is not None:
-            ts_str = str(int(float(timestamp))) if timestamp is not None else ""
+            ts_val = float(timestamp) if timestamp is not None else None
+            if ts_val is not None and not math.isfinite(ts_val):
+                raise ValueError("Некорректная метка времени оракула")
+            ts_str = str(int(ts_val)) if ts_val is not None else ""
             nonce_str = str(nonce) if nonce is not None else ""
+            if nonce is not None and _SIGNED_TOKEN.fullmatch(nonce_str) is None:
+                raise ValueError("Некорректный nonce оракула")
             payload = (
-                f"oracle_update:contract={contract_id}:status={status}:oracle={name}:ts={ts_str}:nonce={nonce_str}"
+                f"oracle_update:contract={contract_id}:status={status}:oracle={name}"
+                f"{event_part}:ts={ts_str}:nonce={nonce_str}"
             )
             return payload.encode()
-        return f"oracle_update:contract={contract_id}:status={status}:oracle={name}".encode()
+        return f"oracle_update:contract={contract_id}:status={status}:oracle={name}{event_part}".encode()
 
     def sign_condition(
         self,
@@ -130,15 +162,38 @@ class OracleVerifier:
         private_key: rsa.RSAPrivateKey | None = None,
         nonce: str | None = None,
         timestamp: float | str | None = None,
+        event_type: str | None = None,
     ) -> str:
-        """
-        Создает цифровую подпись оракула (для тестирования или сервиса оракула).
+        """Создаёт цифровую подпись оракула для условия или события контракта.
+
+        Аргументы:
+            contract_id: Идентификатор смарт-контракта.
+            status: Статус условия или события.
+            oracle_name: Имя источника события.
+            private_key: Закрытый ключ подписи, если отличается от настроенного.
+            nonce: Одноразовый маркер запроса.
+            timestamp: Временная метка Unix.
+            event_type: Тип события или None для совместимости со старой подписью.
+
+        Возвращает:
+            Подпись RSA-PSS в кодировке Base64.
+
+        Вызывает:
+            RuntimeError: Закрытый ключ оракула недоступен.
+            ValueError: Передан пустой event_type.
         """
         key = private_key or self.key_manager.get_private_key()
         if not key:
             raise RuntimeError("Приватный ключ оракула недоступен для создания подписи")
 
-        payload = self.get_canonical_payload(contract_id, status, oracle_name, nonce=nonce, timestamp=timestamp)
+        payload = self.get_canonical_payload(
+            contract_id,
+            status,
+            oracle_name,
+            nonce=nonce,
+            timestamp=timestamp,
+            event_type=event_type,
+        )
         signature = key.sign(
             payload,
             padding.PSS(
@@ -157,47 +212,54 @@ class OracleVerifier:
         signature_b64: str,
         nonce: str | None = None,
         timestamp: float | str | None = None,
+        event_type: str | None = None,
     ) -> tuple[bool, str]:
-        """
-        Проверяет подпись оракула под данными обновления контракта с защитой от Replay-атак (SEC-14).
+        """Проверяет подпись оракула с защитой от повтора и привязкой к event_type.
+
+        Аргументы:
+            contract_id: Идентификатор смарт-контракта.
+            status: Заявленный статус условия или события.
+            oracle_name: Имя источника события.
+            signature_b64: Подпись в Base64.
+            nonce: Одноразовый маркер запроса.
+            timestamp: Временная метка Unix.
+            event_type: Тип события или None для legacy-режима.
+
+        Возвращает:
+            Кортеж из признака валидности подписи и текстового пояснения.
         """
         if not signature_b64 or not signature_b64.strip():
             return False, "Подпись оракула отсутствует"
 
-        # SEC-14: Для верификации подписи оракула строго обязательны параметры timestamp и nonce (защита от Replay)
         if timestamp is None or nonce is None:
             return False, "Для верификации подписи оракула обязательны параметры timestamp и nonce (SEC-14)"
-
-        # SEC-14: Проверка дрейфа времени (Timestamp Skew)
-        if timestamp is not None:
-            try:
-                ts_val = float(timestamp)
-                now = time.time()
-                drift = abs(now - ts_val)
-                if drift > self.max_drift_seconds:
-                    return (
-                        False,
-                        f"Метка времени оракула устарела (дрейф {drift:.1f}с > {self.max_drift_seconds}с)",
-                    )
-            except (ValueError, TypeError):
-                return False, "Некорректный формат метки времени timestamp"
-
-        # SEC-14: Проверка одноразового nonce для предотвращения Replay-атак
-        if nonce is not None:
-            if not self.nonce_store.record_nonce_if_new(nonce):
-                return (
-                    False,
-                    f"Обнаружена Replay-атака: данный nonce оракула '{nonce}' уже был использован",
-                )
-
         try:
-            sig_bytes = base64.b64decode(signature_b64.strip().encode("ascii"))
-        except Exception:
+            ts_val = float(timestamp)
+        except (OverflowError, ValueError, TypeError):
+            return False, "Некорректный формат метки времени timestamp"
+        if not math.isfinite(ts_val):
+            return False, "Некорректный формат метки времени timestamp"
+        drift = abs(time.time() - int(ts_val))
+        if drift > self.max_drift_seconds:
+            return False, f"Метка времени оракула устарела (дрейф {drift:.1f}с > {self.max_drift_seconds}с)"
+        try:
+            sig_bytes = base64.b64decode(signature_b64.strip(), validate=True)
+        except ValueError:
             return False, "Неверный base64 формат подписи оракула"
 
         try:
+            payload = self.get_canonical_payload(
+                contract_id,
+                status,
+                oracle_name,
+                nonce=nonce,
+                timestamp=ts_val,
+                event_type=event_type,
+            )
+        except ValueError as exc:
+            return False, str(exc)
+        try:
             public_key = self.key_manager.load_public_key()
-            payload = self.get_canonical_payload(contract_id, status, oracle_name, nonce=nonce, timestamp=timestamp)
             public_key.verify(
                 sig_bytes,
                 payload,
@@ -207,15 +269,13 @@ class OracleVerifier:
                 ),
                 hashes.SHA256(),
             )
-            return True, "Подпись оракула валидна"
         except InvalidSignature:
-            if nonce is not None:
-                self.nonce_store.discard_nonce(nonce)
             return False, "Цифровая подпись оракула недействительна"
-        except Exception as e:
-            if nonce is not None:
-                self.nonce_store.discard_nonce(nonce)
-            return False, f"Ошибка проверки подписи оракула: {e}"
+        except (TypeError, ValueError):
+            return False, "Ошибка проверки подписи оракула"
+        if not self.nonce_store.record_nonce_if_new(nonce, ttl=2 * self.max_drift_seconds + 1):
+            return False, "Обнаружена Replay-атака: nonce оракула уже был использован"
+        return True, "Подпись оракула валидна"
 
 
 # Синглтон оракула

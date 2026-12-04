@@ -11,6 +11,9 @@ from dataclasses import asdict
 
 from .bank.http import HttpBankClient
 from .bank.store import SqliteBankOperationStore
+from .digital.graph import DigitalRuntime
+from .digital.http import HttpDigitalClient
+from .digital.store import DigitalStore
 from .invest.graph import InvestRuntime
 from .invest.http import HttpInvestClient
 from .invest.store import InvestStore
@@ -96,6 +99,7 @@ def main() -> int:
             rag_search=rag_search,
             bank_service=bank_service,
             invest_runtime=_open_invest_runtime(stores, model),
+            digital_runtime=_open_digital_runtime(stores, model),
             checkpointer=checkpointer,
             operation_store=operation_store,
         )
@@ -112,6 +116,8 @@ def main() -> int:
         payload = asdict(result)
         if result.route != "invest":
             payload.pop("invest_data")
+        if result.route != "digital":
+            payload.pop("digital_data")
         print(json.dumps(payload))
     except (ValueError, PermissionError) as error:
         print(str(error), file=sys.stderr)
@@ -123,7 +129,7 @@ def main() -> int:
         return 130
     finally:
         stores.close()
-    return 1 if result.status in ("model_error", "rag_error", "bank_error", "invest_error") else 0
+    return 1 if result.status in ("model_error", "rag_error", "bank_error", "invest_error", "digital_error") else 0
 
 
 def _resolve_client_id(explicit: str | None) -> str | None:
@@ -158,6 +164,17 @@ def _open_invest_runtime(stores: ExitStack, model: VertexModel | None) -> Invest
     store = InvestStore(raw_path or ":memory:")
     stores.callback(store.close)
     return InvestRuntime(service, store, model, allow_drafts=bool(raw_path and raw_path != ":memory:"))
+
+
+def _open_digital_runtime(stores: ExitStack, model: VertexModel | None) -> DigitalRuntime | None:
+    """Открывает ветку цифрового рубля и разрешает черновики при постоянном хранилище."""
+    service = HttpDigitalClient.from_env()
+    if service is None:
+        return None
+    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
+    store = DigitalStore(raw_path or ":memory:")
+    stores.callback(store.close)
+    return DigitalRuntime(service, store, model, allow_drafts=bool(raw_path and raw_path != ":memory:"))
 
 
 def _read_message() -> str:

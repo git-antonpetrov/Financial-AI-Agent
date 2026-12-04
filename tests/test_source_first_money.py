@@ -1042,8 +1042,15 @@ def test_smart_contract_reads_header_key_and_invest_replay_checks_params(monkeyp
             frozen_balance=Decimal("0.00"),
             status="active",
         )
+        receiver = Wallet(
+            id="wallet_sc_receiver",
+            client_id="client_2",
+            balance=Decimal("10.00"),
+            frozen_balance=Decimal("0.00"),
+            status="active",
+        )
         ruble = MemorySession()
-        ruble.rows.append(creator)
+        ruble.rows.extend([creator, receiver])
         monkeypatch.setattr("src.simulations.api.routers.ruble.ruble_db", lambda: context(ruble))
         header_request = Request(
             {
@@ -1057,7 +1064,7 @@ def test_smart_contract_reads_header_key_and_invest_replay_checks_params(monkeyp
             receiver_wallet_id="wallet_sc_receiver",
             amount=Decimal("60.00"),
             condition_type="наступление_даты",
-            contract_code="release_all()",
+            contract_code="def execute(ctx):\n    return False",
             idempotency_key=None,
         )
         created = await create_smart_contract("wallet_sc_creator", contract_req, request=header_request)

@@ -5,6 +5,7 @@ import json
 from decimal import Decimal
 from unittest.mock import MagicMock
 
+from sqlalchemy import inspect
 from sqlalchemy.dialects import postgresql
 
 from src.simulations.api.routers.invest import (
@@ -51,6 +52,14 @@ class CatalogSession:
     async def refresh(self, row: object) -> None:
         """Оставляет строку как есть: идентификатор уже задан кодом."""
         return None
+
+    async def get(self, model: type[object], key: str) -> object | None:
+        """Возвращает запись указанной модели по её первичному ключу."""
+        primary_key = inspect(model).primary_key[0].key
+        return next(
+            (row for row in self.rows if isinstance(row, model) and getattr(row, primary_key, None) == key),
+            None,
+        )
 
     async def scalar(self, stmt: object) -> object | None:
         """Возвращает строку, чей идентификатор или ключ есть в тексте запроса."""
