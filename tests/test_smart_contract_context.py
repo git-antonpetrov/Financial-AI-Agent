@@ -1,9 +1,21 @@
 import sys
 import os
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import pytest
+from src.common.smart_contracts import (
+    ContractContext as CommonContractContext,
+    SandboxExecutionError as CommonSandboxExecutionError,
+    SmartContractSandbox as CommonSmartContractSandbox,
+)
 from src.simulations.smart_contracts.dsl.context import ContractContext
+from src.simulations.smart_contracts.sandbox.executor import (
+    SandboxExecutionError,
+    SmartContractSandbox,
+)
 
 
 def test_valid_transfer_within_limit():
@@ -53,6 +65,15 @@ def test_transfer_negative_or_zero_amount():
         ctx.transfer("w-creator", "w-receiver", -10.0)
 
 
+@pytest.mark.parametrize("amount", ["0.004", "1.005", "NaN", "Infinity"])
+def test_transfer_requires_finite_whole_kopeks(amount: str) -> None:
+    """Не записывает перевод, если сумма не выражается в целых копейках."""
+    ctx = ContractContext("c-1", "w-creator", "w-receiver", 100.0, "fulfilled")
+    with pytest.raises(ValueError):
+        ctx.transfer("w-creator", "w-receiver", amount)
+    assert ctx._requested_transfers == []
+
+
 def test_context_amount_and_identifiers_immutable():
     """Тест защиты от модификации лимита суммы контракта и идентификаторов (SEC-04)."""
     ctx = ContractContext("c-1", "w-creator", "w-receiver", 100.0, "fulfilled")
@@ -64,3 +85,112 @@ def test_context_amount_and_identifiers_immutable():
 
     with pytest.raises(AttributeError, match="Модификация защищенного атрибута"):
         ctx._amount = 999999.0
+
+
+def test_common_smart_contracts_reexports_identity():
+    """Проверяет перенос DSL и песочницы в src.common.smart_contracts с сохранением реэкспортов."""
+    assert CommonContractContext is ContractContext
+    assert CommonSandboxExecutionError is SandboxExecutionError
+    assert CommonSmartContractSandbox is SmartContractSandbox
+
+
+def test_events_require_trusted_oracle_when_configured():
+    """При непустом trusted_oracles отклоняет события без доверенного oracle_name."""
+    ctx_restricted = ContractContext(
+        "c-oracle",
+        "w-creator",
+        "w-receiver",
+        100.0,
+        "pending",
+        trusted_oracles=["trusted_a"],
+        events={
+            "str_ev": "fulfilled",
+            "none_ev": {"status": "fulfilled", "oracle_name": None},
+            "blank_ev": {"status": "fulfilled", "oracle_name": "  "},
+            "untrusted_ev": {"status": "fulfilled", "oracle_name": "rogue"},
+            "ok_ev": {"status": "fulfilled", "oracle_name": "trusted_a"},
+        },
+    )
+    assert ctx_restricted.get_event_status("str_ev") == "pending"
+    assert ctx_restricted.get_event_status("none_ev") == "pending"
+    assert ctx_restricted.get_event_status("blank_ev") == "pending"
+    assert ctx_restricted.get_event_status("untrusted_ev") == "pending"
+    assert ctx_restricted.get_event_status("ok_ev") == "fulfilled"
+
+    # Без trusted_oracles строковый формат по-прежнему принимается
+    ctx_open = ContractContext(
+        "c-open",
+        "w-creator",
+        "w-receiver",
+        100.0,
+        "pending",
+        events={"str_ev": "fulfilled"},
+    )
+    assert ctx_open.get_event_status("str_ev") == "fulfilled"
+
+
+def test_events_respect_occurred_at_and_expires_at():
+    """Игнорирует будущие, просроченные и некорректные метки occurred_at событий."""
+    now_dt = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    exp_dt = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+
+    ctx = ContractContext(
+        "c-time",
+        "w-creator",
+        "w-receiver",
+        100.0,
+        "pending",
+        current_datetime=now_dt,
+        expires_at=exp_dt,
+        trusted_oracles=["oracle_a"],
+        events={
+            "timely_dt": {"status": "fulfilled", "oracle_name": "oracle_a", "occurred_at": now_dt - timedelta(minutes=1)},
+            "timely_iso": {
+                "status": "fulfilled",
+                "oracle_name": "oracle_a",
+                "occurred_at": "2026-12-10T11:30:00Z",
+            },
+            "no_timestamp": SimpleNamespace(status="fulfilled", oracle_name="oracle_a"),
+            "future_ev": {
+                "status": "fulfilled",
+                "oracle_name": "oracle_a",
+                "occurred_at": now_dt + timedelta(seconds=1),
+            },
+            "bad_ts": {"status": "fulfilled", "oracle_name": "oracle_a", "occurred_at": "not-a-datetime"},
+            "bad_type_ts": {"status": "fulfilled", "oracle_name": "oracle_a", "occurred_at": 123456},
+        },
+    )
+    assert ctx.get_event_status("timely_dt") == "fulfilled"
+    assert ctx.get_event_status("timely_iso") == "fulfilled"
+    assert ctx.get_event_status("no_timestamp") == "fulfilled"
+    assert ctx.get_event_status("future_ev") == "pending"
+    assert ctx.get_event_status("bad_ts") == "pending"
+    assert ctx.get_event_status("bad_type_ts") == "pending"
+
+    # На границе и после expires_at события отклоняются
+    ctx_after = ContractContext(
+        "c-late",
+        "w-creator",
+        "w-receiver",
+        100.0,
+        "pending",
+        current_datetime=exp_dt + timedelta(hours=1),
+        expires_at=exp_dt,
+        trusted_oracles=["oracle_a"],
+        events={
+            "before_exp": {
+                "status": "fulfilled",
+                "oracle_name": "oracle_a",
+                "occurred_at": exp_dt - timedelta(seconds=1),
+            },
+            "exact_exp": {"status": "fulfilled", "oracle_name": "oracle_a", "occurred_at": exp_dt},
+            "after_exp": {
+                "status": "fulfilled",
+                "oracle_name": "oracle_a",
+                "occurred_at": exp_dt + timedelta(minutes=5),
+            },
+        },
+    )
+    assert ctx_after.get_event_status("before_exp") == "fulfilled"
+    assert ctx_after.get_event_status("exact_exp") == "pending"
+    assert ctx_after.get_event_status("after_exp") == "pending"

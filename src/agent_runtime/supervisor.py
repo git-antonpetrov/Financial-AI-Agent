@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from contextvars import Context
+from contextvars import Context, ContextVar
 import copy
 from dataclasses import asdict, dataclass
 import secrets
@@ -25,21 +25,30 @@ from .bank.graph import BankGraph, BankRuntimeContext, outcome_from_record
 from .bank.models import BankModel, BankService, BankStatus, sanitize_card_text
 from .bank.store import BankOperationStore, InMemoryBankOperationStore
 from .bank.tools import draft_hash_matches
+from .digital.models import DigitalConfirmationError, DigitalResult, DigitalStatus
 from .instructions import SUPERVISOR_INSTRUCTION
-from .invest.models import InvestResult, InvestStatus
+from .invest.models import InvestConfirmationError, InvestResult, InvestStatus
 from .rag.graph import RagGraph, RagHit, RagSearch, RagStatus
 from .shared.models import ModelCallError, Route, validate_identifier
 from .shared.sqlite_checkpointer import SqliteCheckpointSaver
 
 if TYPE_CHECKING:
+    from .digital.graph import DigitalRuntime
     from .invest.graph import InvestRuntime
 
 MAX_MESSAGE_LENGTH = 8192
 MAX_DECISION_LENGTH = 16_384
 MAX_REPLY_LENGTH = 3000
 RECURSION_LIMIT = 24
+_TRANSIENT_DIGITAL_MESSAGE: ContextVar[str | None] = ContextVar("_TRANSIENT_DIGITAL_MESSAGE", default=None)
 
-Status = Literal["answer", "clarify", "branch_unavailable", "model_error"] | RagStatus | BankStatus | InvestStatus
+Status = (
+    Literal["answer", "clarify", "branch_unavailable", "model_error"]
+    | RagStatus
+    | BankStatus
+    | InvestStatus
+    | DigitalStatus
+)
 
 _BRANCH_NAMES: dict[Route, str] = {
     "rag": "Поиск по базе знаний пока недоступен.",
@@ -98,6 +107,7 @@ class SupervisorResult:
     confirmation: dict[str, Any] | None = None
     bank_data: dict[str, Any] | None = None
     invest_data: dict[str, Any] | None = None
+    digital_data: dict[str, Any] | None = None
 
 
 class _GraphInput(TypedDict):
@@ -134,6 +144,7 @@ class Supervisor:
         bank_service: BankService | None = None,
         bank_model: BankModel | None = None,
         invest_runtime: InvestRuntime | None = None,
+        digital_runtime: DigitalRuntime | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         operation_store: BankOperationStore | None = None,
     ) -> None:
@@ -145,6 +156,7 @@ class Supervisor:
             bank_service: Банковский адаптер или ``None``.
             bank_model: Отдельная структурированная модель для банковской ветки или ``None``.
             invest_runtime: Настроенный инвестиционный подграф или ``None``.
+            digital_runtime: Настроенный подграф цифрового рубля или ``None``.
             checkpointer: Постоянный или оперативный checkpointer LangGraph.
             operation_store: Постоянное или оперативное хранилище банковских операций.
         """
@@ -152,6 +164,7 @@ class Supervisor:
         self._rag = RagGraph(rag_search) if rag_search is not None else None
         self._bank_service = bank_service
         self._invest = invest_runtime
+        self._digital = digital_runtime
         if bank_model is not None:
             self._bank_model: BankModel | None = bank_model
         elif isinstance(model, BankModel):
@@ -181,9 +194,17 @@ class Supervisor:
         graph.add_node("branch_unavailable", _branch_unavailable)
         graph.add_node("bank_missing_client", _bank_missing_client)
         graph.add_node("invest_missing_client", _invest_missing_client)
+        graph.add_node("digital_missing_client", _digital_missing_client)
         graph.add_node("model_error", _model_error)
         graph.add_edge(START, "decide")
-        routes = ["reply", "branch_unavailable", "bank_missing_client", "invest_missing_client", "model_error"]
+        routes = [
+            "reply",
+            "branch_unavailable",
+            "bank_missing_client",
+            "invest_missing_client",
+            "digital_missing_client",
+            "model_error",
+        ]
         if self._rag is not None:
             graph.add_node("rag", self._search_rag)
             graph.add_edge("rag", END)
@@ -198,11 +219,16 @@ class Supervisor:
             graph.add_node("invest", self._run_invest)
             graph.add_edge("invest", END)
             routes.append("invest")
+        if self._digital is not None:
+            graph.add_node("digital", self._run_digital)
+            graph.add_edge("digital", END)
+            routes.append("digital")
         graph.add_conditional_edges("decide", self._next_node, routes)
         graph.add_edge("reply", END)
         graph.add_edge("branch_unavailable", END)
         graph.add_edge("bank_missing_client", END)
         graph.add_edge("invest_missing_client", END)
+        graph.add_edge("digital_missing_client", END)
         graph.add_edge("model_error", END)
         self._graph = graph.compile(checkpointer=self._checkpointer)
 
@@ -330,10 +356,83 @@ class Supervisor:
             if existing_owner != clean_client_id:
                 raise PermissionError("Доступ к чужому потоку запрещён.")
 
-            if self._is_invest_operation(clean_thread_id, clean_client_id, clean_op_id, clean_hash):
-                return Context().run(
-                    self._resume_invest, clean_thread_id, clean_client_id, bool(approved), clean_op_id, clean_hash
-                )
+            saved_payload = snapshot.values.get("result_payload")
+            last_route = saved_payload.get("route") if isinstance(saved_payload, dict) else None
+
+            if clean_op_id is not None:
+                if self._digital is not None:
+                    digital_owner = self._digital.operation_owner(clean_op_id)
+                    if digital_owner is not None:
+                        if digital_owner != clean_client_id:
+                            raise PermissionError("Доступ к чужой операции запрещён.")
+                        return Context().run(
+                            self._resume_digital,
+                            clean_thread_id,
+                            clean_client_id,
+                            bool(approved),
+                            clean_op_id,
+                            clean_hash,
+                        )
+                if self._invest is not None:
+                    invest_store = getattr(self._invest, "_store", None)
+                    invest_op = invest_store.get(clean_op_id) if invest_store is not None else None
+                    if invest_op is not None:
+                        if invest_op.client_id != clean_client_id:
+                            raise PermissionError("Доступ к чужой операции запрещён.")
+                        return Context().run(
+                            self._resume_invest,
+                            clean_thread_id,
+                            clean_client_id,
+                            bool(approved),
+                            clean_op_id,
+                            clean_hash,
+                        )
+                    if self._invest.owns_operation(operation_id=clean_op_id, client_id=clean_client_id):
+                        return Context().run(
+                            self._resume_invest,
+                            clean_thread_id,
+                            clean_client_id,
+                            bool(approved),
+                            clean_op_id,
+                            clean_hash,
+                        )
+            elif clean_hash is not None:
+                if self._digital is not None and self._digital.has_operation(
+                    clean_thread_id, client_id=clean_client_id, draft_hash=clean_hash
+                ):
+                    return Context().run(
+                        self._resume_digital, clean_thread_id, clean_client_id, bool(approved), None, clean_hash
+                    )
+                if self._invest is not None and self._invest.has_operation(
+                    clean_thread_id, client_id=clean_client_id, draft_hash=clean_hash
+                ):
+                    return Context().run(
+                        self._resume_invest, clean_thread_id, clean_client_id, bool(approved), None, clean_hash
+                    )
+                if last_route == "digital":
+                    raise DigitalConfirmationError(
+                        "Переданный draft_hash не совпадает с операцией цифрового рубля в этом потоке."
+                    )
+                if last_route == "invest":
+                    raise InvestConfirmationError(
+                        "Переданный draft_hash не совпадает с инвестиционной операцией в этом потоке."
+                    )
+            else:
+                if last_route == "digital":
+                    has_digital_draft = (
+                        self._digital is not None
+                        and self._digital.has_draft_or_expire(clean_thread_id, client_id=clean_client_id)
+                    )
+                    if has_digital_draft or (
+                        isinstance(saved_payload, dict) and saved_payload.get("status") == "awaiting_confirmation"
+                    ):
+                        raise DigitalConfirmationError(
+                            "Для решения укажи operation_id или draft_hash из подтверждения."
+                        )
+                if last_route == "invest" and self._invest is not None and self._invest.has_pending(
+                    clean_thread_id, client_id=clean_client_id
+                ):
+                    raise InvestConfirmationError("Для решения укажи operation_id или draft_hash из подтверждения.")
 
             confirmation = snapshot.interrupts[0].value if snapshot.interrupts else None
             pending_id = confirmation.get("operation_id") if isinstance(confirmation, dict) else None
@@ -365,6 +464,14 @@ class Supervisor:
             if clean_op_id is not None:
                 existing_op = self._operation_store.get(clean_op_id)
                 if existing_op is None:
+                    if last_route == "digital":
+                        raise DigitalConfirmationError(
+                            "В указанном потоке нет операции цифрового рубля с переданными реквизитами."
+                        )
+                    if last_route == "invest":
+                        raise InvestConfirmationError(
+                            "В указанном потоке нет инвестиционной операции с переданными реквизитами."
+                        )
                     raise ValueError("В указанном потоке нет операции с переданными реквизитами.")
                 if existing_op.client_id != clean_client_id:
                     raise PermissionError("Доступ к чужой операции запрещён.")
@@ -448,13 +555,12 @@ class Supervisor:
             elif clean_hash is not None:
                 raise ValueError("В указанном потоке нет операции с переданными реквизитами.")
 
-            saved_payload = snapshot.values.get("result_payload")
             if isinstance(saved_payload, dict):
                 return _result_from_payload(saved_payload, thread_id=clean_thread_id)
             raise ValueError("Поток не содержит ожидающего подтверждения или сохранённого результата.")
 
     def reconcile_operation(self, *, operation_id: str, client_id: str) -> SupervisorResult:
-        """Сверяет зависшую банковскую или инвестиционную операцию для проверенного владельца.
+        """Сверяет зависшую банковскую, инвестиционную или цифровую операцию для проверенного владельца.
 
         Аргументы:
             operation_id: Идентификатор операции в журнале соответствующей ветки.
@@ -469,12 +575,27 @@ class Supervisor:
         """
         clean_op_id = validate_identifier(operation_id, field_name="operation_id")
         clean_client_id = validate_identifier(client_id, field_name="client_id")
-        if self._invest is not None and self._invest.owns_operation(
-            operation_id=clean_op_id, client_id=clean_client_id
-        ):
-            with tracing_context(enabled=False, parent=False):
-                outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
-            return _result_from_payload(_invest_payload(outcome), thread_id=outcome.get("thread_id"))
+        if self._digital is not None:
+            digital_owner = self._digital.operation_owner(clean_op_id)
+            if digital_owner is not None:
+                if digital_owner != clean_client_id:
+                    raise PermissionError("Доступ к чужой операции запрещён.")
+                with tracing_context(enabled=False, parent=False):
+                    outcome = self._digital.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                return _result_from_payload(_digital_payload(outcome), thread_id=outcome.get("thread_id"))
+        if self._invest is not None:
+            invest_store = getattr(self._invest, "_store", None)
+            invest_op = invest_store.get(clean_op_id) if invest_store is not None else None
+            if invest_op is not None:
+                if invest_op.client_id != clean_client_id:
+                    raise PermissionError("Доступ к чужой операции запрещён.")
+                with tracing_context(enabled=False, parent=False):
+                    outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                return _result_from_payload(_invest_payload(outcome), thread_id=outcome.get("thread_id"))
+            if self._invest.owns_operation(operation_id=clean_op_id, client_id=clean_client_id):
+                with tracing_context(enabled=False, parent=False):
+                    outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                return _result_from_payload(_invest_payload(outcome), thread_id=outcome.get("thread_id"))
         record = self._operation_store.get(clean_op_id)
         if record is None:
             raise ValueError("Операция не найдена.")
@@ -503,21 +624,26 @@ class Supervisor:
             bank_data=copy.deepcopy(outcome.get("bank_data")),
         )
 
-    def _is_invest_operation(
+    def _resume_digital(
         self,
         thread_id: str,
         client_id: str,
+        approved: bool,
         operation_id: str | None,
         draft_hash: str | None,
-    ) -> bool:
-        """Определяет ветку решения по точному реквизиту владельца."""
-        if self._invest is None:
-            return False
-        if operation_id is not None:
-            return self._invest.owns_operation(operation_id=operation_id, client_id=client_id)
-        return draft_hash is not None and self._invest.has_operation(
-            thread_id, client_id=client_id, draft_hash=draft_hash
-        )
+    ) -> SupervisorResult:
+        """Передаёт явное решение подграфу цифрового рубля с выключенной трассировкой."""
+        if self._digital is None:
+            raise ValueError("Сервис цифрового рубля не настроен для возобновления операции.")
+        with tracing_context(enabled=False, parent=False):
+            outcome = self._digital.resume(
+                client_id=client_id,
+                thread_id=thread_id,
+                operation_id=operation_id,
+                draft_hash=draft_hash,
+                approved=approved,
+            )
+        return _result_from_payload(_digital_payload(outcome), thread_id=thread_id)
 
     def _resume_invest(
         self,
@@ -554,13 +680,20 @@ class Supervisor:
             if client_id is not None and self._bank_service is not None
             else None
         )
-        with tracing_context(enabled=False, parent=False):
-            output = self._graph.invoke(
-                {"message": safe_message, "owner_client_id": client_id, "thread_id": thread_id},
-                config=config,
-                context=context,
-            )
-        return self._extract_output_result(output, thread_id=thread_id)
+        token = _TRANSIENT_DIGITAL_MESSAGE.set(raw_message)
+        try:
+            with tracing_context(enabled=False, parent=False):
+                output = self._graph.invoke(
+                    {"message": safe_message, "owner_client_id": client_id, "thread_id": thread_id},
+                    config=config,
+                    context=context,
+                )
+        finally:
+            _TRANSIENT_DIGITAL_MESSAGE.reset(token)
+        result = self._extract_output_result(output, thread_id=thread_id)
+        if client_id is not None and result.route is not None and result.route != "digital" and self._digital:
+            self._digital.cancel_pending(thread_id, client_id=client_id, clear_dialog=True)
+        return result
 
     def _invoke_resume(
         self,
@@ -707,8 +840,16 @@ class Supervisor:
         self,
         state: _GraphState,
     ) -> Literal[
-        "reply", "rag", "bank", "invest", "bank_missing_client", "invest_missing_client",
-        "branch_unavailable", "model_error",
+        "reply",
+        "rag",
+        "bank",
+        "invest",
+        "digital",
+        "bank_missing_client",
+        "invest_missing_client",
+        "digital_missing_client",
+        "branch_unavailable",
+        "model_error",
     ]:
         """Выбирает заданный в коде переход с учётом доступности веток и наличия клиента."""
         decision = state.get("decision_data")
@@ -727,6 +868,10 @@ class Supervisor:
             if state.get("owner_client_id") is None:
                 return "invest_missing_client"
             return "invest"
+        if route == "digital" and self._digital is not None:
+            if state.get("owner_client_id") is None:
+                return "digital_missing_client"
+            return "digital"
         return "branch_unavailable"
 
     def _run_invest(self, state: _GraphState) -> _GraphOutput:
@@ -738,6 +883,18 @@ class Supervisor:
             return _invest_missing_client(state)
         outcome = self._invest.run(state["message"], client_id=client_id, thread_id=state["thread_id"])
         return {"result_payload": _invest_payload(outcome)}
+
+    def _run_digital(self, state: _GraphState) -> _GraphOutput:
+        """Передаёт запрос и доверенного владельца подграфу цифрового рубля."""
+        if self._digital is None:
+            return _branch_unavailable_output("digital")
+        client_id = state.get("owner_client_id")
+        if client_id is None:
+            return _digital_missing_client(state)
+        transient_raw = _TRANSIENT_DIGITAL_MESSAGE.get()
+        message = transient_raw if isinstance(transient_raw, str) and transient_raw.strip() else state["message"]
+        outcome = self._digital.run(message, client_id=client_id, thread_id=state["thread_id"])
+        return {"result_payload": _digital_payload(outcome)}
 
     def _search_rag(self, state: _GraphState) -> _GraphOutput:
         """Передаёт подграфу RAG только исходный запрос и сохраняет сериализованные выдержки."""
@@ -848,6 +1005,32 @@ def _invest_payload(outcome: InvestResult) -> dict[str, Any]:
     }
 
 
+def _digital_missing_client(_: _GraphState) -> _GraphOutput:
+    """Отклоняет запрос цифрового рубля без доверенного идентификатора клиента."""
+    return {
+        "result_payload": {
+            "status": "digital_rejected",
+            "route": "digital",
+            "message": "Для операций цифрового рубля необходимо указать идентификатор клиента.",
+        }
+    }
+
+
+def _digital_payload(outcome: DigitalResult) -> dict[str, Any]:
+    """Преобразует итог цифрового подграфа в сериализуемый выход Supervisor."""
+    confirmation = outcome.get("confirmation")
+    raw_message = outcome["message"]
+    safe_message = sanitize_card_text(raw_message) if isinstance(raw_message, str) else raw_message
+    return {
+        "status": outcome["status"],
+        "route": "digital",
+        "message": safe_message if isinstance(safe_message, str) else raw_message,
+        "requires_confirmation": isinstance(confirmation, dict),
+        "confirmation": confirmation,
+        "digital_data": outcome.get("digital_data"),
+    }
+
+
 def _branch_unavailable(state: _GraphState) -> _GraphOutput:
     """Сообщает о недоступной ветке без передачи её модельного текста."""
     decision = state.get("decision_data")
@@ -900,6 +1083,7 @@ def _result_from_payload(payload: dict[str, Any], *, thread_id: str | None) -> S
         confirmation=copy.deepcopy(payload.get("confirmation")),
         bank_data=copy.deepcopy(payload.get("bank_data")),
         invest_data=copy.deepcopy(payload.get("invest_data")),
+        digital_data=copy.deepcopy(payload.get("digital_data")),
     )
 
 

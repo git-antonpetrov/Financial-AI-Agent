@@ -24,8 +24,10 @@ class NonceStore:
     Поддерживает Redis с автоматическим переключением на потокобезопасную память (TTL cache).
     """
 
-    def __init__(self, redis_client=None, default_ttl: int = 300):
+    def __init__(self, redis_client=None, default_ttl: int = 300, *, namespace: str = "enclave"):
+        """Открывает хранилище с отдельным префиксом для каждого протокола подписи."""
         self.default_ttl = default_ttl
+        self._key_prefix = f"{namespace}:nonce:"
         self.redis_client = redis_client
         if self.redis_client is None:
             try:
@@ -68,7 +70,7 @@ class NonceStore:
         # 1. Попытка через Redis, если подключен
         if self.redis_client is not None:
             try:
-                key = f"enclave:nonce:{nonce}"
+                key = self._key_prefix + nonce
                 # set nx=True возвращает True/OK только если ключа не существовало,
                 # и None/False если ключ уже существует
                 success = self.redis_client.set(key, "1", ex=actual_ttl, nx=True)
@@ -76,13 +78,14 @@ class NonceStore:
                     return True
                 if success in (False, None):
                     return False
+                raise RuntimeError("Redis вернул неизвестный результат сохранения nonce")
             except Exception as e:
                 if strict_security_enabled():
-                    log_warning("NonceStore", f"Redis недоступен для проверки nonce ({e})")
+                    log_warning("NonceStore", "Redis недоступен для проверки nonce")
                     raise NonceStoreUnavailable("Проверка nonce недоступна") from e
                 log_warning(
                     "NonceStore",
-                    f"Redis недоступен для проверки nonce ({e}), откат к памяти",
+                    "Redis недоступен для проверки nonce, используется память процесса",
                 )
 
         # 2. Потокобезопасная проверка в оперативной памяти
@@ -106,7 +109,7 @@ class NonceStore:
         nonce = nonce.strip()
         if self.redis_client is not None:
             try:
-                self.redis_client.delete(f"enclave:nonce:{nonce}")
+                self.redis_client.delete(self._key_prefix + nonce)
             except Exception:
                 pass
         with self._lock:

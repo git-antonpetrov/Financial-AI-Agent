@@ -66,10 +66,8 @@ def test_invest_eod_main_configures_moscow_timezone():
         assert job_kwargs.get("timezone") == "Europe/Moscow"
 
 
-def test_digital_eod_main_configures_moscow_timezone():
-    """
-    Проверяет, что digital_eod инициализирует AsyncIOScheduler с часовым поясом 'Europe/Moscow'.
-    """
+def test_digital_eod_main_schedules_minutely_settlement() -> None:
+    """Проверяет, что цифровой воркер запускает один расчёт каждую минуту по Москве."""
     with patch("src.simulations.workers.digital_eod.main.AsyncIOScheduler") as mock_scheduler_cls, \
          patch("asyncio.Event") as mock_event:
         mock_scheduler = MagicMock()
@@ -86,11 +84,15 @@ def test_digital_eod_main_configures_moscow_timezone():
         _, kwargs = mock_scheduler_cls.call_args
         assert kwargs.get("timezone") == "Europe/Moscow"
 
-        mock_scheduler.add_job.assert_called_once()
-        _, job_kwargs = mock_scheduler.add_job.call_args
-        assert job_kwargs.get("hour") == 23
-        assert job_kwargs.get("minute") == 45
-        assert job_kwargs.get("timezone") == "Europe/Moscow"
+        mock_scheduler.add_job.assert_called_once_with(
+            digital_main.run_ruble_eod,
+            "cron",
+            minute="*",
+            timezone="Europe/Moscow",
+            coalesce=True,
+            max_instances=1,
+        )
+        mock_scheduler.start.assert_called_once_with()
 
 
 def test_docker_compose_worker_tz_env():

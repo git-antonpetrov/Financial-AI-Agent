@@ -45,17 +45,17 @@ flowchart LR
 | `src/caddy` | `Caddyfile`. Публичный вход на `10.90.10.10` с сертификатом платформы и mTLS. Внутренние имена слушают адреса мостов. `/health` отвечает только на `127.0.0.1` внутри контейнера |
 | `src/gateways` | `gemini-gate.js` и `tavily-gate.js`, прокси Cloudflare Workers. В `docker-compose.yml` их нет |
 | `src/pki` | Контейнер корневого центра. `bootstrap_pki.py` выпускает сертификаты, `core` хранит ключ корня и подписывает запросы. После выпуска контейнер завершается |
-| `src/common` | Код, который подключают несколько сервисов: журнал, клиент Redis, разбор CRL, клиент LLM, мелкие криптографические помощники и параметры TLS для asyncpg |
+| `src/common` | Код, который подключают несколько сервисов: журнал, клиент Redis, разбор CRL, клиент LLM, мелкие криптографические помощники, параметры TLS для asyncpg и общий пакет `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |
 | `src/admin_server/fastapi` | Административный API: вход, JWT, TOTP, RBAC, журнал аудита, документы RAG |
 | `src/admin_server/vectors` | Воркер нарезки документов, запись в MinIO и ChromaDB |
 | `src/admin_server/core` | Общий для сервера и воркера журнал |
 | `src/admin_client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
 | `src/admin_client/frontend` | Интерфейс на React и оболочка Tauri |
-| `src/agent_runtime` | Python-приложение LangGraph с `supervisor.py` и CLI в корне. В `rag/`, `bank/` и `invest/` лежат подграфы и их предметные адаптеры. В `shared/` лежат общие инструменты PKI, вызов модели, блокировка потоков и SQLite-checkpointer. [Локальный запуск](runtime.md#локальный-запуск-supervisor) |
+| `src/agent_runtime` | Python-приложение LangGraph с `supervisor.py` и CLI в корне. В `rag/`, `bank/`, `invest/` и `digital/` лежат подграфы и их предметные адаптеры. В `shared/` лежат общие инструменты PKI, вызов модели, блокировка потоков и SQLite-checkpointer. [Локальный запуск](runtime.md#локальный-запуск-supervisor) |
 | `src/simulations/api` | Единый шлюз банка, инвестиций и цифрового рубля |
 | `src/simulations/db` | Три базы и их модели: `bank`, `invest`, `digital_ruble`. Скрипты наполнения лежат в `scripts` каждой базы |
 | `src/simulations/workers` | Закрытие дня: `bank_eod`, `invest_eod`, `digital_eod`, общая блокировка `advisory_lock.py` |
-| `src/simulations/smart_contracts` | Песочница и контекст контракта цифрового рубля |
+| `src/simulations/smart_contracts` | Совместимые реэкспорты песочницы и контекста из `src/common/smart_contracts` для симуляции и тестов |
 | `src/simulations/core` | Подписи квитанций, проверка цепочки, программная проверка анклава и оракула, шифрование полей в таблицах |
 
 ---
@@ -65,6 +65,8 @@ flowchart LR
 Административный клиент ходит на Caddy. Caddy проверяет клиентский сертификат и передаёт запрос на `admin-server`. К банковскому шлюзу Caddy ходит по внутренним именам.
 
 Инвестиционный подграф вызывает `/invest/*` шлюза симуляции через Caddy. Вклады, накопительные и брокерские счета используют штатные транзакции симуляции. Учебные биржевые поручения обслуживает адаптер `invest/` с локальным SQLite. [Инвестиционная ветка](runtime.md#инвестиции)
+
+Подграф цифрового рубля (`digital/`) читает кошелёк, историю и контракты через `/ruble/*`. Пополнение, вывод, переводы и активацию контрактов он отправляет через Caddy по mTLS и проверяет подписанные квитанции. Каталог `catalog.json`, автор декларативных спецификаций, компилятор и песочница `SmartContractSandbox` из `src/common/smart_contracts` готовят контракт и проверяют сценарии без денежных проводок до согласия пользователя. Шлюз симуляции принимает события оракула, а воркер `digital_eod` выполняет расчёт. [Цифровой рубль](runtime.md#цифровой-рубль-и-смарт-контракты)
 
 `root-ca` не обслуживает запросы приложений. Он один раз заполняет тома `admin_certs`, `bank_certs`, `postgres_certs`, `redis_certs`, `minio_certs` и `ca_public`.
 

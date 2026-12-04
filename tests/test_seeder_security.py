@@ -102,3 +102,21 @@ def test_seeders_create_database_uses_safe_quoted_identifier(monkeypatch):
         mock_conn.close.assert_called_once()
 
     asyncio.run(_test())
+
+
+def test_ruble_seeder_omits_connection_credentials_in_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Проверяет, что сообщение о сбое подключения не содержит строку подключения."""
+    fake_password = "fixture-pass-002"
+    dsn = f"postgresql+asyncpg://fixture-user:{fake_password}@localhost:5432/ruble_db"
+    monkeypatch.setenv("RUBLE_DATABASE_URL", dsn)
+    with patch("asyncpg.connect", new_callable=AsyncMock, side_effect=RuntimeError(dsn)):
+        asyncio.run(ruble_create_db())
+    output = capsys.readouterr()
+    logs = output.out + output.err
+    assert "ruble_db" in logs
+    assert "RuntimeError" in logs
+    assert fake_password not in logs
+    assert "fixture-user" not in logs

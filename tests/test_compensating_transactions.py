@@ -420,8 +420,15 @@ def test_withdraw_compensation_removes_only_the_bank_credit(monkeypatch):
         ruble_session.add = added_rows.append
         ruble_session.delete = ruble_delete
         ruble_session.commit = AsyncMock()
+
+        async def read_bank(stmt):
+            """Возвращает счёт и явно подтверждает отсутствие банковской проводки."""
+            if "bank_idempotency_claims" in str(stmt):
+                return None
+            return bank_acc
+
         bank_session = AsyncMock()
-        bank_session.scalar = AsyncMock(return_value=bank_acc)
+        bank_session.scalar = AsyncMock(side_effect=read_bank)
         bank_session.add = MagicMock()
         bank_session.delete = AsyncMock()
         bank_session.commit = AsyncMock()

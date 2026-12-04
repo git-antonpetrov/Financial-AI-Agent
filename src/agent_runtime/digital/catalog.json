@@ -1,0 +1,67 @@
+{
+  "catalog_version": "1.0.0",
+  "templates": [
+    {
+      "template_id": "scheduled_one_time_transfer",
+      "version": "1.0.0",
+      "title": "Разовый отложенный перевод по расписанию",
+      "description": "Резервирует сумму в кошельке и переводит её получателю после наступления указанных даты и времени в выбранном часовом поясе; при пропуске срока средства возвращаются создателю.",
+      "trigger_kind": "schedule",
+      "required_params": [
+        "receiver_wallet_id",
+        "amount",
+        "scheduled_at",
+        "timezone"
+      ],
+      "supported_events": [],
+      "min_events": 0,
+      "max_events": 0,
+      "trusted_oracles": [
+        "platform_scheduler"
+      ],
+      "on_execute": "transfer_to_receiver",
+      "on_expire": "refund_to_creator",
+      "allowed_cancel_values": [
+        true,
+        false
+      ],
+      "default_allow_cancel": true,
+      "supports_schedule": true,
+      "supports_expiry": true
+    },
+    {
+      "template_id": "single_oracle_escrow",
+      "version": "1.0.0",
+      "title": "Эскроу по одному подтверждающему событию",
+      "description": "Резервирует сумму в кошельке до подтверждения одного события от доверенного оракула в пределах срока действия; при просрочке или провале события средства возвращаются создателю.",
+      "trigger_kind": "single_event",
+      "required_params": [
+        "receiver_wallet_id",
+        "amount",
+        "expires_at",
+        "timezone",
+        "required_events",
+        "trusted_oracles"
+      ],
+      "supported_events": [
+        "delivery_confirmed",
+        "service_completed"
+      ],
+      "min_events": 1,
+      "max_events": 1,
+      "trusted_oracles": [
+        "delivery_oracle",
+        "logistics_tracker",
+        "service_oracle"
+      ],
+      "on_execute": "transfer_to_receiver",
+      "on_expire": "refund_to_creator",
+      "allowed_cancel_values": [
+        true
+      ],
+      "default_allow_cancel": true,
+      "supports_schedule": false,
+      "supports_expiry": true
+    }
+  ]
+}

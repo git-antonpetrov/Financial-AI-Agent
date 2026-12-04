@@ -20,6 +20,7 @@ from src.simulations.core.crypto.enclave_verifier import (
 from src.simulations.core.crypto.oracle_verifier import OracleVerifier, get_oracle_verifier
 from src.simulations.core.crypto.platform_signer import DigitalPlatformSigner
 from src.simulations.db.digital_ruble.db.models import SmartContract
+from tests.memory_redis import MemoryRedis
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +38,22 @@ def _proxy_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
     if extra:
         headers.update(extra)
     return headers
+
+
+def test_oracle_and_transport_keep_separate_nonce_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Принимает штатную подпись оракула с тем же nonce, что и у подписанного HTTP-запроса."""
+    cache = MemoryRedis()
+    monkeypatch.setattr("src.common.redis_factory.open_redis_or_none", lambda **_kwargs: cache)
+    transport = NonceStore()
+    oracle = OracleVerifier()
+    nonce = "shared-request-nonce"
+    timestamp = int(time.time())
+    proof = oracle.sign_condition("contract-demo", "fulfilled", "warehouse_oracle", nonce=nonce, timestamp=timestamp)
+
+    assert transport.record_nonce_if_new(nonce) is True
+    valid, _ = oracle.verify_condition_signature("contract-demo", "fulfilled", "warehouse_oracle", proof, nonce, timestamp)
+    assert valid is True
+    assert cache.get(f"enclave:nonce:{nonce}") == cache.get(f"oracle:nonce:{nonce}") == "1"
 
 
 # =========================================================================

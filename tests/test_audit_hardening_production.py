@@ -142,7 +142,7 @@ def test_bank_transfer_blocks_cross_currency(monkeypatch):
             amount=Decimal("100.00"),
             transfer_type="account",
             destination="40817810000000000002",
-        
+
             idempotency_key="idem-test")
         with pytest.raises(HTTPException) as exc:
             await transfer_money(req)
@@ -178,7 +178,7 @@ def test_invest_open_deposit_blocks_idor(monkeypatch):
             from_bank_account_id="acc_bank",
             initial_amount=Decimal("1000.00"),
             term_months=6,
-        
+
             idempotency_key="idem-open-test")
         with pytest.raises(HTTPException) as exc:
             await open_deposit(req)
@@ -439,8 +439,8 @@ def test_digital_eod_tasks_refunds_on_execution_failure():
         mock_contracts.scalars.return_value.all.return_value = [contract]
         session.execute = AsyncMock(return_value=mock_contracts)
 
-        # Моделируем критический сбой транзакции внутри session.begin_nested()
-        session.begin_nested = MagicMock(side_effect=RuntimeError("Simulated database failure"))
+        # Имитирует сбой первой точки сохранения и допускает отдельный аварийный возврат.
+        session.begin_nested = MagicMock(side_effect=[RuntimeError("Simulated database failure"), MagicMock()])
         # Метод session.get возвращает объект кошелька создателя для возврата средств
         session.get = AsyncMock(return_value=creator)
         session.commit = AsyncMock()

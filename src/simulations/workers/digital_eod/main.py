@@ -1,3 +1,5 @@
+"""Запускает периодический расчёт смарт-контрактов цифрового рубля."""
+
 import asyncio
 import sys
 from pathlib import Path
@@ -15,17 +17,22 @@ from src.simulations.core.utils.console_logger import log_info
 from src.simulations.workers.digital_eod.tasks import run_ruble_eod
 
 
-async def main():
+async def main() -> None:
+    """Запускает ежеминутный расчёт и удерживает воркер до остановки процесса."""
     log_info("Ruble EOD Worker", "Инициализация воркера смарт-контрактов...")
 
-    # Создаёт асинхронный планировщик в часовом поясе Москвы.
     scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
-
-    # Настраивает запуск EOD каждый день в 23:45 по Москве
-    scheduler.add_job(run_ruble_eod, "cron", hour=23, minute=45, timezone="Europe/Moscow")
+    scheduler.add_job(
+        run_ruble_eod,
+        "cron",
+        minute="*",
+        timezone="Europe/Moscow",
+        coalesce=True,
+        max_instances=1,
+    )
 
     scheduler.start()
-    log_info("Ruble EOD Worker", "Воркер цифрового рубля запущен. Ожидание 23:45...")
+    log_info("Ruble EOD Worker", "Воркер цифрового рубля запущен. Проверка контрактов каждую минуту.")
 
     await asyncio.Event().wait()
 
