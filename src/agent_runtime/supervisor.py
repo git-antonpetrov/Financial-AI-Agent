@@ -21,6 +21,7 @@ from langgraph.types import Command
 from langsmith import tracing_context
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .analytics.models import AnalyticsStatus, sanitize_analytics_text
 from .bank.graph import BankGraph, BankRuntimeContext, outcome_from_record
 from .bank.models import BankModel, BankService, BankStatus, sanitize_card_text
 from .bank.store import BankOperationStore, InMemoryBankOperationStore
@@ -33,6 +34,7 @@ from .shared.models import ModelCallError, Route, validate_identifier
 from .shared.sqlite_checkpointer import SqliteCheckpointSaver
 
 if TYPE_CHECKING:
+    from .analytics.graph import AnalyticsRuntime
     from .digital.graph import DigitalRuntime
     from .invest.graph import InvestRuntime
 
@@ -48,6 +50,7 @@ Status = (
     | BankStatus
     | InvestStatus
     | DigitalStatus
+    | AnalyticsStatus
 )
 
 _BRANCH_NAMES: dict[Route, str] = {
@@ -93,6 +96,9 @@ class _Decision(BaseModel):
         return self
 
 
+_TRANSIENT_DECISION: ContextVar[_Decision | None] = ContextVar("_TRANSIENT_DECISION", default=None)
+
+
 @dataclass(frozen=True, slots=True)
 class SupervisorResult:
     """Хранит статус графа и явно отделяет текст модели от данных инструментов и подтверждений."""
@@ -108,6 +114,7 @@ class SupervisorResult:
     bank_data: dict[str, Any] | None = None
     invest_data: dict[str, Any] | None = None
     digital_data: dict[str, Any] | None = None
+    analytics_data: dict[str, Any] | None = None
 
 
 class _GraphInput(TypedDict):
@@ -145,6 +152,7 @@ class Supervisor:
         bank_model: BankModel | None = None,
         invest_runtime: InvestRuntime | None = None,
         digital_runtime: DigitalRuntime | None = None,
+        analytics_runtime: AnalyticsRuntime | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         operation_store: BankOperationStore | None = None,
     ) -> None:
@@ -157,6 +165,7 @@ class Supervisor:
             bank_model: Отдельная структурированная модель для банковской ветки или ``None``.
             invest_runtime: Настроенный инвестиционный подграф или ``None``.
             digital_runtime: Настроенный подграф цифрового рубля или ``None``.
+            analytics_runtime: Настроенный аналитический подграф или ``None``.
             checkpointer: Постоянный или оперативный checkpointer LangGraph.
             operation_store: Постоянное или оперативное хранилище банковских операций.
         """
@@ -165,6 +174,7 @@ class Supervisor:
         self._bank_service = bank_service
         self._invest = invest_runtime
         self._digital = digital_runtime
+        self._analytics = analytics_runtime
         if bank_model is not None:
             self._bank_model: BankModel | None = bank_model
         elif isinstance(model, BankModel):
@@ -306,6 +316,39 @@ class Supervisor:
             if not self._operation_store.claim_thread_owner(resolved_thread_id, clean_client_id):
                 raise PermissionError("Идентификатор потока принадлежит другому клиенту.")
 
+            safe_message = sanitize_analytics_text(message) or ""
+            return Context().run(
+                self._dispatch_message, safe_message, message, clean_client_id, resolved_thread_id
+            )
+
+    def _dispatch_message(
+        self,
+        safe_message: str,
+        raw_message: str,
+        client_id: str | None,
+        thread_id: str,
+    ) -> SupervisorResult:
+        """Выбирает ветку до изменения черновиков и сохраняет их для аналитического чтения."""
+        with tracing_context(enabled=False, parent=False):
+            if self._analytics is not None and (
+                self._analytics.matches_multidomain_summary(safe_message)
+                or (client_id is not None and self._analytics.can_continue(
+                    safe_message, client_id=client_id, thread_id=thread_id,
+                ))
+            ):
+                return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
+
+            decision = self._get_decision(safe_message)
+            route = decision.route if decision is not None else None
+            if route == "analytics" or (
+                route is None
+                and self._analytics is not None
+                and client_id is not None
+                and self._analytics.matches_request(safe_message)
+            ):
+                return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
+
+            existing_op = self._operation_store.get_by_thread(thread_id)
             if existing_op is not None and existing_op.status == "draft":
                 self._operation_store.mark_rejected(
                     existing_op.operation_id,
@@ -313,8 +356,32 @@ class Supervisor:
                     expected_statuses=("draft",),
                 )
 
-            safe_message = sanitize_card_text(message) or ""
-            return Context().run(self._invoke_run, safe_message, message, clean_client_id, resolved_thread_id)
+            branch_message = sanitize_card_text(raw_message) or ""
+            return self._invoke_run(branch_message, raw_message, client_id, thread_id, decision)
+
+    def _run_analytics(
+        self, message: str, *, client_id: str | None, thread_id: str
+    ) -> SupervisorResult:
+        """Выполняет чтение отдельно от чекпоинта подтверждения в том же потоке."""
+        if self._analytics is None:
+            return SupervisorResult(
+                status="branch_unavailable", route="analytics", message=_BRANCH_NAMES["analytics"], thread_id=thread_id
+            )
+        if client_id is None:
+            return SupervisorResult(
+                status="analytics_rejected",
+                route="analytics",
+                message="Для аналитики нужен доверенный идентификатор клиента.",
+                thread_id=thread_id,
+            )
+        outcome = self._analytics.run(message, client_id=client_id, thread_id=thread_id)
+        return SupervisorResult(
+            status=outcome["status"],
+            route="analytics",
+            message=outcome["message"],
+            thread_id=thread_id,
+            analytics_data=outcome.get("analytics_data"),
+        )
 
     def resume(
         self,
@@ -672,6 +739,7 @@ class Supervisor:
         raw_message: str,
         client_id: str | None,
         thread_id: str,
+        decision: _Decision | None,
     ) -> SupervisorResult:
         """Запускает граф с маскированным сообщением и несериализуемым банковским текстом в контексте."""
         config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
@@ -681,6 +749,7 @@ class Supervisor:
             else None
         )
         token = _TRANSIENT_DIGITAL_MESSAGE.set(raw_message)
+        decision_token = _TRANSIENT_DECISION.set(decision)
         try:
             with tracing_context(enabled=False, parent=False):
                 output = self._graph.invoke(
@@ -690,6 +759,7 @@ class Supervisor:
                 )
         finally:
             _TRANSIENT_DIGITAL_MESSAGE.reset(token)
+            _TRANSIENT_DECISION.reset(decision_token)
         result = self._extract_output_result(output, thread_id=thread_id)
         if client_id is not None and result.route is not None and result.route != "digital" and self._digital:
             self._digital.cancel_pending(thread_id, client_id=client_id, clear_dialog=True)
@@ -804,7 +874,7 @@ class Supervisor:
         return _result_from_payload(payload, thread_id=thread_id)
 
     def _decide(self, state: _GraphState) -> dict[str, Any]:
-        """Однократно получает и проверяет решение модели, сбрасывая данные прошлого шага."""
+        """Вносит проверенное решение в граф и сбрасывает данные прошлого шага."""
         reset: dict[str, Any] = {
             "decision_data": None,
             "bank_input": None,
@@ -812,29 +882,35 @@ class Supervisor:
             "result_payload": None,
             "active_operation_id": None,
         }
+        decision = _TRANSIENT_DECISION.get()
+        if decision is None:
+            return reset
+        decision_dict = decision.model_dump(mode="json")
+        if isinstance(decision_dict.get("text"), str):
+            decision_dict["text"] = sanitize_analytics_text(decision_dict["text"])
+        if (
+            decision.route == "bank"
+            and self._bank is not None
+            and self._bank_model is not None
+            and state.get("owner_client_id") is not None
+        ):
+            reset["bank_input"] = {
+                "message": state["message"],
+                "thread_id": state["thread_id"],
+            }
+        return {**reset, "decision_data": decision_dict}
+
+    def _get_decision(self, message: str) -> _Decision | None:
+        """Запрашивает и проверяет одно решение до запуска ветки с побочными эффектами."""
         if self._model is None:
-            return reset
+            return None
         try:
-            raw_decision = self._model.generate(SUPERVISOR_INSTRUCTION, state["message"])
+            raw_decision = self._model.generate(SUPERVISOR_INSTRUCTION, message)
             if not isinstance(raw_decision, str) or len(raw_decision) > MAX_DECISION_LENGTH:
-                return reset
-            decision = _Decision.model_validate_json(raw_decision)
-            decision_dict = decision.model_dump(mode="json")
-            if isinstance(decision_dict.get("text"), str):
-                decision_dict["text"] = sanitize_card_text(decision_dict["text"])
-            if (
-                decision.route == "bank"
-                and self._bank is not None
-                and self._bank_model is not None
-                and state.get("owner_client_id") is not None
-            ):
-                reset["bank_input"] = {
-                    "message": state["message"],
-                    "thread_id": state["thread_id"],
-                }
-            return {**reset, "decision_data": decision_dict}
+                return None
+            return _Decision.model_validate_json(raw_decision)
         except (ModelCallError, ValidationError):
-            return reset
+            return None
 
     def _next_node(
         self,

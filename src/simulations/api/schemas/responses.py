@@ -3,7 +3,7 @@
 import datetime as dt
 import json
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import inspect as sa_inspect
@@ -71,6 +71,15 @@ class TransactionResponse(BaseResponseModel):
     status: str | None = "completed"
     date: dt.date | None = None
     time: dt.time | None = None
+
+
+class BankAnalyticsTransactionResponse(TransactionResponse):
+    """Возвращает клиентскую выписку со связью проводок по собственным счетам."""
+
+    client_id: str
+    idempotency_key: str | None = None
+    counterparty_account_id: str | None = None
+    counterparty_scope: Literal["own", "external", "unknown"] = "unknown"
 
 
 class AutoPaymentResponse(BaseResponseModel):
@@ -203,6 +212,44 @@ def _parse_contract_spec(raw_spec: Any) -> dict[str, Any] | None:
     raise ValueError("Некорректный тип contract_spec")
 
 
+class _InvestmentOpenLink(BaseResponseModel):
+    """Хранит минимальные реквизиты связи инвестиции с открывающей проводкой."""
+
+    idempotency_key: str | None = None
+    source_bank_account_id: str | None = None
+    initial_amount: Decimal | None = None
+
+
+class _InvestmentCloseLink(_InvestmentOpenLink):
+    """Хранит минимальные реквизиты связи инвестиции с возвратом средств."""
+
+    close_idempotency_key: str | None = None
+    payout_key: str | None = None
+    payout_account_id: str | None = None
+    returned_amount: Decimal | None = None
+    closed_at: dt.datetime | None = None
+
+
+class AnalyticsSavingsAccountResponse(SavingsAccountResponse, _InvestmentCloseLink):
+    """Возвращает накопительный счёт со связями межкнижных проводок."""
+
+
+class AnalyticsDepositResponse(DepositResponse, _InvestmentCloseLink):
+    """Возвращает вклад со связями межкнижных проводок."""
+
+
+class AnalyticsBrokerAccountResponse(BrokerAccountResponse, _InvestmentOpenLink):
+    """Возвращает брокерский счёт со связью открывающей проводки."""
+
+
+class AnalyticsPortfolioResponse(BaseResponseModel):
+    """Возвращает портфель владельца для аналитического чтения."""
+
+    savings_accounts: list[AnalyticsSavingsAccountResponse]
+    deposits: list[AnalyticsDepositResponse]
+    broker_accounts: list[AnalyticsBrokerAccountResponse]
+
+
 class WalletResponse(BaseResponseModel):
     """Возвращает полные сведения о кошельке цифрового рубля."""
 
@@ -236,6 +283,15 @@ class RubleTransactionResponse(BaseResponseModel):
     signature: str | None = None
     timestamp: dt.datetime | None = None
     signed_receipt: SignedReceiptResponse | dict[str, Any] | None = None
+
+
+class RubleAnalyticsTransactionResponse(RubleTransactionResponse):
+    """Возвращает движение только для подтверждённого владельца кошелька."""
+
+    client_id: str
+    operation_type: str
+    idempotency_key: str | None = None
+    bank_account_id: str | None = None
 
 
 class SmartContractEventResponse(BaseResponseModel):

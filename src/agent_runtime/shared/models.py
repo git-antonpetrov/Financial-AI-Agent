@@ -15,6 +15,10 @@ class ModelCallError(Exception):
     """Обозначает отказ транспорта или непригодный ответ модельного сервиса."""
 
 
+class AnalyticsAccessDenied(Exception):
+    """Обозначает явный отказ источника в доступе к аналитическим данным."""
+
+
 def validate_identifier(value: object, *, field_name: str = "id") -> str:
     """Проверяет идентификатор пути и потока на отсутствие инъекций и опасных символов.
 
