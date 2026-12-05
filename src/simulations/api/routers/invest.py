@@ -6,7 +6,8 @@ import random
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from typing import Any, TypeVar
 from weakref import WeakValueDictionary
 
 from dateutil.relativedelta import relativedelta
@@ -18,6 +19,10 @@ from sqlalchemy.future import select
 from src.simulations.api.core.auth import verify_invest_token
 from src.simulations.api.schemas.responses import (
     AccountResponse,
+    AnalyticsBrokerAccountResponse,
+    AnalyticsDepositResponse,
+    AnalyticsPortfolioResponse,
+    AnalyticsSavingsAccountResponse,
     BrokerAccountResponse,
     DepositResponse,
     InvestmentStrategyResponse,
@@ -658,6 +663,104 @@ async def get_funding_accounts(client_id: str) -> list[AccountResponse]:
         return [AccountResponse.model_validate(account) for account in accounts]
 
 
+def _safe_str(value: object) -> str | None:
+    """Возвращает непустую очищенную строку или None при нестроковых/пустых данных."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _safe_decimal(value: object) -> Decimal | None:
+    """Безопасно преобразует денежное значение в конечный Decimal или возвращает None."""
+    if value is None or isinstance(value, bool):
+        return None
+    if not isinstance(value, (Decimal, int, float, str)):
+        return None
+    try:
+        dec = value if isinstance(value, Decimal) else Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return None
+    return dec if dec.is_finite() else None
+
+
+def _stored_completed_receipt(raw: str | None, action: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Разбирает только завершённую квитанцию указанного типа из сохранённого ответа."""
+    if not isinstance(raw, str) or not raw.strip():
+        return {}, {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}, {}
+    receipt = parsed.get("signed_receipt") if isinstance(parsed, dict) and parsed.get("status") != "rejected" else None
+    if not isinstance(receipt, dict):
+        return {}, {}
+    body = receipt.get("receipt", receipt)
+    if not isinstance(body, dict) or body.get("status") != "completed" or body.get("action") != action:
+        return {}, {}
+    data = body.get("data")
+    return body, data if isinstance(data, dict) else {}
+
+
+_PortfolioItem = TypeVar("_PortfolioItem", AnalyticsSavingsAccountResponse,
+                         AnalyticsDepositResponse, AnalyticsBrokerAccountResponse)
+
+
+def _serialize_portfolio_item(
+    row: SavingsAccount | Deposit | BrokerAccount,
+    model_cls: type[_PortfolioItem],
+    base: SavingsAccountResponse | DepositResponse | BrokerAccountResponse,
+    client_id: str,
+    kind: str,
+) -> _PortfolioItem:
+    """Формирует элемент портфеля с проверенными по владельцу связующими полями."""
+    fields = base.model_dump(exclude={"signed_receipt"})
+    if row.client_id != client_id:
+        raise HTTPException(403, "Продукт не принадлежит указанному клиенту")
+
+    open_key = _safe_str(row.idempotency_key)
+    _, opening = _stored_completed_receipt(row.response_payload, f"invest_{kind}_open")
+    if (
+        open_key is not None
+        and opening.get("client_id") == client_id
+        and opening.get("idempotency_key") == open_key
+        and opening.get(f"{kind}_id") == row.id
+    ):
+        fields["idempotency_key"] = open_key
+        fields["source_bank_account_id"] = _safe_str(opening.get("from_bank_account_id"))
+        fields["initial_amount"] = _safe_decimal(opening.get("amount"))
+
+    if isinstance(row, (SavingsAccount, Deposit)) and row.status == "closed":
+        _add_portfolio_payout(fields, row, kind)
+    return model_cls.model_validate(fields)
+
+
+def _add_portfolio_payout(fields: dict[str, Any], row: SavingsAccount | Deposit, kind: str) -> None:
+    """Добавляет связь только для завершённой выплаты закрытого продукта."""
+    payout_key = _safe_str(row.payout_key)
+    bank_account_id = _safe_str(row.payout_account_id)
+    amount = _safe_decimal(row.payout_amount)
+    close_key = _safe_str(row.close_idempotency_key)
+    closing, payout = _stored_completed_receipt(row.close_response_payload, f"invest_{kind}_close")
+    if closing and (
+        payout.get("client_id") != row.client_id
+        or payout.get(f"{kind}_id") != row.id
+        or payout.get("idempotency_key") != (close_key or payout_key)
+        or payout.get("to_bank_account_id") != bank_account_id
+        or not same_amount(payout.get("returned_amount"), amount)
+    ):
+        return
+    if bank_account_id is None or amount is None or (payout_key is None and not closing):
+        return
+    fields.update(
+        close_idempotency_key=close_key if closing else None,
+        payout_key=payout_key,
+        payout_account_id=bank_account_id,
+        returned_amount=amount,
+        closed_at=_safe_str(closing.get("timestamp")),
+    )
+
+
 @router.get("/portfolio/{client_id}", response_model=PortfolioResponse)
 async def get_portfolio(client_id: str) -> PortfolioResponse:
     """Возвращает копилки, вклады и брокерские счета клиента."""
@@ -673,6 +776,37 @@ async def get_portfolio(client_id: str) -> PortfolioResponse:
             savings_accounts=[SavingsAccountResponse.model_validate(s) for s in savings],
             deposits=[DepositResponse.model_validate(d) for d in deposits],
             broker_accounts=[BrokerAccountResponse.model_validate(b) for b in brokers],
+        )
+
+
+@router.get("/clients/{client_id}/analytics-portfolio", response_model=AnalyticsPortfolioResponse)
+async def get_analytics_portfolio(client_id: str) -> AnalyticsPortfolioResponse:
+    """Читает продукты владельца и реквизиты связи с денежными проводками."""
+    async with invest_db() as db:
+        savings = (
+            (await db.execute(select(SavingsAccount).where(SavingsAccount.client_id == client_id))).scalars().all()
+        )
+        deposits = (await db.execute(select(Deposit).where(Deposit.client_id == client_id))).scalars().all()
+        brokers = (await db.execute(select(BrokerAccount).where(BrokerAccount.client_id == client_id))).scalars().all()
+        return AnalyticsPortfolioResponse(
+            savings_accounts=[
+                _serialize_portfolio_item(
+                    s, AnalyticsSavingsAccountResponse, SavingsAccountResponse.model_validate(s), client_id, "savings"
+                )
+                for s in savings
+            ],
+            deposits=[
+                _serialize_portfolio_item(
+                    d, AnalyticsDepositResponse, DepositResponse.model_validate(d), client_id, "deposit"
+                )
+                for d in deposits
+            ],
+            broker_accounts=[
+                _serialize_portfolio_item(
+                    b, AnalyticsBrokerAccountResponse, BrokerAccountResponse.model_validate(b), client_id, "broker"
+                )
+                for b in brokers
+            ],
         )
 
 

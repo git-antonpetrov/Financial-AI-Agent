@@ -32,7 +32,13 @@ from ..shared.http_pki import (
     verify_certificate_issued_by_ca,
     verify_simulation_receipt,
 )
-from ..shared.models import format_money, mask_account_number, validate_identifier, validate_money
+from ..shared.models import (
+    AnalyticsAccessDenied,
+    format_money,
+    mask_account_number,
+    validate_identifier,
+    validate_money,
+)
 from .models import (
     DigitalAdapterCapabilities,
     DigitalClarification,
@@ -156,9 +162,19 @@ class HttpDigitalClient:
 
     def get_wallet(self, client_id: str) -> dict[str, Any]:
         """Возвращает нормализованный кошелёк указанного клиента с проверкой владельца."""
+        return self._get_wallet(client_id, analytics=False)
+
+    def get_analytics_wallet(self, client_id: str) -> dict[str, Any]:
+        """Читает баланс и резерв, которые источник подтвердил явно."""
+        return self._get_wallet(client_id, analytics=True)
+
+    def _get_wallet(self, client_id: str, *, analytics: bool) -> dict[str, Any]:
+        """Читает владельца кошелька и проверяет обязательные для сценария поля."""
         clean_client = validate_identifier(client_id, field_name="client_id")
         try:
             status_code, _, data = self._request("GET", f"/ruble/wallets/{clean_client}")
+            if analytics and status_code in (401, 403):
+                raise AnalyticsAccessDenied
             if status_code == 404:
                 raise DigitalRejectedError("Кошелёк цифрового рубля для клиента не найден.")
             if status_code != 200 or not isinstance(data, dict):
@@ -166,12 +182,13 @@ class HttpDigitalClient:
             if data.get("client_id") != clean_client:
                 raise DigitalReadError(_READ_ERROR)
             wallet_id = validate_identifier(data.get("id"), field_name="wallet.id")
+            reserve = data.get("frozen_balance")
             return {
                 "id": wallet_id,
                 "client_id": clean_client,
                 "wallet_number": mask_wallet_number(data.get("wallet_number")),
                 "balance": _money(data.get("balance")),
-                "frozen_balance": _money(data.get("frozen_balance") or "0.00"),
+                "frozen_balance": _money(reserve if analytics else reserve or "0.00"),
                 "status": str(data.get("status") or "active"),
                 "opened_at": str(data["opened_at"]) if data.get("opened_at") is not None else None,
             }
@@ -182,9 +199,21 @@ class HttpDigitalClient:
 
     def get_transactions(self, wallet_id: str) -> list[dict[str, Any]]:
         """Возвращает нормализованную историю транзакций указанного кошелька."""
+        return self._get_transactions(wallet_id)
+
+    def get_client_transactions(self, client_id: str, wallet_id: str) -> list[dict[str, Any]]:
+        """Читает движения цифрового кошелька через проверяемый сервером маршрут владельца."""
+        return self._get_transactions(wallet_id, client_id=client_id)
+
+    def _get_transactions(self, wallet_id: str, *, client_id: str | None = None) -> list[dict[str, Any]]:
+        """Разбирает результат чтения и проверяет принадлежность каждой строки."""
         clean_wallet = validate_identifier(wallet_id, field_name="wallet_id")
         try:
-            data = self._read(f"/ruble/wallets/{clean_wallet}/transactions")
+            clean_client = validate_identifier(client_id, field_name="client_id") if client_id is not None else None
+            path = f"/ruble/wallets/{clean_wallet}/transactions"
+            if clean_client is not None:
+                path = f"/ruble/clients/{clean_client}/wallets/{clean_wallet}/transactions"
+            data = self._read(path, analytics=clean_client is not None)
             if not isinstance(data, list):
                 raise ValueError
             rows: list[dict[str, Any]] = []
@@ -196,26 +225,40 @@ class HttpDigitalClient:
                 receiver = validate_identifier(item.get("receiver_wallet_id"), field_name="receiver_wallet_id")
                 if sender != clean_wallet and receiver != clean_wallet:
                     raise ValueError
-                rows.append(
-                    {
-                        "id": tx_id,
-                        "sender_wallet_id": validate_identifier(sender) if sender is not None else None,
-                        "receiver_wallet_id": receiver,
-                        "amount": _money(item.get("amount")),
-                        "status": str(item.get("status") or "completed"),
-                        "smart_contract_id": item.get("smart_contract_id"),
-                        "timestamp": str(item["timestamp"]) if item.get("timestamp") is not None else None,
-                    }
-                )
+                row: dict[str, Any] = {
+                    "id": tx_id,
+                    "sender_wallet_id": validate_identifier(sender) if sender is not None else None,
+                    "receiver_wallet_id": receiver,
+                    "amount": _money(item.get("amount")),
+                    "status": str(item.get("status") or ("unknown" if clean_client is not None else "completed")),
+                    "smart_contract_id": item.get("smart_contract_id"),
+                    "timestamp": str(item["timestamp"]) if item.get("timestamp") is not None else None,
+                }
+                if clean_client is not None:
+                    if item.get("client_id") != clean_client:
+                        raise ValueError
+                    row["client_id"] = clean_client
+                    for field in ("idempotency_key", "operation_type", "bank_account_id"):
+                        if item.get(field) is not None:
+                            row[field] = validate_identifier(item[field], field_name=f"transaction.{field}")
+                rows.append(row)
             return rows
         except (DigitalReadError, TypeError, ValueError):
             raise DigitalReadError(_READ_ERROR) from None
 
     def get_smart_contracts(self, wallet_id: str) -> list[dict[str, Any]]:
         """Возвращает список смарт-контрактов кошелька без сырого кода."""
+        return self._get_smart_contracts(wallet_id, analytics=False)
+
+    def get_analytics_smart_contracts(self, wallet_id: str) -> list[dict[str, Any]]:
+        """Читает контракты и сохраняет явный отказ сервиса в доступе к снимку."""
+        return self._get_smart_contracts(wallet_id, analytics=True)
+
+    def _get_smart_contracts(self, wallet_id: str, *, analytics: bool) -> list[dict[str, Any]]:
+        """Проверяет, что каждый контракт относится к запрошенному кошельку."""
         clean_wallet = validate_identifier(wallet_id, field_name="wallet_id")
         try:
-            data = self._read(f"/ruble/wallets/{clean_wallet}/smart-contracts")
+            data = self._read(f"/ruble/wallets/{clean_wallet}/smart-contracts", analytics=analytics)
             if not isinstance(data, list):
                 raise ValueError
             contracts = [_normalize_contract(item) for item in data]
@@ -251,6 +294,18 @@ class HttpDigitalClient:
         require_local_hash: bool = True,
     ) -> dict[str, Any] | None:
         """Возвращает расчёт по подписанной квитанции, привязанной к контракту и клиенту."""
+        return self._read_contract_settlement(
+            contract, require_local_hash=require_local_hash, analytics=False,
+        )
+
+    def get_analytics_contract_settlement(self, contract: dict[str, Any]) -> dict[str, Any] | None:
+        """Читает подписанный расчёт, включая частичную выплату и возврат остатка."""
+        return self._read_contract_settlement(contract, require_local_hash=False, analytics=True)
+
+    def _read_contract_settlement(
+        self, contract: dict[str, Any], *, require_local_hash: bool, analytics: bool,
+    ) -> dict[str, Any] | None:
+        """Проверяет подпись, привязку и равенство залога сумме выплаты и возврата."""
         client_id = validate_identifier(contract.get("client_id"), field_name="client_id")
         contract_id = validate_identifier(contract.get("contract_id"), field_name="contract_id")
         path = f"/ruble/clients/{client_id}/smart-contracts/{contract_id}/settlement"
@@ -258,6 +313,8 @@ class HttpDigitalClient:
         started_at = datetime.now(UTC)
         try:
             status_code, headers, data = self._request("GET", path, nonce=nonce, parse_float_as_decimal=False)
+            if analytics and status_code in (401, 403):
+                raise AnalyticsAccessDenied
             if status_code != 200 or not isinstance(data, dict):
                 return None
             receipt = verify_simulation_receipt(
@@ -298,8 +355,11 @@ class HttpDigitalClient:
             expected_status = contract.get("expected_status")
             if expected_status is not None and status != expected_status:
                 return None
-            expected_paid = amount if status == "executed" else Decimal("0")
-            if paid != expected_paid or refunded != amount - expected_paid:
+            if paid + refunded != amount:
+                return None
+            if status != "executed" and paid != 0:
+                return None
+            if status == "executed" and not analytics and paid != amount:
                 return None
             return {
                 "contract_status": status,
@@ -429,10 +489,12 @@ class HttpDigitalClient:
         except _TRANSPORT_ERRORS:
             return None
 
-    def _read(self, path: str) -> Any:
+    def _read(self, path: str, *, analytics: bool = False) -> Any:
         """Выполняет подписанный GET-запрос и проверяет HTTP 200."""
         try:
             status_code, _, data = self._request("GET", path)
+            if analytics and status_code in (401, 403):
+                raise AnalyticsAccessDenied
             if status_code != 200:
                 raise DigitalReadError(_READ_ERROR)
             return data
@@ -467,6 +529,8 @@ class HttpDigitalClient:
         )
         with httpx.Client(verify=self._tls, timeout=_TIMEOUT, trust_env=False, follow_redirects=False) as client:
             with client.stream(method, self._origin + path, headers=headers, content=body) as response:
+                if method == "GET" and response.status_code in (401, 403):
+                    return response.status_code, response.headers, None
                 raw = read_limited_identity_body(
                     response,
                     _MAX_RESPONSE_BYTES,

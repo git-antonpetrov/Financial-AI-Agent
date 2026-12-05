@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 import copy
 from dataclasses import replace
 import datetime as dt
@@ -37,6 +37,7 @@ from ..shared.http_pki import (
     verify_certificate_issued_by_ca,
     verify_simulation_receipt,
 )
+from ..shared.models import AnalyticsAccessDenied
 from .models import (
     BankAccount,
     BankAdapterCapabilities,
@@ -71,6 +72,7 @@ _MAX_NONCES_PER_KEY = 128
 _TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 _READ_ERROR = "Банковский сервис не вернул пригодные данные."
 _AMBIGUOUS_ERROR = "Не удалось однозначно подтвердить результат банковской операции."
+
 
 _SAFE_REJECTION_MAP: tuple[tuple[str, str], ...] = (
     ("недостаточно средств", "Недостаточно средств на счёте списания."),
@@ -174,6 +176,16 @@ class HttpBankClient:
         self._nonce_lock = threading.Lock()
         self._sent_nonces: OrderedDict[str, tuple[bool, list[str]]] = OrderedDict()
 
+        identity = (
+            hashlib.sha256(self._origin.encode("utf-8")).hexdigest(),
+            hashlib.sha256(self._client_cert_der).hexdigest(),
+            hashlib.sha256(self._server_cert_der).hexdigest(),
+            _ca_fingerprints(ca.public_bytes(serialization.Encoding.DER) for ca in ca_list),
+            _ca_fingerprints(tls.get_ca_certs(binary_form=True)),
+        )
+        digest = hashlib.sha256(":".join(identity).encode("ascii")).hexdigest()
+        self._analytics_connection_id = f"bank-analytics:{digest}"
+
         if connection_id is not None:
             self._connection_id = validate_identifier(connection_id, field_name="connection_id")
         else:
@@ -185,6 +197,11 @@ class HttpBankClient:
     def connection_id(self) -> str:
         """Возвращает устойчивый идентификатор банковского подключения."""
         return self._connection_id
+
+    @property
+    def analytics_connection_id(self) -> str:
+        """Возвращает идентификатор аналитического подключения с учётом всех материалов доверия."""
+        return self._analytics_connection_id
 
     @property
     def environment(self) -> BankEnvironment:
@@ -245,14 +262,24 @@ class HttpBankClient:
         Вызывает:
             BankServiceReadError: Сбой транспорта или несоответствие формата/владельца ответа.
         """
+        return self._get_accounts(client_id, analytics=False)
+
+    def get_analytics_accounts(self, client_id: str) -> tuple[BankAccount, ...]:
+        """Читает счета с явно указанными остатками и валютами."""
+        return self._get_accounts(client_id, analytics=True)
+
+    def _get_accounts(self, client_id: str, *, analytics: bool) -> tuple[BankAccount, ...]:
+        """Проверяет владение счётом и обязательные поля режима чтения."""
         try:
             clean_client_id = validate_identifier(client_id, field_name="client_id")
-            data = self._read_json(f"/bank/accounts/by-client/{clean_client_id}")
+            data = self._read_json(f"/bank/accounts/by-client/{clean_client_id}", analytics=analytics)
             if not isinstance(data, list):
                 raise ValueError
             accounts: list[BankAccount] = []
             for item in data:
                 if not isinstance(item, dict):
+                    raise ValueError
+                if analytics and (item.get("balance") is None or not item.get("currency")):
                     raise ValueError
                 account = _parse_account(item)
                 if account.client_id != clean_client_id:
@@ -327,17 +354,33 @@ class HttpBankClient:
         try:
             clean_account_id = validate_identifier(account_id, field_name="account_id")
             data = self._read_json(f"/bank/accounts/{clean_account_id}/transactions")
-            if not isinstance(data, list):
-                raise ValueError
-            transactions: list[BankTransaction] = []
-            for item in data:
-                if not isinstance(item, dict):
-                    raise ValueError
-                tx = _parse_transaction(item)
-                if tx.account_id != clean_account_id:
-                    raise ValueError
-                transactions.append(tx)
-            return tuple(transactions)
+            return _parse_transactions_list(data, expected_account_id=clean_account_id)
+        except (BankServiceReadError, TypeError, ValueError):
+            raise BankServiceReadError(_READ_ERROR) from None
+
+    def get_client_transactions(self, client_id: str, account_id: str) -> tuple[BankTransaction, ...]:
+        """Запрашивает транзакции счёта через маршрут с проверкой владельца.
+
+        Аргументы:
+            client_id: Доверенный идентификатор клиента-владельца.
+            account_id: Идентификатор счёта клиента.
+
+        Возвращает:
+            Кортеж транзакций ``BankTransaction`` с подтверждённым ``client_id``.
+
+        Вызывает:
+            BankServiceReadError: Сбой транспорта, отказ прав или несоответствие владельца/счёта.
+        """
+        try:
+            clean_client_id = validate_identifier(client_id, field_name="client_id")
+            clean_account_id = validate_identifier(account_id, field_name="account_id")
+            return _parse_transactions_list(
+                self._read_json(
+                    f"/bank/clients/{clean_client_id}/accounts/{clean_account_id}/transactions", analytics=True,
+                ),
+                expected_account_id=clean_account_id,
+                expected_client_id=clean_client_id,
+            )
         except (BankServiceReadError, TypeError, ValueError):
             raise BankServiceReadError(_READ_ERROR) from None
 
@@ -766,12 +809,14 @@ class HttpBankClient:
                 self._sent_nonces.popitem(last=False)
             return frozenset(bucket) if prev_primary_seen else None
 
-    def _read_json(self, path: str) -> Any:
+    def _read_json(self, path: str, *, analytics: bool = False) -> Any:
         """Выполняет подписанный GET-запрос с ограничением размера и без утечки транспорта."""
         if not certificate_is_current(self._client_certificate, datetime.now(UTC)):
             raise BankServiceReadError(_READ_ERROR)
         try:
             status_code, _, body, _ = self._send_signed_request("GET", path, b"")
+            if analytics and status_code in (401, 403):
+                raise AnalyticsAccessDenied
             if status_code != 200:
                 raise BankServiceReadError(_READ_ERROR)
             return json.loads(body.decode("utf-8"))
@@ -850,6 +895,8 @@ class HttpBankClient:
 
         with httpx.Client(verify=self._tls, timeout=_TIMEOUT, trust_env=False, follow_redirects=False) as client:
             with client.stream(method, f"{self._origin}{path}", content=content, headers=headers) as response:
+                if method == "GET" and response.status_code in (401, 403):
+                    return response.status_code, response.headers, b"", effective_nonce
                 body = read_limited_identity_body(
                     response,
                     _MAX_RESPONSE_BYTES,
@@ -908,6 +955,11 @@ def _sanitize_rejection_message(status_code: int, body: bytes) -> str:
     return f"Банковский сервис отклонил операцию (HTTP {status_code})."
 
 
+def _ca_fingerprints(certificates: Iterable[bytes]) -> str:
+    """Формирует стабильный отпечаток набора центров доверия без учёта порядка."""
+    return "".join(sorted({hashlib.sha256(certificate).hexdigest() for certificate in certificates}))
+
+
 def _require_str_field(item: dict[str, Any], key: str, *, field_name: str) -> str:
     """Извлекает обязательное непустое строковое поле из JSON-ответа банка."""
     value = item.get(key)
@@ -958,7 +1010,35 @@ def _parse_card(item: dict[str, Any]) -> BankCard:
     )
 
 
-def _parse_transaction(item: dict[str, Any]) -> BankTransaction:
+def _parse_transactions_list(
+    data: Any,
+    *,
+    expected_account_id: str,
+    expected_client_id: str | None = None,
+) -> tuple[BankTransaction, ...]:
+    """Разбирает список транзакций и проверяет принадлежность счёту и клиенту."""
+    if not isinstance(data, list):
+        raise ValueError
+    transactions: list[BankTransaction] = []
+    seen_clients: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            raise ValueError
+        tx = _parse_transaction(item, analytics=expected_client_id is not None)
+        if tx.account_id != expected_account_id:
+            raise ValueError
+        if expected_client_id is not None:
+            if tx.client_id != expected_client_id:
+                raise ValueError
+        elif tx.client_id is not None:
+            seen_clients.add(tx.client_id)
+        transactions.append(tx)
+    if expected_client_id is None and len(seen_clients) > 1:
+        raise ValueError
+    return tuple(transactions)
+
+
+def _parse_transaction(item: dict[str, Any], *, analytics: bool = False) -> BankTransaction:
     """Преобразует JSON-объект транзакции в ``BankTransaction`` с маскированием карт."""
     raw_date = item.get("date")
     parsed_date: dt.date | None = None
@@ -971,17 +1051,23 @@ def _parse_transaction(item: dict[str, Any]) -> BankTransaction:
     raw_commission = item.get("commission")
     raw_desc_value = item.get("description")
     raw_description = str(raw_desc_value) if raw_desc_value is not None else None
+    amount = item.get("amount") if analytics else item.get("amount", "0.00")
+    commission = raw_commission if analytics or raw_commission is not None else "0.00"
     return BankTransaction(
         id=_require_str_field(item, "id", field_name="transaction.id"),
         account_id=_require_str_field(item, "account_id", field_name="transaction.account_id"),
         category=str(item.get("category") or ""),
         operation_type=str(item.get("operation_type") or ""),
-        amount=item.get("amount", "0.00"),
-        commission=raw_commission if raw_commission is not None else "0.00",
-        description=sanitize_card_text(raw_description),
-        status=str(item.get("status") or "completed"),
+        amount=amount,
+        commission=commission,
+        description=None if analytics else sanitize_card_text(raw_description),
+        status=str(item.get("status") or ("unknown" if analytics else "completed")),
         date=parsed_date,
         time=parsed_time,
+        client_id=item.get("client_id") if analytics else None,
+        idempotency_key=item.get("idempotency_key") if analytics else None,
+        counterparty_account_id=item.get("counterparty_account_id") if analytics else None,
+        counterparty_scope=item.get("counterparty_scope", "unknown") if analytics else "unknown",
     )
 
 

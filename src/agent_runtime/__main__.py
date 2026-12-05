@@ -9,6 +9,9 @@ import os
 import sys
 from dataclasses import asdict
 
+from .analytics.graph import AnalyticsRuntime
+from .analytics.models import AnalyticsModel, wrap_bank_reader, wrap_digital_reader, wrap_invest_reader
+from .analytics.store import AnalyticsStore
 from .bank.http import HttpBankClient
 from .bank.store import SqliteBankOperationStore
 from .digital.graph import DigitalRuntime
@@ -94,12 +97,19 @@ def main() -> int:
             if checkpointer is None:
                 raise ValueError("Для --confirm и --reject необходимо задать AGENT_RUNTIME_STATE_DB.")
             bank_service = HttpBankClient.from_env()
+        invest_service = HttpInvestClient.from_env()
+        digital_service = HttpDigitalClient.from_env()
+        invest_store = _open_invest_store(stores) if invest_service is not None else None
         supervisor = Supervisor(
             model,
             rag_search=rag_search,
             bank_service=bank_service,
-            invest_runtime=_open_invest_runtime(stores, model),
-            digital_runtime=_open_digital_runtime(stores, model),
+            invest_runtime=_open_invest_runtime(invest_service, invest_store, model),
+            digital_runtime=_open_digital_runtime(stores, digital_service, model),
+            analytics_runtime=(
+                _open_analytics_runtime(stores, model, bank_service, invest_service, digital_service, invest_store)
+                if not is_decision else None
+            ),
             checkpointer=checkpointer,
             operation_store=operation_store,
         )
@@ -118,6 +128,8 @@ def main() -> int:
             payload.pop("invest_data")
         if result.route != "digital":
             payload.pop("digital_data")
+        if result.route != "analytics":
+            payload.pop("analytics_data")
         print(json.dumps(payload))
     except (ValueError, PermissionError) as error:
         print(str(error), file=sys.stderr)
@@ -129,7 +141,9 @@ def main() -> int:
         return 130
     finally:
         stores.close()
-    return 1 if result.status in ("model_error", "rag_error", "bank_error", "invest_error", "digital_error") else 0
+    return 1 if result.status in (
+        "model_error", "rag_error", "bank_error", "invest_error", "digital_error", "analytics_error"
+    ) else 0
 
 
 def _resolve_client_id(explicit: str | None) -> str | None:
@@ -155,26 +169,57 @@ def _open_state_stores(stores: ExitStack) -> tuple[SqliteCheckpointSaver | None,
     return checkpointer, operation_store
 
 
-def _open_invest_runtime(stores: ExitStack, model: VertexModel | None) -> InvestRuntime | None:
-    """Открывает инвестиционную ветку и разрешает черновики при постоянном хранилище."""
-    service = HttpInvestClient.from_env()
-    if service is None:
-        return None
+def _open_invest_store(stores: ExitStack) -> InvestStore:
+    """Открывает хранилище учебных инвестиционных заявок для обеих веток."""
     raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
     store = InvestStore(raw_path or ":memory:")
     stores.callback(store.close)
+    return store
+
+
+def _open_invest_runtime(
+    service: HttpInvestClient | None, store: InvestStore | None, model: VertexModel | None
+) -> InvestRuntime | None:
+    """Подключает инвестиционную ветку и разрешает черновики при постоянном хранилище."""
+    if service is None or store is None:
+        return None
+    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
     return InvestRuntime(service, store, model, allow_drafts=bool(raw_path and raw_path != ":memory:"))
 
 
-def _open_digital_runtime(stores: ExitStack, model: VertexModel | None) -> DigitalRuntime | None:
+def _open_digital_runtime(
+    stores: ExitStack, service: HttpDigitalClient | None, model: VertexModel | None
+) -> DigitalRuntime | None:
     """Открывает ветку цифрового рубля и разрешает черновики при постоянном хранилище."""
-    service = HttpDigitalClient.from_env()
     if service is None:
         return None
     raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
     store = DigitalStore(raw_path or ":memory:")
     stores.callback(store.close)
     return DigitalRuntime(service, store, model, allow_drafts=bool(raw_path and raw_path != ":memory:"))
+
+
+def _open_analytics_runtime(
+    stores: ExitStack,
+    model: VertexModel | None,
+    bank_service: HttpBankClient | None,
+    invest_service: HttpInvestClient | None,
+    digital_service: HttpDigitalClient | None,
+    invest_store: InvestStore | None,
+) -> AnalyticsRuntime | None:
+    """Открывает аналитическое чтение для настроенных подключений и общий файл снимков."""
+    if bank_service is None and invest_service is None and digital_service is None:
+        return None
+    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
+    store = AnalyticsStore(raw_path or ":memory:")
+    stores.callback(store.close)
+    return AnalyticsRuntime(
+        store,
+        model if isinstance(model, AnalyticsModel) else None,
+        bank_reader=wrap_bank_reader(bank_service),
+        invest_reader=wrap_invest_reader(invest_service, invest_store=invest_store),
+        digital_reader=wrap_digital_reader(digital_service),
+    )
 
 
 def _read_message() -> str:

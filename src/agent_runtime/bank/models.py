@@ -468,9 +468,13 @@ class BankTransaction:
     status: str
     date: dt.date | None = None
     time: str | None = None
+    client_id: str | None = None
+    idempotency_key: str | None = None
+    counterparty_account_id: str | None = None
+    counterparty_scope: Literal["own", "external", "unknown"] = "unknown"
 
     def __post_init__(self) -> None:
-        """Проверяет точность суммы и комиссии транзакции."""
+        """Проверяет идентификаторы, точность суммы и комиссии транзакции."""
         object.__setattr__(self, "id", validate_identifier(self.id, field_name="transaction.id"))
         object.__setattr__(
             self,
@@ -487,6 +491,26 @@ class BankTransaction:
             "commission",
             validate_money(self.commission, require_positive=False, allow_more_decimals=True),
         )
+        if self.client_id is not None:
+            object.__setattr__(
+                self,
+                "client_id",
+                validate_identifier(self.client_id, field_name="transaction.client_id"),
+            )
+        if self.idempotency_key is not None:
+            object.__setattr__(
+                self,
+                "idempotency_key",
+                validate_identifier(self.idempotency_key, field_name="transaction.idempotency_key"),
+            )
+        if self.counterparty_account_id is not None:
+            object.__setattr__(
+                self,
+                "counterparty_account_id",
+                validate_identifier(self.counterparty_account_id, field_name="transaction.counterparty_account_id"),
+            )
+        if self.counterparty_scope not in ("own", "external", "unknown"):
+            raise ValueError("Неизвестный вид принадлежности встречного счёта.")
 
 
 @dataclass(frozen=True, slots=True)

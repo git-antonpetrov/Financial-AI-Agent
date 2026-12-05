@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import os
@@ -32,7 +32,13 @@ from ..shared.http_pki import (
     verify_certificate_issued_by_ca,
     verify_simulation_receipt,
 )
-from ..shared.models import format_money, mask_account_number, validate_identifier, validate_money
+from ..shared.models import (
+    AnalyticsAccessDenied,
+    format_money,
+    mask_account_number,
+    validate_identifier,
+    validate_money,
+)
 from .models import (
     InvestOperation,
     InvestProvenRejectionError,
@@ -141,13 +147,25 @@ class HttpInvestClient:
 
     def get_portfolio(self, client_id: str) -> dict[str, list[dict[str, Any]]]:
         """Сверяет владельца каждого продукта и исключает полные номера счетов."""
+        return self._get_portfolio(client_id, analytics=False)
+
+    def get_analytics_portfolio(self, client_id: str) -> dict[str, list[dict[str, Any]]]:
+        """Читает портфель владельца со связями его межкнижных операций."""
+        return self._get_portfolio(client_id, analytics=True)
+
+    def _get_portfolio(self, client_id: str, *, analytics: bool) -> dict[str, list[dict[str, Any]]]:
+        """Нормализует чтение инвестиционных продуктов без доступа к изменению состояния."""
         try:
             client_id = validate_identifier(client_id, field_name="client_id")
-            data = self._read(f"/invest/portfolio/{client_id}")
+            path = (
+                f"/invest/clients/{client_id}/analytics-portfolio"
+                if analytics else f"/invest/portfolio/{client_id}"
+            )
+            data = self._read(path, analytics=analytics)
             if not isinstance(data, dict):
                 raise ValueError
             return {
-                key: _owned_rows(data.get(key), client_id)
+                key: _owned_rows(data.get(key), client_id, analytics=analytics)
                 for key in ("deposits", "savings_accounts", "broker_accounts")
             }
         except (TypeError, ValueError):
@@ -225,10 +243,12 @@ class HttpInvestClient:
         except _TRANSPORT_ERRORS:
             return None
 
-    def _read(self, path: str) -> Any:
+    def _read(self, path: str, *, analytics: bool = False) -> Any:
         """Читает JSON с учебного сервиса через подписанный GET."""
         try:
             status, _, data = self._request("GET", path)
+            if analytics and status in (401, 403):
+                raise AnalyticsAccessDenied
             if status != 200:
                 raise InvestReadError(_READ_ERROR)
             return data
@@ -300,6 +320,20 @@ def _money(value: object, *, positive: bool = False) -> str:
     return format_money(validate_money(value, require_positive=positive))
 
 
+def _signed_money(value: object) -> str:
+    """Нормализует знаковую денежную величину в текст с точностью до копейки."""
+    if isinstance(value, bool) or not isinstance(value, (Decimal, float, int, str)):
+        raise ValueError
+    try:
+        parsed = Decimal(str(value))
+    except InvalidOperation:
+        raise ValueError from None
+    if not parsed.is_finite():
+        raise ValueError
+    amount = validate_money(parsed.copy_abs(), require_positive=False)
+    return format_money(amount.copy_sign(parsed))
+
+
 def _recovery_is_due(operation: InvestOperation) -> bool:
     """Исключает попытку восстановления пока обычная отправка может ещё выполняться."""
     return operation.status == "uncertain" or (
@@ -307,7 +341,9 @@ def _recovery_is_due(operation: InvestOperation) -> bool:
     )
 
 
-def _owned_rows(data: Any, client_id: str, *, funding: bool = False) -> list[dict[str, Any]]:
+def _owned_rows(
+    data: Any, client_id: str, *, funding: bool = False, analytics: bool = False
+) -> list[dict[str, Any]]:
     """Оставляет поля продуктов или банковских счетов, нужные для проверки и показа."""
     if not isinstance(data, list):
         raise ValueError
@@ -333,6 +369,27 @@ def _owned_rows(data: Any, client_id: str, *, funding: bool = False) -> list[dic
                 item["interest_rate"] = _money(row["interest_rate"])
             if row.get("strategy_id") is not None:
                 item["strategy_id"] = validate_identifier(row["strategy_id"], field_name="strategy_id")
+        if analytics:
+            for date_field in ("opened_at", "closed_at"):
+                if row.get(date_field) is not None:
+                    raw_dt = row[date_field]
+                    if not isinstance(raw_dt, str) or not raw_dt.strip() or len(raw_dt.strip()) > 64:
+                        raise ValueError
+                    item[date_field] = raw_dt.strip()
+            for id_field in (
+                "idempotency_key",
+                "source_bank_account_id",
+                "close_idempotency_key",
+                "payout_key",
+                "payout_account_id",
+            ):
+                if row.get(id_field) is not None:
+                    item[id_field] = validate_identifier(row[id_field], field_name=id_field)
+            for money_field in ("initial_amount", "returned_amount"):
+                if row.get(money_field) is not None:
+                    item[money_field] = _money(row[money_field])
+            if row.get("monthly_income") is not None:
+                item["monthly_income"] = _signed_money(row["monthly_income"])
         result.append(item)
     return result
 

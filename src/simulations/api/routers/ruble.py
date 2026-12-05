@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -26,6 +27,7 @@ from sqlalchemy.orm import selectinload
 from src.simulations.api.core.auth import verify_digital_token, verify_oracle_token
 from src.simulations.api.schemas.responses import (
     AccountResponse,
+    RubleAnalyticsTransactionResponse,
     RubleTransactionResponse,
     SmartContractResponse,
     WalletLookupResponse,
@@ -1306,6 +1308,138 @@ async def get_wallet(client_id: str) -> WalletResponse:
         return WalletResponse.model_validate(wallet)
 
 
+def _safe_ruble_str(value: object) -> str | None:
+    """Возвращает непустую очищенную строку или None при нестроковых/пустых значениях."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _ruble_operation_type(tx: object, wallet_id: str) -> str:
+    """Определяет тип рублёвой транзакции относительно указанного кошелька."""
+    sender = _safe_ruble_str(getattr(tx, "sender_wallet_id", None))
+    receiver = _safe_ruble_str(getattr(tx, "receiver_wallet_id", None))
+    contract_id = _safe_ruble_str(getattr(tx, "smart_contract_id", None))
+    if contract_id is not None:
+        return "smart_contract"
+    if sender is None and receiver == wallet_id:
+        return "fund"
+    if sender == wallet_id and receiver == wallet_id:
+        return "withdraw"
+    return "transfer"
+
+
+def _extract_bank_link_from_payload(
+    transaction: RubleTransaction,
+    *,
+    wallet_id: str,
+    operation_type: str,
+) -> tuple[str | None, str | None]:
+    """Читает связь из сохранённой записи и сверяет реквизиты рублёвой проводки."""
+    if operation_type not in ("fund", "withdraw"):
+        return None, None
+    raw_payload = transaction.response_payload
+    if not isinstance(raw_payload, str) or not raw_payload.strip():
+        return None, None
+    try:
+        parsed = json.loads(raw_payload)
+    except (ValueError, TypeError):
+        return None, None
+    if not isinstance(parsed, dict):
+        return None, None
+
+    expected_action = "ruble_wallet_fund" if operation_type == "fund" else "ruble_wallet_withdraw"
+    source: dict[str, Any] = {}
+    receipt = parsed.get("signed_receipt")
+    if isinstance(receipt, dict):
+        nested = receipt.get("receipt")
+        receipt_status = nested.get("status") if isinstance(nested, dict) else receipt.get("status")
+        if parsed.get("status") == "rejected" or receipt_status != "completed":
+            return None, None
+        action = _receipt_action(receipt)
+        if action != expected_action:
+            return None, None
+        source = _receipt_fields(receipt)
+    elif isinstance(parsed.get("intent"), dict):
+        intent_dict = parsed["intent"]
+        intent_action = _safe_ruble_str(intent_dict.get("action"))
+        if intent_action is not None and intent_action != expected_action:
+            return None, None
+        source = intent_dict
+
+    if not source:
+        return None, None
+    if source.get("wallet_id") != wallet_id or not same_amount(source.get("amount"), transaction.amount):
+        return None, None
+    if receipt is not None and source.get("idempotency_key") != transaction.idempotency_key:
+        return None, None
+    return _safe_ruble_str(source.get("bank_account_id")), _safe_ruble_str(source.get("client_id"))
+
+
+@router.get(
+    "/clients/{client_id}/wallets/{wallet_id}/transactions",
+    response_model=list[RubleAnalyticsTransactionResponse],
+    dependencies=_DIGITAL_DEPS,
+)
+async def get_client_transactions(client_id: str, wallet_id: str) -> list[RubleAnalyticsTransactionResponse]:
+    """Возвращает движения и связи собственных счетов подтверждённого владельца."""
+    async with ruble_db() as db:
+        wallet = await db.scalar(select(Wallet).where(Wallet.id == wallet_id))
+        if wallet is None:
+            raise HTTPException(404, "Кошелёк не найден")
+        if wallet.client_id != client_id:
+            raise HTTPException(403, "Кошелёк не принадлежит указанному клиенту")
+        rows = await _wallet_transactions(db, wallet_id)
+
+    bank_account_ids: set[str] = set()
+    extracted_links: list[tuple[str, str | None]] = []
+    for tx in rows:
+        op_type = _ruble_operation_type(tx, wallet_id)
+        cand_bank_id, payload_client_id = _extract_bank_link_from_payload(
+            tx,
+            wallet_id=wallet_id,
+            operation_type=op_type,
+        )
+        if cand_bank_id is not None and payload_client_id in (None, client_id):
+            bank_account_ids.add(cand_bank_id)
+            extracted_links.append((op_type, cand_bank_id))
+        else:
+            extracted_links.append((op_type, None))
+
+    owned_bank_accounts: set[str] = set()
+    if bank_account_ids:
+        try:
+            async with bank_db() as bdb:
+                result = await bdb.execute(
+                    select(Account.id).where(Account.id.in_(bank_account_ids), Account.client_id == client_id)
+                )
+                owned_bank_accounts = set(result.scalars().all())
+        except SQLAlchemyError:
+            log_error("RubleAPI", "Банк недоступен для проверки связей в аналитической выписке.")
+
+    return [
+        RubleAnalyticsTransactionResponse(
+            **RubleTransactionResponse.model_validate(tx).model_dump(exclude={"signature", "signed_receipt"}),
+            client_id=client_id,
+            operation_type=op_type,
+            idempotency_key=tx.idempotency_key,
+            bank_account_id=bank_id if bank_id in owned_bank_accounts else None,
+        )
+        for tx, (op_type, bank_id) in zip(rows, extracted_links, strict=True)
+    ]
+
+
+async def _wallet_transactions(db: AsyncSession, wallet_id: str) -> list[RubleTransaction]:
+    """Возвращает проводки, в которых указанный кошелёк является стороной."""
+    result = await db.execute(
+        select(RubleTransaction)
+        .where((RubleTransaction.sender_wallet_id == wallet_id) | (RubleTransaction.receiver_wallet_id == wallet_id))
+        .order_by(RubleTransaction.timestamp.desc())
+    )
+    return list(result.scalars().all())
+
+
 @router.get(
     "/wallets/{wallet_id}/transactions",
     response_model=list[RubleTransactionResponse],
@@ -1314,14 +1448,7 @@ async def get_wallet(client_id: str) -> WalletResponse:
 async def get_transactions(wallet_id: str) -> list[RubleTransactionResponse]:
     """Возвращает транзакции кошелька цифрового рубля."""
     async with ruble_db() as db:
-        result = await db.execute(
-            select(RubleTransaction)
-            .where(
-                (RubleTransaction.sender_wallet_id == wallet_id) | (RubleTransaction.receiver_wallet_id == wallet_id)
-            )
-            .order_by(RubleTransaction.timestamp.desc())
-        )
-        return [RubleTransactionResponse.model_validate(tx) for tx in result.scalars().all()]
+        return [RubleTransactionResponse.model_validate(tx) for tx in await _wallet_transactions(db, wallet_id)]
 
 
 @router.post("/wallets/{wallet_id}/fund", dependencies=_DIGITAL_DEPS)

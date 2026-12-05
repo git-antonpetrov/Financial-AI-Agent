@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import random
+from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from sqlalchemy.exc import IntegrityError
@@ -14,11 +16,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from src.simulations.core.bank_claims import remember_bank_movement
+from src.simulations.core.bank_claims import remember_bank_movement, same_amount
 from src.simulations.api.core.auth import verify_bank_token
 from src.simulations.api.schemas.responses import (
     AccountResponse,
     AutoPaymentResponse,
+    BankAnalyticsTransactionResponse,
     BankCertificatesInfoResponse,
     CardResponse,
     TariffResponse,
@@ -209,6 +212,138 @@ async def get_cards(account_id: str) -> list[CardResponse]:
         return [CardResponse.model_validate(c) for c in result.scalars().all()]
 
 
+def _safe_str(value: object) -> str | None:
+    """Возвращает очищенную непустую строку либо None для пустых или нестроковых значений."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+_CounterpartyScope = Literal["own", "external", "unknown"]
+
+
+def _counterparty_for_transfer(
+    transaction: Transaction, record: IdempotencyRecord | None, matches: list[Transaction],
+) -> str | None:
+    """Определяет встречный счёт перевода по согласованным банковским записям."""
+    direction = {"expense": "out", "income": "in"}.get(transaction.category)
+    if transaction.status != "completed" or direction is None:
+        return None
+    prefix = f"transfer_{direction}_"
+    if not transaction.operation_type.startswith(prefix):
+        return None
+
+    recorded_account = None
+    if record is not None:
+        if record.from_account_id == record.to_account_id or not same_amount(record.amount, transaction.amount):
+            return None
+        if (
+            direction == "out"
+            and transaction.id == record.transaction_id
+            and transaction.account_id == record.from_account_id
+        ):
+            recorded_account = record.to_account_id
+        elif direction == "in" and transaction.account_id == record.to_account_id:
+            recorded_account = record.from_account_id
+        else:
+            return None
+
+    if not matches:
+        return recorded_account
+    if len(matches) != 1:
+        return None
+    other = matches[0]
+    other_direction, other_category = ("in", "income") if direction == "out" else ("out", "expense")
+    if (
+        other.status != "completed"
+        or other.category != other_category
+        or other.operation_type != f"transfer_{other_direction}_{transaction.operation_type.removeprefix(prefix)}"
+        or not same_amount(other.amount, transaction.amount)
+        or (recorded_account is not None and other.account_id != recorded_account)
+        or (record is not None and direction == "in" and other.id != record.transaction_id)
+    ):
+        return None
+    return other.account_id
+
+
+async def _resolve_counterparties(
+    db: AsyncSession,
+    *,
+    account_id: str,
+    owner_client_id: str,
+    transactions: list[Transaction],
+) -> dict[str, tuple[_CounterpartyScope, str | None]]:
+    """Сверяет принадлежность второго счёта и оставляет чужие реквизиты в банке."""
+    counts = Counter(tx.idempotency_key for tx in transactions if tx.idempotency_key)
+    eligible_keys = {key for key, count in counts.items() if count == 1}
+    if not eligible_keys:
+        return {}
+
+    idemp_res = await db.execute(select(IdempotencyRecord).where(IdempotencyRecord.key.in_(eligible_keys)))
+    records = {record.key: record for record in idemp_res.scalars()}
+    pair_res = await db.execute(
+        select(Transaction).where(
+            Transaction.idempotency_key.in_(eligible_keys),
+            Transaction.account_id != account_id,
+        )
+    )
+    pairs: dict[str, list[Transaction]] = defaultdict(list)
+    for other in pair_res.scalars():
+        pairs[other.idempotency_key].append(other)
+
+    counterparties: dict[str, str] = {}
+    for tx in transactions:
+        key = tx.idempotency_key
+        if key not in eligible_keys:
+            continue
+        other_account = _counterparty_for_transfer(tx, records.get(key), pairs.get(key, []))
+        if other_account is not None:
+            counterparties[tx.id] = other_account
+    if not counterparties:
+        return {}
+
+    owners = await db.execute(
+        select(Account.id, Account.client_id).where(Account.id.in_(set(counterparties.values())))
+    )
+    scopes: dict[str, tuple[_CounterpartyScope, str | None]] = {}
+    for other_account, other_client in owners:
+        if other_client is None:
+            continue
+        scopes[other_account] = ("own", other_account) if other_client == owner_client_id else ("external", None)
+    return {tx_id: scopes[other] for tx_id, other in counterparties.items() if other in scopes}
+
+
+async def _serialize_account_transactions(
+    db: AsyncSession,
+    *,
+    account_id: str,
+    owner_client_id: str,
+) -> list[BankAnalyticsTransactionResponse]:
+    """Сериализует подтверждённую выписку без произвольных описаний операций."""
+    result = await db.execute(
+        select(Transaction).where(Transaction.account_id == account_id).order_by(Transaction.date.desc())
+    )
+    rows = list(result.scalars().all())
+    counterparties = await _resolve_counterparties(
+        db, account_id=account_id, owner_client_id=owner_client_id, transactions=rows,
+    )
+
+    serialized: list[BankAnalyticsTransactionResponse] = []
+    for tx in rows:
+        scope, counterparty = counterparties.get(tx.id, ("unknown", None))
+        serialized.append(
+            BankAnalyticsTransactionResponse(
+                **TransactionResponse.model_validate(tx).model_dump(exclude={"description"}),
+                client_id=owner_client_id,
+                idempotency_key=_safe_str(tx.idempotency_key),
+                counterparty_account_id=counterparty,
+                counterparty_scope=scope,
+            )
+        )
+    return serialized
+
+
 @router.get("/accounts/{account_id}/transactions", response_model=list[TransactionResponse])
 async def get_transactions(account_id: str) -> list[TransactionResponse]:
     """Возвращает транзакции счёта от новых к старым."""
@@ -216,7 +351,22 @@ async def get_transactions(account_id: str) -> list[TransactionResponse]:
         result = await db.execute(
             select(Transaction).where(Transaction.account_id == account_id).order_by(Transaction.date.desc())
         )
-        return [TransactionResponse.model_validate(t) for t in result.scalars().all()]
+        return [TransactionResponse.model_validate(tx) for tx in result.scalars().all()]
+
+
+@router.get(
+    "/clients/{client_id}/accounts/{account_id}/transactions",
+    response_model=list[BankAnalyticsTransactionResponse],
+)
+async def get_client_transactions(client_id: str, account_id: str) -> list[BankAnalyticsTransactionResponse]:
+    """Возвращает транзакции счёта только после проверки принадлежности счёта клиенту."""
+    async with get_db() as db:
+        acc = await db.scalar(select(Account).where(Account.id == account_id))
+        if not acc:
+            raise HTTPException(404, "Счет не найден")
+        if str(getattr(acc, "client_id", "") or "") != client_id:
+            raise HTTPException(403, "Счет не принадлежит указанному клиенту")
+        return await _serialize_account_transactions(db, account_id=account_id, owner_client_id=client_id)
 
 
 @router.get("/accounts/{account_id}/autopayments", response_model=list[AutoPaymentResponse])
