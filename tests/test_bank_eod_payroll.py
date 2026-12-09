@@ -234,3 +234,90 @@ def test_tariff_fee_continues_after_one_account_fails():
         assert session.transactions[0].status == "completed"
 
     asyncio.run(_test())
+
+
+def test_bank_eod_weekly_catchup_currency_filter_and_failed_fee_idempotency():
+    """Проверяет сдвиг weekly за current_date за один шаг, фильтр RUB в зарплате и ключ у failed fee."""
+    from datetime import timedelta
+    from src.simulations.db.bank.db.models import AutoPayment
+    from src.simulations.workers.bank_eod.tasks import process_auto_payments
+
+    # 1. SQL фильтрует RUB (или None) при начислении зарплаты
+    async def _check_salary_sql():
+        captured_sql: list[str] = []
+
+        class _SqlSpySession(_PayrollSession):
+            async def execute(self, stmt):
+                captured_sql.append(_sql(stmt))
+                return await super().execute(stmt)
+
+        s = _SqlSpySession([])
+        await process_salaries(s, PAYDAY)
+        assert any("accounts.currency = 'RUB'" in sql and "accounts.currency IS NULL" in sql for sql in captured_sql)
+
+    asyncio.run(_check_salary_sql())
+
+    # 2. Failed fee получает детерминированный idempotency_key
+    async def _check_failed_fee_key():
+        poor_tariff = Tariff(id="t-p", name="Базовый", service_cost=Decimal("100.00"))
+        poor = _account("acc-poor-key", "client-p", "10.00", poor_tariff)
+        s = _PayrollSession([poor])
+        await process_tariff_fees(s, FEE_DAY)
+        assert len(s.transactions) == 1
+        assert s.transactions[0].status == "failed"
+        assert s.transactions[0].idempotency_key == "service_fee:acc-poor-key:2026-11-01"
+
+    asyncio.run(_check_failed_fee_key())
+
+    # 3. Просроченный weekly автоплатёж за 4 недели сразу перескакивает вперёд за current_date
+    async def _check_weekly():
+        acc = Account(
+            id="acc-wk",
+            client_id="cl-wk",
+            account_number="40817810000000000099",
+            balance=Decimal("500.00"),
+            currency="RUB",
+            status="active",
+        )
+        ap = AutoPayment(
+            id="ap-wk-1",
+            account_id="acc-wk",
+            amount=Decimal("50.00"),
+            recipient="ЖКХ",
+            schedule="weekly",
+            first_payment_date=date(2026, 10, 4),
+            next_payment_date=date(2026, 10, 4),
+            is_active=True,
+            idempotency_key="ap-wk-key",
+        )
+
+        class _ApSession:
+            def __init__(self):
+                self.added = []
+                self.commits = 0
+
+            def add(self, row):
+                self.added.append(row)
+
+            async def execute(self, _stmt):
+                res = MagicMock()
+                res.scalars.return_value.all.return_value = [ap]
+                return res
+
+            async def get(self, _model, _id, **_kwargs):
+                return acc
+
+            async def scalar(self, _stmt):
+                return None
+
+            async def commit(self):
+                self.commits += 1
+
+        ap_sess = _ApSession()
+        await process_auto_payments(ap_sess, date(2026, 11, 2))
+        assert acc.balance == Decimal("450.00")
+        # 2026-10-04 + 5 недель (35 дней) = 2026-11-08 (> 2026-11-02)
+        assert ap.next_payment_date == date(2026, 10, 4) + timedelta(days=35)
+        assert ap.next_payment_date > date(2026, 11, 2)
+
+    asyncio.run(_check_weekly())

@@ -801,3 +801,55 @@ def test_process_smart_contracts_refunds_multiple_failures_same_creator_autoflus
         assert len(logged_errors) == 3
     finally:
         engine.dispose()
+
+
+def test_digital_eod_handles_refresh_and_final_commit_sqlalchemy_errors_without_cancelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Оставляет контракты активными при SQLAlchemyError в session.refresh и session.commit."""
+    from sqlalchemy.exc import OperationalError
+
+    logged_errors: list[tuple[str, str]] = []
+    monkeypatch.setattr(digital_eod, "log_error", lambda src, msg: logged_errors.append((src, msg)))
+
+    class _FakeInsp:
+        persistent = True
+        expired = True
+
+    monkeypatch.setattr(digital_eod, "sa_inspect", lambda _obj, raiseerr=False: _FakeInsp())
+
+    c1 = DummyContract(
+        id="sc-refresh-err",
+        creator_wallet_id="w1",
+        receiver_wallet_id="w2",
+        amount=Decimal("10.00"),
+        contract_code="def execute(ctx):\n    return False",
+    )
+
+    class _RefreshAndCommitFailSession:
+        def __init__(self) -> None:
+            self.rolled_back = False
+
+        async def execute(self, _stmt):
+            res = MagicMock()
+            res.scalars.return_value.all.return_value = [c1]
+            return res
+
+        async def refresh(self, _obj) -> None:
+            raise OperationalError("SELECT 1", {}, Exception("db connection reset"))
+
+        async def commit(self) -> None:
+            raise OperationalError("COMMIT", {}, Exception("commit connection lost"))
+
+        async def rollback(self) -> None:
+            self.rolled_back = True
+
+    async def _run() -> _RefreshAndCommitFailSession:
+        sess = _RefreshAndCommitFailSession()
+        await process_smart_contracts(sess)  # type: ignore[arg-type]
+        return sess
+
+    sess = asyncio.run(_run())
+    assert sess.rolled_back is True
+    assert c1.status == "active"
+    assert len(logged_errors) == 2

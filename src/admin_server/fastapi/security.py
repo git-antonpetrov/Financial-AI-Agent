@@ -481,7 +481,7 @@ try:
             REDIS_HOST,
             REDIS_PORT,
             REDIS_PASSWORD,
-            use_ssl=settings.REDIS_SSL and os.path.exists(REDIS_SSL_CA),
+            use_ssl=settings.REDIS_SSL,
             ca_file=REDIS_SSL_CA,
         )
         redis_blacklist = redis.Redis(**redis_kwargs)
@@ -1813,9 +1813,20 @@ def _verify_client_certificate_revocation(cert_info: dict[str, Any], *, strict: 
 
 
 def rag_client_fingerprint() -> str:
-    """Возвращает настроенный отпечаток отдельного клиента поиска."""
+    """Возвращает SHA-256-отпечаток клиентского сертификата чтения корпуса из env или файла."""
     value = os.getenv("RAG_CLIENT_CERT_SHA256", "").strip().lower()
-    return value if re.fullmatch(r"[0-9a-f]{64}", value) else ""
+    if re.fullmatch(r"[0-9a-f]{64}", value):
+        return value
+    pin_file = Path(os.getenv("RAG_CLIENT_CERT_SHA256_FILE", "/certs/rag_runtime.sha256"))
+    if pin_file.is_file():
+        try:
+            raw = pin_file.read_text(encoding="utf-8").strip()
+            candidate = raw.split()[0].lower() if raw else ""
+            if re.fullmatch(r"[0-9a-f]{64}", candidate):
+                return candidate
+        except OSError:
+            return ""
+    return ""
 
 
 def verify_rag_client_certificate(request: Request) -> dict[str, Any]:
@@ -2110,7 +2121,7 @@ def sign_server_receipt(receipt_data: dict, private_key_pem: str | None = None) 
         import json
 
         from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+        from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
         key_pem = private_key_pem or settings.PRIVATE_KEY
         priv_key = serialization.load_pem_private_key(key_pem.encode("utf-8"), password=None)
@@ -2131,8 +2142,10 @@ def sign_server_receipt(receipt_data: dict, private_key_pem: str | None = None) 
                 ),
                 hashes.SHA256(),
             )
+        elif isinstance(priv_key, ec.EllipticCurvePrivateKey):
+            raw_sig = priv_key.sign(canonical_receipt, ec.ECDSA(hashes.SHA256()))
         else:
-            raw_sig = priv_key.sign(canonical_receipt, hashes.SHA256())
+            raise TypeError(f"Неподдерживаемый тип ключа для подписи квитанции: {type(priv_key).__name__}")
 
         sig_b64 = base64.b64encode(raw_sig).decode("ascii")
         pub_pem = (

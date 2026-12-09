@@ -500,3 +500,221 @@ def test_project_must_share_mount_with_docker(monkeypatch):
     monkeypatch.setattr(deploy_mod, "mount_target", fake_mount)
     with pytest.raises(SystemExit):
         deploy_mod.assert_project_on_mount("/srv/repo", "/mnt/fin_agent_encrypted_volumes")
+
+
+def test_setup_vds_populates_gateway_secret_runtime_defaults_and_rag_sha(tmp_path):
+    """Проверяет замену GATEWAY_SECRET, автозаполнение AGENT_RUNTIME_* и RAG_CLIENT_CERT_SHA256."""
+    pytest.importorskip("bcrypt")
+    pytest.importorskip("cryptography")
+    root_dir = Path(__file__).resolve().parent.parent
+    shutil.copy(root_dir / ".env.example", tmp_path / ".env.example")
+
+    sha_value = "a" * 64
+    info = setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
+    content = (tmp_path / ".env").read_text(encoding="utf-8")
+
+    assert "change_this_gateway_secret" not in content
+    assert _env_value(content, "GATEWAY_SECRET")
+    assert info["RAG_CLIENT_CERT_SHA256"]
+    assert _env_value(content, "RAG_CLIENT_CERT_SHA256") == sha_value
+    assert _env_value(content, "AGENT_RUNTIME_STATE_DB") == "/app/var/agent_runtime.db"
+    assert _env_value(content, "AGENT_RUNTIME_RAG_URL") == "https://admin-server.internal"
+    assert _env_value(content, "AGENT_RUNTIME_BANK_URL") == "https://simulation-api.internal"
+    assert _env_value(content, "AGENT_RUNTIME_INVEST_CLIENT_CERT") == "/app/certs/runtime_sim.crt"
+    assert _env_value(content, "AGENT_RUNTIME_DIGITAL_CLIENT_KEY") == "/app/certs/runtime_sim.key"
+
+
+def test_luks_gate_accepts_non_root_open_mapper_via_sysfs(monkeypatch):
+    """Проверяет fallback через sysfs, если cryptsetup недоступен без прав root."""
+    import scripts.deploy_vds_prod as deploy_mod
+
+    def fake_command(args):
+        if args[0] == "docker":
+            return 0, "/mnt/fin_agent_encrypted_volumes/docker\n"
+        if args[0] == "findmnt" and args[2] == "SOURCE":
+            return 0, "/dev/mapper/dm_fin_agent_secure_data\n"
+        if args[0] == "findmnt" and args[2] == "TARGET":
+            return 0, "/mnt/fin_agent_encrypted_volumes\n"
+        return 1, ""
+
+    monkeypatch.setattr(deploy_mod, "command_output", fake_command)
+    monkeypatch.setattr(deploy_mod.os.path, "exists", lambda p: True)
+    monkeypatch.setattr(deploy_mod.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(deploy_mod, "_query_cryptsetup_status", lambda *_args: (1, ""))
+    monkeypatch.setattr(deploy_mod, "_verify_open_luks_via_sysfs", lambda *_args: "CRYPT-LUKS2")
+
+    assert deploy_mod.assert_docker_root_on_open_luks() == "/mnt/fin_agent_encrypted_volumes"
+
+
+def test_require_gcp_service_account_posix_uid_10001_rules(tmp_path, monkeypatch):
+    """Проверяет правила владельца и прав ключа GCP для контейнеров uid/gid 10001."""
+    import stat
+    import scripts.deploy_vds_prod as deploy_mod
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    key_file = data_dir / "gcp-service-account.json"
+    key_file.write_text('{"type": "service_account"}', encoding="utf-8")
+
+    class FakeStat:
+        def __init__(self, mode: int, uid: int, gid: int):
+            self.st_mode = mode
+            self.st_uid = uid
+            self.st_gid = gid
+
+    orig_stat = Path.stat
+    state = {"key": FakeStat(stat.S_IFREG | 0o400, 10001, 10001), "dir": FakeStat(stat.S_IFDIR | 0o755, 0, 0)}
+
+    def fake_stat(self, *args, **kwargs):
+        if self == key_file:
+            return state["key"]
+        if self == data_dir:
+            return state["dir"]
+        return orig_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(deploy_mod.os, "name", "posix")
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    monkeypatch.setattr(Path, "is_file", lambda self: self == key_file)
+    monkeypatch.setattr(Path, "is_symlink", lambda _self: False)
+
+    deploy_mod.require_gcp_service_account(tmp_path)
+
+    state["key"] = FakeStat(stat.S_IFREG | 0o640, 0, 10001)
+    deploy_mod.require_gcp_service_account(tmp_path)
+
+    state["key"] = FakeStat(stat.S_IFREG | 0o600, 0, 0)
+    with pytest.raises(SystemExit):
+        deploy_mod.require_gcp_service_account(tmp_path)
+
+    state["key"] = FakeStat(stat.S_IFREG | 0o644, 10001, 10001)
+    with pytest.raises(SystemExit):
+        deploy_mod.require_gcp_service_account(tmp_path)
+
+    state["key"] = FakeStat(stat.S_IFREG | 0o400, 10001, 10001)
+    state["dir"] = FakeStat(stat.S_IFDIR | 0o700, 0, 0)
+    with pytest.raises(SystemExit):
+        deploy_mod.require_gcp_service_account(tmp_path)
+
+
+def test_critical_services_and_sync_rag_client_cert_sha256(tmp_path, monkeypatch):
+    """Проверяет наличие agent-runtime в CRITICAL_SERVICES и автосинхронизацию отпечатка RAG."""
+    import scripts.deploy_vds_prod as deploy_mod
+
+    assert "agent-runtime" in deploy_mod.CRITICAL_SERVICES
+    assert deploy_mod.SERVICE_ALIASES["agent-runtime"] == "agent-runtime"
+
+    env_path = tmp_path / ".env"
+    old_sha = "1" * 64
+    new_sha = "2" * 64
+    env_path.write_text(f"RAG_CLIENT_CERT_SHA256={old_sha}\n", encoding="utf-8")
+
+    monkeypatch.setattr(deploy_mod, "read_rag_client_cert_sha256", lambda *_args: new_sha)
+    commands: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+
+    def fake_run(cmd, **_kwargs):
+        commands.append(cmd)
+        return Result()
+
+    monkeypatch.setattr(deploy_mod.subprocess, "run", fake_run)
+    resolved, restarted = deploy_mod.sync_rag_client_cert_sha256(tmp_path, "docker", ["docker", "compose"])
+
+    assert resolved == new_sha
+    assert restarted is True
+    assert commands == [["docker", "compose", "up", "-d", "--no-deps", "admin-server"]]
+    assert f"RAG_CLIENT_CERT_SHA256={new_sha}" in env_path.read_text(encoding="utf-8")
+
+    resolved_again, restarted_again = deploy_mod.sync_rag_client_cert_sha256(
+        tmp_path, "docker", ["docker", "compose"]
+    )
+    assert resolved_again == new_sha
+    assert restarted_again is False
+    assert commands == [["docker", "compose", "up", "-d", "--no-deps", "admin-server"]]
+
+
+def test_query_cryptsetup_status_tries_sbin_after_sudo_name_fails(monkeypatch):
+    """Проверяет, что при ошибке sudo -n cryptsetup проверяются пути /usr/sbin/cryptsetup и /sbin/cryptsetup."""
+    import scripts.deploy_vds_prod as deploy_mod
+
+    attempted: list[list[str]] = []
+
+    def fake_command(args):
+        attempted.append(args)
+        if args == ["sudo", "-n", "/usr/sbin/cryptsetup", "status", "dm_fin_agent_secure_data"]:
+            return 0, (
+                "/dev/mapper/dm_fin_agent_secure_data is active.\n"
+                "  type:    LUKS2\n"
+                "  cipher:  aes-xts-plain64\n"
+                "  keysize: 512 bits\n"
+            )
+        return 1, ""
+
+    monkeypatch.setattr(deploy_mod, "command_output", fake_command)
+    monkeypatch.setattr(deploy_mod.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(deploy_mod.os.path, "exists", lambda p: p == "/dev/mapper/dm_fin_agent_secure_data")
+    monkeypatch.setattr(deploy_mod.os.path, "isfile", lambda p: p == "/usr/sbin/cryptsetup")
+    monkeypatch.setattr(deploy_mod.shutil, "which", lambda cmd: "/usr/bin/sudo" if cmd == "sudo" else None)
+
+    code, text = deploy_mod._query_cryptsetup_status(
+        "dm_fin_agent_secure_data",
+        "/dev/mapper/dm_fin_agent_secure_data",
+    )
+    assert code == 0
+    assert "LUKS2" in text
+    assert ["sudo", "-n", "cryptsetup", "status", "dm_fin_agent_secure_data"] in attempted
+    assert ["sudo", "-n", "/usr/sbin/cryptsetup", "status", "dm_fin_agent_secure_data"] in attempted
+
+
+def test_gcp_install_hint_uses_dash_d_and_matches_host_bootstrap_and_docs(tmp_path, monkeypatch, capsys):
+    """Проверяет согласованность флага install -D и прав 10001:10001 в оркестраторе, host_bootstrap.sh и vds.md."""
+    import stat
+    import scripts.deploy_vds_prod as deploy_mod
+
+    root_dir = Path(__file__).resolve().parent.parent
+    host_bootstrap = (root_dir / "scripts" / "host_bootstrap.sh").read_text(encoding="utf-8")
+    vds_doc = (root_dir / "docs" / "deploy" / "vds.md").read_text(encoding="utf-8")
+
+    expected_cmd = "sudo install -D -o 10001 -g 10001 -m 0400"
+    assert expected_cmd in host_bootstrap
+    assert vds_doc.count(expected_cmd) >= 2
+    assert "chown 10001:10001" in host_bootstrap
+    assert "chmod 0400" in host_bootstrap
+    assert "chmod 755" in host_bootstrap
+    chown_recursive_idx = host_bootstrap.index('chown -R "${SUDO_USER}:${FIN_AGENT_GROUP}"')
+    assert chown_recursive_idx < host_bootstrap.rindex(
+        'chown 10001:10001 "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json"'
+    )
+    assert chown_recursive_idx < host_bootstrap.rindex(
+        'chmod 0400 "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json"'
+    )
+    assert chown_recursive_idx < host_bootstrap.rindex('chmod 755 "${FIN_AGENT_APP_DIR}/data"')
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    key_file = data_dir / "gcp-service-account.json"
+    key_file.write_text('{"type": "service_account"}', encoding="utf-8")
+
+    class FakeStat:
+        def __init__(self, mode: int, uid: int, gid: int):
+            self.st_mode = mode
+            self.st_uid = uid
+            self.st_gid = gid
+
+    orig_stat = Path.stat
+
+    def fake_stat(self, *args, **kwargs):
+        if self == key_file:
+            return FakeStat(stat.S_IFREG | 0o600, 0, 0)
+        return orig_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(deploy_mod.os, "name", "posix")
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    monkeypatch.setattr(Path, "is_file", lambda self: self == key_file)
+    monkeypatch.setattr(Path, "is_symlink", lambda _self: False)
+
+    with pytest.raises(SystemExit):
+        deploy_mod.require_gcp_service_account(tmp_path)
+    out = capsys.readouterr().out
+    assert expected_cmd in out

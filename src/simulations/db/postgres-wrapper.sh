@@ -3,6 +3,10 @@
 set -eu
 
 PGDATA="${PGDATA:-/var/lib/postgresql/data}"
+ROLES_READY_SENTINEL="/var/run/postgresql/.app_roles_ready"
+
+mkdir -p /var/run/postgresql
+rm -f "$ROLES_READY_SENTINEL"
 
 if [ -f /certs/postgres.key ]; then
     mkdir -p /tmp/pg_certs
@@ -32,11 +36,14 @@ if [ -s "${PGDATA}/PG_VERSION" ]; then
     fi
     if [ -f /docker-entrypoint-initdb.d/02-init_app_roles.sh ]; then
         if ! sh /docker-entrypoint-initdb.d/02-init_app_roles.sh; then
+            rm -f "$ROLES_READY_SENTINEL"
             kill "$child" 2>/dev/null || true
             wait "$child" || true
             exit 1
         fi
     fi
+    : > "$ROLES_READY_SENTINEL"
+    chmod 644 "$ROLES_READY_SENTINEL" 2>/dev/null || true
     wait "$child"
 else
     exec docker-entrypoint.sh "$@"

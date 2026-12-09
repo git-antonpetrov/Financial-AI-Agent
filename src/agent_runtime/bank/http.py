@@ -23,6 +23,7 @@ from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 import httpx
 
 from ..shared.http_pki import (
@@ -69,6 +70,8 @@ _SERVER_CERT_ENV = "AGENT_RUNTIME_BANK_SERVER_CERT"
 _MAX_RESPONSE_BYTES = 512 * 1024
 _MAX_TRACKED_IDEMPOTENCY_KEYS = 4096
 _MAX_NONCES_PER_KEY = 128
+_CLIENT_OUS = frozenset({"bank_operator", "AI Autonomous Financial Agent"})
+_SERVER_OUS = frozenset({"bank_service", "Bank Core Operations"})
 _TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 _READ_ERROR = "Банковский сервис не вернул пригодные данные."
 _AMBIGUOUS_ERROR = "Не удалось однозначно подтвердить результат банковской операции."
@@ -106,6 +109,7 @@ class HttpBankClient:
         connection_id: str | None = None,
         capabilities: BankAdapterCapabilities | None = None,
         environment: BankEnvironment = "simulation",
+        nonce_store: Any = None,
     ) -> None:
         """Проверяет настройки TLS 1.3, соответствие ключей, сроки и цепочку сертификатов.
 
@@ -149,6 +153,9 @@ class HttpBankClient:
             key_mismatch_error="Клиентский сертификат не соответствует закрытому ключу.",
             untrusted_error="Клиентский сертификат банка должен быть выдан доверенным центром.",
         )
+        client_ous = client_certificate.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
+        if not any(attr.value in _CLIENT_OUS for attr in client_ous):
+            raise ValueError("Клиентский сертификат не поддерживает банковскую роль (OU).")
 
         if not certificate_is_current(server_certificate, now):
             raise ValueError("Сертификат подписи банка сейчас недействителен по сроку.")
@@ -162,6 +169,9 @@ class HttpBankClient:
             now=now,
             error_message="Сертификат подписи банка должен быть выдан доверенным центром.",
         )
+        server_ous = server_certificate.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)
+        if not any(attr.value in _SERVER_OUS for attr in server_ous):
+            raise ValueError("Сертификат подписи банка не соответствует допустимому профилю OU.")
 
         self._tls = tls
         self._client_certificate = client_certificate
@@ -174,6 +184,9 @@ class HttpBankClient:
         self._capabilities = capabilities or BankAdapterCapabilities()
         self._environment: BankEnvironment = environment
         self._nonce_lock = threading.Lock()
+        self._nonce_store: Any = None
+        if nonce_store is not None:
+            self.bind_nonce_store(nonce_store)
         self._sent_nonces: OrderedDict[str, tuple[bool, list[str]]] = OrderedDict()
 
         identity = (
@@ -192,6 +205,20 @@ class HttpBankClient:
             origin_hash = hashlib.sha256(self._origin.encode("utf-8")).hexdigest()[:12]
             cert_hash = hashlib.sha256(self._server_cert_der).hexdigest()[:24]
             self._connection_id = f"bank-http:{origin_hash}:{cert_hash}"
+
+    def bind_nonce_store(self, store: Any) -> None:
+        """Подключает постоянное или оперативное хранилище ``request_nonce`` от журнала операций."""
+        if not (
+            callable(getattr(store, "record_sent_nonce", None))
+            and callable(getattr(store, "has_primary_nonce", None))
+        ):
+            return
+        with self._nonce_lock:
+            # Не понижаем уже подключённое файловое хранилище до оперативного без явной замены на файловое.
+            if self._nonce_store is None or getattr(store, "_db_path", None) is not None or getattr(
+                self._nonce_store, "_db_path", None
+            ) is None:
+                self._nonce_store = store
 
     @property
     def connection_id(self) -> str:
@@ -522,6 +549,8 @@ class HttpBankClient:
                     raise ValueError
             elif not isinstance(receipt_to, str) or not receipt_to.strip():
                 raise ValueError
+            if "idempotency_key" in data_section and data_section.get("idempotency_key") != clean_key:
+                raise ValueError
             receipt_id = receipt.get("receipt_id") if isinstance(receipt.get("receipt_id"), str) else None
             sanitized_receipt = sanitize_signed_receipt(signed_receipt, transfer_type=transfer_type)
             return BankTransferResult(
@@ -544,6 +573,7 @@ class HttpBankClient:
         next_payment_date: dt.date,
         idempotency_key: str,
         is_retry: bool = False,
+        receipt_not_before: datetime | None = None,
     ) -> BankAutoPayment:
         """Создаёт регулярный автоплатёж с ключом идемпотентности.
 
@@ -555,6 +585,7 @@ class HttpBankClient:
             next_payment_date: Дата следующего платежа.
             idempotency_key: Устойчивый ключ идемпотентности.
             is_retry: Признак повторной отправки при сверке ранее начатого создания автоплатежа.
+            receipt_not_before: Допустимая нижняя граница времени квитанции в UTC.
 
         Возвращает:
             Созданный автоплатёж ``BankAutoPayment`` с маскированными номерами карт.
@@ -573,6 +604,8 @@ class HttpBankClient:
                 raise ValueError("Расписание автоплатежа не указано.")
             if not isinstance(next_payment_date, dt.date):
                 raise ValueError("Дата следующего платежа должна быть корректной датой.")
+            if receipt_not_before is not None and receipt_not_before.tzinfo is None:
+                raise ValueError("Граница времени квитанции должна содержать часовой пояс.")
             clean_recipient = recipient.strip()
             clean_schedule = schedule.strip()
             content = json.dumps(
@@ -588,7 +621,7 @@ class HttpBankClient:
         except ValueError as error:
             raise BankServiceRejectionError(str(error)) from None
 
-        payload, _, _, _ = self._mutate_json(
+        payload, headers, request_nonce, allowed_retry_nonces = self._mutate_json(
             f"/bank/accounts/{clean_account_id}/autopayments",
             content=content,
             idempotency_key=clean_key,
@@ -597,6 +630,26 @@ class HttpBankClient:
         try:
             if not isinstance(payload, dict):
                 raise ValueError
+            expected_receipt_fields = {
+                "account_id": clean_account_id,
+                "recipient": clean_recipient,
+                "schedule": clean_schedule,
+                "first_payment_date": next_payment_date.isoformat(),
+                "idempotency_key": clean_key,
+            }
+            if not is_retry:
+                expected_receipt_fields["next_payment_date"] = next_payment_date.isoformat()
+            self._verify_optional_mutation_receipt(
+                payload,
+                headers=headers,
+                request_nonce=request_nonce,
+                expected_action="bank_autopayment_create",
+                is_retry=is_retry,
+                allowed_retry_nonces=allowed_retry_nonces,
+                expected_fields=expected_receipt_fields,
+                expected_amount=clean_amount,
+                receipt_not_before=receipt_not_before,
+            )
             autopayment = _parse_autopayment(payload)
             first_payment_date = autopayment.first_payment_date
             if (
@@ -610,7 +663,7 @@ class HttpBankClient:
                 raise ValueError
             masked_recipient = sanitize_card_text(autopayment.recipient) or autopayment.recipient
             return replace(autopayment, recipient=masked_recipient)
-        except (TypeError, ValueError):
+        except (InvalidSignature, UnsupportedAlgorithm, TypeError, ValueError):
             raise BankServiceAmbiguousError(_AMBIGUOUS_ERROR) from None
 
     def issue_card(self, account_id: str) -> BankCard:
@@ -631,15 +684,26 @@ class HttpBankClient:
         except ValueError as error:
             raise BankServiceRejectionError(str(error)) from None
 
-        payload, _, _, _ = self._mutate_json(f"/bank/accounts/{clean_account_id}/cards/issue", content=b"")
+        payload, headers, request_nonce, _ = self._mutate_json(
+            f"/bank/accounts/{clean_account_id}/cards/issue", content=b""
+        )
         try:
             if not isinstance(payload, dict):
                 raise ValueError
             card = _parse_card(payload)
             if card.account_id != clean_account_id:
                 raise ValueError
+            self._verify_optional_mutation_receipt(
+                payload,
+                headers=headers,
+                request_nonce=request_nonce,
+                expected_action="bank_card_issue",
+                is_retry=False,
+                allowed_retry_nonces=None,
+                expected_fields={"card_id": card.id, "account_id": clean_account_id, "status": card.status},
+            )
             return card
-        except (TypeError, ValueError):
+        except (InvalidSignature, UnsupportedAlgorithm, TypeError, ValueError):
             raise BankServiceAmbiguousError(_AMBIGUOUS_ERROR) from None
 
     def freeze_card(self, card_id: str) -> BankCardActionResult:
@@ -660,7 +724,19 @@ class HttpBankClient:
         except ValueError as error:
             raise BankServiceRejectionError(str(error)) from None
 
-        payload, _, _, _ = self._mutate_json(f"/bank/cards/{clean_card_id}/freeze", content=b"")
+        payload, headers, request_nonce, _ = self._mutate_json(f"/bank/cards/{clean_card_id}/freeze", content=b"")
+        try:
+            self._verify_optional_mutation_receipt(
+                payload if isinstance(payload, dict) else {},
+                headers=headers,
+                request_nonce=request_nonce,
+                expected_action="bank_card_freeze",
+                is_retry=False,
+                allowed_retry_nonces=None,
+                expected_fields={"card_id": clean_card_id, "status": "frozen"},
+            )
+        except (InvalidSignature, UnsupportedAlgorithm, TypeError, ValueError):
+            raise BankServiceAmbiguousError(_AMBIGUOUS_ERROR) from None
         return _parse_card_action_result(payload, card_id=clean_card_id)
 
     def block_card(self, card_id: str) -> BankCardActionResult:
@@ -681,7 +757,19 @@ class HttpBankClient:
         except ValueError as error:
             raise BankServiceRejectionError(str(error)) from None
 
-        payload, _, _, _ = self._mutate_json(f"/bank/cards/{clean_card_id}/block", content=b"")
+        payload, headers, request_nonce, _ = self._mutate_json(f"/bank/cards/{clean_card_id}/block", content=b"")
+        try:
+            self._verify_optional_mutation_receipt(
+                payload if isinstance(payload, dict) else {},
+                headers=headers,
+                request_nonce=request_nonce,
+                expected_action="bank_card_block",
+                is_retry=False,
+                allowed_retry_nonces=None,
+                expected_fields={"card_id": clean_card_id, "status": "blocked"},
+            )
+        except (InvalidSignature, UnsupportedAlgorithm, TypeError, ValueError):
+            raise BankServiceAmbiguousError(_AMBIGUOUS_ERROR) from None
         return _parse_card_action_result(payload, card_id=clean_card_id)
 
     def reissue_card(self, card_id: str, *, account_id: str | None = None) -> BankCard:
@@ -706,15 +794,29 @@ class HttpBankClient:
         except ValueError as error:
             raise BankServiceRejectionError(str(error)) from None
 
-        payload, _, _, _ = self._mutate_json(f"/bank/cards/{clean_card_id}/reissue", content=b"")
+        payload, headers, request_nonce, _ = self._mutate_json(f"/bank/cards/{clean_card_id}/reissue", content=b"")
         try:
             if not isinstance(payload, dict):
                 raise ValueError
             card = _parse_card(payload)
             if clean_account_id is not None and card.account_id != clean_account_id:
                 raise ValueError
+            self._verify_optional_mutation_receipt(
+                payload,
+                headers=headers,
+                request_nonce=request_nonce,
+                expected_action="bank_card_reissue",
+                is_retry=False,
+                allowed_retry_nonces=None,
+                expected_fields={
+                    "old_card_id": clean_card_id,
+                    "card_id": card.id,
+                    "account_id": card.account_id,
+                    "status": card.status,
+                },
+            )
             return card
-        except (TypeError, ValueError):
+        except (InvalidSignature, UnsupportedAlgorithm, TypeError, ValueError):
             raise BankServiceAmbiguousError(_AMBIGUOUS_ERROR) from None
 
     def close_account(
@@ -723,6 +825,7 @@ class HttpBankClient:
         *,
         is_retry: bool = False,
         receipt_not_before: datetime | None = None,
+        idempotency_key: str | None = None,
     ) -> BankCloseAccountResult:
         """Закрывает счёт с нулевым балансом и проверяет подписанную квитанцию банка.
 
@@ -730,6 +833,7 @@ class HttpBankClient:
             account_id: Идентификатор закрываемого счёта.
             is_retry: Признак повторной проверки ранее отправленной операции.
             receipt_not_before: Допустимая нижняя граница времени квитанции в UTC.
+            idempotency_key: Необязательный устойчивый ключ идемпотентности операции.
 
         Возвращает:
             Подтверждённый результат закрытия счёта ``BankCloseAccountResult``.
@@ -740,21 +844,25 @@ class HttpBankClient:
         """
         try:
             clean_account_id = validate_identifier(account_id, field_name="account_id")
+            clean_key = (
+                validate_identifier(idempotency_key, field_name="idempotency_key")
+                if idempotency_key is not None
+                else None
+            )
             if receipt_not_before is not None and receipt_not_before.tzinfo is None:
                 raise ValueError("Граница времени квитанции должна содержать часовой пояс.")
         except ValueError as error:
             raise BankServiceRejectionError(str(error)) from None
 
         close_path = f"/bank/accounts/{clean_account_id}/close"
-        nonce_scope = f"POST:{close_path}"
+        nonce_scope = f"POST:{close_path}:{clean_key}" if clean_key is not None else f"POST:{close_path}"
         if is_retry and receipt_not_before is None:
-            with self._nonce_lock:
-                primary_seen = self._sent_nonces.get(nonce_scope, (False, []))[0]
-            if not primary_seen:
+            if not self._has_primary_nonce(nonce_scope):
                 raise BankServiceRejectionError("Для повторного закрытия счёта нужна привязка к исходному запросу.")
         payload, headers, request_nonce, allowed_retry_nonces = self._mutate_json(
             close_path,
             content=b"",
+            idempotency_key=clean_key,
             is_retry=is_retry,
             nonce_scope=nonce_scope,
         )
@@ -774,6 +882,9 @@ class HttpBankClient:
             data_section = receipt["data"]
             if data_section.get("account_id") != clean_account_id or data_section.get("status") != "closed":
                 raise ValueError
+            if clean_key is not None and "idempotency_key" in data_section:
+                if data_section.get("idempotency_key") != clean_key:
+                    raise ValueError
             receipt_id = receipt.get("receipt_id") if isinstance(receipt.get("receipt_id"), str) else None
             return BankCloseAccountResult(
                 status="closed",
@@ -785,6 +896,17 @@ class HttpBankClient:
         except (InvalidSignature, UnsupportedAlgorithm, TypeError, ValueError):
             raise BankServiceAmbiguousError(_AMBIGUOUS_ERROR) from None
 
+    def _has_primary_nonce(self, tracking_key: str) -> bool:
+        """Проверяет, был ли зафиксирован первичный вызов в локальной памяти или хранилище операций."""
+        with self._nonce_lock:
+            store = self._nonce_store
+            in_mem = self._sent_nonces.get(tracking_key, (False, []))[0]
+        if in_mem:
+            return True
+        if store is not None and store.has_primary_nonce(tracking_key):
+            return True
+        return False
+
     def _snapshot_and_record_nonce(
         self,
         tracking_key: str | None,
@@ -792,10 +914,11 @@ class HttpBankClient:
         *,
         is_retry: bool,
     ) -> frozenset[str] | None:
-        """Фиксирует отправленный nonce и возвращает допустимое множество при первичном вызове в этом клиенте."""
+        """Фиксирует отправленный nonce в памяти и привязанном постоянном хранилище операций."""
         if tracking_key is None:
             return None
         with self._nonce_lock:
+            store = self._nonce_store
             prev_primary_seen, prev_bucket = self._sent_nonces.get(tracking_key, (False, []))
             primary_seen = prev_primary_seen or (not is_retry)
             bucket = list(prev_bucket)
@@ -807,7 +930,17 @@ class HttpBankClient:
             self._sent_nonces.move_to_end(tracking_key)
             while len(self._sent_nonces) > _MAX_TRACKED_IDEMPOTENCY_KEYS:
                 self._sent_nonces.popitem(last=False)
-            return frozenset(bucket) if prev_primary_seen else None
+            mem_allowed = frozenset(bucket) if prev_primary_seen else None
+        if store is not None:
+            store_allowed = store.record_sent_nonce(
+                tracking_key,
+                nonce,
+                is_retry=is_retry,
+                max_nonces=_MAX_NONCES_PER_KEY,
+            )
+            if store_allowed is not None:
+                return store_allowed if mem_allowed is None else (store_allowed | mem_allowed)
+        return mem_allowed
 
     def _read_json(self, path: str, *, analytics: bool = False) -> Any:
         """Выполняет подписанный GET-запрос с ограничением размера и без утечки транспорта."""
@@ -929,6 +1062,56 @@ class HttpBankClient:
             receipt_not_before=receipt_not_before,
             allowed_nonces=allowed_retry_nonces if is_retry else (request_nonce,),
         )
+
+    def _verify_optional_mutation_receipt(
+        self,
+        payload: dict[str, Any],
+        *,
+        headers: httpx.Headers,
+        request_nonce: str,
+        expected_action: str,
+        is_retry: bool,
+        allowed_retry_nonces: frozenset[str] | None,
+        expected_fields: dict[str, str],
+        expected_amount: Decimal | None = None,
+        receipt_not_before: datetime | None = None,
+    ) -> None:
+        """Проверяет подписанную квитанцию мутации и обязательные поля в ``receipt['data']``."""
+        if is_retry and not allowed_retry_nonces and receipt_not_before is None:
+            raise ValueError("Для повторной проверки квитанции отсутствует исходный nonce или граница времени.")
+        signed_receipt = payload.get("signed_receipt")
+        has_sig_header = bool(headers.get("x-bank-signature"))
+        if signed_receipt is None and not has_sig_header:
+            if self._environment == "simulation" or is_retry:
+                raise ValueError("Ожидалась подписанная квитанция банковской операции.")
+            return
+        receipt = self._verify_signed_receipt(
+            signed_receipt,
+            headers=headers,
+            request_nonce=request_nonce,
+            expected_action=expected_action,
+            is_retry=is_retry,
+            allowed_retry_nonces=allowed_retry_nonces,
+            receipt_not_before=receipt_not_before,
+        )
+        data_section = receipt["data"]
+        for field_key, expected_value in expected_fields.items():
+            if (
+                field_key not in data_section
+                or data_section.get(field_key) is None
+                or str(data_section.get(field_key)) != expected_value
+            ):
+                raise ValueError
+        if expected_amount is not None:
+            if "amount" not in data_section:
+                raise ValueError
+            receipt_amount = validate_money(
+                data_section.get("amount"),
+                require_positive=True,
+                allow_more_decimals=False,
+            )
+            if receipt_amount != expected_amount:
+                raise ValueError
 
 
 

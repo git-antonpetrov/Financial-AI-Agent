@@ -164,9 +164,16 @@ def test_simulated_tpm_bridge_biometrics_success_and_denial(test_pki_pair):
 def test_simulated_tpm_bridge_rejects_missing_or_self_signed_cert(test_pki_pair):
     """Проверяет строгий отказ SimulatedTPMBridge при отсутствии сертификата или самоподписанном сертификате."""
     # 1. Отсутствие сертификата выбрасывает CertificateMissingError
-    with pytest.raises(CertificateMissingError) as exc_info:
-        SimulatedTPMBridge(key_name="NoCertTPM")
-    assert "не найден" in str(exc_info.value)
+    with (
+        patch("src.admin_client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None),
+        patch(
+            "src.admin_client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store",
+            return_value=None,
+        ),
+    ):
+        with pytest.raises(CertificateMissingError) as exc_info:
+            SimulatedTPMBridge(key_name="NoCertTPM")
+        assert "не найден" in str(exc_info.value)
 
     # 2. Попытка передачи самоподписанного сертификата выбрасывает CertificateValidationError
     priv = rsa.generate_private_key(65537, 2048)
@@ -210,15 +217,23 @@ def test_software_signing_bridge_key_generation_and_signing(test_pki_pair):
 
 def test_software_signing_bridge_rejects_missing_key_or_cert(test_pki_pair):
     """Проверяет строгий отказ SoftwareSigningBridge при отсутствии ключа или сертификата."""
-    # 1. Отсутствие ключа -> KeyMissingError
-    with pytest.raises(KeyMissingError) as exc_info:
-        SoftwareSigningBridge()
-    assert "не найден" in str(exc_info.value)
+    with (
+        patch("src.admin_client.backend.core.crypto.software_bridge.find_certificate_file", return_value=None),
+        patch("src.admin_client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None),
+        patch(
+            "src.admin_client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store",
+            return_value=None,
+        ),
+    ):
+        # 1. Отсутствие ключа -> KeyMissingError
+        with pytest.raises(KeyMissingError) as exc_info:
+            SoftwareSigningBridge()
+        assert "не найден" in str(exc_info.value)
 
-    # 2. Ключ есть, но нет сертификата -> CertificateMissingError
-    with pytest.raises(CertificateMissingError) as exc_info:
-        SoftwareSigningBridge(key_pem=test_pki_pair["key_pem"])
-    assert "не найден" in str(exc_info.value)
+        # 2. Ключ есть, но нет сертификата -> CertificateMissingError
+        with pytest.raises(CertificateMissingError) as exc_info:
+            SoftwareSigningBridge(key_pem=test_pki_pair["key_pem"])
+        assert "не найден" in str(exc_info.value)
 
 
 def test_zero_trust_client_signer_initialization_modes(test_pki_pair):

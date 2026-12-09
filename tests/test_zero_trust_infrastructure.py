@@ -1,7 +1,7 @@
 """
 Комплексные тесты сквозной инфраструктуры Zero-Trust (Phase 7: test_zero_trust_infrastructure.py).
 Проверяет:
-1. Топологию микросегментации Docker Compose (5 подсетей, изоляция Root CA и Data Net);
+1. Топологию микросегментации Docker Compose (6 подсетей, изоляция Root CA, Data Net и Agent Runtime Net);
 2. Конфигурацию Ingress и внутреннего TLS веб-сервера Caddy;
 3. Матрицу отказов mTLS аутентификации (verify_mtls_client_identity);
 4. Защиту от атак повторного воспроизведения (Anti-Replay Nonce & Timestamp drift);
@@ -74,15 +74,26 @@ def test_docker_compose_zero_trust_topology():
     with open(compose_path, "r", encoding="utf-8") as f:
         compose = yaml.safe_load(f)
 
-    # 1. Проверка 5 изолированных подсетей
+    # 1. Проверка 6 изолированных подсетей
     networks = compose.get("networks", {})
-    expected_networks = ["pki_net", "edge_net", "admin_backend_net", "data_net", "simulation_net"]
+    expected_networks = [
+        "pki_net",
+        "edge_net",
+        "admin_backend_net",
+        "data_net",
+        "simulation_net",
+        "agent_runtime_net",
+    ]
     for net in expected_networks:
         assert net in networks, f"Сеть {net} отсутствует в docker-compose.yml"
 
-    # Подсети pki_net и data_net должны быть изолированы от выхода в интернет (internal: true)
+    # Подсети pki_net и data_net должны быть изолированы от выхода в интернет (internal: true),
+    # а agent_runtime_net разрешает выход к внешним шлюзам/ADC без прямого доступа к БД и бэкенду.
     assert networks["pki_net"].get("internal") is True, "pki_net должна иметь флаг internal: true"
     assert networks["data_net"].get("internal") is True, "data_net должна иметь флаг internal: true"
+    assert networks["agent_runtime_net"].get("internal") is not True, (
+        "agent_runtime_net не должна иметь internal: true (нужен доступ к внешним шлюзам)"
+    )
 
     services = compose.get("services", {})
 
@@ -111,7 +122,8 @@ def test_docker_compose_zero_trust_topology():
     assert "simulation_net" not in pg_networks, "PostgreSQL не должен быть в simulation_net (нарушение internal: true)"
     assert pg_networks == ["data_net"], "PostgreSQL должен быть подключен исключительно к защищенной data_net"
 
-    # 4. Проверка исключительности публичной edge_net (только Caddy)
+    # 4. Проверка исключительности публичной edge_net (только Caddy) и agent_runtime_net (только caddy + agent-runtime)
+    runtime_net_services = []
     for svc_name, svc_conf in services.items():
         nets = svc_conf.get("networks", [])
         if isinstance(nets, dict):
@@ -120,6 +132,10 @@ def test_docker_compose_zero_trust_topology():
             assert "edge_net" in nets
         else:
             assert "edge_net" not in nets, f"Сервис {svc_name} не должен иметь прямого подключения к edge_net!"
+        if "agent_runtime_net" in nets:
+            runtime_net_services.append(svc_name)
+
+    assert sorted(runtime_net_services) == ["agent-runtime", "caddy"]
 
 
 
@@ -142,9 +158,10 @@ def test_caddyfile_mtls_ingress_rules():
     assert "header_up X-Client-Cert-Serial {tls_client_serial}" in content
     assert "header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}" in content
 
-    # 3. Внутренний банковский контур
+    # 3. Внутренний банковский контур с сертификатом Root CA
     assert "simulation-api.internal" in content
-    assert "tls internal" in content
+    assert "tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key" in content
+    assert "tls internal" not in content
 
 
 def test_ingress_mtls_verification_matrix():
@@ -255,10 +272,20 @@ def test_e2e_rag_signing_and_encrypted_pipeline(tmp_path, monkeypatch):
     5. Конвертное шифрование текста AES-256-GCM Data-at-Rest;
     6. Формирование сервером квитанции AckReceipt и ее верификация клиентом.
     """
-    monkeypatch.delenv("BANK_CERTS_DIR", raising=False)
-    monkeypatch.delenv("ADMIN_CERTS_DIR", raising=False)
-    monkeypatch.delenv("ADMIN_CLIENT_CERTS_DIR", raising=False)
-    monkeypatch.delenv("CA_PUBLIC_DIR", raising=False)
+    for env_name in (
+        "BANK_CERTS_DIR",
+        "ADMIN_CERTS_DIR",
+        "ADMIN_CLIENT_CERTS_DIR",
+        "CA_PUBLIC_DIR",
+        "EDGE_CERTS_DIR",
+        "CADDY_INTERNAL_CERTS_DIR",
+        "AGENT_RUNTIME_CERTS_DIR",
+        "POSTGRES_CERTS_DIR",
+        "REDIS_CERTS_DIR",
+        "MINIO_CERTS_DIR",
+        "ENCLAVE_CERTS_DIR",
+    ):
+        monkeypatch.delenv(env_name, raising=False)
     data_dir = tmp_path / "ca_data"
     export_dir = tmp_path / "certs_export"
     passphrase = "StrictProductionPassphrase_E2E_2026!"

@@ -12,7 +12,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from sqlalchemy.exc import IntegrityError
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -33,6 +33,7 @@ from src.simulations.db.bank.db.client import get_async_session_maker
 from src.simulations.db.bank.db.models import (
     Account,
     AutoPayment,
+    BankIdempotencyClaim,
     Card,
     IdempotencyRecord,
     Tariff,
@@ -115,6 +116,9 @@ def _cached_transfer_matches(record: object, data: TransferRequest) -> bool:
     Возвращает:
         True, если ключ занят этим же переводом.
     """
+    op_type = getattr(record, "operation_type", None) or "bank_transfer"
+    if op_type != "bank_transfer":
+        return False
     if str(getattr(record, "from_account_id", "")) != str(data.from_account_id):
         return False
     if not _amounts_equal(getattr(record, "amount", None), data.amount):
@@ -151,31 +155,80 @@ def get_db():
 # --- Схемы данных (Pydantic) ---
 
 
+def _extract_idempotency_header(request: Request | None, explicit_header: str | None = None) -> str | None:
+    """Извлекает очищенный заголовок ``X-Idempotency-Key`` из HTTP-запроса или аргумента."""
+    if request is not None:
+        raw_header = request.headers.get("X-Idempotency-Key")
+        if isinstance(raw_header, str) and raw_header.strip():
+            return raw_header.strip()
+    elif isinstance(explicit_header, str) and explicit_header.strip():
+        return explicit_header.strip()
+    return None
+
+
+def _request_nonce_from(request: Request | None) -> str | None:
+    """Возвращает ``request_nonce`` из состояния анклава или заголовка ``X-Nonce``."""
+    if request is None:
+        return None
+    return getattr(request.state, "enclave_nonce", None) or request.headers.get("X-Nonce")
+
+
+def _apply_bank_receipt_headers(response: Response | None, receipt: object) -> None:
+    """Записывает криптографические заголовки квитанции в HTTP-ответ при их наличии."""
+    if response is None or not isinstance(receipt, dict):
+        return
+    if isinstance(receipt.get("signature"), str) and receipt["signature"]:
+        response.headers["X-Bank-Signature"] = receipt["signature"]
+    if receipt.get("cert_fingerprint"):
+        response.headers["X-Bank-Cert-Fingerprint"] = receipt["cert_fingerprint"]
+    if receipt.get("bank_cert_serial"):
+        response.headers["X-Bank-Cert-Serial"] = str(receipt["bank_cert_serial"])
+
+
 class TransferRequest(BaseModel):
-    """
-    Схема запроса для перевода средств внутри банка.
-    """
+    """Схема запроса для перевода средств внутри банка с точностью до копеек."""
 
     from_account_id: str
     to_account_id: str | None = None
-    amount: Decimal = Field(..., gt=Decimal("0.00"), description="Сумма перевода (строго больше нуля)")
-    transfer_type: str  # Типы: 'account', 'phone', 'card'
+    amount: Decimal = Field(
+        ...,
+        gt=Decimal("0.00"),
+        decimal_places=2,
+        allow_inf_nan=False,
+        description="Сумма перевода (строго больше нуля)",
+    )
+    transfer_type: Literal["account", "phone", "card"]  # Типы: 'account', 'phone', 'card'
     destination: str  # Номер счета, номер телефона или номер карты
     description: str | None = None
     idempotency_key: str | None = None
 
+    @field_validator("transfer_type", mode="before")
+    @classmethod
+    def _strip_transfer_type(cls, value: object) -> object:
+        """Удаляет пробелы по краям типа перевода до проверки допустимых значений."""
+        return value.strip() if isinstance(value, str) else value
 
 
 class AutoPaymentCreate(BaseModel):
-    """
-    Схема запроса для создания нового автоплатежа.
-    """
+    """Схема запроса для создания нового автоплатежа с точностью до копеек."""
 
-    amount: Decimal = Field(..., gt=Decimal("0.00"), description="Сумма автоплатежа (строго больше нуля)")
-    recipient: str
-    schedule: str  # Расписание: 'monthly', 'weekly'
+    amount: Decimal = Field(
+        ...,
+        gt=Decimal("0.00"),
+        decimal_places=2,
+        allow_inf_nan=False,
+        description="Сумма автоплатежа (строго больше нуля)",
+    )
+    recipient: str = Field(..., min_length=1, description="Получатель автоплатежа")
+    schedule: Literal["monthly", "weekly"]  # Расписание: 'monthly', 'weekly'
     next_payment_date: date
     idempotency_key: str | None = None
+
+    @field_validator("recipient", "schedule", mode="before")
+    @classmethod
+    def _strip_required_text(cls, value: object) -> object:
+        """Удаляет пробелы по краям строковых полей перед проверкой минимальной длины."""
+        return value.strip() if isinstance(value, str) else value
 
 
 # --- Эндпоинты ---
@@ -396,18 +449,22 @@ async def generate_unique_card_number(db: AsyncSession, max_attempts: int = 10) 
 
 
 @router.post("/accounts/{account_id}/cards/issue", response_model=CardResponse)
-async def issue_card(account_id: str) -> CardResponse:
-    """
-    Выпустить новую карту и привязать ее к существующему счету.
-    """
+async def issue_card(
+    account_id: str,
+    request: Request = None,
+    response: Response = None,
+) -> CardResponse:
+    """Выпускает новую карту для активного счёта и подписывает квитанцию банка."""
     async with get_db() as db:
-        acc = await db.scalar(select(Account).where(Account.id == account_id))
+        acc = await db.scalar(select(Account).where(Account.id == account_id).with_for_update())
         if not acc:
             log_error(
                 "BankAPI",
                 f"Попытка выпустить карту для несуществующего счета {account_id}",
             )
             raise HTTPException(404, "Счет не найден")
+        if acc.status and acc.status != "active":
+            raise HTTPException(400, f"Невозможно выпустить карту для счета в статусе {acc.status}")
 
         # Генерирует уникальный номер карты с проверкой коллизий
         card_number = await generate_unique_card_number(db)
@@ -415,69 +472,280 @@ async def issue_card(account_id: str) -> CardResponse:
         db.add(new_card)
         await db.commit()
         await db.refresh(new_card)
+        receipt = get_receipt_signer().create_and_sign_receipt(
+            action="bank_card_issue",
+            data={
+                "card_id": str(new_card.id),
+                "account_id": str(new_card.account_id),
+                "status": str(new_card.status or "active"),
+            },
+            request_nonce=_request_nonce_from(request),
+        )
+        _apply_bank_receipt_headers(response, receipt)
         log_success(
             "BankAPI",
             f"Успешно выпущена карта {mask_card_number(new_card.card_number)} для счета {account_id}",
         )
-        return CardResponse.model_validate(new_card)
+        return CardResponse.model_validate(new_card).model_copy(update={"signed_receipt": receipt})
 
 
 @router.post("/cards/{card_id}/block")
-async def block_card(card_id: str):
-    """
-    Заблокировать карту (необратимое действие в рамках симуляции,
-    для разблокировки нужен перевыпуск).
-    """
+async def block_card(
+    card_id: str,
+    request: Request = None,
+    response: Response = None,
+):
+    """Блокирует карту без возможности разблокировки и подписывает квитанцию."""
     async with get_db() as db:
-        card = await db.scalar(select(Card).where(Card.id == card_id))
+        card = await db.scalar(select(Card).where(Card.id == card_id).with_for_update())
         if not card:
             raise HTTPException(404, "Карта не найдена")
 
         card.status = "blocked"
         await db.commit()
+        receipt = get_receipt_signer().create_and_sign_receipt(
+            action="bank_card_block",
+            data={
+                "card_id": str(card.id),
+                "account_id": str(card.account_id),
+                "status": "blocked",
+            },
+            request_nonce=_request_nonce_from(request),
+        )
+        _apply_bank_receipt_headers(response, receipt)
         log_info("BankAPI", f"Карта {card_id} заблокирована")
-        return {"status": "success", "message": "Карта заблокирована"}
+        return {"status": "success", "message": "Карта заблокирована", "signed_receipt": receipt}
 
 
 @router.post("/cards/{card_id}/freeze")
-async def freeze_card(card_id: str):
-    """
-    Заморозить карту (временная блокировка).
-    """
+async def freeze_card(
+    card_id: str,
+    request: Request = None,
+    response: Response = None,
+):
+    """Временно замораживает карту, отклоняя заморозку уже заблокированной карты."""
     async with get_db() as db:
-        card = await db.scalar(select(Card).where(Card.id == card_id))
+        card = await db.scalar(select(Card).where(Card.id == card_id).with_for_update())
         if not card:
             raise HTTPException(404, "Карта не найдена")
+        if card.status == "blocked":
+            raise HTTPException(400, "Невозможно заморозить заблокированную карту")
 
         card.status = "frozen"
         await db.commit()
+        receipt = get_receipt_signer().create_and_sign_receipt(
+            action="bank_card_freeze",
+            data={
+                "card_id": str(card.id),
+                "account_id": str(card.account_id),
+                "status": "frozen",
+            },
+            request_nonce=_request_nonce_from(request),
+        )
+        _apply_bank_receipt_headers(response, receipt)
         log_info("BankAPI", f"Карта {card_id} заморожена")
-        return {"status": "success", "message": "Карта заморожена"}
+        return {"status": "success", "message": "Карта заморожена", "signed_receipt": receipt}
+
+
+def _reissue_response_from_record(
+    record: object,
+    *,
+    card_id: str,
+    account_id: str | None,
+    request: Request | None,
+    response: Response | None,
+) -> CardResponse | None:
+    """Восстанавливает перевыпущенную карту из записи идемпотентности и переподписывает квитанцию."""
+    if getattr(record, "operation_type", None) != "bank_card_reissue":
+        return None
+    if account_id is not None and str(getattr(record, "from_account_id", "")) != str(account_id):
+        return None
+    raw_payload = getattr(record, "response_payload", None)
+    if not isinstance(raw_payload, str) or not raw_payload.strip():
+        return None
+    try:
+        parsed = json.loads(raw_payload)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    stored_old_card_id = parsed.get("old_card_id")
+    if stored_old_card_id is None:
+        stored_old_card_id = _receipt_fields(parsed.get("signed_receipt")).get("old_card_id")
+    if str(stored_old_card_id or "") != str(card_id):
+        return None
+    card_payload = parsed.get("card") if isinstance(parsed.get("card"), dict) else parsed
+    new_card_id = card_payload.get("id")
+    card_account_id = card_payload.get("account_id")
+    if (
+        not isinstance(new_card_id, str)
+        or not new_card_id
+        or not isinstance(card_account_id, str)
+        or not card_account_id
+    ):
+        return None
+    if account_id is not None and str(card_account_id) != str(account_id):
+        return None
+    receipt = get_receipt_signer().create_and_sign_receipt(
+        action="bank_card_reissue",
+        data={
+            "old_card_id": str(card_id),
+            "card_id": str(new_card_id),
+            "account_id": str(card_account_id),
+            "status": str(card_payload.get("status") or "active"),
+        },
+        request_nonce=_request_nonce_from(request),
+    )
+    _apply_bank_receipt_headers(response, receipt)
+    return CardResponse.model_validate(card_payload).model_copy(update={"signed_receipt": receipt})
+
+
+async def _check_reissue_idempotency(
+    db: AsyncSession,
+    *,
+    idem_key: str,
+    card_id: str,
+    account_id: str | None,
+    request: Request | None,
+    response: Response | None,
+) -> CardResponse | None:
+    """Проверяет существующую запись или претензию идемпотентности для перевыпуска карты."""
+    existing_rec = await db.scalar(select(IdempotencyRecord).where(IdempotencyRecord.key == idem_key))
+    if getattr(existing_rec, "key", None) == idem_key:
+        cached = _reissue_response_from_record(
+            existing_rec,
+            card_id=card_id,
+            account_id=account_id,
+            request=request,
+            response=response,
+        )
+        if cached is not None:
+            return cached
+        raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+    existing_claim = await db.scalar(select(BankIdempotencyClaim).where(BankIdempotencyClaim.key == idem_key))
+    if getattr(existing_claim, "key", None) == idem_key:
+        raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+    return None
 
 
 @router.post("/cards/{card_id}/reissue", response_model=CardResponse)
-async def reissue_card(card_id: str) -> CardResponse:
-    """
-    Перевыпустить карту. Старая карта блокируется, создается новая
-    и привязывается к тому же счету.
-    """
+async def reissue_card(
+    card_id: str,
+    request: Request = None,
+    response: Response = None,
+    x_idempotency_key: str | None = Header(None, alias="X-Idempotency-Key"),
+) -> CardResponse:
+    """Перевыпускает карту с блокировкой счёта и карты и опциональной идемпотентностью."""
+    idem_key = _extract_idempotency_header(request, x_idempotency_key)
     async with get_db() as db:
-        card = await db.scalar(select(Card).where(Card.id == card_id))
-        if not card:
+        if idem_key is not None:
+            cached = await _check_reissue_idempotency(
+                db,
+                idem_key=idem_key,
+                card_id=card_id,
+                account_id=None,
+                request=request,
+                response=response,
+            )
+            if cached is not None:
+                return cached
+
+        card_account_id = await db.scalar(select(Card.account_id).where(Card.id == card_id))
+        if not card_account_id:
             raise HTTPException(404, "Карта не найдена")
 
-        card.status = "blocked"
+        # Блокируем Account первым, затем Card, чтобы исключить AB-BA deadlock с issue_card и close_account.
+        acc = await db.scalar(select(Account).where(Account.id == card_account_id).with_for_update())
+        if idem_key is not None:
+            cached = await _check_reissue_idempotency(
+                db,
+                idem_key=idem_key,
+                card_id=card_id,
+                account_id=str(acc.id) if acc is not None else str(card_account_id),
+                request=request,
+                response=response,
+            )
+            if cached is not None:
+                return cached
 
+        if not acc:
+            raise HTTPException(404, "Счет не найден")
+        if acc.status != "active":
+            raise HTTPException(400, f"Невозможно перевыпустить карту для счета в статусе {acc.status}")
+
+        card = await db.scalar(select(Card).where(Card.id == card_id).with_for_update())
+        if not card:
+            raise HTTPException(404, "Карта не найдена")
+        if str(card.account_id) != str(acc.id):
+            raise HTTPException(409, "Карта не принадлежит заблокированному счёту")
+
+        card.status = "blocked"
         card_number = await generate_unique_card_number(db)
-        new_card = Card(account_id=card.account_id, card_number=card_number)
+        new_card = Card(account_id=acc.id, card_number=card_number)
         db.add(new_card)
-        await db.commit()
+        await db.flush()
         await db.refresh(new_card)
+
+        receipt = get_receipt_signer().create_and_sign_receipt(
+            action="bank_card_reissue",
+            data={
+                "old_card_id": str(card_id),
+                "card_id": str(new_card.id),
+                "account_id": str(new_card.account_id),
+                "status": str(new_card.status or "active"),
+            },
+            request_nonce=_request_nonce_from(request),
+        )
+        card_response = CardResponse.model_validate(new_card).model_copy(update={"signed_receipt": receipt})
+        masked_number = mask_card_number(new_card.card_number)
+
+        if idem_key is not None:
+            remember_bank_movement(
+                db,
+                key=idem_key,
+                operation_type="bank_card_reissue",
+                account_id=str(acc.id),
+                amount=Decimal("0.00"),
+                direction="reissue",
+            )
+            stored_payload = card_response.model_dump(mode="json")
+            stored_payload["old_card_id"] = str(card_id)
+            db.add(
+                IdempotencyRecord(
+                    key=idem_key,
+                    operation_type="bank_card_reissue",
+                    from_account_id=str(acc.id),
+                    to_account_id=str(acc.id),
+                    amount=Decimal("0.00"),
+                    transaction_id=None,
+                    response_payload=json.dumps(stored_payload),
+                )
+            )
+
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            if idem_key is None:
+                raise
+            cached = await _check_reissue_idempotency(
+                db,
+                idem_key=idem_key,
+                card_id=card_id,
+                account_id=str(acc.id),
+                request=request,
+                response=response,
+            )
+            if cached is not None:
+                return cached
+            raise
+
+        _apply_bank_receipt_headers(response, receipt)
         log_success(
             "BankAPI",
-            f"Карта {card_id} перевыпущена. Новый номер: {mask_card_number(new_card.card_number)}",
+            f"Карта {card_id} перевыпущена. Новый номер: {masked_number}",
         )
-        return CardResponse.model_validate(new_card)
+        return card_response
 
 
 @router.post("/accounts/{account_id}/close")
@@ -485,14 +753,46 @@ async def close_account(
     account_id: str,
     request: Request = None,
     response: Response = None,
+    x_idempotency_key: str | None = Header(None, alias="X-Idempotency-Key"),
 ):
-    """
-    Закрыть банковский счет.
-    Требует, чтобы баланс счета был равен нулю.
-    Подписывает чек-квитанцию закрытия счета приватным ключом Банка.
-    """
+    """Закрывает банковский счёт с нулевым балансом и опциональной идемпотентностью по заголовку."""
+    idem_key = _extract_idempotency_header(request, x_idempotency_key)
     async with get_db() as db:
+        if idem_key is not None:
+            existing_rec = await db.scalar(select(IdempotencyRecord).where(IdempotencyRecord.key == idem_key))
+            if getattr(existing_rec, "key", None) == idem_key:
+                if (
+                    getattr(existing_rec, "operation_type", None) == "bank_account_close"
+                    and str(getattr(existing_rec, "from_account_id", "")) == str(account_id)
+                    and getattr(existing_rec, "response_payload", None)
+                ):
+                    cached_data = json.loads(existing_rec.response_payload)
+                    _apply_bank_receipt_headers(response, cached_data.get("signed_receipt"))
+                    return cached_data
+                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+            existing_claim = await db.scalar(select(BankIdempotencyClaim).where(BankIdempotencyClaim.key == idem_key))
+            if getattr(existing_claim, "key", None) == idem_key:
+                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+
         acc = await db.scalar(select(Account).where(Account.id == account_id).with_for_update())
+        if idem_key is not None:
+            # Перепроверяем идемпотентность под блокировкой до проверки статуса/баланса счёта,
+            # чтобы конкурентный повтор не получил ложный 400 "Счет уже закрыт".
+            locked_rec = await db.scalar(select(IdempotencyRecord).where(IdempotencyRecord.key == idem_key))
+            if getattr(locked_rec, "key", None) == idem_key:
+                if (
+                    getattr(locked_rec, "operation_type", None) == "bank_account_close"
+                    and str(getattr(locked_rec, "from_account_id", "")) == str(account_id)
+                    and getattr(locked_rec, "response_payload", None)
+                ):
+                    cached_data = json.loads(locked_rec.response_payload)
+                    _apply_bank_receipt_headers(response, cached_data.get("signed_receipt"))
+                    return cached_data
+                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+            locked_claim = await db.scalar(select(BankIdempotencyClaim).where(BankIdempotencyClaim.key == idem_key))
+            if getattr(locked_claim, "key", None) == idem_key:
+                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+
         if not acc:
             raise HTTPException(404, "Счет не найден")
 
@@ -507,45 +807,65 @@ async def close_account(
             raise HTTPException(400, "Невозможно закрыть счет с ненулевым балансом")
 
         acc.status = "closed"
-        await db.commit()
-        log_info("BankAPI", f"Счет {account_id} закрыт")
-
-        request_nonce = None
-        if request is not None:
-            request_nonce = getattr(request.state, "enclave_nonce", None) or request.headers.get("X-Nonce")
+        receipt_data: dict[str, object] = {"account_id": account_id, "status": "closed"}
+        if idem_key is not None:
+            receipt_data["idempotency_key"] = idem_key
         receipt = get_receipt_signer().create_and_sign_receipt(
             action="bank_account_close",
-            data={"account_id": account_id, "status": "closed"},
-            request_nonce=request_nonce,
+            data=receipt_data,
+            request_nonce=_request_nonce_from(request),
         )
-        if response is not None:
-            response.headers["X-Bank-Signature"] = receipt["signature"]
-            if receipt.get("cert_fingerprint"):
-                response.headers["X-Bank-Cert-Fingerprint"] = receipt["cert_fingerprint"]
-            if receipt.get("bank_cert_serial"):
-                response.headers["X-Bank-Cert-Serial"] = str(receipt["bank_cert_serial"])
-        return {"status": "success", "signed_receipt": receipt}
+        result_payload = {"status": "success", "signed_receipt": receipt}
+
+        if idem_key is not None:
+            remember_bank_movement(
+                db,
+                key=idem_key,
+                operation_type="bank_account_close",
+                account_id=str(account_id),
+                amount=Decimal("0.00"),
+                direction="close",
+            )
+            db.add(
+                IdempotencyRecord(
+                    key=idem_key,
+                    operation_type="bank_account_close",
+                    from_account_id=account_id,
+                    to_account_id=account_id,
+                    amount=Decimal("0.00"),
+                    transaction_id=None,
+                    response_payload=json.dumps(result_payload),
+                )
+            )
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            if idem_key is None:
+                raise
+            raced_rec = await db.scalar(select(IdempotencyRecord).where(IdempotencyRecord.key == idem_key))
+            if (
+                getattr(raced_rec, "key", None) == idem_key
+                and getattr(raced_rec, "operation_type", None) == "bank_account_close"
+                and str(getattr(raced_rec, "from_account_id", "")) == str(account_id)
+                and getattr(raced_rec, "response_payload", None)
+            ):
+                cached_data = json.loads(raced_rec.response_payload)
+                _apply_bank_receipt_headers(response, cached_data.get("signed_receipt"))
+                return cached_data
+            raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией") from None
+
+        log_info("BankAPI", f"Счет {account_id} закрыт")
+        _apply_bank_receipt_headers(response, receipt)
+        return result_payload
 
 
 def _require_autopayment_key(request: Request | None, explicit: str | None) -> str:
-    """Возвращает ключ идемпотентности создания автоплатежа.
-
-    Аргументы:
-        request: HTTP-запрос. В модульном тесте может отсутствовать.
-        explicit: Ключ из тела запроса, если заголовка нет.
-
-    Возвращает:
-        Непустой ключ.
-
-    Вызывает:
-        HTTPException: Ключ не передан.
-    """
-    header = None
-    if request is not None:
-        raw_header = request.headers.get("X-Idempotency-Key")
-        if isinstance(raw_header, str) and raw_header.strip():
-            header = raw_header.strip()
+    """Возвращает согласованный ключ идемпотентности создания автоплатежа."""
+    header = _extract_idempotency_header(request)
     body = explicit.strip() if isinstance(explicit, str) and explicit.strip() else None
+    if header and body and header != body:
+        raise HTTPException(409, "Конфликт ключей идемпотентности в заголовке и теле запроса")
     key = header or body
     if not key:
         raise HTTPException(400, "Требуется заголовок X-Idempotency-Key")
@@ -588,39 +908,79 @@ async def _load_autopayment(db, key: str) -> AutoPayment | None:
     return existing
 
 
+def _sign_autopayment_receipt(
+    ap: AutoPayment,
+    *,
+    key: str,
+    request: Request | None,
+    response: Response | None,
+) -> dict[str, object]:
+    """Формирует подписанную квитанцию создания или повтора автоплатежа и заголовки ответа."""
+    receipt = get_receipt_signer().create_and_sign_receipt(
+        action="bank_autopayment_create",
+        data={
+            "autopayment_id": str(ap.id),
+            "account_id": str(ap.account_id),
+            "amount": str(ap.amount),
+            "recipient": str(ap.recipient),
+            "schedule": str(ap.schedule),
+            "first_payment_date": ap.first_payment_date.isoformat(),
+            "next_payment_date": ap.next_payment_date.isoformat(),
+            "idempotency_key": key,
+        },
+        request_nonce=_request_nonce_from(request),
+    )
+    _apply_bank_receipt_headers(response, receipt)
+    return receipt
+
+
 @router.post("/accounts/{account_id}/autopayments", response_model=AutoPaymentResponse)
 async def create_autopayment(
     account_id: str,
     data: AutoPaymentCreate,
     request: Request = None,
+    response: Response = None,
 ) -> AutoPaymentResponse:
-    """Создаёт автоплатёж один раз для ключа идемпотентности.
-
-    Повтор с тем же ключом возвращает первую строку и не создаёт вторую,
-    поэтому закрытие дня не списывает одну и ту же инструкцию дважды. Для
-    сопоставления запроса используется исходная дата создания расписания.
-
-    Аргументы:
-        account_id: Счёт, с которого списывается автоплатёж.
-        data: Сумма, получатель, расписание и ключ идемпотентности.
-        request: HTTP-запрос. В модульном тесте может отсутствовать.
-
-    Возвращает:
-        Созданный или ранее сохранённый автоплатёж.
-
-    Вызывает:
-        HTTPException: Нет ключа или ключ уже использован для другого автоплатежа.
-
-    Побочные эффекты:
-        Добавляет одну строку автоплатежа.
-    """
+    """Создаёт автоплатёж один раз для ключа идемпотентности и подписывает квитанцию."""
+    if data.schedule not in ("monthly", "weekly"):
+        raise HTTPException(400, "Допустимое расписание автоплатежа: monthly или weekly")
     key = _require_autopayment_key(request, data.idempotency_key)
     async with get_db() as db:
         existing = await _load_autopayment(db, key)
         if existing is not None:
             if not _same_autopayment(existing, account_id, data):
                 raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
-            return AutoPaymentResponse.model_validate(existing)
+            receipt = _sign_autopayment_receipt(existing, key=key, request=request, response=response)
+            return AutoPaymentResponse.model_validate(existing).model_copy(update={"signed_receipt": receipt})
+
+        existing_rec = await db.scalar(select(IdempotencyRecord).where(IdempotencyRecord.key == key))
+        if getattr(existing_rec, "key", None) == key:
+            raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+        existing_claim = await db.scalar(select(BankIdempotencyClaim).where(BankIdempotencyClaim.key == key))
+        if getattr(existing_claim, "key", None) == key:
+            raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+
+        acc = await db.scalar(select(Account).where(Account.id == account_id).with_for_update())
+
+        # Перепроверяем автоплатёж и реестр ключей после взятия блокировки счёта.
+        raced_ap = await _load_autopayment(db, key)
+        if raced_ap is not None:
+            if not _same_autopayment(raced_ap, account_id, data):
+                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+            receipt = _sign_autopayment_receipt(raced_ap, key=key, request=request, response=response)
+            return AutoPaymentResponse.model_validate(raced_ap).model_copy(update={"signed_receipt": receipt})
+        raced_rec = await db.scalar(select(IdempotencyRecord).where(IdempotencyRecord.key == key))
+        if getattr(raced_rec, "key", None) == key:
+            raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+        raced_claim = await db.scalar(select(BankIdempotencyClaim).where(BankIdempotencyClaim.key == key))
+        if getattr(raced_claim, "key", None) == key:
+            raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+
+        if not acc:
+            raise HTTPException(404, "Счет не найден")
+        if acc.status and acc.status != "active":
+            raise HTTPException(400, f"Невозможно создать автоплатеж для счета в статусе {acc.status}")
+
         ap = AutoPayment(
             account_id=account_id,
             amount=data.amount,
@@ -631,20 +991,30 @@ async def create_autopayment(
             idempotency_key=key,
         )
         db.add(ap)
+        remember_bank_movement(
+            db,
+            key=key,
+            operation_type="bank_autopayment_create",
+            account_id=str(account_id),
+            amount=data.amount,
+            direction="expense",
+        )
         try:
             await db.commit()
         except IntegrityError:
             await db.rollback()
             raced = await _load_autopayment(db, key)
             if raced is not None and _same_autopayment(raced, account_id, data):
-                return AutoPaymentResponse.model_validate(raced)
+                receipt = _sign_autopayment_receipt(raced, key=key, request=request, response=response)
+                return AutoPaymentResponse.model_validate(raced).model_copy(update={"signed_receipt": receipt})
             raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией") from None
         await db.refresh(ap)
+        receipt = _sign_autopayment_receipt(ap, key=key, request=request, response=response)
         log_success(
             "BankAPI",
             f"Создан автоплатеж для счета {account_id} на сумму {data.amount}",
         )
-        return AutoPaymentResponse.model_validate(ap)
+        return AutoPaymentResponse.model_validate(ap).model_copy(update={"signed_receipt": receipt})
 
 
 @router.post("/transfers")
@@ -660,14 +1030,10 @@ async def transfer_money(
     блокировкой. Получает идентификатор расходной проводки до подписания квитанции.
     Сохраняет балансы, проводки и идемпотентный ответ в одной транзакции.
     """
-    header_key = None
-    if request is not None:
-        raw_header = request.headers.get("X-Idempotency-Key")
-        if isinstance(raw_header, str) and raw_header.strip():
-            header_key = raw_header.strip()
-    elif isinstance(x_idempotency_key, str) and x_idempotency_key.strip():
-        header_key = x_idempotency_key.strip()
+    header_key = _extract_idempotency_header(request, x_idempotency_key)
     body_key = str(data.idempotency_key).strip() if data.idempotency_key else ""
+    if header_key and body_key and header_key != body_key:
+        raise HTTPException(409, "Конфликт ключей идемпотентности в заголовке и теле запроса")
     effective_idempotency_key = header_key or body_key or None
     if not effective_idempotency_key:
         raise HTTPException(400, "Требуется заголовок X-Idempotency-Key")
@@ -688,15 +1054,7 @@ async def transfer_money(
                     f"Идемпотентный повтор запроса: кэш для ключа {effective_idempotency_key}",
                 )
                 cached_data = json.loads(existing_rec.response_payload)
-                if response is not None and "signed_receipt" in cached_data:
-                    receipt = cached_data["signed_receipt"]
-                    if isinstance(receipt, dict):
-                        if "signature" in receipt:
-                            response.headers["X-Bank-Signature"] = receipt["signature"]
-                        if receipt.get("cert_fingerprint"):
-                            response.headers["X-Bank-Cert-Fingerprint"] = receipt["cert_fingerprint"]
-                        if receipt.get("bank_cert_serial"):
-                            response.headers["X-Bank-Cert-Serial"] = str(receipt["bank_cert_serial"])
+                _apply_bank_receipt_headers(response, cached_data.get("signed_receipt"))
                 return cached_data
 
             if (
@@ -761,6 +1119,39 @@ async def transfer_money(
             select(Account).where(Account.id.in_(lock_ids)).order_by(Account.id).with_for_update()
         )
         accounts_map = {str(acc.id): acc for acc in accounts_res.scalars().all()}
+
+        if effective_idempotency_key:
+            # Перепроверяем ключ под блокировкой до проверок статуса, остатка и чужих претензий.
+            locked_rec = await db.scalar(
+                select(IdempotencyRecord).where(IdempotencyRecord.key == effective_idempotency_key)
+            )
+            if (
+                getattr(locked_rec, "key", None) == effective_idempotency_key
+                and _cached_transfer_matches(locked_rec, data)
+                and getattr(locked_rec, "response_payload", None)
+            ):
+                cached_data = json.loads(locked_rec.response_payload)
+                _apply_bank_receipt_headers(response, cached_data.get("signed_receipt"))
+                return cached_data
+            if getattr(locked_rec, "key", None) == effective_idempotency_key and not _cached_transfer_matches(
+                locked_rec, data
+            ):
+                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+
+            locked_tx = await db.scalar(
+                select(Transaction).where(
+                    Transaction.idempotency_key == effective_idempotency_key,
+                    Transaction.category == "expense",
+                )
+            )
+            if getattr(locked_tx, "idempotency_key", None) == effective_idempotency_key:
+                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
+
+            locked_claim = await db.scalar(
+                select(BankIdempotencyClaim).where(BankIdempotencyClaim.key == effective_idempotency_key)
+            )
+            if getattr(locked_claim, "key", None) == effective_idempotency_key:
+                raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией")
 
         sender = accounts_map.get(str(data.from_account_id))
         if not sender:
@@ -844,9 +1235,6 @@ async def transfer_money(
         await db.flush()
 
         # Криптографическое подписание чека приватным ключом Банка (Блок 5 схемы arch.txt)
-        request_nonce = None
-        if request is not None:
-            request_nonce = getattr(request.state, "enclave_nonce", None) or request.headers.get("X-Nonce")
         receipt = get_receipt_signer().create_and_sign_receipt(
             action="bank_transfer",
             data={
@@ -856,8 +1244,9 @@ async def transfer_money(
                 "amount": str(data.amount),
                 "transfer_type": data.transfer_type,
                 "destination": data.destination,
+                "idempotency_key": effective_idempotency_key,
             },
-            request_nonce=request_nonce,
+            request_nonce=_request_nonce_from(request),
         )
 
         result_payload = {
@@ -870,6 +1259,7 @@ async def transfer_money(
         if effective_idempotency_key:
             idemp_rec = IdempotencyRecord(
                 key=effective_idempotency_key,
+                operation_type="bank_transfer",
                 from_account_id=sender.id,
                 to_account_id=receiver.id,
                 amount=data.amount,
@@ -878,16 +1268,24 @@ async def transfer_money(
             )
             db.add(idemp_rec)
 
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            raced_rec = await db.scalar(
+                select(IdempotencyRecord).where(IdempotencyRecord.key == effective_idempotency_key)
+            )
+            if (
+                getattr(raced_rec, "key", None) == effective_idempotency_key
+                and _cached_transfer_matches(raced_rec, data)
+                and getattr(raced_rec, "response_payload", None)
+            ):
+                cached_data = json.loads(raced_rec.response_payload)
+                _apply_bank_receipt_headers(response, cached_data.get("signed_receipt"))
+                return cached_data
+            raise HTTPException(409, "Ключ идемпотентности уже использован другой операцией") from None
 
         log_success("BankAPI", f"Успешный перевод {data.amount} от {sender.id} к {receiver.id}")
-
-        if response is not None:
-            response.headers["X-Bank-Signature"] = receipt["signature"]
-            if receipt.get("cert_fingerprint"):
-                response.headers["X-Bank-Cert-Fingerprint"] = receipt["cert_fingerprint"]
-            if receipt.get("bank_cert_serial"):
-                response.headers["X-Bank-Cert-Serial"] = str(receipt["bank_cert_serial"])
-
+        _apply_bank_receipt_headers(response, receipt)
         return result_payload
 

@@ -393,6 +393,7 @@ class FakeBankService:
         next_payment_date: dt.date,
         idempotency_key: str,
         is_retry: bool = False,
+        receipt_not_before: datetime | None = None,
     ) -> BankAutoPayment:
         """Создаёт автоплатёж с проверкой ключа идемпотентности."""
         with self._lock:
@@ -407,6 +408,7 @@ class FakeBankService:
                         "next_payment_date": next_payment_date.isoformat(),
                         "idempotency_key": idempotency_key,
                         "is_retry": is_retry,
+                        "receipt_not_before": receipt_not_before.isoformat() if receipt_not_before is not None else None,
                     },
                 )
             )
@@ -494,6 +496,7 @@ class FakeBankService:
         *,
         is_retry: bool = False,
         receipt_not_before: datetime | None = None,
+        idempotency_key: str | None = None,
     ) -> BankCloseAccountResult:
         """Закрывает указанный счёт."""
         with self._lock:
@@ -2709,6 +2712,22 @@ def test_pan_masking_checkpoint_sanitization_clarify_and_http_client(
                 ).encode("utf-8")
                 return httpx.Response(200, headers={"content-type": "application/json"}, stream=httpx.ByteStream(body))
             req_ap = json.loads(request.content)
+            ap_rcpt = _sign_bank_receipt(
+                pki_material["bank_key"],
+                pki_material["bank_cert"],
+                action="bank_autopayment_create",
+                data={
+                    "autopayment_id": "ap-2",
+                    "account_id": "acc-1",
+                    "amount": req_ap["amount"],
+                    "recipient": req_ap["recipient"],
+                    "schedule": req_ap["schedule"],
+                    "first_payment_date": req_ap["next_payment_date"],
+                    "next_payment_date": req_ap["next_payment_date"],
+                    "idempotency_key": req_ap["idempotency_key"],
+                },
+                request_nonce=request.headers["x-nonce"],
+            )
             body = json.dumps(
                 {
                     "id": "ap-2",
@@ -2716,11 +2735,17 @@ def test_pan_masking_checkpoint_sanitization_clarify_and_http_client(
                     "amount": req_ap["amount"],
                     "recipient": req_ap["recipient"],
                     "schedule": req_ap["schedule"],
+                    "first_payment_date": req_ap["next_payment_date"],
                     "next_payment_date": req_ap["next_payment_date"],
                     "is_active": True,
+                    "signed_receipt": ap_rcpt,
                 }
             ).encode("utf-8")
-            return httpx.Response(200, headers={"content-type": "application/json"}, stream=httpx.ByteStream(body))
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json", "x-bank-signature": ap_rcpt["signature"]},
+                stream=httpx.ByteStream(body),
+            )
         if request.url.path == "/bank/transfers":
             req_tr = json.loads(request.content)
             rcpt = _sign_bank_receipt(
@@ -3716,20 +3741,45 @@ def test_expired_client_cert_reconcile_and_autopayment_retry(
         )
 
     monkeypatch.setattr(ap_client, "_mutate_json", spy_mutate)
-    active_handler: list[Callable[[httpx.Request], httpx.Response]] = [
-        lambda req: _json_response(
-            200,
+    def _autopayment_retry_handler(req: httpx.Request) -> httpx.Response:
+        """Возвращает автоплатёж с валидной квитанцией для проверки проброса is_retry."""
+        req_ap = json.loads(req.content)
+        ap_rcpt = _sign_bank_receipt(
+            pki_material["bank_key"],
+            pki_material["bank_cert"],
+            action="bank_autopayment_create",
+            data={
+                "autopayment_id": "ap-retry-1",
+                "account_id": "acc-1",
+                "amount": req_ap["amount"],
+                "recipient": req_ap["recipient"],
+                "schedule": req_ap["schedule"],
+                "first_payment_date": req_ap["next_payment_date"],
+                "next_payment_date": req_ap["next_payment_date"],
+                "idempotency_key": req_ap["idempotency_key"],
+            },
+            request_nonce=req.headers["x-nonce"],
+        )
+        body = json.dumps(
             {
                 "id": "ap-retry-1",
                 "account_id": "acc-1",
                 "amount": "120.00",
                 "recipient": "ЖКУ",
                 "schedule": "monthly",
+                "first_payment_date": "2026-12-01",
                 "next_payment_date": "2026-12-01",
                 "is_active": True,
-            },
+                "signed_receipt": ap_rcpt,
+            }
+        ).encode("utf-8")
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json", "x-bank-signature": ap_rcpt["signature"]},
+            stream=httpx.ByteStream(body),
         )
-    ]
+
+    active_handler: list[Callable[[httpx.Request], httpx.Response]] = [_autopayment_retry_handler]
     _mock_bank_http(monkeypatch, lambda req: active_handler[0](req))
     ap_obj = ap_client.create_autopayment(
         account_id="acc-1",
@@ -3739,6 +3789,7 @@ def test_expired_client_cert_reconcile_and_autopayment_retry(
         next_payment_date=dt.date(2026, 12, 1),
         idempotency_key="idem-ap-retry",
         is_retry=True,
+        receipt_not_before=datetime.now(UTC) - timedelta(seconds=5),
     )
     assert ap_obj.id == "ap-retry-1"
     assert seen_retry_flags == [True]
@@ -4576,3 +4627,506 @@ def _json_response(status_code: int, payload: Any) -> httpx.Response:
 def _now_test_iso() -> str:
     """Возвращает текущее время UTC в формате ISO-8601 для тестовых записей."""
     return datetime.now(UTC).isoformat()
+
+
+def test_http_client_create_autopayment_verifies_receipt_signature_fields_and_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    pki_material: dict[str, Any],
+) -> None:
+    """Проверяет подпись, реквизиты и строгую проверку is_retry при создании автоплатежа."""
+    import datetime as dt
+
+    _configure_bank_env(monkeypatch, pki_material)
+    http_client = HttpBankClient.from_env()
+    assert http_client is not None
+
+    next_dt = dt.date(2026, 12, 1)
+    shifted_dt = dt.date(2027, 1, 1)
+    mode: list[str] = ["ok"]
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonce = request.headers["x-nonce"]
+        receipt_data = {
+            "autopayment_id": "ap-101",
+            "account_id": "acc-1",
+            "amount": "25.00",
+            "recipient": "ЖКХ",
+            "schedule": "monthly",
+            "first_payment_date": next_dt.isoformat(),
+            "next_payment_date": (shifted_dt if mode[0] == "eod_shifted" else next_dt).isoformat(),
+            "idempotency_key": request.headers["x-idempotency-key"],
+        }
+        if mode[0] == "wrong_recipient":
+            receipt_data["recipient"] = "Злоумышленник"
+        elif mode[0] == "wrong_next_date":
+            receipt_data["next_payment_date"] = shifted_dt.isoformat()
+
+        receipt_obj = _sign_bank_receipt(
+            pki_material["bank_key"],
+            pki_material["bank_cert"],
+            action="bank_autopayment_create",
+            data=receipt_data,
+            request_nonce=nonce,
+        )
+        if mode[0] == "bad_sig":
+            receipt_obj["signature"] = base64.b64encode(b"tampered" * 16).decode("ascii")
+
+        return _json_response(
+            200,
+            {
+                "id": "ap-101",
+                "account_id": "acc-1",
+                "amount": "25.00",
+                "recipient": "ЖКХ",
+                "schedule": "monthly",
+                "first_payment_date": next_dt.isoformat(),
+                "next_payment_date": (shifted_dt if mode[0] == "eod_shifted" else next_dt).isoformat(),
+                "is_active": True,
+                "signed_receipt": receipt_obj,
+            },
+        )
+
+    _mock_bank_http(monkeypatch, _handler)
+
+    # 1. Штатное создание с валидной квитанцией
+    created = http_client.create_autopayment(
+        account_id="acc-1",
+        amount=Decimal("25.00"),
+        recipient="ЖКХ",
+        schedule="monthly",
+        next_payment_date=next_dt,
+        idempotency_key="ap-http-1",
+    )
+    assert created.id == "ap-101"
+
+    # 2. Недействительная подпись -> BankServiceAmbiguousError
+    mode[0] = "bad_sig"
+    with pytest.raises(BankServiceAmbiguousError):
+        http_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКХ",
+            schedule="monthly",
+            next_payment_date=next_dt,
+            idempotency_key="ap-http-2",
+        )
+
+    # 3. Подмена recipient или next_payment_date в квитанции -> BankServiceAmbiguousError
+    mode[0] = "wrong_recipient"
+    with pytest.raises(BankServiceAmbiguousError):
+        http_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКХ",
+            schedule="monthly",
+            next_payment_date=next_dt,
+            idempotency_key="ap-http-3",
+        )
+
+    mode[0] = "wrong_next_date"
+    with pytest.raises(BankServiceAmbiguousError):
+        http_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКХ",
+            schedule="monthly",
+            next_payment_date=next_dt,
+            idempotency_key="ap-http-4",
+        )
+
+    # 4. is_retry=True с квитанцией без исходного nonce и без receipt_not_before -> BankServiceAmbiguousError
+    mode[0] = "ok"
+    with pytest.raises(BankServiceAmbiguousError):
+        http_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКХ",
+            schedule="monthly",
+            next_payment_date=next_dt,
+            idempotency_key="ap-http-unknown-retry",
+            is_retry=True,
+        )
+
+    # 5. is_retry=True с receipt_not_before и сдвинутой EOD датой next_payment_date при том же first_payment_date
+    mode[0] = "eod_shifted"
+    not_before = datetime.now(UTC) - timedelta(seconds=5)
+    retried = http_client.create_autopayment(
+        account_id="acc-1",
+        amount=Decimal("25.00"),
+        recipient="ЖКХ",
+        schedule="monthly",
+        next_payment_date=next_dt,
+        idempotency_key="ap-http-eod-retry",
+        is_retry=True,
+        receipt_not_before=not_before,
+    )
+    assert retried.id == "ap-101" and retried.next_payment_date == shifted_dt
+
+
+def test_bank_graph_reconcile_autopayment_uses_receipt_not_before(
+    monkeypatch: pytest.MonkeyPatch,
+    pki_material: dict[str, Any],
+) -> None:
+    """Проверяет передачу receipt_not_before в create_autopayment при сверке и отказ на старую квитанцию."""
+    _configure_bank_env(monkeypatch, pki_material)
+    http_client = HttpBankClient.from_env()
+    assert http_client is not None
+
+    with pytest.raises(BankServiceRejectionError, match="часовой пояс"):
+        http_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКУ",
+            schedule="monthly",
+            next_payment_date=dt.date(2026, 12, 1),
+            idempotency_key="ap-naive-dt",
+            receipt_not_before=datetime(2026, 12, 1, 10, 0),
+        )
+
+    now_utc = datetime.now(UTC)
+    next_dt = dt.date(2026, 12, 1)
+    shifted_dt = dt.date(2027, 1, 1)
+    receipt_mode = {"kind": "fail_503"}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        """Эмулирует счёт, сбой 503 на первый POST и просроченную/свежую квитанцию при сверке."""
+        if request.url.path == "/bank/accounts/by-client/client-1":
+            return _json_response(
+                200,
+                [
+                    {
+                        "id": "acc-1",
+                        "client_id": "client-1",
+                        "account_number": "40817810000000000001",
+                        "balance": "1000.00",
+                        "currency": "RUB",
+                        "tariff_id": "tariff-1",
+                        "status": "active",
+                    }
+                ],
+            )
+        if request.method == "GET" and request.url.path.startswith("/bank/accounts/acc-1/"):
+            return _json_response(200, [])
+        if receipt_mode["kind"] == "fail_503":
+            return _json_response(503, {"detail": "временный сбой"})
+        receipt_obj = _sign_bank_receipt(
+            pki_material["bank_key"],
+            pki_material["bank_cert"],
+            action="bank_autopayment_create",
+            data={
+                "autopayment_id": "ap-rec-1",
+                "account_id": "acc-1",
+                "amount": "25.00",
+                "recipient": "ЖКУ",
+                "schedule": "monthly",
+                "first_payment_date": next_dt.isoformat(),
+                "next_payment_date": shifted_dt.isoformat(),
+                "idempotency_key": request.headers["x-idempotency-key"],
+            },
+            request_nonce="orig-proc-nonce",
+        )
+        if receipt_mode["kind"] == "stale":
+            receipt_obj["receipt"]["timestamp"] = (now_utc - timedelta(minutes=10)).isoformat()
+            canon = json.dumps(receipt_obj["receipt"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+                "utf-8"
+            )
+            sig = pki_material["bank_key"].sign(
+                canon,
+                padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+                hashes.SHA256(),
+            )
+            receipt_obj["signature"] = base64.b64encode(sig).decode("ascii")
+
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/json", "x-bank-signature": receipt_obj["signature"]},
+            stream=httpx.ByteStream(
+                json.dumps(
+                    {
+                        "id": "ap-rec-1",
+                        "account_id": "acc-1",
+                        "amount": "25.00",
+                        "recipient": "ЖКУ",
+                        "schedule": "monthly",
+                        "first_payment_date": next_dt.isoformat(),
+                        "next_payment_date": shifted_dt.isoformat(),
+                        "is_active": True,
+                        "signed_receipt": receipt_obj,
+                    }
+                ).encode("utf-8")
+            ),
+        )
+
+    _mock_bank_http(monkeypatch, _handler)
+    store = InMemoryBankOperationStore()
+    sup = Supervisor(
+        StubBankModel(
+            '{"action":"create_autopayment","account_id":"acc-1","amount":"25.00",'
+            '"recipient":"ЖКУ","schedule":"monthly","next_payment_date":"2026-12-01"}'
+        ),
+        bank_service=http_client,
+        operation_store=store,
+    )
+    paused = sup.run("Создай автоплатёж", client_id="client-1", thread_id="t-ap-rec-nb")
+    assert paused.status == "awaiting_confirmation"
+    op_id = paused.confirmation["operation_id"]
+    uncertain = sup.resume(thread_id="t-ap-rec-nb", client_id="client-1", approved=True, operation_id=op_id)
+    assert uncertain.status == "operation_uncertain"
+
+    # Эмулируем новый процесс с пустым allowed_retry_nonces
+    store._sent_nonces.clear()
+    reconcile_client = HttpBankClient.from_env()
+    assert reconcile_client is not None
+    graph = BankGraph()
+    ctx = BankRuntimeContext(
+        client_id="client-1",
+        bank_service=reconcile_client,
+        bank_model=None,
+        operation_store=store,
+    )
+    # 1. Просроченная квитанция (issued_at < receipt_not_before) при пустых allowed_retry_nonces -> uncertain
+    receipt_mode["kind"] = "stale"
+    stale_out = graph.reconcile_operation(op_id, context=ctx)
+    assert stale_out["status"] == "operation_uncertain"
+
+    # 2. Свежая квитанция (issued_at >= receipt_not_before) при пустых allowed_retry_nonces -> completed
+    receipt_mode["kind"] = "fresh"
+    fresh_out = graph.reconcile_operation(op_id, context=ctx)
+    assert fresh_out["status"] == "operation_completed"
+    assert fresh_out["bank_data"]["result"]["autopayment_id"] == "ap-rec-1"
+    assert fresh_out["bank_data"]["result"]["next_payment_date"] == shifted_dt.isoformat()
+
+
+def test_http_client_optional_mutation_receipt_strict_guards(
+    monkeypatch: pytest.MonkeyPatch,
+    pki_material: dict[str, Any],
+) -> None:
+    """Проверяет запрет обхода квитанции в simulation/is_retry, обязательность полей и проверку retry до возврата."""
+    _configure_bank_env(monkeypatch, pki_material)
+    sim_client = HttpBankClient.from_env()
+    assert sim_client is not None
+    real_client = HttpBankClient(
+        _BANK_ORIGIN,
+        sim_client._tls,
+        client_certificate=pki_material["client_cert"],
+        client_key=pki_material["client_key"],
+        server_certificate=pki_material["bank_cert"],
+        trusted_cas=(pki_material["ca_cert"],),
+        environment="real",
+    )
+
+    mode = {"kind": "no_receipt"}
+    next_dt = dt.date(2026, 12, 1)
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        """Возвращает ответы без квитанции либо с пропущенными полями в receipt['data']."""
+        nonce = request.headers["x-nonce"]
+        if request.url.path.endswith("/autopayments"):
+            req_ap = json.loads(request.content)
+            base_payload: dict[str, Any] = {
+                "id": "ap-guard-1",
+                "account_id": "acc-1",
+                "amount": req_ap["amount"],
+                "recipient": req_ap["recipient"],
+                "schedule": req_ap["schedule"],
+                "first_payment_date": req_ap["next_payment_date"],
+                "next_payment_date": req_ap["next_payment_date"],
+                "is_active": True,
+            }
+            if mode["kind"] == "no_receipt":
+                return _json_response(200, base_payload)
+            rcpt_data: dict[str, Any] = {
+                "autopayment_id": "ap-guard-1",
+                "account_id": "acc-1",
+                "amount": req_ap["amount"],
+                "recipient": req_ap["recipient"],
+                "schedule": req_ap["schedule"],
+                "first_payment_date": req_ap["next_payment_date"],
+                "next_payment_date": req_ap["next_payment_date"],
+                "idempotency_key": req_ap["idempotency_key"],
+            }
+            if mode["kind"] == "missing_field":
+                rcpt_data.pop("first_payment_date")
+            elif mode["kind"] == "missing_amount":
+                rcpt_data.pop("amount")
+            rcpt = _sign_bank_receipt(
+                pki_material["bank_key"],
+                pki_material["bank_cert"],
+                action="bank_autopayment_create",
+                data=rcpt_data,
+                request_nonce=nonce,
+            )
+            base_payload["signed_receipt"] = rcpt
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json", "x-bank-signature": rcpt["signature"]},
+                stream=httpx.ByteStream(json.dumps(base_payload).encode("utf-8")),
+            )
+
+        if request.url.path.endswith("/cards/issue"):
+            card_payload: dict[str, Any] = {
+                "id": "card-new-g",
+                "account_id": "acc-1",
+                "card_number": "4276111122223333",
+                "status": "active",
+            }
+            if mode["kind"] == "no_receipt":
+                return _json_response(200, card_payload)
+            rcpt_data = {"card_id": "card-new-g", "account_id": "acc-1", "status": "active"}
+            if mode["kind"] == "missing_field":
+                rcpt_data.pop("card_id")
+            rcpt = _sign_bank_receipt(
+                pki_material["bank_key"],
+                pki_material["bank_cert"],
+                action="bank_card_issue",
+                data=rcpt_data,
+                request_nonce=nonce,
+            )
+            card_payload["signed_receipt"] = rcpt
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json", "x-bank-signature": rcpt["signature"]},
+                stream=httpx.ByteStream(json.dumps(card_payload).encode("utf-8")),
+            )
+
+        if request.url.path.endswith("/reissue"):
+            re_payload: dict[str, Any] = {
+                "id": "card-re-g",
+                "account_id": "acc-1",
+                "card_number": "4276111122224444",
+                "status": "active",
+            }
+            if mode["kind"] == "no_receipt":
+                return _json_response(200, re_payload)
+            rcpt_data = {
+                "old_card_id": "card-1",
+                "card_id": "card-re-g",
+                "account_id": "acc-1",
+                "status": "active",
+            }
+            if mode["kind"] == "missing_field":
+                rcpt_data.pop("old_card_id")
+            rcpt = _sign_bank_receipt(
+                pki_material["bank_key"],
+                pki_material["bank_cert"],
+                action="bank_card_reissue",
+                data=rcpt_data,
+                request_nonce=nonce,
+            )
+            re_payload["signed_receipt"] = rcpt
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json", "x-bank-signature": rcpt["signature"]},
+                stream=httpx.ByteStream(json.dumps(re_payload).encode("utf-8")),
+            )
+
+        if request.url.path.endswith("/freeze") or request.url.path.endswith("/block"):
+            is_freeze = request.url.path.endswith("/freeze")
+            act = "bank_card_freeze" if is_freeze else "bank_card_block"
+            st = "frozen" if is_freeze else "blocked"
+            act_payload: dict[str, Any] = {"status": "success", "message": "ok"}
+            if mode["kind"] == "no_receipt":
+                return _json_response(200, act_payload)
+            rcpt_data = {"card_id": "card-1", "status": st}
+            if mode["kind"] == "missing_field":
+                rcpt_data.pop("card_id")
+            rcpt = _sign_bank_receipt(
+                pki_material["bank_key"],
+                pki_material["bank_cert"],
+                action=act,
+                data=rcpt_data,
+                request_nonce=nonce,
+            )
+            act_payload["signed_receipt"] = rcpt
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json", "x-bank-signature": rcpt["signature"]},
+                stream=httpx.ByteStream(json.dumps(act_payload).encode("utf-8")),
+            )
+
+        return _json_response(404, {"detail": "not found"})
+
+    _mock_bank_http(monkeypatch, _handler)
+    not_before = datetime.now(UTC) - timedelta(seconds=5)
+
+    # 1. В simulation отсутствие квитанции для всех 5 операций -> BankServiceAmbiguousError
+    for call in (
+        lambda: sim_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКУ",
+            schedule="monthly",
+            next_payment_date=next_dt,
+            idempotency_key="g-sim-ap",
+        ),
+        lambda: sim_client.issue_card("acc-1"),
+        lambda: sim_client.freeze_card("card-1"),
+        lambda: sim_client.block_card("card-1"),
+        lambda: sim_client.reissue_card("card-1", account_id="acc-1"),
+    ):
+        with pytest.raises(BankServiceAmbiguousError):
+            call()
+
+    # 2. В real на первичном запросе отсутствие квитанции допустимо, но на is_retry=True — запрещено!
+    ap_real = real_client.create_autopayment(
+        account_id="acc-1",
+        amount=Decimal("25.00"),
+        recipient="ЖКУ",
+        schedule="monthly",
+        next_payment_date=next_dt,
+        idempotency_key="g-real-ap-1",
+    )
+    assert ap_real.id == "ap-guard-1"
+    with pytest.raises(BankServiceAmbiguousError):
+        real_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКУ",
+            schedule="monthly",
+            next_payment_date=next_dt,
+            idempotency_key="g-real-ap-2",
+            is_retry=True,
+            receipt_not_before=not_before,
+        )
+
+    # 3. is_retry=True без allowed_retry_nonces и без receipt_not_before падает даже без signed_receipt
+    with pytest.raises(BankServiceAmbiguousError):
+        real_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКУ",
+            schedule="monthly",
+            next_payment_date=next_dt,
+            idempotency_key="g-real-ap-no-nb",
+            is_retry=True,
+        )
+
+    # 4. Пропущенный ключ из expected_fields или пропущенный amount в receipt['data'] -> BankServiceAmbiguousError
+    mode["kind"] = "missing_field"
+    for call in (
+        lambda: sim_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКУ",
+            schedule="monthly",
+            next_payment_date=next_dt,
+            idempotency_key="g-miss-f-ap",
+        ),
+        lambda: sim_client.issue_card("acc-1"),
+        lambda: sim_client.freeze_card("card-1"),
+        lambda: sim_client.block_card("card-1"),
+        lambda: sim_client.reissue_card("card-1", account_id="acc-1"),
+    ):
+        with pytest.raises(BankServiceAmbiguousError):
+            call()
+
+    mode["kind"] = "missing_amount"
+    with pytest.raises(BankServiceAmbiguousError):
+        sim_client.create_autopayment(
+            account_id="acc-1",
+            amount=Decimal("25.00"),
+            recipient="ЖКУ",
+            schedule="monthly",
+            next_payment_date=next_dt,
+            idempotency_key="g-miss-amt-ap",
+        )

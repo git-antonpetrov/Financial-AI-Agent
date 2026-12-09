@@ -825,3 +825,201 @@ def test_submit_rag_document_3tier_enclave_chain_success(root_ca_fixture, mock_d
         assert resp.json()["status"] == "QUEUED_FOR_INDEXING"
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_rag_documents_size_limit_unavailable_stores_and_serial_matching(
+    client_keypair,
+    client_x509_cert,
+    mock_db_session,
+    monkeypatch,
+):
+    """Отклоняет > 1 MiB (413), недоступные Redis/подпись квитанции (503) с откатом БД и hex-serial."""
+    import re
+    import routers.rag_documents as rag_docs
+    import security
+    from sqlalchemy import create_engine, event, select as sa_select
+    from sqlalchemy.orm import Session, sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    priv, _, _ = client_keypair
+    _, cert_pem, _ = client_x509_cert
+
+    assert rag_docs._parse_cert_serial_matches(26, "00:1a") is True
+    assert rag_docs._parse_cert_serial_matches(26, "0x1A") is True
+    assert rag_docs._parse_cert_serial_matches(26, "27") is False
+
+    def _signed_headers(body_bytes: bytes) -> dict[str, str]:
+        now_ts = int(time.time())
+        nonce = f"rag-gap-{uuid.uuid4()}"
+        canonical = compute_rag_canonical_digest(now_ts, nonce, body_bytes)
+        sig = priv.sign(
+            canonical,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA256(),
+        )
+        return {
+            "Content-Type": "application/json",
+            "X-Signature": base64.b64encode(sig).decode("ascii"),
+            "X-Nonce": nonce,
+            "X-Timestamp": str(now_ts),
+            "X-Cert": cert_pem,
+            "X-Proxy-Secret": os.environ["PROXY_INTERNAL_SECRET"],
+            "X-Client-Cert-Verify": "SUCCESS",
+            "X-Client-Cert-Subject": "CN=superadmin-workstation,O=FinancialAI",
+            "X-Client-Cert-Serial": "100500",
+        }
+
+    client = TestClient(app)
+
+    # 1. Документ > 1 MiB открытого UTF-8 отклоняется с 413 до записи в БД и MinIO
+    oversize_body = json.dumps(
+        {
+            "document_title": "Oversized Doc",
+            "collection_name": "knowledge-main",
+            "content": "A" * (1024 * 1024 + 1),
+        }
+    ).encode("utf-8")
+    app.dependency_overrides[get_db] = lambda: mock_db_session
+    try:
+        resp_big = client.post("/api/v1/rag/documents", content=oversize_body, headers=_signed_headers(oversize_body))
+        assert resp_big.status_code == 413
+        assert mock_db_session.documents == []
+
+        # 2. Сбой sign_server_receipt -> HTTP 503 без записи в БД/MinIO/Redis
+        orig_signer = rag_docs.sign_server_receipt
+        monkeypatch.setattr(rag_docs, "sign_server_receipt", lambda _data: ("", "sha256:unknown"))
+        ok_body = json.dumps(
+            {
+                "document_title": "Receipt Fail Doc",
+                "collection_name": "knowledge-main",
+                "content": "Normal content",
+            }
+        ).encode("utf-8")
+        resp_nosig = client.post("/api/v1/rag/documents", content=ok_body, headers=_signed_headers(ok_body))
+        assert resp_nosig.status_code == 503
+        assert resp_nosig.json()["detail"] == "Подписание квитанции сервера недоступно"
+        assert mock_db_session.documents == []
+        del_body = json.dumps({"short_names": ["law_a"], "collection_name": "knowledge-main"}).encode("utf-8")
+        resp_del_nosig = client.post(
+            "/api/v1/rag/documents/delete", content=del_body, headers=_signed_headers(del_body)
+        )
+        assert resp_del_nosig.status_code == 503
+        assert resp_del_nosig.json()["detail"] == "Подписание квитанции сервера недоступно"
+
+        # 3. ReplayStoreUnavailable -> 503 на загрузке и удалении
+        monkeypatch.setattr(rag_docs, "sign_server_receipt", orig_signer)
+        monkeypatch.setattr("src.common.crl.client_serial_is_revoked", lambda _s: False)
+        if hasattr(server, "client_serial_is_revoked"):
+            monkeypatch.setattr(server, "client_serial_is_revoked", lambda _s: False)
+        orig_blacklist = security.redis_blacklist
+        orig_strict = os.environ.get("STRICT_SECURITY")
+        replay_broken_redis = MagicMock()
+        replay_broken_redis.exists.return_value = 0
+        replay_broken_redis.set.side_effect = ConnectionError("redis write unavailable")
+        monkeypatch.setattr(security, "redis_blacklist", replay_broken_redis)
+        monkeypatch.setenv("STRICT_SECURITY", "true")
+        monkeypatch.setattr(rag_docs, "_get_external_services", lambda: (MagicMock(), replay_broken_redis))
+        resp_replay_up = client.post("/api/v1/rag/documents", content=ok_body, headers=_signed_headers(ok_body))
+        resp_replay_del = client.post(
+            "/api/v1/rag/documents/delete", content=del_body, headers=_signed_headers(del_body)
+        )
+        assert resp_replay_up.status_code == 503
+        assert resp_replay_up.json()["detail"] == "Сервис защиты от повторов временно недоступен"
+        assert resp_replay_del.status_code == 503
+        assert resp_replay_del.json()["detail"] == "Сервис защиты от повторов временно недоступен"
+        monkeypatch.setattr(security, "redis_blacklist", orig_blacklist)
+        if orig_strict is None:
+            monkeypatch.delenv("STRICT_SECURITY", raising=False)
+        else:
+            monkeypatch.setenv("STRICT_SECURITY", orig_strict)
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    # 4. Сбой lpush при удалении откатывает статус документа в БД обратно из repealed и возвращает 503
+    from db.database import Base as AdminBase
+
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+
+    @event.listens_for(engine, "connect")
+    def _register_sqlite_regexp(dbapi_conn, _conn_record) -> None:
+        dbapi_conn.create_function(
+            "REGEXP",
+            2,
+            lambda pattern, value: bool(re.search(pattern, value)) if value is not None else False,
+        )
+
+    AdminBase.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        with Session(engine) as seed:
+            seed.add(
+                models.Document(
+                    filename="law_a.md",
+                    file_hash="b" * 64,
+                    agent_name="main",
+                    status="completed",
+                    system_name="law_a_01012026",
+                    short_name="law_a",
+                    raw_content="Body text",
+                    message="indexed",
+                )
+            )
+            seed.commit()
+
+        class _SqliteAsyncAdapter:
+            def __init__(self, sess: Session) -> None:
+                self._s = sess
+
+            def get_bind(self):
+                return self._s.get_bind()
+
+            def add(self, obj):
+                self._s.add(obj)
+
+            async def execute(self, stmt):
+                return self._s.execute(stmt)
+
+            async def commit(self):
+                self._s.commit()
+
+            async def rollback(self):
+                self._s.rollback()
+
+            async def refresh(self, obj):
+                self._s.refresh(obj)
+
+        from tests.memory_redis import MemoryRedis
+
+        broken_redis = MemoryRedis()
+        broken_redis.lpush = MagicMock(side_effect=RuntimeError("redis lpush down"))
+        mock_minio = MagicMock()
+        mock_minio.bucket_exists.return_value = True
+        monkeypatch.setattr(rag_docs, "_get_external_services", lambda: (mock_minio, broken_redis))
+        monkeypatch.setattr(security, "redis_blacklist", broken_redis)
+
+        with session_factory() as sync_s:
+            async_adapter = _SqliteAsyncAdapter(sync_s)
+            app.dependency_overrides[get_db] = lambda: async_adapter
+            try:
+                del_body2 = json.dumps({"short_names": ["law_a"], "collection_name": "knowledge-main"}).encode(
+                    "utf-8"
+                )
+                resp_del_fail = client.post(
+                    "/api/v1/rag/documents/delete",
+                    content=del_body2,
+                    headers=_signed_headers(del_body2),
+                )
+                assert resp_del_fail.status_code == 503
+                assert resp_del_fail.json()["detail"] == "Очередь векторизации недоступна, удаление не принято"
+            finally:
+                app.dependency_overrides.pop(get_db, None)
+
+        assert mock_minio.put_object.call_count == 1
+
+        with Session(engine) as check:
+            doc = check.execute(sa_select(models.Document).where(models.Document.short_name == "law_a")).scalar_one()
+            assert doc.status == "completed"
+            assert doc.message == "indexed"
+        mock_minio.remove_object.assert_called_once()
+    finally:
+        engine.dispose()

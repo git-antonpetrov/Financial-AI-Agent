@@ -60,9 +60,20 @@ class RootCAEngine:
         common_name: str | None = None,
         force: bool = False,
     ) -> tuple[x509.Certificate, rsa.RSAPrivateKey]:
-        """
-        Генерирует новую пару ключей Root CA, сохраняет зашифрованный приватный ключ
-        и выпускает самоподписанный корневой сертификат.
+        """Генерирует новую пару ключей Root CA и выпускает корневой сертификат.
+
+        Аргументы:
+            common_name: Имя CN корневого сертификата. По умолчанию используется ``DEFAULT_COMMON_NAME``.
+            force: Перезаписывает существующий ключ, счётчик серийных номеров и реестр отзыва.
+
+        Возвращает:
+            Кортеж из нового самоподписанного сертификата и расшифрованного закрытого ключа.
+
+        Вызывает:
+            FileExistsError: Ключ Root CA уже существует и флаг ``force`` не установлен.
+
+        Побочные эффекты:
+            Перезаписывает ``ca.key`` (с правами 0600), ``ca.crt`` и ``serial.txt``, а также удаляет ``revoked.json``.
         """
         self.data_dir.mkdir(parents=True, exist_ok=True)
         if self.key_path.exists() and not force:
@@ -148,6 +159,9 @@ class RootCAEngine:
         self.cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
         # Инициализация счетчика серийных номеров со значения 2
         self.serial_path.write_text("2\n", encoding="utf-8")
+        # Новый Root CA начинает с чистого реестра отзыва, не перенося серийники прежнего УЦ.
+        self.revoked_path.unlink(missing_ok=True)
+        self.revoked_path.with_suffix(".json.tmp").unlink(missing_ok=True)
 
         self._cached_cert = cert
         self._cached_private_key = private_key

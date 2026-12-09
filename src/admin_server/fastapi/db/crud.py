@@ -570,7 +570,8 @@ async def register_agent(
             old_k.status = "superseded"
 
         agent.public_key = public_key
-        agent.status = "active"
+        if agent.status != "suspended":
+            agent.status = "active"
         new_key = models.AgentKey(
             agent_id=agent.id,
             kid=kid,
@@ -638,7 +639,8 @@ async def rotate_agent_key(
         zeroize_private_key_material(priv_target)
 
     agent.public_key = new_public_key
-    agent.status = "active"
+    if agent.status != "suspended":
+        agent.status = "active"
     new_key = models.AgentKey(
         agent_id=agent.id,
         kid=kid,

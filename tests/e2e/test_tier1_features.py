@@ -251,8 +251,8 @@ def test_bank_transfer_nominal_execution(monkeypatch):
             transfer_type="account",
             destination="40817810000000000002",
             description="E2E test transfer",
-        
-            idempotency_key="idem-test")
+            idempotency_key="idem-test",
+        )
 
         result = await transfer_money(req)
 

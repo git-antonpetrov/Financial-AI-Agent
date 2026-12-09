@@ -219,7 +219,7 @@ class HttpInvestClient:
             )
             if status == 412:
                 raise InvestTermsChangedError("Условия операции изменились до исполнения.")
-            if status in (400, 401, 403, 404, 422):
+            if status in (400, 401, 403, 404, 409, 422):
                 raise InvestRejectedError("Инвестиционный сервис отклонил операцию.")
             if status != 200:
                 raise InvestUncertainError(_UNKNOWN_ERROR)

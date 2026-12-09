@@ -1,5 +1,23 @@
 """Предоставляет внутрипроцессную точку входа рантайма финансового агента."""
 
+from .analytics.graph import AnalyticsRuntime
+from .analytics.models import (
+    AnalyticsBankReader,
+    AnalyticsDataMode,
+    AnalyticsDigitalReader,
+    AnalyticsDomain,
+    AnalyticsInvestReader,
+    AnalyticsModel,
+    AnalyticsPeriodPreset,
+    AnalyticsResult,
+    AnalyticsScenario,
+    AnalyticsStatus,
+    CoverageStatus,
+    HttpAnalyticsBankAdapter,
+    HttpAnalyticsDigitalAdapter,
+    HttpAnalyticsInvestAdapter,
+)
+from .analytics.store import AnalyticsStore
 from .bank import (
     BANK_INTENT_JSON_SCHEMA,
     BANK_TOOL_REGISTRY,
@@ -61,9 +79,23 @@ from .invest.store import InvestStore
 from .invest.trading import PaperTradingAdapter
 from .rag import RagHit, RagSearch, RagSearchError
 from .shared import ModelCallError, SqliteCheckpointSaver
+from .shared.models import AnalyticsAccessDenied
 from .supervisor import Supervisor, SupervisorResult
 
 __all__ = [
+    "AnalyticsAccessDenied",
+    "AnalyticsBankReader",
+    "AnalyticsDataMode",
+    "AnalyticsDigitalReader",
+    "AnalyticsDomain",
+    "AnalyticsInvestReader",
+    "AnalyticsModel",
+    "AnalyticsPeriodPreset",
+    "AnalyticsResult",
+    "AnalyticsRuntime",
+    "AnalyticsScenario",
+    "AnalyticsStatus",
+    "AnalyticsStore",
     "BANK_INTENT_JSON_SCHEMA",
     "BANK_TOOL_REGISTRY",
     "BankAccount",
@@ -90,6 +122,7 @@ __all__ = [
     "BankTransaction",
     "BankTransferResult",
     "ContractAuthor",
+    "CoverageStatus",
     "DeclarativeContractSpec",
     "DigitalAdapterCapabilities",
     "DigitalAuthorError",
@@ -108,6 +141,9 @@ __all__ = [
     "DigitalStore",
     "DigitalUncertainError",
     "DigitalValidationError",
+    "HttpAnalyticsBankAdapter",
+    "HttpAnalyticsDigitalAdapter",
+    "HttpAnalyticsInvestAdapter",
     "HttpBankClient",
     "HttpDigitalClient",
     "HttpInvestClient",

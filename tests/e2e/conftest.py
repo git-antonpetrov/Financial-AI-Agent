@@ -47,15 +47,13 @@ def pytest_addoption(parser):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item):
-    """
-    Execution hook enforcing the test timeout limit.
-    Verifies that no test execution hangs longer than the specified timeout.
-    """
-    timeout = item.config.getoption("--timeout", 30.0)
+    """Ограничивает длительность выполнения каждого теста значением ``--timeout``."""
+    raw_timeout = item.config.getoption("--timeout", None)
+    timeout = 30.0 if raw_timeout is None else float(raw_timeout)
     start_time = time.monotonic()
     yield
     duration = time.monotonic() - start_time
-    if duration > timeout:
+    if timeout > 0 and duration > timeout:
         raise TimeoutError(f"Test '{item.name}' exceeded timeout limit of {timeout}s (took {duration:.2f}s)")
 
 

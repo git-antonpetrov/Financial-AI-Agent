@@ -12,6 +12,7 @@
 
 import base64
 import hashlib
+import hmac
 import json
 import re
 import time
@@ -19,16 +20,24 @@ import uuid
 from typing import Any
 
 from pydantic import BaseModel, Field
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 
 try:
+    from src.common.crl import parse_serial_number
+except ImportError:
+    from common.crl import parse_serial_number
+
+try:
     from core.utils.console_logger import log_error, log_success, log_warning
     from security import (
+        ReplayStoreUnavailable,
         compute_rag_canonical_digest,
         discard_admin_nonce,
         get_minio_sse,
+        rag_client_fingerprint,
         record_admin_nonce_if_new,
         settings,
         sign_server_receipt,
@@ -44,9 +53,11 @@ except ImportError:
             log_warning,
         )
         from ..security import (
+            ReplayStoreUnavailable,
             compute_rag_canonical_digest,
             discard_admin_nonce,
             get_minio_sse,
+            rag_client_fingerprint,
             record_admin_nonce_if_new,
             settings,
             sign_server_receipt,
@@ -61,9 +72,11 @@ except ImportError:
             log_warning,
         )
         from src.admin_server.fastapi.security import (
+            ReplayStoreUnavailable,
             compute_rag_canonical_digest,
             discard_admin_nonce,
             get_minio_sse,
+            rag_client_fingerprint,
             record_admin_nonce_if_new,
             settings,
             sign_server_receipt,
@@ -73,14 +86,14 @@ except ImportError:
         )
 
 try:
-    from db import audit, crud
+    from db import audit, crud, models
     from db.database import get_db
 except ImportError:
     try:
-        from ..db import audit, crud
+        from ..db import audit, crud, models
         from ..db.database import get_db
     except ImportError:
-        from src.admin_server.fastapi.db import audit, crud
+        from src.admin_server.fastapi.db import audit, crud, models
         from src.admin_server.fastapi.db.database import get_db
 
 
@@ -147,6 +160,140 @@ def _get_external_services():
     return minio, red
 
 
+_TIMESTAMP_WINDOW_SECONDS = 300
+_NONCE_TTL_SECONDS = 2 * _TIMESTAMP_WINDOW_SECONDS + 1
+_MAX_DOCUMENT_SIZE = 1024 * 1024
+_READER_ONLY_OUS = frozenset({"Financial AI RAG Reader"})
+_READER_ONLY_CNS = frozenset({"rag-runtime", "agent-runtime-rag"})
+
+
+def _parse_cert_serial_matches(expected_serial: int, header_serial: str) -> bool:
+    """Сравнивает серийный номер из заголовка mTLS прокси с серийным номером X.509 сертификата."""
+    cleaned = (header_serial or "").strip()
+    if not cleaned:
+        return False
+    return expected_serial in parse_serial_number(cleaned)
+
+
+def _sign_receipt_strict(receipt_data: dict[str, Any]) -> tuple[str, str]:
+    """Подписывает квитанцию сервера и завершается ошибкой 503 при сбое криптографии."""
+    try:
+        server_sig, server_fp = sign_server_receipt(receipt_data)
+    except Exception as exc:
+        log_error("Криптография", f"Сбой подписания квитанции RAG: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Подписание квитанции сервера недоступно",
+        ) from exc
+    if not server_sig or not server_fp or server_fp == "sha256:unknown":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Подписание квитанции сервера недоступно",
+        )
+    return server_sig, server_fp
+
+
+def _record_nonce_or_503(x_nonce: str, redis_client: Any) -> bool:
+    """Атомарно фиксирует nonce или возвращает HTTP 503 при недоступности replay-хранилища."""
+    try:
+        return record_admin_nonce_if_new(x_nonce, ttl_seconds=_NONCE_TTL_SECONDS, redis_conn=redis_client)
+    except ReplayStoreUnavailable as replay_err:
+        log_warning("RAG Security", f"Хранилище одноразовых nonce недоступно: {replay_err}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Сервис защиты от повторов временно недоступен",
+        ) from replay_err
+
+
+def _authorize_rag_write_certificate(
+    *,
+    raw_cert: str | None,
+    x_enclave_cert: str | None,
+    cert_identity: dict[str, Any],
+    redis_client: Any,
+    action_label: str,
+) -> tuple[Any, Any]:
+    """Проверяет цепочку X.509, привязку к Caddy mTLS и запрещает запись сертификатом чтения RAG."""
+    if not raw_cert:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Клиентский сертификат X.509 обязателен (отсутствует заголовок X-Cert / X-Agent-Cert)",
+        )
+
+    leaf_cert, client_pub_key = validate_x509_certificate_chain(
+        cert_input=raw_cert, enclave_cert_input=x_enclave_cert, redis_conn=redis_client
+    )
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.x509.oid import NameOID
+
+    leaf_fp = leaf_cert.fingerprint(hashes.SHA256()).hex().lower()
+    mtls_fp = str(cert_identity.get("fingerprint") or "").strip().lower()
+    if mtls_fp and not hmac.compare_digest(leaf_fp, mtls_fp):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Предъявленный сертификат X-Cert/X-Agent-Cert не совпадает с отпечатком mTLS-соединения",
+        )
+    mtls_serial = cert_identity.get("serial")
+    if mtls_serial and not _parse_cert_serial_matches(leaf_cert.serial_number, str(mtls_serial)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Предъявленный сертификат X-Cert/X-Agent-Cert не совпадает с серийным номером mTLS-соединения",
+        )
+    if cert_identity.get("verified") and settings.REQUIRE_MTLS and not (mtls_fp or mtls_serial):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Отсутствуют идентификаторы mTLS для привязки клиентского сертификата",
+        )
+
+    leaf_subject_str = leaf_cert.subject.rfc4514_string()
+    leaf_ous = [attr.value for attr in leaf_cert.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)]
+    leaf_cns = [attr.value for attr in leaf_cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
+
+    rag_pin = rag_client_fingerprint()
+    if (
+        (rag_pin and hmac.compare_digest(leaf_fp, rag_pin))
+        or any(ou in _READER_ONLY_OUS for ou in leaf_ous)
+        or any(cn.lower() in _READER_ONLY_CNS for cn in leaf_cns)
+    ):
+        log_warning(
+            "RAG Security",
+            f"Отказ в доступе ({action_label}): сертификат чтения '{leaf_subject_str}' запрещён",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Сертификат разрешён только для чтения базы знаний",
+        )
+
+    allowed_roles = {"admin_operator", "Security Operations"}
+    has_valid_role = (
+        any(ou in allowed_roles for ou in leaf_ous)
+        or any(cn in ("superadmin-workstation", "admin-server") for cn in leaf_cns)
+    )
+    is_enclave_agent = bool(x_enclave_cert) and (
+        any("agent" in cn.lower() for cn in leaf_cns)
+        or any(ou in ("bank_operator", "agent") for ou in leaf_ous)
+    )
+
+    if not (has_valid_role or is_enclave_agent):
+        log_warning(
+            "RAG Security",
+            (
+                f"Отказ в доступе ({action_label}): роль/субъект сертификата "
+                f"'{leaf_subject_str}' не авторизованы (HTTP 403)"
+            ),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Недостаточно прав: роль субъекта '{leaf_subject_str}' не авторизована "
+                "(требуется admin_operator или Security Operations)"
+            ),
+        )
+
+    return leaf_cert, client_pub_key
+
+
 @router.post(
     "/documents",
     response_model=RAGDocumentResponse,
@@ -207,7 +354,7 @@ async def submit_rag_document(
         )
 
     time_drift = abs(now - req_ts)
-    if time_drift > 300:
+    if time_drift > _TIMESTAMP_WINDOW_SECONDS:
         log_warning(
             "RAG Security",
             f"Отклонен запрос с устаревшей меткой времени (дрейф: {time_drift:.1f}с > 300с)",
@@ -219,9 +366,9 @@ async def submit_rag_document(
             ),
         )
 
-    # 2. Защита от Replay-атак (Атомарная фиксация Nonce)
-    _, redis_client = _get_external_services()
-    is_nonce_valid = record_admin_nonce_if_new(x_nonce, ttl_seconds=300, redis_conn=redis_client)
+    # 2. Защита от Replay-атак (Атомарная фиксация Nonce на всю ширину окна ±300 с)
+    minio_client, redis_client = _get_external_services()
+    is_nonce_valid = _record_nonce_or_503(x_nonce, redis_client)
     if not is_nonce_valid:
         log_warning(
             "RAG Security",
@@ -232,7 +379,7 @@ async def submit_rag_document(
             detail=f"Replay attack detected: Nonce '{x_nonce}' уже был использован",
         )
 
-    # 3. Разрешение и строгая Zero-Trust валидация клиентского сертификата X.509
+    # 3. Разрешение, привязка mTLS и строгая Zero-Trust валидация клиентского сертификата X.509
     try:
         raw_cert = (
             x_agent_cert
@@ -241,51 +388,13 @@ async def submit_rag_document(
             or request.headers.get("x-client-cert")
             or request.headers.get("x-client-cert-pem")
         )
-        if not raw_cert:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Клиентский сертификат X.509 обязателен (отсутствует заголовок X-Cert / X-Agent-Cert)",
-            )
-
-        # Строгая серверная проверка:
-        # 1. Формат X.509
-        # 2. Срок действия (NotBefore <= now <= NotAfter)
-        # 3. Запрет самоподписанных (Subject == Issuer)
-        # 4. Проверка цепочки доверия Root CA
-        # 5. Проверка отзыва в Redis (CRL: serial dec/hex, fingerprint, subject CN)
-        leaf_cert, client_pub_key = validate_x509_certificate_chain(
-            cert_input=raw_cert, enclave_cert_input=x_enclave_cert, redis_conn=redis_client
+        leaf_cert, client_pub_key = _authorize_rag_write_certificate(
+            raw_cert=raw_cert,
+            x_enclave_cert=x_enclave_cert,
+            cert_identity=cert_identity,
+            redis_client=redis_client,
+            action_label="загрузка RAG",
         )
-
-        # 3.1. Zero-Trust авторизация роли и субъекта сертификата
-        from cryptography.x509.oid import NameOID
-
-        leaf_subject_str = leaf_cert.subject.rfc4514_string()
-        leaf_ous = [attr.value for attr in leaf_cert.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)]
-        leaf_cns = [attr.value for attr in leaf_cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
-
-        allowed_roles = {"admin_operator", "Security Operations"}
-        has_valid_role = (
-            any(ou in allowed_roles for ou in leaf_ous)
-            or any(cn in ("superadmin-workstation", "admin-server") for cn in leaf_cns)
-        )
-        is_enclave_agent = bool(x_enclave_cert) and (
-            any("agent" in cn.lower() for cn in leaf_cns)
-            or any(ou in ("bank_operator", "agent") for ou in leaf_ous)
-        )
-
-        if not (has_valid_role or is_enclave_agent):
-            log_warning(
-                "RAG Security",
-                f"Отказ в доступе: роль/субъект сертификата '{leaf_subject_str}' не авторизованы для RAG (HTTP 403)",
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    f"Недостаточно прав: роль субъекта '{leaf_subject_str}' не авторизована "
-                    "(требуется admin_operator или Security Operations)"
-                ),
-            )
 
         # 4. Верификация цифровой подписи (X-Signature)
         raw_body = await request.body()
@@ -323,8 +432,14 @@ async def submit_rag_document(
         discard_admin_nonce(x_nonce, redis_conn=redis_client)
         raise
 
-    # 4. Сохранение сырого документа в PostgreSQL с шифрованием AES-256-GCM
+    # 4. Проверка размера открытого документа до записи в БД/MinIO/очередь (лимит 1 MiB)
     content_bytes = doc_req.content.encode("utf-8")
+    if len(content_bytes) > _MAX_DOCUMENT_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Размер документа превышает допустимый предел (1 MiB)",
+        )
+
     file_hash = hashlib.sha256(content_bytes).hexdigest()
     safe_title = re.sub(r"[^a-zA-Z0-9_\-\.]", "_", doc_req.document_title)
     short_name = re.sub(r"_[0-9]{8}$", "", safe_title) or safe_title
@@ -336,6 +451,26 @@ async def submit_rag_document(
         agent_name = collection_name.replace("knowledge-", "")
     else:
         agent_name = "main"
+
+    if redis_client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Очередь векторизации недоступна, документ не принят",
+        )
+
+    # Формирование и подписание квитанции выполняем до внешних записей, чтобы сбой ключа не оставлял мусора.
+    receipt_id = str(uuid.uuid4())
+    ack_timestamp = int(now)
+    receipt_data = {
+        "receipt_id": receipt_id,
+        "status": "QUEUED_FOR_INDEXING",
+        "document_id": file_hash,
+        "document_title": doc_req.document_title,
+        "collection_name": collection_name,
+        "timestamp": ack_timestamp,
+        "nonce": x_nonce,
+    }
+    server_sig, server_fp = _sign_receipt_strict(receipt_data)
 
     client_orig_hash = doc_req.metadata.get("file_hash")
     client_orig_filename = doc_req.metadata.get("filename")
@@ -361,9 +496,9 @@ async def submit_rag_document(
         )
 
     # 5. Загрузка в MinIO (с SSE при включении)
-    minio_client, _ = _get_external_services()
     bucket_name = f"knowledge-{agent_name}"
     object_name = f"rag/{file_hash[:16]}_{filename}"
+    uploaded_to_minio = False
 
     if minio_client is not None:
         try:
@@ -387,10 +522,11 @@ async def submit_rag_document(
                 put_kwargs["sse"] = sse_obj
 
             await anyio.to_thread.run_sync(lambda: minio_client.put_object(**put_kwargs))
+            uploaded_to_minio = True
             log_success("MinIO", f"Сохранен документ {object_name} в бакет {bucket_name}")
         except Exception as e:
             log_error("MinIO", f"Ошибка загрузки в MinIO: {e}")
-            if doc_record is not None:
+            if doc_record is not None and hasattr(db, "delete"):
                 try:
                     await db.delete(doc_record)
                     await db.commit()
@@ -404,11 +540,6 @@ async def submit_rag_document(
                 detail="Storage failure",
             )
 
-    if redis_client is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Очередь векторизации недоступна, документ не принят",
-        )
     try:
         import anyio
 
@@ -427,7 +558,12 @@ async def submit_rag_document(
         log_success("Redis", f"Задача векторизации для {filename} поставлена в очередь")
     except Exception as exc:
         log_error("Redis", f"Постановка задачи в Redis не выполнена: {exc}")
-        if doc_record is not None:
+        if uploaded_to_minio and minio_client is not None:
+            try:
+                await anyio.to_thread.run_sync(minio_client.remove_object, bucket_name, object_name)
+            except Exception as minio_err:
+                log_warning("MinIO", f"Не удалось удалить объект {object_name} при откате Redis: {minio_err}")
+        if doc_record is not None and hasattr(db, "delete"):
             try:
                 await db.delete(doc_record)
                 await db.commit()
@@ -437,21 +573,6 @@ async def submit_rag_document(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Очередь векторизации недоступна, документ не принят",
         ) from exc
-
-    # 7. Формирование и подписание квитанции сервера (AckReceipt)
-    receipt_id = str(uuid.uuid4())
-    ack_timestamp = int(now)
-    receipt_data = {
-        "receipt_id": receipt_id,
-        "status": "QUEUED_FOR_INDEXING",
-        "document_id": file_hash,
-        "document_title": doc_req.document_title,
-        "collection_name": collection_name,
-        "timestamp": ack_timestamp,
-        "nonce": x_nonce,
-    }
-
-    server_sig, server_fp = sign_server_receipt(receipt_data)
 
     # 8. Фиксация в криптографическом журнале аудита
     try:
@@ -553,7 +674,7 @@ async def submit_rag_documents_delete(
         )
 
     time_drift = abs(now - req_ts)
-    if time_drift > 300:
+    if time_drift > _TIMESTAMP_WINDOW_SECONDS:
         log_warning(
             "RAG Security",
             f"Отклонен запрос на удаление с устаревшей меткой времени (дрейф: {time_drift:.1f}с > 300с)",
@@ -565,9 +686,9 @@ async def submit_rag_documents_delete(
             ),
         )
 
-    # 2. Защита от Replay-атак
-    _, redis_client = _get_external_services()
-    is_nonce_valid = record_admin_nonce_if_new(x_nonce, ttl_seconds=300, redis_conn=redis_client)
+    # 2. Защита от Replay-атак (TTL покрывает всю ширину окна ±300 с)
+    minio_client, redis_client = _get_external_services()
+    is_nonce_valid = _record_nonce_or_503(x_nonce, redis_client)
     if not is_nonce_valid:
         log_warning(
             "RAG Security",
@@ -578,7 +699,7 @@ async def submit_rag_documents_delete(
             detail=f"Replay attack detected: Nonce '{x_nonce}' уже был использован",
         )
 
-    # 3. Валидация сертификата X.509
+    # 3. Валидация сертификата X.509 и привязка к Caddy mTLS
     raw_cert = (
         x_agent_cert
         or x_cert
@@ -587,44 +708,13 @@ async def submit_rag_documents_delete(
         or request.headers.get("x-client-cert-pem")
     )
     try:
-        if not raw_cert:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Клиентский сертификат X.509 обязателен (отсутствует заголовок X-Cert / X-Agent-Cert)",
-            )
-
-        leaf_cert, client_pub_key = validate_x509_certificate_chain(
-            cert_input=raw_cert, enclave_cert_input=x_enclave_cert, redis_conn=redis_client
+        leaf_cert, client_pub_key = _authorize_rag_write_certificate(
+            raw_cert=raw_cert,
+            x_enclave_cert=x_enclave_cert,
+            cert_identity=cert_identity,
+            redis_client=redis_client,
+            action_label="удаление RAG",
         )
-
-        from cryptography.x509.oid import NameOID
-
-        leaf_subject_str = leaf_cert.subject.rfc4514_string()
-        leaf_ous = [attr.value for attr in leaf_cert.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)]
-        leaf_cns = [attr.value for attr in leaf_cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
-
-        allowed_roles = {"admin_operator", "Security Operations"}
-        has_valid_role = (
-            any(ou in allowed_roles for ou in leaf_ous)
-            or any(cn in ("superadmin-workstation", "admin-server") for cn in leaf_cns)
-        )
-        is_enclave_agent = bool(x_enclave_cert) and (
-            any("agent" in cn.lower() for cn in leaf_cns)
-            or any(ou in ("bank_operator", "agent") for ou in leaf_ous)
-        )
-
-        if not (has_valid_role or is_enclave_agent):
-            log_warning(
-                "RAG Security",
-                f"Отказ в доступе на удаление: роль '{leaf_subject_str}' не авторизована",
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    f"Недостаточно прав: роль субъекта сертификата '{leaf_subject_str}' "
-                    "не авторизована для удаления"
-                ),
-            )
     except HTTPException:
         discard_admin_nonce(x_nonce, redis_conn=redis_client)
         raise
@@ -661,12 +751,17 @@ async def submit_rag_documents_delete(
             detail="Недействительная цифровая подпись запроса на удаление (X-Signature verification failed)",
         )
 
-    # 5. Пометка отмененных документов в БД и постановка задачи в Redis
     collection_name = del_req.collection_name.strip()
     if collection_name.startswith("knowledge-"):
         agent_name = collection_name.replace("knowledge-", "")
     else:
         agent_name = "main"
+
+    if redis_client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Очередь векторизации недоступна, удаление не принято",
+        )
 
     delete_content = "\n".join(del_req.short_names)
     del_content_bytes = delete_content.encode("utf-8")
@@ -674,6 +769,54 @@ async def submit_rag_documents_delete(
     safe_name = f"delete_{del_hash[:16]}.md"
     object_name = f"delete/{safe_name}"
     bucket_name = f"knowledge-{agent_name}"
+
+    receipt_id = str(uuid.uuid4())
+    ack_timestamp = int(now)
+    receipt_data = {
+        "receipt_id": receipt_id,
+        "status": "QUEUED_FOR_DELETION",
+        "document_id": del_hash,
+        "deleted_targets": del_req.short_names,
+        "collection_name": collection_name,
+        "timestamp": ack_timestamp,
+        "nonce": x_nonce,
+    }
+    server_sig, server_fp = _sign_receipt_strict(receipt_data)
+
+    # Снимаем исходные статусы затрагиваемых документов для компенсационного отката при сбое MinIO/Redis.
+    doc_snapshots: list[tuple[models.Document, str, str | None]] = []
+    if del_req.short_names and callable(getattr(db, "get_bind", None)) and db.get_bind() is not None:
+        try:
+            like_filters = [models.Document.short_name.in_(del_req.short_names)]
+            like_filters.extend(models.Document.system_name.like(f"{sn}_%") for sn in del_req.short_names)
+            snap_res = await db.execute(
+                select(models.Document).where(
+                    or_(*like_filters),
+                    models.Document.agent_name == agent_name,
+                    models.Document.status != "repealed",
+                )
+            )
+            dated_patterns = [re.compile(rf"^{re.escape(sn)}_[0-9]{{8}}$") for sn in del_req.short_names]
+            for row in snap_res.scalars().all():
+                if not (hasattr(row, "short_name") and hasattr(row, "status") and hasattr(row, "message")):
+                    continue
+                if row.short_name in del_req.short_names or any(
+                    pat.match(row.system_name or "") for pat in dated_patterns
+                ):
+                    doc_snapshots.append((row, row.status, row.message))
+        except Exception:
+            doc_snapshots = []
+
+    async def _restore_repealed_snapshot() -> None:
+        if not doc_snapshots:
+            return
+        try:
+            for row, prev_status, prev_message in doc_snapshots:
+                row.status = prev_status
+                row.message = prev_message
+            await db.commit()
+        except Exception as rollback_err:
+            log_error("RAG Database", f"Не удалось восстановить статус документов при откате: {rollback_err}")
 
     for sn in del_req.short_names:
         try:
@@ -688,10 +831,11 @@ async def submit_rag_documents_delete(
                 "RAG Database",
                 f"Не удалось обновить статус отмененного документа {sn} в БД: {e}",
             )
+            await _restore_repealed_snapshot()
             raise HTTPException(status_code=503, detail="Не удалось зафиксировать отзыв документа") from e
 
     # Сохранение файла удаления в MinIO (для vector-worker)
-    minio_client, _ = _get_external_services()
+    uploaded_delete_to_minio = False
     if minio_client is not None:
         try:
             import io
@@ -713,52 +857,46 @@ async def submit_rag_documents_delete(
                 del_put_kwargs["sse"] = sse_obj
 
             await anyio.to_thread.run_sync(lambda: minio_client.put_object(**del_put_kwargs))
+            uploaded_delete_to_minio = True
         except Exception as e:
             log_error("MinIO", f"Ошибка сохранения файла удаления в MinIO: {e}")
+            await _restore_repealed_snapshot()
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Storage failure",
             )
 
-    # Постановка задачи в очередь Redis
-    if redis_client is not None:
-        try:
-            import anyio
+    # Постановка задачи в очередь Redis (отказы приводят к откату БД/MinIO и HTTP 503)
+    try:
+        import anyio
 
-            queue_payload = {
-                "agent": agent_name,
-                "action": "delete",
-                "file_path": object_name,
-                "bucket": bucket_name,
-                "file_hash": del_hash,
-                "content": delete_content,
-                "short_names": del_req.short_names,
-                "reason": del_req.reason,
-            }
-            await anyio.to_thread.run_sync(redis_client.lpush, "document_tasks", json.dumps(queue_payload))
-            log_success(
-                "Redis",
-                f"Задача удаления для {len(del_req.short_names)} актов поставлена в очередь",
-            )
-        except Exception as e:
-            log_warning(
-                "Redis",
-                f"Предупреждение: отправка задачи удаления в Redis не удалась ({e})",
-            )
-
-    # 6. Квитанция сервера (AckReceipt)
-    receipt_id = str(uuid.uuid4())
-    ack_timestamp = int(now)
-    receipt_data = {
-        "receipt_id": receipt_id,
-        "status": "QUEUED_FOR_DELETION",
-        "document_id": del_hash,
-        "deleted_targets": del_req.short_names,
-        "collection_name": collection_name,
-        "timestamp": ack_timestamp,
-        "nonce": x_nonce,
-    }
-    server_sig, server_fp = sign_server_receipt(receipt_data)
+        queue_payload = {
+            "agent": agent_name,
+            "action": "delete",
+            "file_path": object_name,
+            "bucket": bucket_name,
+            "file_hash": del_hash,
+            "content": delete_content,
+            "short_names": del_req.short_names,
+            "reason": del_req.reason,
+        }
+        await anyio.to_thread.run_sync(redis_client.lpush, "document_tasks", json.dumps(queue_payload))
+        log_success(
+            "Redis",
+            f"Задача удаления для {len(del_req.short_names)} актов поставлена в очередь",
+        )
+    except Exception as exc:
+        log_error("Redis", f"Отправка задачи удаления в Redis не выполнена: {exc}")
+        if uploaded_delete_to_minio and minio_client is not None:
+            try:
+                await anyio.to_thread.run_sync(minio_client.remove_object, bucket_name, object_name)
+            except Exception as minio_err:
+                log_warning("MinIO", f"Не удалось удалить файл удаления {object_name} при откате Redis: {minio_err}")
+        await _restore_repealed_snapshot()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Очередь векторизации недоступна, удаление не принято",
+        ) from exc
 
     # 7. Фиксация в аудите
     try:

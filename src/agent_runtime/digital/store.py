@@ -324,20 +324,22 @@ class DigitalStore:
         return parsed if isinstance(parsed, dict) else None
 
     def save_dialog_context(self, thread_id: str, client_id: str, context: dict[str, Any]) -> None:
-        """Сохраняет незавершённый контекст многошагового диалога по потоку без сырых номеров."""
+        """Сохраняет контекст многошагового диалога по потоку, запрещая перезапись владельца."""
         safe_context = _sanitize_dialog_context(context)
         with self.transaction() as db:
-            db.execute(
+            cursor = db.execute(
                 """
                 INSERT INTO digital_dialog_context (thread_id, client_id, payload, updated_at)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(thread_id) DO UPDATE SET
-                    client_id = excluded.client_id,
                     payload = excluded.payload,
                     updated_at = excluded.updated_at
+                WHERE digital_dialog_context.client_id = excluded.client_id
                 """,
                 (thread_id, client_id, canonical_json(safe_context), sqlite_utils._now_iso()),
             )
+            if cursor.rowcount != 1:
+                raise PermissionError("Контекст диалога цифрового рубля принадлежит другому клиенту.")
 
     def clear_dialog_context(self, thread_id: str, client_id: str) -> None:
         """Удаляет временный контекст диалога после завершения подготовки черновика."""

@@ -326,6 +326,16 @@ def _safe_positions_list(raw_positions: Any) -> list[dict[str, Any]]:
     return items
 
 
+def _format_strategy_instruments(item: dict[str, Any]) -> str:
+    """Нормализует инструменты стратегии из ``instruments`` с обратной совместимостью по ``instrument``."""
+    raw = item.get("instruments")
+    if isinstance(raw, (list, tuple)):
+        return ", ".join(str(code) for code in raw if str(code))
+    if raw:
+        return str(raw)
+    return str(item.get("instrument") or "")
+
+
 class HttpAnalyticsInvestAdapter:
     """Узкая read-only обёртка инвестиционного клиента и локального хранилища стратегий/заявок."""
 
@@ -375,7 +385,7 @@ class HttpAnalyticsInvestAdapter:
                     "strategy_id": str(item.get("strategy_id") or ""),
                     "version": int(item.get("version") or 0),
                     "status": str(item.get("status") or ""),
-                    "instrument": str(item.get("instrument") or ""),
+                    "instrument": _format_strategy_instruments(item),
                     "budget": str(item.get("budget") or "0.00"),
                 }
                 for item in self.__invest_store.list_strategies(clean_client)

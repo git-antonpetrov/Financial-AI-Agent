@@ -14,6 +14,7 @@
 
 import base64
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -25,6 +26,31 @@ _SUPERADMIN_CLIENT_CN = "superadmin-workstation"
 _KNOWN_KMS_PLACEHOLDER = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 _EXTRA_WEAK_SECRETS = {
     "PROXY_INTERNAL_SECRET": "financial-core-proxy-token-2026",
+}
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_AGENT_RUNTIME_DEFAULTS: dict[str, str] = {
+    "AGENT_RUNTIME_CLIENT_ID": "",
+    "AGENT_RUNTIME_STATE_DB": "/app/var/agent_runtime.db",
+    "AGENT_RUNTIME_RAG_URL": "https://admin-server.internal",
+    "AGENT_RUNTIME_RAG_CA": "/app/certs/ca.crt",
+    "AGENT_RUNTIME_RAG_CLIENT_CERT": "/app/certs/rag_runtime.crt",
+    "AGENT_RUNTIME_RAG_CLIENT_KEY": "/app/certs/rag_runtime.key",
+    "AGENT_RUNTIME_RAG_SERVER_CERT": "/app/certs/admin_server.crt",
+    "AGENT_RUNTIME_BANK_URL": "https://simulation-api.internal",
+    "AGENT_RUNTIME_BANK_CA": "/app/certs/ca.crt",
+    "AGENT_RUNTIME_BANK_CLIENT_CERT": "/app/certs/runtime_sim.crt",
+    "AGENT_RUNTIME_BANK_CLIENT_KEY": "/app/certs/runtime_sim.key",
+    "AGENT_RUNTIME_BANK_SERVER_CERT": "/app/certs/bank.crt",
+    "AGENT_RUNTIME_INVEST_URL": "https://simulation-api.internal",
+    "AGENT_RUNTIME_INVEST_CA": "/app/certs/ca.crt",
+    "AGENT_RUNTIME_INVEST_CLIENT_CERT": "/app/certs/runtime_sim.crt",
+    "AGENT_RUNTIME_INVEST_CLIENT_KEY": "/app/certs/runtime_sim.key",
+    "AGENT_RUNTIME_INVEST_SERVER_CERT": "/app/certs/bank.crt",
+    "AGENT_RUNTIME_DIGITAL_URL": "https://simulation-api.internal",
+    "AGENT_RUNTIME_DIGITAL_CA": "/app/certs/ca.crt",
+    "AGENT_RUNTIME_DIGITAL_CLIENT_CERT": "/app/certs/runtime_sim.crt",
+    "AGENT_RUNTIME_DIGITAL_CLIENT_KEY": "/app/certs/runtime_sim.key",
+    "AGENT_RUNTIME_DIGITAL_SERVER_CERT": "/app/certs/bank.crt",
 }
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -174,6 +200,78 @@ def issued_superadmin_common_name(project_dir: str) -> str:
     return _SUPERADMIN_CLIENT_CN
 
 
+def resolve_rag_client_cert_sha256(project_dir: str) -> str:
+    """Извлекает SHA-256 отпечаток сертификата чтения RAG из доступных локальных артефактов PKI.
+
+    Аргументы:
+        project_dir: Корень проекта, где могут находиться экспортированные сертификаты.
+
+    Возвращает:
+        Строку из 64 строчных hex-символов или пустую строку, если материалы ещё не выпущены.
+    """
+    root = Path(project_dir)
+    sha_candidates = (
+        root / "certs" / "ca_public" / "rag_runtime.sha256",
+        root / "certs" / "admin_certs" / "rag_runtime.sha256",
+        root / "certs" / "rag_runtime.sha256",
+    )
+    for sha_path in sha_candidates:
+        if sha_path.is_file():
+            candidate = sha_path.read_text(encoding="utf-8").strip().lower()
+            if _SHA256_HEX_RE.fullmatch(candidate):
+                return candidate
+
+    cert_candidates = (
+        root / "certs" / "agent_runtime_certs" / "rag_runtime.crt",
+        root / "certs" / "rag_runtime.crt",
+    )
+    for cert_path in cert_candidates:
+        if cert_path.is_file():
+            try:
+                from cryptography import x509
+                from cryptography.hazmat.primitives import hashes
+
+                certificate = x509.load_pem_x509_certificate(cert_path.read_bytes())
+                return certificate.fingerprint(hashes.SHA256()).hex().lower()
+            except Exception:
+                continue
+    return ""
+
+
+def upsert_env_value(env_path: Path, key: str, value: str) -> None:
+    """Обновляет или добавляет одну переменную в файле окружения без печати секретов.
+
+    Аргументы:
+        env_path: Путь к файлу ``.env``.
+        key: Имя обновляемой переменной.
+        value: Новое значение переменной.
+
+    Побочные эффекты:
+        Создаёт или перезаписывает ``env_path`` и устанавливает режим ``0o600``.
+    """
+    lines = env_path.read_text(encoding="utf-8").splitlines(keepends=True) if env_path.is_file() else []
+    updated: list[str] = []
+    replaced = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            current_key, _ = stripped.split("=", 1)
+            if current_key.strip() == key:
+                updated.append(f"{key}={value}\n")
+                replaced = True
+                continue
+        updated.append(line)
+    if not replaced:
+        if updated and not updated[-1].endswith("\n"):
+            updated[-1] = updated[-1] + "\n"
+        updated.append(f"{key}={value}\n")
+    env_path.write_text("".join(updated), encoding="utf-8")
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
+
+
 def store_initial_admin_password(project_dir: str, password: str, explicit_path: str | None) -> str:
     """Записывает первичный пароль администратора в файл и не возвращает его в журнал.
 
@@ -205,18 +303,24 @@ def store_initial_admin_password(project_dir: str, password: str, explicit_path:
     return str(path)
 
 
-def setup_vds(project_dir: str | None = None, initial_password_file: str | None = None) -> dict[str, str]:
-    """Заполняет .env криптостойкими секретами и не трогает исходники admin-server.
+def setup_vds(
+    project_dir: str | None = None,
+    initial_password_file: str | None = None,
+    rag_client_cert_sha256: str | None = None,
+) -> dict[str, str]:
+    """Заполняет .env криптостойкими секретами и настройками рантайма без правки кода сервисов.
 
     Заменяет известные плейсхолдеры из шаблона и оставляет уже случайные значения.
     Пустой ALLOWED_MTLS_SUBJECTS получает CN клиента superadmin-workstation.
-    Сравнение субъектов в security.py не меняет. Пароль администратора пишет
-    в файл и не печатает.
+    Заполняет отсутствующие настройки AGENT_RUNTIME_* безопасными умолчаниями и,
+    при наличии отпечатка rag_runtime, обновляет RAG_CLIENT_CERT_SHA256. Пароль
+    администратора пишет в файл и не печатает.
 
     Аргументы:
         project_dir: Корень проекта. Пустое значение означает каталог над scripts.
         initial_password_file: Файл первичного пароля. Пустое значение означает
             `.secrets/initial_admin_password` внутри проекта.
+        rag_client_cert_sha256: Необязательный SHA-256 отпечаток сертификата чтения RAG.
 
     Возвращает:
         Словарь с описанием значений, которые функция сгенерировала в этот запуск.
@@ -299,6 +403,7 @@ def setup_vds(project_dir: str | None = None, initial_password_file: str | None 
         "ORACLE_BOOTSTRAP_TOKEN": ("bootstrap_token_oracle_secret", lambda: secrets.token_urlsafe(32)),
         "AGENT_ORACLE_BOOTSTRAP_TOKEN": ("bootstrap_token_oracle_agent_secret", lambda: secrets.token_urlsafe(32)),
         "PROXY_INTERNAL_SECRET": ("change_this_proxy_internal_secret", lambda: secrets.token_urlsafe(32)),
+        "GATEWAY_SECRET": ("change_this_gateway_secret", lambda: secrets.token_urlsafe(32)),
         "TAVILY_API_KEY": ("tvly-example-key", lambda: secrets.token_urlsafe(32)),
         "CONTENTAI_PASSWORD": ("contentai_password", lambda: secrets.token_urlsafe(24)),
     }
@@ -360,6 +465,24 @@ def setup_vds(project_dir: str | None = None, initial_password_file: str | None 
     env_dict["ADMIN_DOMAIN"] = env_dict.get("ADMIN_DOMAIN", "admin.fin-ai-agent.ru")
     env_dict["ADMIN_LOCAL_DOMAIN"] = env_dict.get("ADMIN_LOCAL_DOMAIN", "admin.fin-ai-agent.local")
     env_dict["FORCE_REGENERATE"] = env_dict.get("FORCE_REGENERATE", "false")
+
+    for runtime_key, runtime_default in _AGENT_RUNTIME_DEFAULTS.items():
+        if runtime_key == "AGENT_RUNTIME_CLIENT_ID":
+            env_dict.setdefault(runtime_key, runtime_default)
+        elif not env_dict.get(runtime_key, "").strip():
+            env_dict[runtime_key] = runtime_default
+
+    resolved_rag_sha = (rag_client_cert_sha256 or "").strip().lower()
+    if resolved_rag_sha and not _SHA256_HEX_RE.fullmatch(resolved_rag_sha):
+        raise ValueError("RAG_CLIENT_CERT_SHA256 должен содержать 64 hex-символа SHA-256.")
+    if not resolved_rag_sha:
+        resolved_rag_sha = resolve_rag_client_cert_sha256(project_dir)
+    if resolved_rag_sha:
+        if env_dict.get("RAG_CLIENT_CERT_SHA256", "").strip().lower() != resolved_rag_sha:
+            env_dict["RAG_CLIENT_CERT_SHA256"] = resolved_rag_sha
+            generated_info["RAG_CLIENT_CERT_SHA256"] = "Заполнен SHA-256 отпечаток сертификата rag_runtime"
+    else:
+        env_dict.setdefault("RAG_CLIENT_CERT_SHA256", "")
 
     # Перезаписывает или обновляет .env
     written_keys = set()

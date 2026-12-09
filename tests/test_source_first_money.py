@@ -1119,3 +1119,349 @@ def test_smart_contract_reads_header_key_and_invest_replay_checks_params(monkeyp
         assert close_conflict.value.status_code == 409
 
     asyncio.run(_test())
+
+
+def test_bank_post_lock_idempotency_autopayment_claims_and_locks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет перепроверку под блокировкой, claim автоплатежа, FOR UPDATE и валидацию схем."""
+    from fastapi import Request, Response
+    from pydantic import ValidationError
+    from sqlalchemy.pool import StaticPool
+    from sqlalchemy.orm import Session
+
+    from src.simulations.api.routers import bank as bank_router
+    from src.simulations.db.bank.db.models import Card
+
+    # 1. Валидация transfer_type и recipient
+    with pytest.raises(ValidationError):
+        TransferRequest(
+            from_account_id="a1",
+            amount=Decimal("10.00"),
+            transfer_type="crypto",
+            destination="x",
+        )
+    with pytest.raises(ValidationError):
+        AutoPaymentCreate(
+            amount=Decimal("10.00"),
+            recipient="   ",
+            schedule="monthly",
+            next_payment_date=date(2026, 11, 1),
+        )
+
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    BankBase.metadata.create_all(engine)
+
+    class _LockSpySession:
+        def __init__(self, sess: Session, executed_sql: list[str] | None = None) -> None:
+            self._s = sess
+            self._sql = executed_sql
+
+        def add(self, obj: object) -> None:
+            self._s.add(obj)
+
+        async def execute(self, stmt):
+            if self._sql is not None:
+                self._sql.append(compile_pg(stmt))
+            return self._s.execute(stmt)
+
+        async def scalar(self, stmt):
+            if self._sql is not None:
+                self._sql.append(compile_pg(stmt))
+            return self._s.scalar(stmt)
+
+        async def flush(self) -> None:
+            self._s.flush()
+
+        async def commit(self) -> None:
+            self._s.commit()
+
+        async def rollback(self) -> None:
+            self._s.rollback()
+
+        async def refresh(self, obj: object) -> None:
+            self._s.refresh(obj)
+
+    try:
+        with Session(engine) as seed:
+            seed.add(Tariff(id="tariff-1", name="Base", service_cost=Decimal("0.00")))
+            seed.add_all(
+                [
+                    Account(
+                        id="acc-lock-1",
+                        client_id="cl-1",
+                        account_number="40817810000000001001",
+                        balance=Decimal("100.00"),
+                        currency="RUB",
+                        tariff_id="tariff-1",
+                        status="active",
+                    ),
+                    Account(
+                        id="acc-lock-2",
+                        client_id="cl-2",
+                        account_number="40817810000000001002",
+                        balance=Decimal("0.00"),
+                        currency="RUB",
+                        tariff_id="tariff-1",
+                        status="active",
+                    ),
+                    Account(
+                        id="acc-zero-1",
+                        client_id="cl-1",
+                        account_number="40817810000000001003",
+                        balance=Decimal("0.00"),
+                        currency="RUB",
+                        tariff_id="tariff-1",
+                        status="active",
+                    ),
+                    Card(id="card-lock-1", account_id="acc-lock-1", card_number="4000000000001001", status="active"),
+                ]
+            )
+            seed.commit()
+
+        # 2. Гонка X-Idempotency-Key в transfer_money: кэш после with_for_update() выигрывает до sender_balance < amount
+        async def _check_races_and_claims() -> None:
+            with Session(engine) as s1:
+                cached_resp = json.dumps({"status": "success", "transaction_id": "tx-raced", "signed_receipt": {"id": "1"}})
+                wrapped = _LockSpySession(s1)
+                orig_execute = wrapped.execute
+                injected_transfer = False
+
+                async def _race_on_transfer_lock(stmt):
+                    nonlocal injected_transfer
+                    res = await orig_execute(stmt)
+                    if not injected_transfer and "FOR UPDATE" in compile_pg(stmt):
+                        injected_transfer = True
+                        with Session(engine) as writer:
+                            a1 = writer.get(Account, "acc-lock-1")
+                            a1.balance = Decimal("10.00")
+                            writer.add(
+                                IdempotencyRecord(
+                                    key="race-tx-key",
+                                    operation_type="bank_transfer",
+                                    from_account_id="acc-lock-1",
+                                    to_account_id="acc-lock-2",
+                                    amount=Decimal("80.00"),
+                                    transaction_id="tx-raced",
+                                    response_payload=cached_resp,
+                                )
+                            )
+                            writer.add(
+                                BankIdempotencyClaim(
+                                    key="race-tx-key",
+                                    operation_type="bank_transfer",
+                                    account_id="acc-lock-1",
+                                    amount="80.00",
+                                    direction="expense",
+                                )
+                            )
+                            writer.commit()
+                    return res
+
+                wrapped.execute = _race_on_transfer_lock  # type: ignore[method-assign]
+                monkeypatch.setattr(bank_router, "get_db", lambda: context(wrapped))
+                res = await transfer_money(
+                    TransferRequest(
+                        from_account_id="acc-lock-1",
+                        to_account_id="acc-lock-2",
+                        amount=Decimal("80.00"),
+                        transfer_type="account",
+                        destination="40817810000000001002",
+                        idempotency_key="race-tx-key",
+                    )
+                )
+                assert res["transaction_id"] == "tx-raced"
+
+            # 3. Гонка X-Idempotency-Key в close_account: кэш после with_for_update() до acc.status == "closed"
+            with Session(engine) as s2:
+                wrapped2 = _LockSpySession(s2)
+                orig_scalar = wrapped2.scalar
+                cached_close = json.dumps({"status": "success", "signed_receipt": {"action": "bank_account_close"}})
+
+                async def _race_on_close_lock(stmt):
+                    sql = compile_pg(stmt)
+                    res = await orig_scalar(stmt)
+                    if "FOR UPDATE" in sql:
+                        with Session(engine) as writer:
+                            az = writer.get(Account, "acc-zero-1")
+                            az.status = "closed"
+                            writer.add(
+                                IdempotencyRecord(
+                                    key="race-close-key",
+                                    operation_type="bank_account_close",
+                                    from_account_id="acc-zero-1",
+                                    to_account_id="acc-zero-1",
+                                    amount=Decimal("0.00"),
+                                    transaction_id=None,
+                                    response_payload=cached_close,
+                                )
+                            )
+                            writer.commit()
+                    return res
+
+                wrapped2.scalar = _race_on_close_lock  # type: ignore[method-assign]
+                monkeypatch.setattr(bank_router, "get_db", lambda: context(wrapped2))
+                close_res = await bank_router.close_account(
+                    "acc-zero-1",
+                    request=Request(
+                        {
+                            "type": "http",
+                            "method": "POST",
+                            "url": "http://testserver/bank/accounts/acc-zero-1/close",
+                            "headers": [(b"x-idempotency-key", b"race-close-key")],
+                        }
+                    ),
+                )
+                assert close_res["status"] == "success"
+
+            # 4. BankIdempotencyClaim в create_autopayment + конфликт с transfer_money + FOR UPDATE на картах
+            sql_log: list[str] = []
+            with Session(engine) as s3:
+                monkeypatch.setattr(bank_router, "get_db", lambda: context(_LockSpySession(s3, sql_log)))
+                ap_req = AutoPaymentCreate(
+                    amount=Decimal("15.00"),
+                    recipient="ЖКХ",
+                    schedule="monthly",
+                    next_payment_date=date(2026, 12, 1),
+                    idempotency_key="ap-claim-shared",
+                )
+                created_ap = await create_autopayment("acc-lock-1", ap_req)
+                assert created_ap.signed_receipt["receipt"]["data"]["recipient"] == "ЖКХ"
+                assert created_ap.signed_receipt["receipt"]["data"]["first_payment_date"] == "2026-12-01"
+                assert any("FOR UPDATE" in q for q in sql_log)
+
+                with pytest.raises(HTTPException) as conflict_tx:
+                    await transfer_money(
+                        TransferRequest(
+                            from_account_id="acc-lock-1",
+                            to_account_id="acc-lock-2",
+                            amount=Decimal("5.00"),
+                            transfer_type="account",
+                            destination="40817810000000001002",
+                            idempotency_key="ap-claim-shared",
+                        )
+                    )
+                assert conflict_tx.value.status_code == 409
+
+                with pytest.raises(HTTPException) as conflict_ap:
+                    await create_autopayment(
+                        "acc-lock-1",
+                        AutoPaymentCreate(
+                            amount=Decimal("80.00"),
+                            recipient="Тест",
+                            schedule="weekly",
+                            next_payment_date=date(2026, 12, 1),
+                            idempotency_key="race-tx-key",
+                        ),
+                    )
+                assert conflict_ap.value.status_code == 409
+
+                # Карточные операции и выпуск берут FOR UPDATE; reissue_card блокирует Account первым, затем Card
+                sql_log.clear()
+                await bank_router.issue_card("acc-lock-1")
+                await bank_router.freeze_card("card-lock-1")
+                await bank_router.block_card("card-lock-1")
+                reissued_1 = await bank_router.reissue_card("card-lock-1")
+                for_updates = [q for q in sql_log if "FOR UPDATE" in q]
+                assert len(for_updates) == 5
+                assert "FROM accounts" in for_updates[3]
+                assert "FROM cards" in for_updates[4]
+
+                # 5. Гонка X-Idempotency-Key в reissue_card: кэш перепроверяется под блокировкой Account
+                with Session(engine) as s4:
+                    wrapped3 = _LockSpySession(s4)
+                    orig_scalar3 = wrapped3.scalar
+                    raced_card_payload = json.dumps(
+                        {
+                            "id": "card-raced-new",
+                            "account_id": "acc-lock-1",
+                            "card_number": "4276000011112222",
+                            "status": "active",
+                            "old_card_id": str(reissued_1.id),
+                        }
+                    )
+                    injected_reissue = False
+
+                    async def _race_on_reissue_lock(stmt):
+                        nonlocal injected_reissue
+                        sql = compile_pg(stmt)
+                        res = await orig_scalar3(stmt)
+                        if not injected_reissue and "FROM accounts" in sql and "FOR UPDATE" in sql:
+                            injected_reissue = True
+                            with Session(engine) as writer:
+                                old_c = writer.get(Card, str(reissued_1.id))
+                                if old_c is not None:
+                                    old_c.status = "blocked"
+                                writer.add(
+                                    Card(
+                                        id="card-raced-new",
+                                        account_id="acc-lock-1",
+                                        card_number="4276000011112222",
+                                        status="active",
+                                    )
+                                )
+                                writer.add(
+                                    IdempotencyRecord(
+                                        key="race-reissue-key",
+                                        operation_type="bank_card_reissue",
+                                        from_account_id="acc-lock-1",
+                                        to_account_id="acc-lock-1",
+                                        amount=Decimal("0.00"),
+                                        transaction_id=None,
+                                        response_payload=raced_card_payload,
+                                    )
+                                )
+                                writer.add(
+                                    BankIdempotencyClaim(
+                                        key="race-reissue-key",
+                                        operation_type="bank_card_reissue",
+                                        account_id="acc-lock-1",
+                                        amount="0.00",
+                                        direction="reissue",
+                                    )
+                                )
+                                writer.commit()
+                        return res
+
+                    wrapped3.scalar = _race_on_reissue_lock  # type: ignore[method-assign]
+                    monkeypatch.setattr(bank_router, "get_db", lambda: context(wrapped3))
+                    reissue_resp = Response()
+                    reissue_res = await bank_router.reissue_card(
+                        str(reissued_1.id),
+                        request=Request(
+                            {
+                                "type": "http",
+                                "method": "POST",
+                                "url": f"http://testserver/bank/cards/{reissued_1.id}/reissue",
+                                "headers": [
+                                    (b"x-idempotency-key", b"race-reissue-key"),
+                                    (b"x-nonce", b"race-reissue-nonce"),
+                                ],
+                            }
+                        ),
+                        response=reissue_resp,
+                    )
+                    assert reissue_res.id == "card-raced-new"
+                    assert reissue_res.signed_receipt["receipt"]["request_nonce"] == "race-reissue-nonce"
+                    assert reissue_resp.headers.get("X-Bank-Signature") == reissue_res.signed_receipt["signature"]
+                    assert len(s4.query(Card).filter_by(account_id="acc-lock-1").all()) == 4
+
+                # 6. Гонка IntegrityError по разным счетам с одним ключом -> 409 и откат
+                with Session(engine) as s5:
+                    s5.add(
+                        Card(
+                            id="card-lock-2",
+                            account_id="acc-lock-2",
+                            card_number="4000000000002002",
+                            status="active",
+                        )
+                    )
+                    s5.commit()
+                    wrapped4 = _LockSpySession(s5)
+                    monkeypatch.setattr(bank_router, "get_db", lambda: context(wrapped4))
+                    with pytest.raises(HTTPException) as conflict_reissue:
+                        await bank_router.reissue_card("card-lock-2", x_idempotency_key="race-reissue-key")
+                    assert conflict_reissue.value.status_code == 409
+                    assert s5.get(Card, "card-lock-2").status == "active"
+
+        asyncio.run(_check_races_and_claims())
+    finally:
+        engine.dispose()

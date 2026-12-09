@@ -8,9 +8,18 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
 from fastapi import Header, HTTPException, Request, status
 
+from src.common.crl import parse_serial_number
 from src.simulations.core.crypto.chain_validator import get_chain_validator
 from src.simulations.core.crypto.enclave_verifier import NonceStoreUnavailable, get_enclave_verifier
 from src.simulations.core.utils.console_logger import log_error, log_info, log_warning
+
+
+def _normalize_cert_fingerprint(value: str) -> str:
+    """Нормализует шестнадцатеричный SHA-256 отпечаток сертификата для сравнения."""
+    cleaned = value.strip().lower()
+    if cleaned.startswith("sha256:"):
+        cleaned = cleaned[7:].strip()
+    return cleaned.replace(":", "")
 
 # Локальный in-memory кэш отозванных сущностей для мгновенной блокировки (Instant Revocation 0 секунд)
 _simulation_revoked_cache: set[str] = set()
@@ -262,10 +271,10 @@ async def check_enclave_or_token_auth(
                 detail="Метка времени запроса устарела (дрейф превышает 300с)",
             )
 
-        # 2. Атомарная фиксация Nonce для защиты от атак повторения (Replay Attacks)
+        # 2. Атомарная фиксация Nonce для защиты от атак повторения (TTL >= ширине окна ±300 с)
         verifier = get_enclave_verifier()
         try:
-            nonce_is_new = verifier.nonce_cache.record_nonce_if_new(nonce)
+            nonce_is_new = verifier.nonce_cache.record_nonce_if_new(nonce, ttl=601)
         except NonceStoreUnavailable as nonce_error:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -318,7 +327,33 @@ async def check_enclave_or_token_auth(
 
             # Проверка 5 (Zero-Trust Pipeline): Проверка отзыва сертификата и агента в Redis CRL и In-Memory Cache
             serial_str = str(leaf_cert.serial_number)
-            fp_str = f"sha256:{hashlib.sha256(leaf_cert.public_bytes(serialization.Encoding.DER)).hexdigest()}"
+            leaf_fp_hex = hashlib.sha256(leaf_cert.public_bytes(serialization.Encoding.DER)).hexdigest().lower()
+            fp_str = f"sha256:{leaf_fp_hex}"
+
+            mtls_fp = request.headers.get("x-client-cert-fingerprint")
+            if isinstance(mtls_fp, str) and mtls_fp.strip():
+                normalized_mtls_fp = _normalize_cert_fingerprint(mtls_fp)
+                if not normalized_mtls_fp or not secrets.compare_digest(leaf_fp_hex, normalized_mtls_fp):
+                    log_warning(
+                        "Simulation Auth",
+                        "Доступ заблокирован: отпечаток X-Agent-Cert не совпадает с mTLS-соединением",
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Предъявленный сертификат X-Agent-Cert не совпадает с отпечатком mTLS-соединения",
+                    )
+
+            mtls_serial = request.headers.get("x-client-cert-serial")
+            if isinstance(mtls_serial, str) and mtls_serial.strip():
+                if leaf_cert.serial_number not in parse_serial_number(mtls_serial):
+                    log_warning(
+                        "Simulation Auth",
+                        "Доступ заблокирован: серийный номер X-Agent-Cert не совпадает с mTLS-соединением",
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Предъявленный сертификат X-Agent-Cert не совпадает с серийным номером mTLS-соединения",
+                    )
             cn_str = None
             for attr in leaf_cert.subject:
                 if attr.oid == NameOID.COMMON_NAME:

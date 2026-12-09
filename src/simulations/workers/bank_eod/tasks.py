@@ -5,7 +5,6 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -51,10 +50,12 @@ async def process_auto_payments(session: AsyncSession, current_date: date) -> No
     log_info("Bank EOD", f"Обработка автоплатежей на {current_date}...")
 
     result = await session.execute(
-        select(AutoPayment).where(
+        select(AutoPayment)
+        .where(
             AutoPayment.is_active.is_(True),
             AutoPayment.next_payment_date <= current_date,
         )
+        .order_by(AutoPayment.account_id, AutoPayment.id)
     )
     autopayments = result.scalars().all()
 
@@ -96,8 +97,9 @@ async def process_auto_payments(session: AsyncSession, current_date: date) -> No
                     # Обновляет дату следующего платежа
                     if ap.schedule == "monthly":
                         ap.next_payment_date = ap.next_payment_date + relativedelta(months=1)
-                    else:  # Еженедельное расписание (weekly)
-                        ap.next_payment_date = ap.next_payment_date + timedelta(days=7)
+                    else:  # Еженедельное расписание (weekly): сдвигаем сразу вперёд за текущую дату
+                        weeks_ahead = ((current_date - ap.next_payment_date).days // 7) + 1
+                        ap.next_payment_date = ap.next_payment_date + timedelta(days=7 * max(1, weeks_ahead))
 
                     processed += 1
                 else:
@@ -136,7 +138,11 @@ async def process_tariff_fees(session: AsyncSession, current_date: date) -> None
     result = await session.execute(
         select(Account)
         .options(selectinload(Account.tariff))
-        .where(Account.status == "active")
+        .where(
+            Account.status == "active",
+            (Account.currency == "RUB") | (Account.currency.is_(None)),
+        )
+        .order_by(Account.id)
         .with_for_update(of=Account)
     )
     accounts = result.scalars().all()
@@ -161,6 +167,7 @@ async def process_tariff_fees(session: AsyncSession, current_date: date) -> None
                         continue
 
                     acc_bal = Decimal(str(acc.balance))
+                    fee_key = f"service_fee:{acc.id}:{current_date.isoformat()}"
                     if acc_bal >= tariff_cost:
                         acc.balance = acc_bal - tariff_cost
                         tx = Transaction(
@@ -172,6 +179,7 @@ async def process_tariff_fees(session: AsyncSession, current_date: date) -> None
                             status="completed",
                             date=current_date,
                             time=get_moscow_time(),
+                            idempotency_key=fee_key,
                         )
                         session.add(tx)
                         processed += 1
@@ -185,6 +193,7 @@ async def process_tariff_fees(session: AsyncSession, current_date: date) -> None
                             status="failed",
                             date=current_date,
                             time=get_moscow_time(),
+                            idempotency_key=fee_key,
                         )
                         session.add(tx)
         except Exception as e:
@@ -207,7 +216,11 @@ async def process_salaries(session: AsyncSession, current_date: date) -> None:
     result = await session.execute(
         select(Account)
         .options(selectinload(Account.tariff))
-        .where(Account.status == "active")
+        .where(
+            Account.status == "active",
+            (Account.currency == "RUB") | (Account.currency.is_(None)),
+        )
+        .order_by(Account.id)
         .with_for_update(of=Account)
     )
     accounts = result.scalars().all()

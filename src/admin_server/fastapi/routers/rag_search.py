@@ -13,8 +13,10 @@ from typing import Annotated
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
-from sqlalchemy import Text, and_, case, cast, func, select, type_coerce
+from sqlalchemy import Integer, Text, and_, case, cast, func, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 from starlette.concurrency import run_in_threadpool
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
@@ -55,6 +57,10 @@ _CORPUS = "main"
 _MAX_DOCUMENTS = 200
 _MAX_DOCUMENT_SIZE = 1024 * 1024
 _MAX_CORPUS_SIZE = 8 * 1024 * 1024
+# В БД Document.raw_content хранится в EncryptedText ("ENC1:"/"ENC2:" + base64url(nonce + ct + tag)).
+# Допуск шифротекста учитывает расширение Base64 (~4/3) и служебный заголовок без пропуска > 1 MiB.
+_MAX_STORED_DOCUMENT_SIZE = ((_MAX_DOCUMENT_SIZE + 64 + 2) // 3) * 4
+_MAX_STORED_CORPUS_SIZE = ((_MAX_CORPUS_SIZE + (_MAX_DOCUMENTS * 64) + 2) // 3) * 4
 _MAX_DELETE_EVENTS = 1000
 _MAX_EVENT_SIZE = 128 * 1024
 _MAX_HITS = 5
@@ -176,6 +182,27 @@ def _sign_response(response: Response, nonce: str, canonical: bytes) -> Response
     return response
 
 
+class _utf8_byte_length(FunctionElement):
+    """Вычисляет размер текста в байтах UTF-8 на PostgreSQL и SQLite."""
+
+    type = Integer()
+    inherit_cache = True
+
+
+@compiles(_utf8_byte_length, "postgresql")
+def _compile_utf8_byte_length_postgresql(element, compiler, **kw):
+    """Компилирует подсчёт байтов UTF-8 через ``octet_length`` в PostgreSQL."""
+    arg = compiler.process(next(iter(element.clauses)), **kw)
+    return f"octet_length({arg})"
+
+
+@compiles(_utf8_byte_length)
+def _compile_utf8_byte_length_default(element, compiler, **kw):
+    """Компилирует подсчёт байтов UTF-8 через приведение к BLOB для SQLite."""
+    arg = compiler.process(next(iter(element.clauses)), **kw)
+    return f"length(CAST({arg} AS BLOB))"
+
+
 def _current_documents(document_id: int | None = None):
     """Строит ограниченный снимок последних редакций, включая отметки о блокировке старых версий."""
     dated = Document.system_name.regexp_match(r"_[0-9]{8}$")
@@ -199,7 +226,7 @@ def _current_documents(document_id: int | None = None):
             Document.status,
             Document.raw_content,
             name.label("document_name"),
-            func.length(cast(Document.raw_content, Text)).label("stored_size"),
+            _utf8_byte_length(cast(Document.raw_content, Text)).label("stored_size"),
             func.row_number().over(partition_by=name, order_by=(date.desc(), Document.id.desc())).label("version_rank"),
         )
         .where(
@@ -215,8 +242,8 @@ def _current_documents(document_id: int | None = None):
     bounded = approved.order_by(revisions.c.id.desc()).limit(_MAX_DOCUMENTS + 1).cte("rag_bounded")
     can_read = and_(
         func.count().over() <= _MAX_DOCUMENTS,
-        bounded.c.stored_size <= _MAX_DOCUMENT_SIZE,
-        func.sum(bounded.c.stored_size).over() <= _MAX_CORPUS_SIZE,
+        bounded.c.stored_size <= _MAX_STORED_DOCUMENT_SIZE,
+        func.sum(bounded.c.stored_size).over() <= _MAX_STORED_CORPUS_SIZE,
     )
     return select(
         bounded.c.id,
@@ -284,13 +311,20 @@ async def _approved_documents(db: AsyncSession, document_id: int | None = None) 
             raise ValueError("Снимок корпуса превышает лимит или содержит неполную запись")
         revoked = await _historical_revocations(db, min(_utc(row.created_at) for row in rows))
         approved = []
+        total_plaintext_bytes = 0
         for row in rows:
+            content_bytes = row.content.encode("utf-8")
+            if len(content_bytes) > _MAX_DOCUMENT_SIZE:
+                raise ValueError("Размер расшифрованного документа превышает допустимый предел")
             revoked_at = revoked.get(row.document_name)
             if revoked_at is not None and revoked_at >= _utc(row.created_at):
                 continue
+            total_plaintext_bytes += len(content_bytes)
+            if total_plaintext_bytes > _MAX_CORPUS_SIZE:
+                raise ValueError("Суммарный открытый размер корпуса превышает допустимый предел")
             if (
                 _VERSION.fullmatch(row.file_hash or "") is None
-                or hashlib.sha256(row.content.encode("utf-8")).hexdigest() != row.file_hash
+                or hashlib.sha256(content_bytes).hexdigest() != row.file_hash
             ):
                 raise ValueError("Контрольная сумма принятой версии не совпадает")
             title = " ".join((row.system_name or row.document_name).split())[:160] or str(row.id)

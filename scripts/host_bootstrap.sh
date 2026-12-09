@@ -80,10 +80,12 @@ if [[ "${source_root}" != "${app_root}" && ! -d "${FIN_AGENT_APP_DIR}/.git" ]]; 
             mv "${PROJECT_ROOT}/.env" "${FIN_AGENT_APP_DIR}/.env"
             chmod 600 "${FIN_AGENT_APP_DIR}/.env"
         fi
-        if [[ -f "${PROJECT_ROOT}/data/gcp-service-account.json" ]]; then
+        if [[ -f "${PROJECT_ROOT}/data/gcp-service-account.json" && ! -L "${PROJECT_ROOT}/data/gcp-service-account.json" ]]; then
             mkdir -p "${FIN_AGENT_APP_DIR}/data"
+            chmod 755 "${FIN_AGENT_APP_DIR}/data"
             mv "${PROJECT_ROOT}/data/gcp-service-account.json" "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json"
-            chmod 600 "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json"
+            chown 10001:10001 "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json"
+            chmod 0400 "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json"
         fi
     fi
 fi
@@ -101,6 +103,13 @@ if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
         chown "${SUDO_USER}:${FIN_AGENT_GROUP}" "${FIN_AGENT_APP_DIR}/.env"
     fi
 fi
+if [[ -d "${FIN_AGENT_APP_DIR}/data" ]]; then
+    chmod 755 "${FIN_AGENT_APP_DIR}/data"
+fi
+if [[ -f "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json" && ! -L "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json" ]]; then
+    chown 10001:10001 "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json"
+    chmod 0400 "${FIN_AGENT_APP_DIR}/data/gcp-service-account.json"
+fi
 chmod 750 "${FIN_AGENT_MOUNT}"
 chown "root:${FIN_AGENT_GROUP}" "${FIN_AGENT_MOUNT}"
 chmod 700 "${FIN_AGENT_DOCKER_DIR}"
@@ -114,7 +123,7 @@ echo "    Клон: ${FIN_AGENT_APP_LINK}"
 if [[ ! -d "${FIN_AGENT_APP_DIR}/.git" ]]; then
     echo "    Склонируйте репозиторий в ${FIN_AGENT_APP_DIR} и повторите ссылку ${FIN_AGENT_APP_LINK}."
 fi
-echo "    Положите ключ GCP в ${FIN_AGENT_APP_LINK}/data/gcp-service-account.json и выставьте режим 0600."
+echo "    Положите ключ GCP командой: sudo install -D -o 10001 -g 10001 -m 0400 <path/to/gcp-service-account.json> ${FIN_AGENT_APP_LINK}/data/gcp-service-account.json"
 echo "    Переподключитесь по SSH, чтобы применились группы docker и ${FIN_AGENT_GROUP}."
 echo "    Затем из клона: bash scripts/deploy_vds_prod.sh"
 echo "    После перезагрузки: sudo bash scripts/unlock_volumes.sh"

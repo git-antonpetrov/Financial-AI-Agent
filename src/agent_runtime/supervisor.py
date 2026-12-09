@@ -21,7 +21,7 @@ from langgraph.types import Command
 from langsmith import tracing_context
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from .analytics.models import AnalyticsStatus, sanitize_analytics_text
+from .analytics.models import AnalyticsResult, AnalyticsStatus, sanitize_analytics_text
 from .bank.graph import BankGraph, BankRuntimeContext, outcome_from_record
 from .bank.models import BankModel, BankService, BankStatus, sanitize_card_text
 from .bank.store import BankOperationStore, InMemoryBankOperationStore
@@ -140,6 +140,18 @@ class _GraphState(_GraphInput, _GraphOutput, total=False):
     active_operation_id: str | None
 
 
+_PENDING_OP_STATUSES = ("draft", "executing", "uncertain", "reconciling")
+
+
+def _extract_interrupt_op_id(snapshot: Any) -> str | None:
+    """Извлекает идентификатор операции из активного прерывания LangGraph."""
+    interrupts = getattr(snapshot, "interrupts", None)
+    if not interrupts:
+        return None
+    val = getattr(interrupts[0], "value", None)
+    return val.get("operation_id") if isinstance(val, dict) else None
+
+
 class Supervisor:
     """Выполняет маршрутизацию, подграфы и возобновление операций через корневой граф LangGraph."""
 
@@ -190,8 +202,12 @@ class Supervisor:
         self._operation_store: BankOperationStore = (
             operation_store if operation_store is not None else InMemoryBankOperationStore()
         )
+        binder = getattr(bank_service, "bind_nonce_store", None)
+        if callable(binder):
+            binder(self._operation_store)
         self._thread_locks_guard = threading.Lock()
         self._thread_locks: dict[str, tuple[threading.RLock, int]] = {}
+        self._held_thread_locks = threading.local()
 
         graph = StateGraph(
             _GraphState,
@@ -233,6 +249,10 @@ class Supervisor:
             graph.add_node("digital", self._run_digital)
             graph.add_edge("digital", END)
             routes.append("digital")
+        if self._analytics is not None:
+            graph.add_node("analytics", self._analytics_node)
+            graph.add_edge("analytics", END)
+            routes.append("analytics")
         graph.add_conditional_edges("decide", self._next_node, routes)
         graph.add_edge("reply", END)
         graph.add_edge("branch_unavailable", END)
@@ -244,7 +264,20 @@ class Supervisor:
 
     @contextmanager
     def _acquire_thread_lock(self, thread_id: str) -> Iterator[None]:
-        """Сериализует операции графа в одном ``thread_id``."""
+        """Сериализует операции графа в одном ``thread_id`` с безопасной реентерабельностью."""
+        held: dict[str, int] | None = getattr(self._held_thread_locks, "counts", None)
+        if held is None:
+            held = {}
+            self._held_thread_locks.counts = held
+        depth = held.get(thread_id, 0)
+        if depth > 0:
+            held[thread_id] = depth + 1
+            try:
+                yield
+            finally:
+                held[thread_id] = depth
+            return
+
         with self._thread_locks_guard:
             lock, refcount = self._thread_locks.get(thread_id, (threading.RLock(), 0))
             self._thread_locks[thread_id] = (lock, refcount + 1)
@@ -256,7 +289,11 @@ class Supervisor:
                 else nullcontext()
             )
             with file_lock:
-                yield
+                held[thread_id] = 1
+                try:
+                    yield
+                finally:
+                    held.pop(thread_id, None)
         finally:
             lock.release()
             with self._thread_locks_guard:
@@ -359,15 +396,154 @@ class Supervisor:
             branch_message = sanitize_card_text(raw_message) or ""
             return self._invoke_run(branch_message, raw_message, client_id, thread_id, decision)
 
+    def _has_pending_confirmation(self, snapshot: Any, *, client_id: str | None, thread_id: str) -> bool:
+        """Проверяет, есть ли в потоке незавершённый черновик, который нельзя затирать чтением."""
+        if getattr(snapshot, "interrupts", None):
+            return True
+        existing_op = self._operation_store.get_by_thread(thread_id)
+        if existing_op is not None and existing_op.status in _PENDING_OP_STATUSES:
+            return True
+        snapshot_values = getattr(snapshot, "values", None)
+        if isinstance(snapshot_values, dict):
+            active_op_id = snapshot_values.get("active_operation_id")
+            if isinstance(active_op_id, str) and active_op_id:
+                active_op = self._operation_store.get(active_op_id)
+                if active_op is not None and active_op.status in _PENDING_OP_STATUSES:
+                    return True
+        if client_id is not None:
+            if self._digital is not None and self._digital.has_draft_or_expire(thread_id, client_id=client_id):
+                return True
+            if self._invest is not None and self._invest.has_pending(thread_id, client_id=client_id):
+                return True
+        return False
+
+    def _sync_branch_checkpoint(
+        self,
+        *,
+        thread_id: str | None,
+        client_id: str | None,
+        result_payload: dict[str, Any],
+        as_node: str,
+        extra_state: dict[str, Any] | None = None,
+        operation_id: str | None = None,
+    ) -> None:
+        """Синхронизирует состояние checkpointer с итогом выполнения или сверки подграфа."""
+        if not isinstance(thread_id, str) or not thread_id:
+            return
+        config = {"configurable": {"thread_id": thread_id}}
+        snapshot = self._graph.get_state(config)
+        if getattr(snapshot, "interrupts", None):
+            interrupt_op_id = _extract_interrupt_op_id(snapshot)
+            if operation_id is None or interrupt_op_id != operation_id:
+                return
+
+        existing_op = self._operation_store.get_by_thread(thread_id)
+        if (
+            existing_op is not None
+            and existing_op.status in _PENDING_OP_STATUSES
+            and (operation_id is None or existing_op.operation_id != operation_id)
+        ):
+            return
+
+        snapshot_values = getattr(snapshot, "values", None)
+        if isinstance(snapshot_values, dict):
+            snap_active_id = snapshot_values.get("active_operation_id")
+            if isinstance(snap_active_id, str) and snap_active_id:
+                snap_op = self._operation_store.get(snap_active_id)
+                if (
+                    snap_op is not None
+                    and snap_op.status in _PENDING_OP_STATUSES
+                    and (operation_id is None or snap_op.operation_id != operation_id)
+                ):
+                    return
+
+        if client_id is not None:
+            if self._digital is not None:
+                digital_store = getattr(self._digital, "_store", None)
+                active_digital = (
+                    digital_store.find(thread_id, client_id)
+                    if digital_store is not None and callable(getattr(digital_store, "find", None))
+                    else None
+                )
+                if active_digital is not None:
+                    if (
+                        active_digital.client_id == client_id
+                        and active_digital.status in _PENDING_OP_STATUSES
+                        and (operation_id is None or active_digital.operation_id != operation_id)
+                    ):
+                        return
+                elif (
+                    (as_node != "digital" or result_payload.get("status") != "awaiting_confirmation")
+                    and self._digital.has_draft_or_expire(thread_id, client_id=client_id)
+                ):
+                    return
+            if self._invest is not None:
+                invest_store = getattr(self._invest, "_store", None)
+                active_invest = (
+                    invest_store.find(thread_id, client_id)
+                    if invest_store is not None and callable(getattr(invest_store, "find", None))
+                    else None
+                )
+                if active_invest is not None:
+                    if (
+                        active_invest.client_id == client_id
+                        and active_invest.status in _PENDING_OP_STATUSES
+                        and (operation_id is None or active_invest.operation_id != operation_id)
+                    ):
+                        return
+                elif (
+                    (as_node != "invest" or result_payload.get("status") != "awaiting_confirmation")
+                    and self._invest.has_pending(thread_id, client_id=client_id)
+                ):
+                    return
+
+        state_update: dict[str, Any] = {
+            "owner_client_id": client_id,
+            "result_payload": copy.deepcopy(result_payload),
+        }
+        if extra_state:
+            state_update.update(extra_state)
+        self._graph.update_state(
+            config,
+            state_update,
+            as_node=as_node,
+        )
+
     def _run_analytics(
         self, message: str, *, client_id: str | None, thread_id: str
     ) -> SupervisorResult:
-        """Выполняет чтение отдельно от чекпоинта подтверждения в том же потоке."""
+        """Выполняет чтение и сохраняет итог в checkpointer, не затирая активные черновики."""
+        config = {"configurable": {"thread_id": thread_id}}
+        snapshot = self._graph.get_state(config)
+        has_pending = self._has_pending_confirmation(snapshot, client_id=client_id, thread_id=thread_id)
         if self._analytics is None:
+            result_payload = _branch_unavailable_output("analytics")["result_payload"]
+            if not has_pending and isinstance(result_payload, dict):
+                self._sync_branch_checkpoint(
+                    thread_id=thread_id,
+                    client_id=client_id,
+                    result_payload=result_payload,
+                    as_node="branch_unavailable",
+                    extra_state={"active_operation_id": None},
+                )
             return SupervisorResult(
                 status="branch_unavailable", route="analytics", message=_BRANCH_NAMES["analytics"], thread_id=thread_id
             )
         if client_id is None:
+            result_payload = {
+                "status": "analytics_rejected",
+                "route": "analytics",
+                "message": "Для аналитики нужен доверенный идентификатор клиента.",
+                "analytics_data": None,
+            }
+            if not has_pending:
+                self._sync_branch_checkpoint(
+                    thread_id=thread_id,
+                    client_id=None,
+                    result_payload=result_payload,
+                    as_node="analytics",
+                    extra_state={"active_operation_id": None},
+                )
             return SupervisorResult(
                 status="analytics_rejected",
                 route="analytics",
@@ -375,13 +551,16 @@ class Supervisor:
                 thread_id=thread_id,
             )
         outcome = self._analytics.run(message, client_id=client_id, thread_id=thread_id)
-        return SupervisorResult(
-            status=outcome["status"],
-            route="analytics",
-            message=outcome["message"],
-            thread_id=thread_id,
-            analytics_data=outcome.get("analytics_data"),
-        )
+        result_payload = _analytics_payload(outcome)
+        if not has_pending:
+            self._sync_branch_checkpoint(
+                thread_id=thread_id,
+                client_id=client_id,
+                result_payload=result_payload,
+                as_node="analytics",
+                extra_state={"active_operation_id": None},
+            )
+        return _result_from_payload(result_payload, thread_id=thread_id)
 
     def resume(
         self,
@@ -643,53 +822,180 @@ class Supervisor:
         clean_op_id = validate_identifier(operation_id, field_name="operation_id")
         clean_client_id = validate_identifier(client_id, field_name="client_id")
         if self._digital is not None:
+            digital_store = getattr(self._digital, "_store", None)
+            digital_op = digital_store.get(clean_op_id) if digital_store is not None else None
+            if digital_op is not None:
+                if digital_op.client_id != clean_client_id:
+                    raise PermissionError("Доступ к чужой операции запрещён.")
+                thread_id = digital_op.thread_id
+                has_thread = isinstance(thread_id, str) and bool(thread_id)
+                lock_ctx = self._acquire_thread_lock(thread_id) if has_thread else nullcontext()
+                with lock_ctx:
+                    locked_op = digital_store.get(clean_op_id) if digital_store is not None else digital_op
+                    if locked_op is None or locked_op.client_id != clean_client_id:
+                        raise PermissionError("Доступ к чужой операции запрещён.")
+                    with tracing_context(enabled=False, parent=False):
+                        outcome = self._digital.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                    result_payload = _digital_payload(outcome)
+                    resolved_thread = outcome.get("thread_id") or thread_id
+                    self._sync_branch_checkpoint(
+                        thread_id=resolved_thread,
+                        client_id=clean_client_id,
+                        result_payload=result_payload,
+                        as_node="digital",
+                        extra_state={"active_operation_id": None},
+                        operation_id=clean_op_id,
+                    )
+                return _result_from_payload(result_payload, thread_id=resolved_thread)
             digital_owner = self._digital.operation_owner(clean_op_id)
             if digital_owner is not None:
                 if digital_owner != clean_client_id:
                     raise PermissionError("Доступ к чужой операции запрещён.")
-                with tracing_context(enabled=False, parent=False):
-                    outcome = self._digital.reconcile_operation(clean_op_id, client_id=clean_client_id)
-                return _result_from_payload(_digital_payload(outcome), thread_id=outcome.get("thread_id"))
+                thread_resolver = getattr(self._digital, "operation_thread_id", None)
+                resolved_before = thread_resolver(clean_op_id) if callable(thread_resolver) else None
+                has_thread = isinstance(resolved_before, str) and bool(resolved_before)
+                lock_ctx = self._acquire_thread_lock(resolved_before) if has_thread else nullcontext()
+                with lock_ctx:
+                    if has_thread and self._digital.operation_owner(clean_op_id) != clean_client_id:
+                        raise PermissionError("Доступ к чужой операции запрещён.")
+                    with tracing_context(enabled=False, parent=False):
+                        outcome = self._digital.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                    result_payload = _digital_payload(outcome)
+                    resolved_thread = outcome.get("thread_id") or resolved_before
+                    if isinstance(resolved_thread, str) and resolved_thread:
+                        if has_thread:
+                            self._sync_branch_checkpoint(
+                                thread_id=resolved_thread,
+                                client_id=clean_client_id,
+                                result_payload=result_payload,
+                                as_node="digital",
+                                extra_state={"active_operation_id": None},
+                                operation_id=clean_op_id,
+                            )
+                        else:
+                            with self._acquire_thread_lock(resolved_thread):
+                                self._sync_branch_checkpoint(
+                                    thread_id=resolved_thread,
+                                    client_id=clean_client_id,
+                                    result_payload=result_payload,
+                                    as_node="digital",
+                                    extra_state={"active_operation_id": None},
+                                    operation_id=clean_op_id,
+                                )
+                return _result_from_payload(result_payload, thread_id=resolved_thread)
         if self._invest is not None:
             invest_store = getattr(self._invest, "_store", None)
             invest_op = invest_store.get(clean_op_id) if invest_store is not None else None
             if invest_op is not None:
                 if invest_op.client_id != clean_client_id:
                     raise PermissionError("Доступ к чужой операции запрещён.")
-                with tracing_context(enabled=False, parent=False):
-                    outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
-                return _result_from_payload(_invest_payload(outcome), thread_id=outcome.get("thread_id"))
+                thread_id = invest_op.thread_id
+                has_thread = isinstance(thread_id, str) and bool(thread_id)
+                lock_ctx = self._acquire_thread_lock(thread_id) if has_thread else nullcontext()
+                with lock_ctx:
+                    locked_op = invest_store.get(clean_op_id) if invest_store is not None else invest_op
+                    if locked_op is None or locked_op.client_id != clean_client_id:
+                        raise PermissionError("Доступ к чужой операции запрещён.")
+                    with tracing_context(enabled=False, parent=False):
+                        outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                    result_payload = _invest_payload(outcome)
+                    resolved_thread = outcome.get("thread_id") or thread_id
+                    self._sync_branch_checkpoint(
+                        thread_id=resolved_thread,
+                        client_id=clean_client_id,
+                        result_payload=result_payload,
+                        as_node="invest",
+                        extra_state={"active_operation_id": None},
+                        operation_id=clean_op_id,
+                    )
+                return _result_from_payload(result_payload, thread_id=resolved_thread)
             if self._invest.owns_operation(operation_id=clean_op_id, client_id=clean_client_id):
-                with tracing_context(enabled=False, parent=False):
-                    outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
-                return _result_from_payload(_invest_payload(outcome), thread_id=outcome.get("thread_id"))
+                thread_resolver = getattr(self._invest, "operation_thread_id", None)
+                resolved_before = thread_resolver(clean_op_id) if callable(thread_resolver) else None
+                has_thread = isinstance(resolved_before, str) and bool(resolved_before)
+                lock_ctx = self._acquire_thread_lock(resolved_before) if has_thread else nullcontext()
+                with lock_ctx:
+                    if has_thread and not self._invest.owns_operation(
+                        operation_id=clean_op_id, client_id=clean_client_id
+                    ):
+                        raise PermissionError("Доступ к чужой операции запрещён.")
+                    with tracing_context(enabled=False, parent=False):
+                        outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                    result_payload = _invest_payload(outcome)
+                    resolved_thread = outcome.get("thread_id") or resolved_before
+                    if isinstance(resolved_thread, str) and resolved_thread:
+                        if has_thread:
+                            self._sync_branch_checkpoint(
+                                thread_id=resolved_thread,
+                                client_id=clean_client_id,
+                                result_payload=result_payload,
+                                as_node="invest",
+                                extra_state={"active_operation_id": None},
+                                operation_id=clean_op_id,
+                            )
+                        else:
+                            with self._acquire_thread_lock(resolved_thread):
+                                self._sync_branch_checkpoint(
+                                    thread_id=resolved_thread,
+                                    client_id=clean_client_id,
+                                    result_payload=result_payload,
+                                    as_node="invest",
+                                    extra_state={"active_operation_id": None},
+                                    operation_id=clean_op_id,
+                                )
+                return _result_from_payload(result_payload, thread_id=resolved_thread)
         record = self._operation_store.get(clean_op_id)
         if record is None:
             raise ValueError("Операция не найдена.")
         if record.client_id != clean_client_id:
             raise PermissionError("Доступ к чужой операции запрещён.")
-        if self._bank_service is None:
-            return SupervisorResult(
-                status="branch_unavailable",
-                route="bank",
-                message=_BRANCH_NAMES["bank"],
-                thread_id=record.thread_id,
+        with self._acquire_thread_lock(record.thread_id):
+            locked_record = self._operation_store.get(clean_op_id)
+            if locked_record is None:
+                raise ValueError("Операция не найдена.")
+            if locked_record.client_id != clean_client_id:
+                raise PermissionError("Доступ к чужой операции запрещён.")
+            if self._bank_service is None:
+                return SupervisorResult(
+                    status="branch_unavailable",
+                    route="bank",
+                    message=_BRANCH_NAMES["bank"],
+                    thread_id=locked_record.thread_id,
+                )
+            bank_graph = self._bank or BankGraph()
+            bank_context = BankRuntimeContext(
+                client_id=clean_client_id,
+                bank_service=self._bank_service,
+                bank_model=self._bank_model,
+                operation_store=self._operation_store,
             )
-        bank_graph = self._bank or BankGraph()
-        bank_context = BankRuntimeContext(
-            client_id=clean_client_id,
-            bank_service=self._bank_service,
-            bank_model=self._bank_model,
-            operation_store=self._operation_store,
-        )
-        outcome = Context().run(self._invoke_reconcile, bank_graph, clean_op_id, bank_context)
-        return SupervisorResult(
-            status=outcome["status"],
-            route="bank",
-            message=outcome["message"],
-            thread_id=record.thread_id,
-            bank_data=copy.deepcopy(outcome.get("bank_data")),
-        )
+            outcome = Context().run(self._invoke_reconcile, bank_graph, clean_op_id, bank_context)
+            result_payload = {
+                "status": outcome["status"],
+                "route": "bank",
+                "message": outcome["message"],
+                "model_text": None,
+                "hits": [],
+                "bank_data": copy.deepcopy(outcome.get("bank_data")),
+            }
+            self._sync_branch_checkpoint(
+                thread_id=locked_record.thread_id,
+                client_id=clean_client_id,
+                result_payload=result_payload,
+                as_node="bank_reply",
+                extra_state={
+                    "bank_output": copy.deepcopy(outcome),
+                    "active_operation_id": clean_op_id,
+                },
+                operation_id=clean_op_id,
+            )
+            return SupervisorResult(
+                status=outcome["status"],
+                route="bank",
+                message=outcome["message"],
+                thread_id=locked_record.thread_id,
+                bank_data=copy.deepcopy(outcome.get("bank_data")),
+            )
 
     def _resume_digital(
         self,
@@ -699,7 +1005,7 @@ class Supervisor:
         operation_id: str | None,
         draft_hash: str | None,
     ) -> SupervisorResult:
-        """Передаёт явное решение подграфу цифрового рубля с выключенной трассировкой."""
+        """Передаёт явное решение подграфу цифрового рубля и обновляет checkpointer."""
         if self._digital is None:
             raise ValueError("Сервис цифрового рубля не настроен для возобновления операции.")
         with tracing_context(enabled=False, parent=False):
@@ -710,7 +1016,17 @@ class Supervisor:
                 draft_hash=draft_hash,
                 approved=approved,
             )
-        return _result_from_payload(_digital_payload(outcome), thread_id=thread_id)
+        result_payload = _digital_payload(outcome)
+        resolved_op_id = operation_id or (outcome.get("digital_data") or {}).get("operation_id")
+        self._sync_branch_checkpoint(
+            thread_id=thread_id,
+            client_id=client_id,
+            result_payload=result_payload,
+            as_node="digital",
+            extra_state={"active_operation_id": None},
+            operation_id=resolved_op_id if isinstance(resolved_op_id, str) and resolved_op_id else None,
+        )
+        return _result_from_payload(result_payload, thread_id=thread_id)
 
     def _resume_invest(
         self,
@@ -720,7 +1036,7 @@ class Supervisor:
         operation_id: str | None,
         draft_hash: str | None,
     ) -> SupervisorResult:
-        """Передаёт явное решение инвестиционному графу с выключенной трассировкой."""
+        """Передаёт явное решение инвестиционному графу и обновляет checkpointer."""
         if self._invest is None:
             raise ValueError("Инвестиционный сервис не настроен для возобновления операции.")
         with tracing_context(enabled=False, parent=False):
@@ -731,7 +1047,17 @@ class Supervisor:
                 draft_hash=draft_hash,
                 approved=approved,
             )
-        return _result_from_payload(_invest_payload(outcome), thread_id=thread_id)
+        result_payload = _invest_payload(outcome)
+        resolved_op_id = operation_id or (outcome.get("invest_data") or {}).get("operation_id")
+        self._sync_branch_checkpoint(
+            thread_id=thread_id,
+            client_id=client_id,
+            result_payload=result_payload,
+            as_node="invest",
+            extra_state={"active_operation_id": None},
+            operation_id=resolved_op_id if isinstance(resolved_op_id, str) and resolved_op_id else None,
+        )
+        return _result_from_payload(result_payload, thread_id=thread_id)
 
     def _invoke_run(
         self,
@@ -921,6 +1247,7 @@ class Supervisor:
         "bank",
         "invest",
         "digital",
+        "analytics",
         "bank_missing_client",
         "invest_missing_client",
         "digital_missing_client",
@@ -948,7 +1275,26 @@ class Supervisor:
             if state.get("owner_client_id") is None:
                 return "digital_missing_client"
             return "digital"
+        if route == "analytics" and self._analytics is not None:
+            return "analytics"
         return "branch_unavailable"
+
+    def _analytics_node(self, state: _GraphState) -> _GraphOutput:
+        """Выполняет аналитический подграф при переходе корневого графа."""
+        if self._analytics is None:
+            return _branch_unavailable_output("analytics")
+        client_id = state.get("owner_client_id")
+        if client_id is None:
+            return {
+                "result_payload": {
+                    "status": "analytics_rejected",
+                    "route": "analytics",
+                    "message": "Для аналитики нужен доверенный идентификатор клиента.",
+                    "analytics_data": None,
+                }
+            }
+        outcome = self._analytics.run(state["message"], client_id=client_id, thread_id=state["thread_id"])
+        return {"result_payload": _analytics_payload(outcome)}
 
     def _run_invest(self, state: _GraphState) -> _GraphOutput:
         """Передаёт запрос и доверенного владельца настроенному инвестиционному подграфу."""
@@ -1144,6 +1490,16 @@ def _model_error(_: _GraphState) -> _GraphOutput:
     }
 
 
+def _analytics_payload(outcome: AnalyticsResult) -> dict[str, Any]:
+    """Преобразует итог аналитического подграфа в сериализуемый выход Supervisor."""
+    return {
+        "status": outcome["status"],
+        "route": "analytics",
+        "message": outcome["message"],
+        "analytics_data": copy.deepcopy(outcome.get("analytics_data")),
+    }
+
+
 def _result_from_payload(payload: dict[str, Any], *, thread_id: str | None) -> SupervisorResult:
     """Восстанавливает ``SupervisorResult`` из JSON-совместимого словаря состояния."""
     raw_hits = payload.get("hits") or []
@@ -1160,6 +1516,7 @@ def _result_from_payload(payload: dict[str, Any], *, thread_id: str | None) -> S
         bank_data=copy.deepcopy(payload.get("bank_data")),
         invest_data=copy.deepcopy(payload.get("invest_data")),
         digital_data=copy.deepcopy(payload.get("digital_data")),
+        analytics_data=copy.deepcopy(payload.get("analytics_data")),
     )
 
 

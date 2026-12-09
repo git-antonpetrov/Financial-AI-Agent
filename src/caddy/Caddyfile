@@ -65,11 +65,11 @@
     }
 }
 
-# Внутренний банковский контур слушает адреса 10.90.20.10 и 10.90.30.10.
+# Внутренний банковский контур слушает адреса 10.90.20.10, 10.90.30.10 и 10.90.40.10.
 simulation-api.internal, bank-service.internal {
-    bind 10.90.20.10 10.90.30.10
+    bind 10.90.20.10 10.90.30.10 10.90.40.10
 
-    tls internal {
+    tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key {
         protocols tls1.3
         client_auth {
             mode {$CADDY_CLIENT_AUTH_MODE:require_and_verify}
@@ -78,8 +78,8 @@ simulation-api.internal, bank-service.internal {
     }
 
     # Шлюз моста принадлежит docker-proxy, потому что прокси хоста выходит в контейнер с этого адреса.
-    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.30.1
-    @outside not remote_ip 10.90.20.0/24 10.90.30.0/24
+    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.30.1 10.90.40.1
+    @outside not remote_ip 10.90.20.0/24 10.90.30.0/24 10.90.40.0/24
 
     route {
         header {
@@ -121,9 +121,9 @@ simulation-api.internal, bank-service.internal {
                 tls_trust_pool file {
                     pem_file /etc/caddy/certs/ca.crt
                 }
-                response_header_timeout 60s
-                read_timeout 60s
-                write_timeout 60s
+                response_header_timeout 180s
+                read_timeout 180s
+                write_timeout 180s
             }
         }
     }
@@ -131,9 +131,9 @@ simulation-api.internal, bank-service.internal {
 
 # Внутренний контур администратора слушает те же адреса сетей Docker.
 admin-server.internal {
-    bind 10.90.20.10 10.90.30.10
+    bind 10.90.20.10 10.90.30.10 10.90.40.10
 
-    tls internal {
+    tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key {
         protocols tls1.3
         client_auth {
             mode {$CADDY_CLIENT_AUTH_MODE:require_and_verify}
@@ -141,8 +141,8 @@ admin-server.internal {
         }
     }
 
-    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.30.1
-    @outside not remote_ip 10.90.20.0/24 10.90.30.0/24
+    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.30.1 10.90.40.1
+    @outside not remote_ip 10.90.20.0/24 10.90.30.0/24 10.90.40.0/24
 
     route {
         header {

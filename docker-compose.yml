@@ -18,6 +18,8 @@ services:
       - POSTGRES_CERTS_DIR=/export/postgres_certs
       - REDIS_CERTS_DIR=/export/redis_certs
       - MINIO_CERTS_DIR=/export/minio_certs
+      - CADDY_INTERNAL_CERTS_DIR=/export/caddy_internal_certs
+      - AGENT_RUNTIME_CERTS_DIR=/export/agent_runtime_certs
       - ISOLATE_ADMIN_CLIENT_KEY=true
       - ISOLATE_PRIVATE_KEYS=true
       - FORCE_REGENERATE=${FORCE_REGENERATE:-false}
@@ -34,6 +36,8 @@ services:
       - postgres_certs:/export/postgres_certs
       - redis_certs:/export/redis_certs
       - minio_certs:/export/minio_certs
+      - caddy_internal_certs:/export/caddy_internal_certs
+      - agent_runtime_certs:/export/agent_runtime_certs
     networks:
       - pki_net
     restart: "no"
@@ -81,7 +85,7 @@ services:
       - ./src/simulations/db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
       - postgres_certs:/certs:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "test -f /var/run/postgresql/.app_roles_ready && pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -319,7 +323,7 @@ services:
     pids_limit: 100
 
   minio:
-    image: elestio/minio:latest
+    image: ${MINIO_IMAGE:-elestio/minio:latest}
     container_name: minio-server
     depends_on:
       root-ca:
@@ -524,6 +528,7 @@ services:
       - VERTEX_PROJECT=${VERTEX_PROJECT:-}
       - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
       - VERTEX_BASE_URL=${VERTEX_BASE_URL:-}
+      - GATEWAY_SECRET=${GATEWAY_SECRET:-}
       - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-gemini-embedding-2}
       - CHUNK_BATCH_SIZE=${CHUNK_BATCH_SIZE:-10}
       - CHUNK_SLEEP_SECONDS=${CHUNK_SLEEP_SECONDS:-10}
@@ -549,8 +554,14 @@ services:
   caddy:
     image: caddy:2-alpine
     container_name: caddy-server
-    # Читает только ключ публичного TLS. Ключ JWT в этот том не входит.
+    # Читает только корневые root-ключи edge и internal TLS. Ключ JWT и прикладные ключи сюда не входят.
     user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     depends_on:
       root-ca:
@@ -569,6 +580,7 @@ services:
       - ./src/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ca_public:/etc/caddy/certs:ro
       - edge_certs:/etc/caddy/edge:ro
+      - caddy_internal_certs:/etc/caddy/internal:ro
       - caddy_data:/data
       - caddy_config:/config
     healthcheck:
@@ -603,6 +615,14 @@ services:
           - simulation-api.internal
           - bank-service.internal
           - admin-server.internal
+      agent_runtime_net:
+        ipv4_address: 10.90.40.10
+        gw_priority: 0
+        aliases:
+          - caddy-agent-runtime
+          - admin-server.internal
+          - simulation-api.internal
+          - bank-service.internal
     deploy:
       resources:
         limits:
@@ -610,6 +630,80 @@ services:
           memory: 256M
           pids: 100
     mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 100
+
+  agent-runtime:
+    build:
+      context: .
+      dockerfile: src/agent_runtime/Dockerfile
+    container_name: agent-runtime
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    restart: unless-stopped
+    depends_on:
+      root-ca:
+        condition: service_completed_successfully
+      caddy:
+        condition: service_healthy
+      admin-server:
+        condition: service_healthy
+      simulation-api:
+        condition: service_healthy
+    environment:
+      - AGENT_RUNTIME_CLIENT_ID=${AGENT_RUNTIME_CLIENT_ID:-}
+      - AGENT_RUNTIME_STATE_DB=${AGENT_RUNTIME_STATE_DB:-/app/var/agent_runtime.db}
+      - AGENT_RUNTIME_RAG_URL=${AGENT_RUNTIME_RAG_URL:-https://admin-server.internal}
+      - AGENT_RUNTIME_RAG_CA=${AGENT_RUNTIME_RAG_CA:-/app/certs/ca.crt}
+      - AGENT_RUNTIME_RAG_CLIENT_CERT=${AGENT_RUNTIME_RAG_CLIENT_CERT:-/app/certs/rag_runtime.crt}
+      - AGENT_RUNTIME_RAG_CLIENT_KEY=${AGENT_RUNTIME_RAG_CLIENT_KEY:-/app/certs/rag_runtime.key}
+      - AGENT_RUNTIME_RAG_SERVER_CERT=${AGENT_RUNTIME_RAG_SERVER_CERT:-/app/certs/admin_server.crt}
+      - AGENT_RUNTIME_BANK_URL=${AGENT_RUNTIME_BANK_URL:-https://simulation-api.internal}
+      - AGENT_RUNTIME_BANK_CA=${AGENT_RUNTIME_BANK_CA:-/app/certs/ca.crt}
+      - AGENT_RUNTIME_BANK_CLIENT_CERT=${AGENT_RUNTIME_BANK_CLIENT_CERT:-/app/certs/runtime_sim.crt}
+      - AGENT_RUNTIME_BANK_CLIENT_KEY=${AGENT_RUNTIME_BANK_CLIENT_KEY:-/app/certs/runtime_sim.key}
+      - AGENT_RUNTIME_BANK_SERVER_CERT=${AGENT_RUNTIME_BANK_SERVER_CERT:-/app/certs/bank.crt}
+      - AGENT_RUNTIME_INVEST_URL=${AGENT_RUNTIME_INVEST_URL:-https://simulation-api.internal}
+      - AGENT_RUNTIME_INVEST_CA=${AGENT_RUNTIME_INVEST_CA:-/app/certs/ca.crt}
+      - AGENT_RUNTIME_INVEST_CLIENT_CERT=${AGENT_RUNTIME_INVEST_CLIENT_CERT:-/app/certs/runtime_sim.crt}
+      - AGENT_RUNTIME_INVEST_CLIENT_KEY=${AGENT_RUNTIME_INVEST_CLIENT_KEY:-/app/certs/runtime_sim.key}
+      - AGENT_RUNTIME_INVEST_SERVER_CERT=${AGENT_RUNTIME_INVEST_SERVER_CERT:-/app/certs/bank.crt}
+      - AGENT_RUNTIME_DIGITAL_URL=${AGENT_RUNTIME_DIGITAL_URL:-https://simulation-api.internal}
+      - AGENT_RUNTIME_DIGITAL_CA=${AGENT_RUNTIME_DIGITAL_CA:-/app/certs/ca.crt}
+      - AGENT_RUNTIME_DIGITAL_CLIENT_CERT=${AGENT_RUNTIME_DIGITAL_CLIENT_CERT:-/app/certs/runtime_sim.crt}
+      - AGENT_RUNTIME_DIGITAL_CLIENT_KEY=${AGENT_RUNTIME_DIGITAL_CLIENT_KEY:-/app/certs/runtime_sim.key}
+      - AGENT_RUNTIME_DIGITAL_SERVER_CERT=${AGENT_RUNTIME_DIGITAL_SERVER_CERT:-/app/certs/bank.crt}
+      - GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json
+      - VERTEX_PROJECT=${VERTEX_PROJECT:-}
+      - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
+      - MAIN_MODEL_NAME=${MAIN_MODEL_NAME:-vertex_ai/gemini-2.5-pro}
+      - VERTEX_BASE_URL=${VERTEX_BASE_URL:-}
+      - GATEWAY_SECRET=${GATEWAY_SECRET:-}
+    volumes:
+      - agent_runtime_data:/app/var
+      - agent_runtime_certs:/app/certs:ro
+      - ./data:/app/data:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/agent-runtime.ready && test -w /app/var && test -r /app/certs/ca.crt && test -r /app/certs/runtime_sim.key && test -r /app/certs/rag_runtime.key"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - agent_runtime_net
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1024M
+          pids: 100
+    mem_limit: 1024m
     cpus: 1.0
     pids_limit: 100
 
@@ -623,6 +717,7 @@ services:
 # 4. data_net:      Изолированная сеть хранения (PostgreSQL, MinIO, ChromaDB) с internal: true
 #                   (запрещен любой прямой доступ в/из внешней сети Интернет).
 # 5. simulation_net: Изолированный контур банковских симуляций (API, воркеры EOD, смарт-контракты).
+# 6. agent_runtime_net: Изолированная подсеть agent-runtime и Caddy для mTLS к внутренним API и выхода в Vertex/Cloudflare.
 # 
 # Шифрование данных в транзите (In-Transit Encryption):
 # Для боевого контура переключите переменные окружения:
@@ -654,6 +749,12 @@ networks:
       config:
         - subnet: 10.90.30.0/24
           gateway: 10.90.30.1
+  agent_runtime_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.90.40.0/24
+          gateway: 10.90.40.1
 
 volumes:
   root_ca_data:
@@ -666,6 +767,8 @@ volumes:
   edge_certs:
   bank_certs:
   admin_client_certs:
+  caddy_internal_certs:
+  agent_runtime_certs:
   postgres_data:
   pgadmin_data:
   caddy_data:
@@ -674,3 +777,4 @@ volumes:
   redis_data:
   chroma_data:
   enclave_certs:
+  agent_runtime_data:

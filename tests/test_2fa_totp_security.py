@@ -498,3 +498,106 @@ def test_2fa_dynamic_onboarding_clean_instance_flow(monkeypatch):
     assert res_pair_again.status_code == 403
 
 
+@pytest.mark.parametrize("username", ["operator", "auditor"])
+def test_operator_and_auditor_2fa_recovery_with_setup_token_and_rate_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    username: str,
+) -> None:
+    """Проверяет восстановление 2FA для operator/auditor и синхронный in-memory rate limit."""
+    from server import app, crud
+
+    client = TestClient(app)
+    test_password = f"SecPass_{username}_123!"
+    monkeypatch.setattr(settings, f"{username.upper()}_PASSWORD_HASH", get_password_hash(test_password))
+    monkeypatch.setattr(settings, "REQUIRE_2FA", True)
+    monkeypatch.setenv("ADMIN_SETUP_TOKEN", "recovery-setup-token-777")
+    monkeypatch.setattr(server, "_in_memory_login_failures", {})
+    monkeypatch.setattr(server, "_in_memory_rate_limits", {})
+
+    stored_settings: dict[str, str] = {}
+    old_secret = generate_totp_secret()
+    setting_key = f"{username.upper()}_TOTP_SECRET"
+    if username == "operator":
+        stored_settings[setting_key] = old_secret
+    else:
+        monkeypatch.setenv(setting_key, old_secret)
+
+    async def _fake_get_setting(_db, key: str):
+        return stored_settings.get(key)
+
+    async def _fake_set_setting(_db, key: str, value: str, description: str | None = None):
+        stored_settings[key] = value
+        return None
+
+    monkeypatch.setattr(crud, "get_system_setting", _fake_get_setting)
+    monkeypatch.setattr(crud, "set_system_setting", _fake_set_setting)
+
+    # 1. Статус уже привязан (через БД для operator, через env для auditor)
+    status_res = client.get(f"/api/auth/2fa/status?username={username}")
+    assert status_res.status_code == 200
+    assert status_res.json()["enrolled"] is True
+
+    # 2. Попытка recovery без setup_token отклоняется (403)
+    no_tok = client.post(
+        "/api/auth/2fa/pair",
+        json={"username": username, "password": test_password},
+    )
+    assert no_tok.status_code == 403
+
+    # 3. Recovery с валидным ADMIN_SETUP_TOKEN генерирует новый pending_secret
+    rec_res = client.post(
+        "/api/auth/2fa/pair",
+        json={
+            "username": username,
+            "password": test_password,
+            "setup_token": "recovery-setup-token-777",
+        },
+    )
+    assert rec_res.status_code == 200
+    new_secret = rec_res.json()["secret"]
+    assert new_secret != old_secret
+    assert rec_res.json()["is_enrolled"] is True
+
+    # 4. Вход с кодом нового pending_secret успешен и перезаписывает сохранённый секрет
+    login_ok = client.post(
+        "/login",
+        data={
+            "username": username,
+            "password": test_password,
+            "otp_code": pyotp.TOTP(new_secret).now(),
+        },
+    )
+    assert login_ok.status_code == 200, login_ok.text
+    assert stored_settings[setting_key] == new_secret
+
+    # 5. Старый секрет больше не проходит проверку (в т.ч. перекрыт env у auditor)
+    old_login = client.post(
+        "/login",
+        data={
+            "username": username,
+            "password": test_password,
+            "otp_code": pyotp.TOTP(old_secret).now(),
+        },
+    )
+    assert old_login.status_code == 401
+
+    # 6. При недоступном Redis 5 ошибочных попыток в /pair блокируют и /pair, и /login (in-memory fallback)
+    monkeypatch.setattr(server, "redis_client", None)
+    for _ in range(5):
+        bad = client.post(
+            "/api/auth/2fa/pair",
+            json={"username": username, "password": "wrong-password"},
+        )
+        assert bad.status_code == 400
+    blocked_pair = client.post(
+        "/api/auth/2fa/pair",
+        json={"username": username, "password": test_password, "setup_token": "recovery-setup-token-777"},
+    )
+    assert blocked_pair.status_code == 429
+    blocked_login = client.post(
+        "/login",
+        data={"username": username, "password": test_password, "otp_code": "123456"},
+    )
+    assert blocked_login.status_code == 429
+
+
