@@ -13,12 +13,14 @@
 | `VERTEX_PROJECT` | Проект Google Cloud |
 | `VERTEX_LOCATION` | Регион моделей. В примере `global` |
 | `VERTEX_BASE_URL` | Базовый адрес шлюза Gemini, а не прямой адрес Google |
-| `MAIN_MODEL_NAME` | Модель Supervisor в Vertex AI. В примере `vertex_ai/gemini-4-neon` |
+| `GATEWAY_SECRET` | Единый секрет авторизации шлюзов Cloudflare Workers (`gemini-gate` и `tavily-gate`) |
+| `MAIN_MODEL_NAME` | Модель Supervisor в Vertex AI. В примере `vertex_ai/gemini-4-neon` (fallback в Compose `vertex_ai/gemini-2.5-pro`) |
 | `MAIN_REASONING_EFFORT` | Усилие рассуждения основной модели |
 | `RAG_DATA_MODEL_NAME` | Модель разбора документов RAG. В примере `vertex_ai/gemini-4-hydrogen` |
 | `RAG_DATA_REASONING_EFFORT` | Уровень рассуждения модели RAG. Для Gemini 4 Hydrogen доступны `low`, `medium`, `high` и `xhigh` |
 | `TAVILY_API_KEY` | Ключ поискового API |
 | `TAVILY_BASE_URL` | Базовый адрес шлюза Tavily |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP (в контейнере `agent-runtime` задан как `/app/data/gcp-service-account.json`) |
 
 Шлюзы лежат в `src/gateways` и на VDS этим репозиторием не выкладываются.
 
@@ -26,38 +28,38 @@
 
 | Переменная | Где задаётся и для чего |
 | --- | --- |
-| `RAG_CLIENT_CERT_SHA256` | На админ-сервере. SHA-256-отпечаток DER отдельного клиентского сертификата рантайма, 64 шестнадцатеричных символа |
-| `AGENT_RUNTIME_RAG_URL` | В окружении CLI. HTTPS-адрес Caddy без пути, например `https://admin.example.test` |
-| `AGENT_RUNTIME_RAG_CA` | В окружении CLI. Путь к PEM-набору доверенных CA для TLS Caddy и проверки сертификата подписи админ-сервера |
-| `AGENT_RUNTIME_RAG_CLIENT_CERT` | В окружении CLI. Путь к PEM-файлу выделенного клиентского сертификата рантайма |
-| `AGENT_RUNTIME_RAG_CLIENT_KEY` | В окружении CLI. Путь к PEM-файлу закрытого ключа этого сертификата, которым рантайм подписывает запросы |
-| `AGENT_RUNTIME_RAG_SERVER_CERT` | В окружении CLI. Путь к доверенному PEM-сертификату ключа подписи админ-сервера для проверки ответов |
+| `RAG_CLIENT_CERT_SHA256` | На админ-сервере. SHA-256-отпечаток DER клиентского сертификата `rag_runtime.crt` (64 hex). При пустом значении `admin-server` читает `/certs/rag_runtime.sha256`, а `setup_vds_security_env.py` и `deploy_vds_prod.py` синхронизируют значение автоматически |
+| `AGENT_RUNTIME_RAG_URL` | В окружении CLI/контейнера. HTTPS-адрес Caddy без пути, по умолчанию в Compose и примере `https://admin-server.internal` |
+| `AGENT_RUNTIME_RAG_CA` | В окружении CLI/контейнера. Путь к PEM Root CA (`/app/certs/ca.crt`) для TLS Caddy (`caddy_internal.crt`) и проверки сертификата подписи админ-сервера |
+| `AGENT_RUNTIME_RAG_CLIENT_CERT` | В окружении CLI/контейнера. Путь к PEM-файлу выделенного клиентского сертификата рантайма (`/app/certs/rag_runtime.crt`) |
+| `AGENT_RUNTIME_RAG_CLIENT_KEY` | В окружении CLI/контейнера. Путь к PEM-файлу закрытого ключа этого сертификата (`/app/certs/rag_runtime.key`) |
+| `AGENT_RUNTIME_RAG_SERVER_CERT` | В окружении CLI/контейнера. Путь к доверенному PEM-сертификату ключа подписи админ-сервера (`/app/certs/admin_server.crt`) |
 
-CLI читает настройки из окружения процесса. Для подключения поиска задай все пять `AGENT_RUNTIME_RAG_*`. Клиентский сертификат должен быть выдан доверенным центром платформы для клиентской аутентификации. Его закрытый ключ остаётся в окружении запуска рантайма. Для `https://admin-server.internal` включи в PEM-набор и корень платформы, и внутренний корень Caddy. Админ-сервер проверяет отпечаток на маршрутах поиска и чтения источников.
+CLI читает настройки из окружения процесса. Для подключения поиска задай все пять `AGENT_RUNTIME_RAG_*`. Клиентский сертификат должен быть выдан Root CA платформы для клиентской аутентификации (`CN=agent-runtime-rag`, `OU=Financial AI RAG Reader`). Его закрытый ключ изолируется в томе `agent_runtime_certs` без чужих ключей. Внутренний серверный TLS-сертификат Caddy (`caddy_internal.crt`) также подписан Root CA платформы, поэтому одного `/app/certs/ca.crt` достаточно и для TLS-соединения с `admin-server.internal`, и для проверки подписи квитанций. Админ-сервер проверяет отпечаток на маршрутах поиска и чтения источников.
 
 ### Настройки банковской ветки и состояния
 
 | Переменная | Где задаётся и для чего |
 | --- | --- |
-| `AGENT_RUNTIME_BANK_URL` | В окружении CLI. HTTPS-адрес Caddy или банковского шлюза без пути, например `https://simulation-api.internal` |
-| `AGENT_RUNTIME_BANK_CA` | В окружении CLI. Путь к PEM-набору доверенных CA для TLS и проверки сертификата подписи банка |
-| `AGENT_RUNTIME_BANK_CLIENT_CERT` | В окружении CLI. Путь к PEM-файлу клиентского сертификата рантайма с ролью в `OU` (`bank_operator`, `bank_service` или `AI Autonomous Financial Agent`) |
-| `AGENT_RUNTIME_BANK_CLIENT_KEY` | В окружении CLI. Путь к PEM-файлу закрытого RSA-ключа клиентского сертификата |
-| `AGENT_RUNTIME_BANK_SERVER_CERT` | В окружении CLI. Путь к доверенному PEM-сертификату банка для проверки подписанных квитанций |
-| `AGENT_RUNTIME_CLIENT_ID` | В окружении CLI. Необязательный идентификатор клиента по умолчанию для доверенного контекста (переопределяется флагом `--client-id`) |
-| `AGENT_RUNTIME_STATE_DB` | В окружении CLI. Путь к локальному файлу SQLite для чекпоинтов Supervisor, журналов банка, инвестиций и цифрового рубля, учебных стратегий и поручений, активированных смарт-контрактов и снимков аналитики. Файл обязателен для черновиков и для `--confirm` и `--reject` |
+| `AGENT_RUNTIME_BANK_URL` | В окружении CLI/контейнера. HTTPS-адрес Caddy, по умолчанию `https://simulation-api.internal` |
+| `AGENT_RUNTIME_BANK_CA` | В окружении CLI/контейнера. Путь к PEM Root CA (`/app/certs/ca.crt`) для TLS Caddy и проверки сертификата подписи банка |
+| `AGENT_RUNTIME_BANK_CLIENT_CERT` | В окружении CLI/контейнера. Путь к PEM-файлу клиентского сертификата (`/app/certs/runtime_sim.crt`) с `OU=AI Autonomous Financial Agent` (также допустимы `bank_operator`, `bank_service`) |
+| `AGENT_RUNTIME_BANK_CLIENT_KEY` | В окружении CLI/контейнера. Путь к PEM-файлу закрытого RSA-ключа (`/app/certs/runtime_sim.key`) |
+| `AGENT_RUNTIME_BANK_SERVER_CERT` | В окружении CLI/контейнера. Путь к доверенному PEM-сертификату банка (`/app/certs/bank.crt`) для проверки подписанных квитанций |
+| `AGENT_RUNTIME_CLIENT_ID` | В окружении CLI/контейнера. Необязательный идентификатор клиента по умолчанию для доверенного контекста (переопределяется флагом `--client-id`) |
+| `AGENT_RUNTIME_STATE_DB` | В окружении CLI/контейнера. Путь к локальному файлу SQLite (`/app/var/agent_runtime.db` в томе `agent_runtime_data`) для чекпоинтов Supervisor, журналов банка, инвестиций и цифрового рубля, учебных стратегий и поручений, активированных смарт-контрактов и снимков аналитики. Файл обязателен для черновиков и для `--confirm` и `--reject` |
 
-Для подключения банковской ветки задай полный комплект из пяти `AGENT_RUNTIME_BANK_*` (доверенные CA в `AGENT_RUNTIME_BANK_CA` обязательны). Если не задана ни одна из пяти переменных, банковский подграф остаётся выключенным (`branch_unavailable`); неполный комплект отклоняется при запуске. Для `https://simulation-api.internal` включи в PEM-набор `AGENT_RUNTIME_BANK_CA` и корень платформы, и внутренний корень Caddy. Клиент не передаёт `X-Proxy-Secret`: его добавляет Caddy после проверки клиентского TLS-сертификата. При создании файловой БД в `AGENT_RUNTIME_STATE_DB` рантайм ограничивает права выделенного каталога до `0o700` и файла БД (включая `-wal`/`-shm`) до `0o600` на POSIX.
+Для подключения банковской ветки задай полный комплект из пяти `AGENT_RUNTIME_BANK_*` (доверенный CA в `AGENT_RUNTIME_BANK_CA` обязателен). Если не задана ни одна из пяти переменных, банковский подграф остаётся выключенным (`branch_unavailable`); неполный комплект отклоняется при запуске. В Compose Caddy обслуживает `simulation-api.internal` сертификатом `caddy_internal.crt`, выданным Root CA платформы, поэтому для TLS и проверки квитанций достаточно `/app/certs/ca.crt`. Клиент не передаёт `X-Proxy-Secret`: его добавляет Caddy после проверки клиентского TLS-сертификата. При создании файловой БД в `AGENT_RUNTIME_STATE_DB` рантайм ограничивает права выделенного каталога до `0o700` и файла БД (включая `-wal`/`-shm`) до `0o600` на POSIX.
 
 ### Настройки инвестиционной ветки
 
 | Переменная | Где задаётся и для чего |
 | --- | --- |
-| `AGENT_RUNTIME_INVEST_URL` | В окружении CLI. HTTPS origin Caddy для локальной симуляции, например `https://simulation-api.internal` |
-| `AGENT_RUNTIME_INVEST_CA` | Путь к PEM-набору CA для проверки TLS и сертификата подписи квитанций. Для `simulation-api.internal` нужны корень платформы и внутренний корень Caddy |
-| `AGENT_RUNTIME_INVEST_CLIENT_CERT` | Путь к клиентскому PEM-сертификату с ролью `invest_operator`, `bank_operator` или `AI Autonomous Financial Agent` в `OU` |
-| `AGENT_RUNTIME_INVEST_CLIENT_KEY` | Путь к закрытому RSA-ключу клиентского сертификата |
-| `AGENT_RUNTIME_INVEST_SERVER_CERT` | Путь к доверенному PEM-сертификату подписи шлюза симуляции (`bank.crt` на учебном стенде) |
+| `AGENT_RUNTIME_INVEST_URL` | В окружении CLI/контейнера. HTTPS origin Caddy для локальной симуляции, по умолчанию `https://simulation-api.internal` |
+| `AGENT_RUNTIME_INVEST_CA` | Путь к PEM Root CA (`/app/certs/ca.crt`) для проверки TLS Caddy (`caddy_internal.crt`) и сертификата подписи квитанций |
+| `AGENT_RUNTIME_INVEST_CLIENT_CERT` | Путь к клиентскому PEM-сертификату (`/app/certs/runtime_sim.crt`) с `OU=AI Autonomous Financial Agent` (или `invest_operator`, `bank_operator`) |
+| `AGENT_RUNTIME_INVEST_CLIENT_KEY` | Путь к закрытому RSA-ключу клиентского сертификата (`/app/certs/runtime_sim.key`) |
+| `AGENT_RUNTIME_INVEST_SERVER_CERT` | Путь к доверенному PEM-сертификату подписи шлюза симуляции (`/app/certs/bank.crt`) |
 
 Задай либо все пять переменных, либо оставь их пустыми для выключения ветки. Рантайм получает клиента из `--client-id` или `AGENT_RUNTIME_CLIENT_ID`. Для изменений и повторной сверки используй тот же файл `AGENT_RUNTIME_STATE_DB`. Учебный торговый адаптер хранит поручения там же. [Запуск инвестиционной ветки](runtime.md#локальный-запуск-supervisor)
 
@@ -65,11 +67,11 @@ CLI читает настройки из окружения процесса. Д
 
 | Переменная | Где задаётся и для чего |
 | --- | --- |
-| `AGENT_RUNTIME_DIGITAL_URL` | В окружении CLI. HTTPS origin Caddy для шлюза симуляции, например `https://simulation-api.internal` |
-| `AGENT_RUNTIME_DIGITAL_CA` | Путь к PEM-набору CA для проверки TLS и сертификата подписи квитанций. Для `simulation-api.internal` нужны корень платформы и внутренний корень Caddy |
-| `AGENT_RUNTIME_DIGITAL_CLIENT_CERT` | Путь к клиентскому PEM-сертификату с ролью `digital_operator`, `bank_operator` или `AI Autonomous Financial Agent` в `OU` |
-| `AGENT_RUNTIME_DIGITAL_CLIENT_KEY` | Путь к закрытому RSA-ключу клиентского сертификата |
-| `AGENT_RUNTIME_DIGITAL_SERVER_CERT` | Путь к доверенному PEM-сертификату подписи шлюза симуляции (`bank.crt` на учебном стенде) |
+| `AGENT_RUNTIME_DIGITAL_URL` | В окружении CLI/контейнера. HTTPS origin Caddy для шлюза симуляции, по умолчанию `https://simulation-api.internal` |
+| `AGENT_RUNTIME_DIGITAL_CA` | Путь к PEM Root CA (`/app/certs/ca.crt`) для проверки TLS Caddy (`caddy_internal.crt`) и сертификата подписи квитанций |
+| `AGENT_RUNTIME_DIGITAL_CLIENT_CERT` | Путь к клиентскому PEM-сертификату (`/app/certs/runtime_sim.crt`) с `OU=AI Autonomous Financial Agent` (или `digital_operator`, `bank_operator`) |
+| `AGENT_RUNTIME_DIGITAL_CLIENT_KEY` | Путь к закрытому RSA-ключу клиентского сертификата (`/app/certs/runtime_sim.key`) |
+| `AGENT_RUNTIME_DIGITAL_SERVER_CERT` | Путь к доверенному PEM-сертификату подписи шлюза симуляции (`/app/certs/bank.crt`) |
 
 Задай все пять переменных для включения ветки цифрового рубля или оставь их пустыми для выключения (`branch_unavailable`); неполный комплект отклоняется при запуске. Доверенный владелец берётся из `--client-id` или `AGENT_RUNTIME_CLIENT_ID`, а состояние черновиков, контекста уточнений и контрактов хранится в `AGENT_RUNTIME_STATE_DB`. [Запуск ветки цифрового рубля](runtime.md#локальный-запуск-supervisor)
 
@@ -128,6 +130,7 @@ CLI читает настройки из окружения процесса. Д
 | Переменная | Назначение |
 | --- | --- |
 | `DATA_ENCRYPTION_KEY` | Мастер-ключ AES-256-GCM, 64 шестнадцатеричных символа |
+| `MINIO_IMAGE` | Необязательный образ MinIO с зафиксированным digest (`elestio/minio@sha256:...`); по умолчанию `elestio/minio:latest` |
 | `MINIO_ACCESS_KEY` | Имя корневого пользователя MinIO |
 | `MINIO_SECRET_KEY` | Пароль MinIO |
 | `MINIO_SECURE` | Ходить в MinIO по HTTPS |

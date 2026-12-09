@@ -16,9 +16,10 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from src.common.crl import client_serial_is_revoked
+from src.common.crl import client_serial_is_revoked, parse_serial_number
 from src.common.production_secrets import reject_known_placeholder_secrets
-from src.simulations.api.core.auth import run_simulation_revocation_listener
+from src.simulations.api.core.auth import is_simulation_entity_revoked, run_simulation_revocation_listener
+from src.simulations.core.crypto.enclave_verifier import get_enclave_verifier
 from src.simulations.api.routers.bank import (
     pki_router as bank_pki_router,
 )
@@ -30,10 +31,13 @@ from src.simulations.api.routers.bank import (
 from src.simulations.api.routers.invest import router as invest_router
 from src.simulations.api.routers.ruble import router as ruble_router
 from src.simulations.core.utils.console_logger import log_error, log_info, log_warning
+from src.simulations.db.bank.db.client import ensure_schema as ensure_bank_schema
 from src.simulations.db.bank.db.client import get_async_engine as get_bank_engine
+from src.simulations.db.digital_ruble.db.client import ensure_schema as ensure_ruble_schema
 from src.simulations.db.digital_ruble.db.client import (
     get_async_engine as get_ruble_engine,
 )
+from src.simulations.db.invest.db.client import ensure_schema as ensure_invest_schema
 from src.simulations.db.invest.db.client import get_async_engine as get_invest_engine
 
 
@@ -100,14 +104,23 @@ def request_has_valid_proxy_secret(
     return hmac.compare_digest(presented, expected)
 
 
+async def init_simulation_schemas() -> None:
+    """Создаёт отсутствующие таблицы и колонки всех баз симуляции без заполнения учебными данными."""
+    await ensure_bank_schema()
+    await ensure_invest_schema()
+    await ensure_ruble_schema()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Запускает проверку строгого контура и слушатель отзывов Redis.
+    """Запускает проверку строгого контура, миграцию схем БД и слушатель отзывов Redis.
 
     Побочные эффекты:
-        Поднимает фоновую задачу Pub/Sub и закрывает пулы PostgreSQL при остановке.
+        Инициализирует и обновляет схемы ``bank``, ``invest`` и ``digital_ruble``,
+        поднимает фоновую задачу Pub/Sub и закрывает пулы PostgreSQL при остановке.
     """
     validate_simulation_security()
+    await init_simulation_schemas()
 
     # Фоновая задача мгновенной синхронизации отзывов через Redis Pub/Sub (SEC-09)
     listener_task = None
@@ -230,38 +243,82 @@ async def proxy_secret_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+def _fingerprint_candidates(raw_fp: str) -> tuple[str, ...]:
+    """Формирует нормализованные варианты SHA-256 отпечатка клиентского сертификата."""
+    cleaned = raw_fp.strip().lower()
+    if not cleaned:
+        return ()
+    raw_hex = cleaned[7:].strip() if cleaned.startswith("sha256:") else cleaned
+    compact_hex = raw_hex.replace(":", "")
+    candidates = {cleaned, raw_hex, compact_hex}
+    if compact_hex:
+        candidates.add(f"sha256:{compact_hex}")
+    return tuple(c for c in candidates if c)
+
+
 def rejected_revoked_client(request: Request) -> JSONResponse | None:
-    """Возвращает отказ, если серийный номер клиентского сертификата отозван.
+    """Возвращает отказ, если серийный номер или отпечаток клиентского сертификата отозван.
 
     Аргументы:
         request: Входящий запрос шлюза.
 
     Возвращает:
-        Ответ 401 или 503. ``None``, если заголовок серийного номера отсутствует
-        или список отзыва не содержит этот номер.
+        Ответ 401 или 503. ``None``, если заголовки сертификата отсутствуют
+        или сертификат не числится отозванным.
     """
     serial = request.headers.get("x-client-cert-serial")
-    if not serial:
+    fp_header = request.headers.get("x-client-cert-fingerprint")
+    if not serial and not fp_header:
         return None
     strict = os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes")
-    try:
-        if client_serial_is_revoked(serial):
+    if serial:
+        try:
+            if client_serial_is_revoked(serial):
+                return JSONResponse(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    content={"detail": "Клиентский сертификат отозван"},
+                )
+        except FileNotFoundError:
+            if strict:
+                return JSONResponse(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    content={"detail": "Список отзыва сертификатов недоступен"},
+                )
+        except ValueError:
+            if strict:
+                return JSONResponse(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    content={"detail": "Список отзыва сертификатов недействителен"},
+                )
+
+    serial_candidates = tuple(str(num) for num in parse_serial_number(serial)) if serial else ()
+    fp_candidates = _fingerprint_candidates(fp_header) if fp_header else ()
+    for key in (*serial_candidates, *fp_candidates):
+        if is_simulation_entity_revoked(key):
             return JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 content={"detail": "Клиентский сертификат отозван"},
             )
-    except FileNotFoundError:
-        if strict:
-            return JSONResponse(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                content={"detail": "Список отзыва сертификатов недоступен"},
-            )
-    except ValueError:
-        if strict:
-            return JSONResponse(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                content={"detail": "Список отзыва сертификатов недействителен"},
-            )
+
+    try:
+        redis_cli = getattr(get_enclave_verifier().nonce_store, "redis_client", None)
+    except Exception:
+        redis_cli = None
+    if redis_cli is not None:
+        try:
+            if any(redis_cli.exists(f"revoked:cert:serial:{s}") for s in serial_candidates) or any(
+                redis_cli.exists(f"revoked:cert:fp:{fp}") for fp in fp_candidates
+            ):
+                return JSONResponse(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    content={"detail": "Клиентский сертификат отозван"},
+                )
+        except Exception:
+            if strict:
+                return JSONResponse(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    content={"detail": "Список отзыва сертификатов недоступен"},
+                )
     return None
 
 

@@ -43,7 +43,7 @@ class NonceStore:
                         redis_host,
                         redis_port,
                         redis_password,
-                        use_ssl=redis_ssl and os.path.exists(redis_ca),
+                        use_ssl=redis_ssl,
                         ca_file=redis_ca,
                     )
                 )
@@ -285,8 +285,9 @@ class EnclaveVerifier:
         if (ts_float - now) > 60:
             return False, "Временная метка запроса указывает на будущее время (> 60 с)"
 
-        # 2. Проверка уникальности nonce (Replay Attack)
-        if not self.nonce_store.record_nonce_if_new(nonce, ttl=self.max_time_skew_seconds):
+        # 2. Проверка уникальности nonce (Replay Attack: TTL >= всей ширине окна прошлое+будущее)
+        nonce_ttl = max(self.nonce_store.default_ttl, self.max_time_skew_seconds + 61)
+        if not self.nonce_store.record_nonce_if_new(nonce, ttl=nonce_ttl):
             return (
                 False,
                 f"Обнаружена повторная атака (Replay Attack): nonce '{nonce}' уже был использован",

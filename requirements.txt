@@ -30,5 +30,6 @@ requests==2.34.2
 sqlalchemy==2.0.57
 sse-starlette==3.7.0
 starlette==1.10.0
+tzdata==2026.6
 urllib3==2.8.0
 uvicorn==0.54.0

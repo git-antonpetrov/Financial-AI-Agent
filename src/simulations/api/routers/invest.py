@@ -5,7 +5,6 @@ import json
 import random
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, TypeVar
 from weakref import WeakValueDictionary
@@ -571,9 +570,20 @@ class OpenProductRequest(BaseModel):
 
     client_id: str
     from_bank_account_id: str
-    initial_amount: Decimal = Field(..., gt=0, decimal_places=2, description="Начальная сумма в рублях")
-    term_months: int | None = Field(None, gt=0, description="Срок вклада в месяцах (строго больше нуля)")
-    expected_rate: Decimal | None = Field(None, ge=0, decimal_places=2)
+    initial_amount: Decimal = Field(
+        ...,
+        gt=0,
+        decimal_places=2,
+        allow_inf_nan=False,
+        description="Начальная сумма в рублях",
+    )
+    term_months: int | None = Field(
+        None,
+        gt=0,
+        le=1200,
+        description="Срок вклада в месяцах (от 1 до 1200)",
+    )
+    expected_rate: Decimal | None = Field(None, ge=0, decimal_places=2, allow_inf_nan=False)
     idempotency_key: str | None = None
 
 
@@ -597,7 +607,7 @@ class CloseProductRequest(BaseModel):
 
     to_bank_account_id: str
     client_id: str | None = None
-    expected_returned_amount: Decimal | None = Field(None, ge=0, decimal_places=2)
+    expected_returned_amount: Decimal | None = Field(None, ge=0, decimal_places=2, allow_inf_nan=False)
     idempotency_key: str | None = None
 
 
@@ -903,7 +913,7 @@ async def _open_payment_state(spec: _OpenProduct, req: OpenProductRequest, key: 
 
 def _open_product_values(spec: _OpenProduct, terms: dict, req: OpenProductRequest) -> dict:
     """Рассчитывает даты и начисления по зафиксированным условиям."""
-    next_date = datetime.now() + relativedelta(months=1)
+    next_date = get_moscow_now() + relativedelta(months=1)
     if spec is _BROKER:
         return {"next_commission_date": next_date, "monthly_income": Decimal("0.00")}
     rate = Decimal(terms["rate"])
@@ -997,6 +1007,38 @@ async def _persist_open_product(
     return payload
 
 
+async def _has_open_intent(key: str) -> bool:
+    """Сообщает, что устойчивое намерение открытия уже записано по ключу."""
+    async with invest_db() as idb:
+        existing = await idb.scalar(
+            select(InvestmentOpenIntent.idempotency_key).where(InvestmentOpenIntent.idempotency_key == key)
+        )
+        return existing == key
+
+
+async def _ensure_open_prechecks(
+    spec: _OpenProduct, req: OpenProductRequest, key: str, currency_error: str
+) -> None:
+    """Проверяет конфликт ключа, ставку, статус и средства до записи ``InvestmentOpenIntent``."""
+    state = await _open_payment_state(spec, req, key)
+    async with invest_db() as idb:
+        existing = await idb.scalar(select(spec.model).where(spec.model.idempotency_key == key))
+        if getattr(existing, "idempotency_key", None) == key:
+            if str(existing.client_id) != req.client_id:
+                raise HTTPException(409, _KEY_CONFLICT)
+            if existing.status not in {"active", "unfunded"}:
+                raise HTTPException(409, "Операция по этому ключу больше недоступна")
+            if existing.status == "active" and state == "absent":
+                _quiesce_unfunded(existing)
+                await idb.commit()
+                raise HTTPException(409, "Списание для сохранённого продукта не подтверждено")
+    if state != "posted":
+        terms = _open_terms(spec, req)
+        if not _rate_matches_confirmation(req, terms):
+            raise HTTPException(412, "Условия изменились после подтверждения")
+        await assert_bank_funds(req.from_bank_account_id, req.client_id, req.initial_amount, currency_error)
+
+
 async def _open_product(
     spec: _OpenProduct, req: OpenProductRequest, request: Request | None, response: Response | None
 ) -> BaseModel:
@@ -1009,6 +1051,8 @@ async def _open_product(
         currency_error = "Открытие продукта возможно только со счета в валюте RUB"
         prechecked_state = None
         if durable:
+            if not await _has_open_intent(key):
+                await _ensure_open_prechecks(spec, req, key, currency_error)
             await _store_open_intent(spec, req, key, nonce)
         else:
             prechecked_state = await _open_payment_state(spec, req, key)
@@ -1965,7 +2009,7 @@ async def _change_strategy(
                 if expected_terms is not None and InvestmentStrategyResponse.model_validate(terms) != expected_terms:
                     raise HTTPException(412, "Условия каталожной стратегии изменились после подтверждения")
             if not acc.next_commission_date:
-                acc.next_commission_date = datetime.now() + relativedelta(months=1)
+                acc.next_commission_date = get_moscow_now() + relativedelta(months=1)
 
         acc.strategy_id = strategy_id
         payload = {"status": "success"}

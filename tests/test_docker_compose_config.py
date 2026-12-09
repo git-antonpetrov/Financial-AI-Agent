@@ -113,42 +113,60 @@ def test_docker_compose_root_ca_service_and_pki_network():
     assert "certs_data" in compose_data.get("volumes", {})
 
 
-def test_docker_compose_five_isolated_networks():
+def test_docker_compose_six_isolated_networks():
     """
-    Проверяет сетевую топологию Defense-in-Depth / Zero-Trust (5 подсетей):
-    - Наличие pki_net, edge_net, admin_backend_net, data_net, simulation_net;
+    Проверяет сетевую топологию Defense-in-Depth / Zero-Trust (6 подсетей):
+    - Наличие pki_net, edge_net, admin_backend_net, data_net, simulation_net, agent_runtime_net;
     - Строгая изоляция: pki_net и data_net имеют флаг internal: true;
-    - Изоляция Root CA: ни один другой сервис не подключен к pki_net.
+    - Изоляция Root CA: ни один другой сервис не подключен к pki_net;
+    - Сеть agent_runtime_net открыта для внешнего шлюза, но содержит только caddy и agent-runtime.
     """
     compose_path = Path(__file__).parent.parent / "docker-compose.yml"
     with open(compose_path, "r", encoding="utf-8") as f:
         compose_data = yaml.safe_load(f)
 
     networks = compose_data.get("networks", {})
-    required_nets = {"pki_net", "edge_net", "admin_backend_net", "data_net", "simulation_net"}
+    required_nets = {
+        "pki_net",
+        "edge_net",
+        "admin_backend_net",
+        "data_net",
+        "simulation_net",
+        "agent_runtime_net",
+    }
     for net_name in required_nets:
         assert net_name in networks, f"Сеть {net_name} отсутствует в docker-compose.yml"
 
     # Проверка флагов internal: true
     assert networks["pki_net"].get("internal") is True, "pki_net должна быть строго изолирована (internal: true)"
     assert networks["data_net"].get("internal") is True, "data_net должна быть строго изолирована (internal: true)"
+    assert networks["agent_runtime_net"].get("internal") is not True, (
+        "agent_runtime_net не должна иметь internal: true (нужен доступ к внешним шлюзам)"
+    )
 
-    # Проверка изоляции Root CA: только root-ca подключен к pki_net
+    # Проверка изоляции Root CA и сети agent_runtime_net
     services = compose_data["services"]
+    runtime_net_services = []
     for svc_name, svc_conf in services.items():
         svc_nets = svc_conf.get("networks", [])
+        if isinstance(svc_nets, dict):
+            svc_nets = list(svc_nets.keys())
         if svc_name == "root-ca":
             assert "pki_net" in svc_nets
         else:
             assert "pki_net" not in svc_nets, f"Сервис {svc_name} не должен иметь доступа к изолированной сети pki_net"
+        if "agent_runtime_net" in svc_nets:
+            runtime_net_services.append(svc_name)
+
+    assert sorted(runtime_net_services) == ["agent-runtime", "caddy"]
 
 
 def test_docker_compose_caddy_and_volumes_configuration():
     """
     Проверяет конфигурацию Caddy шлюза и персистентных томов:
     - caddy зависит от admin-server и root-ca (холодный старт без гонок);
-    - caddy является единственной точкой входа в edge_net и связывает admin_backend_net и simulation_net;
-    - Наличие персистентных томов root_ca_data, postgres_data, redis_data, chroma_data, minio_data.
+    - caddy является единственной точкой входа в edge_net и связывает backend, simulation и runtime;
+    - Наличие персистентных томов и выделенных сертификатных томов.
     """
     compose_path = Path(__file__).parent.parent / "docker-compose.yml"
     with open(compose_path, "r", encoding="utf-8") as f:
@@ -168,6 +186,7 @@ def test_docker_compose_caddy_and_volumes_configuration():
     assert "edge_net" in caddy_nets
     assert "admin_backend_net" in caddy_nets
     assert "simulation_net" in caddy_nets
+    assert "agent_runtime_net" in caddy_nets
     assert "data_net" not in caddy_nets
     assert "pki_net" not in caddy_nets
 
@@ -184,7 +203,8 @@ def test_docker_compose_caddy_and_volumes_configuration():
     vols = compose_data.get("volumes", {})
     for vol in [
         "root_ca_data", "postgres_data", "redis_data", "chroma_data", "minio_data",
-        "caddy_data", "caddy_config", "ca_public", "admin_certs", "bank_certs"
+        "caddy_data", "caddy_config", "ca_public", "admin_certs", "bank_certs",
+        "caddy_internal_certs", "agent_runtime_certs", "agent_runtime_data",
     ]:
         assert vol in vols, f"Том {vol} должен быть объявлен в volumes"
 
@@ -223,7 +243,8 @@ def test_docker_compose_root_ca_race_condition_protection():
     services = compose_data["services"]
     dependent_on_ca = [
         "postgres-db", "redis", "minio", "admin-server", "vector-worker",
-        "simulation-api", "bank-worker", "invest-worker", "digital-worker", "caddy"
+        "simulation-api", "bank-worker", "invest-worker", "digital-worker", "caddy",
+        "agent-runtime",
     ]
     for s_name in dependent_on_ca:
         assert s_name in services, f"Сервис {s_name} отсутствует"
@@ -267,13 +288,17 @@ def test_docker_compose_admin_client_key_isolation():
     services = compose_data["services"]
     app_services = [
         "simulation-api", "bank-worker", "invest-worker", "digital-worker",
-        "simulations-seeder", "admin-server", "vector-worker", "caddy"
+        "simulations-seeder", "admin-server", "vector-worker", "caddy", "agent-runtime",
     ]
     for s_name in app_services:
         vols = services[s_name].get("volumes", [])
         for v in vols:
             assert "admin_client_certs" not in v, f"Сервис {s_name} не должен монтировать закрытый ключ администратора!"
             assert "certs_data:/certs:ro" not in v, f"Сервис {s_name} не должен монтировать общий неразделенный том certs_data!"
+            if s_name != "caddy":
+                assert "caddy_internal_certs" not in v
+            if s_name != "agent-runtime":
+                assert "agent_runtime_certs" not in v
 
 
 def test_docker_compose_resource_limits_sec22():
@@ -316,6 +341,7 @@ def test_vector_worker_does_not_receive_proxy_secret():
         "MINIO_SECRET_KEY=",
         "DATA_ENCRYPTION_KEY=",
         "VERTEX_PROJECT=",
+        "GATEWAY_SECRET=",
     ):
         assert any(required in item for item in worker_env), required
 
@@ -337,7 +363,11 @@ def test_caddy_mounts_platform_cert_on_docker_addresses():
 
     caddy = compose_data["services"]["caddy"]
     assert "edge_certs:/etc/caddy/edge:ro" in caddy["volumes"]
+    assert "caddy_internal_certs:/etc/caddy/internal:ro" in caddy["volumes"]
     assert not any("admin_certs" in item or "admin_server.key" in item for item in caddy["volumes"])
+    assert "ALL" in caddy.get("cap_drop", [])
+    assert "NET_BIND_SERVICE" in caddy.get("cap_add", [])
+    assert "no-new-privileges:true" in caddy.get("security_opt", [])
     assert "443:443" in caddy["ports"]
     assert "80:80" in caddy["ports"]
     for volume in caddy["volumes"]:
@@ -347,14 +377,83 @@ def test_caddy_mounts_platform_cert_on_docker_addresses():
     assert caddy["networks"]["edge_net"]["ipv4_address"] == "10.90.10.10"
     assert caddy["networks"]["admin_backend_net"]["ipv4_address"] == "10.90.20.10"
     assert caddy["networks"]["simulation_net"]["ipv4_address"] == "10.90.30.10"
+    assert caddy["networks"]["agent_runtime_net"]["ipv4_address"] == "10.90.40.10"
     edge_priority = caddy["networks"]["edge_net"]["gw_priority"]
     assert edge_priority > caddy["networks"]["admin_backend_net"]["gw_priority"]
     assert edge_priority > caddy["networks"]["simulation_net"]["gw_priority"]
+    assert edge_priority > caddy["networks"]["agent_runtime_net"]["gw_priority"]
 
     networks = compose_data["networks"]
     assert networks["edge_net"]["ipam"]["config"][0]["gateway"] == "10.90.10.1"
     assert networks["admin_backend_net"]["ipam"]["config"][0]["gateway"] == "10.90.20.1"
     assert networks["simulation_net"]["ipam"]["config"][0]["gateway"] == "10.90.30.1"
+    assert networks["agent_runtime_net"]["ipam"]["config"][0]["gateway"] == "10.90.40.1"
+
+
+def test_agent_runtime_service_isolation_environment_and_db_sentinel():
+    """Проверяет изоляцию agent-runtime, полный набор переменных, образ MinIO и sentinel postgres-db."""
+    compose_path = Path(__file__).parent.parent / "docker-compose.yml"
+    compose_data = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+    services = compose_data["services"]
+
+    runtime = services["agent-runtime"]
+    assert runtime["build"]["dockerfile"] == "src/agent_runtime/Dockerfile"
+    assert runtime["user"] == "10001:10001"
+    assert runtime["read_only"] is True
+    assert "ALL" in runtime["cap_drop"]
+    assert "no-new-privileges:true" in runtime["security_opt"]
+    assert "/tmp:rw,noexec,nosuid,size=64m" in runtime["tmpfs"]
+    assert runtime["networks"] == ["agent_runtime_net"]
+    assert "env_file" not in runtime
+    assert runtime["volumes"] == [
+        "agent_runtime_data:/app/var",
+        "agent_runtime_certs:/app/certs:ro",
+        "./data:/app/data:ro",
+    ]
+    assert runtime["depends_on"]["caddy"]["condition"] == "service_healthy"
+    assert runtime["depends_on"]["admin-server"]["condition"] == "service_healthy"
+    assert runtime["depends_on"]["simulation-api"]["condition"] == "service_healthy"
+
+    runtime_env = runtime["environment"]
+    assert not any("PROXY_INTERNAL_SECRET" in item for item in runtime_env)
+    expected_prefixes = (
+        "AGENT_RUNTIME_CLIENT_ID=",
+        "AGENT_RUNTIME_STATE_DB=",
+        "AGENT_RUNTIME_RAG_URL=",
+        "AGENT_RUNTIME_RAG_CA=",
+        "AGENT_RUNTIME_RAG_CLIENT_CERT=",
+        "AGENT_RUNTIME_RAG_CLIENT_KEY=",
+        "AGENT_RUNTIME_RAG_SERVER_CERT=",
+        "AGENT_RUNTIME_BANK_URL=",
+        "AGENT_RUNTIME_BANK_CA=",
+        "AGENT_RUNTIME_BANK_CLIENT_CERT=",
+        "AGENT_RUNTIME_BANK_CLIENT_KEY=",
+        "AGENT_RUNTIME_BANK_SERVER_CERT=",
+        "AGENT_RUNTIME_INVEST_URL=",
+        "AGENT_RUNTIME_INVEST_CA=",
+        "AGENT_RUNTIME_INVEST_CLIENT_CERT=",
+        "AGENT_RUNTIME_INVEST_CLIENT_KEY=",
+        "AGENT_RUNTIME_INVEST_SERVER_CERT=",
+        "AGENT_RUNTIME_DIGITAL_URL=",
+        "AGENT_RUNTIME_DIGITAL_CA=",
+        "AGENT_RUNTIME_DIGITAL_CLIENT_CERT=",
+        "AGENT_RUNTIME_DIGITAL_CLIENT_KEY=",
+        "AGENT_RUNTIME_DIGITAL_SERVER_CERT=",
+        "GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json",
+        "VERTEX_PROJECT=",
+        "VERTEX_LOCATION=",
+        "MAIN_MODEL_NAME=",
+        "VERTEX_BASE_URL=",
+        "GATEWAY_SECRET=",
+    )
+    for prefix in expected_prefixes:
+        assert any(item.startswith(prefix) for item in runtime_env), prefix
+
+    pg_test = " ".join(str(part) for part in services["postgres-db"]["healthcheck"]["test"])
+    assert "/var/run/postgresql/.app_roles_ready" in pg_test
+    assert "pg_isready" in pg_test
+
+    assert services["minio"]["image"] == "${MINIO_IMAGE:-elestio/minio:latest}"
 
 
 

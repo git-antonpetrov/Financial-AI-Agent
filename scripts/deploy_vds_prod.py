@@ -7,7 +7,9 @@
 
 import argparse
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -25,7 +27,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from setup_vds_security_env import setup_vds  # noqa: E402
+from setup_vds_security_env import setup_vds, upsert_env_value  # noqa: E402
+
+CONTAINER_UID = 10001
+CONTAINER_GID = 10001
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def find_docker_compose_cmd() -> list[str]:
@@ -125,13 +131,83 @@ def evaluate_luks_status(status_text: str) -> tuple[bool, str]:
     return True, ""
 
 
+def _verify_open_luks_via_sysfs(source: str, luks_name: str) -> str:
+    """Подтверждает открытый том LUKS через sysfs без прав суперпользователя.
+
+    Аргументы:
+        source: Путь блочного источника вида ``/dev/mapper/<name>``.
+        luks_name: Ожидаемое имя mapper в device-mapper.
+
+    Возвращает:
+        Строку ``LUKS2`` или ``LUKS1``, если открытое устройство подтверждено, иначе пустую строку.
+    """
+    if not os.path.exists(source):
+        return ""
+    try:
+        resolved_dev = os.path.basename(os.path.realpath(source))
+    except OSError:
+        return ""
+    if not resolved_dev.startswith("dm-"):
+        return ""
+    dm_dir = Path("/sys/class/block") / resolved_dev / "dm"
+    uuid_path = dm_dir / "uuid"
+    name_path = dm_dir / "name"
+    suspended_path = dm_dir / "suspended"
+    if not uuid_path.is_file() or not name_path.is_file():
+        return ""
+    try:
+        dm_uuid = uuid_path.read_text(encoding="utf-8").strip()
+        dm_name = name_path.read_text(encoding="utf-8").strip()
+        suspended = suspended_path.read_text(encoding="utf-8").strip() if suspended_path.is_file() else "0"
+    except OSError:
+        return ""
+    if dm_name != luks_name or suspended == "1":
+        return ""
+    if dm_uuid.startswith("CRYPT-LUKS2-"):
+        return "LUKS2"
+    if dm_uuid.startswith("CRYPT-LUKS1-"):
+        return "LUKS1"
+    return ""
+
+
+def _query_cryptsetup_status(luks_name: str, source: str) -> tuple[int, str]:
+    """Запрашивает статус открытого LUKS-устройства через cryptsetup или доступные пути без root.
+
+    Аргументы:
+        luks_name: Имя открытого mapper-устройства.
+        source: Полный путь ``/dev/mapper/<luks_name>``.
+
+    Возвращает:
+        Кортеж ``(exit_code, stdout)`` от ``cryptsetup status``.
+    """
+    status_code, status_text = command_output(["cryptsetup", "status", luks_name])
+    if status_code == 0 and status_text.strip():
+        return status_code, status_text
+
+    if status_code == 127:
+        for candidate in ("/usr/sbin/cryptsetup", "/sbin/cryptsetup"):
+            if os.path.isfile(candidate):
+                status_code, status_text = command_output([candidate, "status", luks_name])
+                if status_code == 0 and status_text.strip():
+                    return status_code, status_text
+
+    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    if not is_root and os.path.exists(source) and shutil.which("sudo"):
+        for binary in ("cryptsetup", "/usr/sbin/cryptsetup", "/sbin/cryptsetup"):
+            if binary == "cryptsetup" or os.path.isfile(binary):
+                sudo_code, sudo_text = command_output(["sudo", "-n", binary, "status", luks_name])
+                if sudo_code == 0 and sudo_text.strip():
+                    return sudo_code, sudo_text
+    return status_code, status_text
+
+
 def assert_docker_root_on_open_luks(docker_bin: str = "docker") -> str:
-    """Останавливает запуск, если каталог Docker не лежит на открытом LUKS aes-xts.
+    """Останавливает запуск, если каталог Docker не лежит на открытом LUKS.
 
     Корень берётся из docker info, источник блока — из findmnt или df.
-    cryptsetup status подтверждает, что mapper открыт, тип — LUKS, шифр — aes-xts,
-    а ключ не короче 512 бит. Имя mapper не зафиксировано. Функция не монтирует
-    каталоги и не накрывает живые тома.
+    При наличии прав вызывает cryptsetup status для подтверждения LUKS и шифра
+    aes-xts от 512 бит. Без прав root проверяет открытый маппер через sysfs
+    (CRYPT-LUKS1/2) и точку монтирования, не падая из-за ограничений ioctl.
 
     Аргументы:
         docker_bin: Имя исполняемого файла Docker.
@@ -160,20 +236,44 @@ def assert_docker_root_on_open_luks(docker_bin: str = "docker") -> str:
         )
         sys.exit(1)
 
-    status_code, status_text = command_output(["cryptsetup", "status", luks_name])
-    if status_code != 0 or not status_text.strip():
+    status_code, status_text = _query_cryptsetup_status(luks_name, source)
+    if status_code == 0 and status_text.strip():
+        accepted, reason = evaluate_luks_status(status_text)
+        if not accepted:
+            print(f"[-] LUKS {source} отклонён: {reason}. Запуск остановлен.")
+            print("    Подготовка хоста: sudo bash scripts/host_bootstrap.sh")
+            sys.exit(1)
+        print(f"      Каталог Docker находится на LUKS-устройстве {source}.")
+        return mount_target(docker_root)
+
+    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    mount_point = mount_target(docker_root) if not is_root else ""
+    luks_type = _verify_open_luks_via_sysfs(source, luks_name) if not is_root else ""
+    if luks_type and mount_point:
+        print(
+            f"[!] Предупреждение: cryptsetup status недоступен без прав root (код {status_code}); "
+            f"открытый том {source} подтверждён через sysfs ({luks_type}) на {mount_point}."
+        )
+        print("    Для полной проверки шифра aes-xts-512 используйте sudoers или запуск от root.")
+        return mount_point
+
+    if status_code == 127:
+        print(
+            f"[-] Утилита cryptsetup недоступна в PATH, а sysfs не подтвердил открытый LUKS для {source}."
+        )
+    elif not is_root:
+        print(
+            f"[-] Нет прав на cryptsetup status и не удалось подтвердить открытый LUKS для {source} "
+            "(код выхода "
+            f"{status_code}). Запуск остановлен."
+        )
+        print("    Если том закрыт, выполните: sudo bash scripts/unlock_volumes.sh")
+    else:
         print(
             f"[-] Тома Docker ({docker_root} на {source}) не находятся на расшифрованном LUKS. "
             "Запуск остановлен."
         )
-        sys.exit(1)
-    accepted, reason = evaluate_luks_status(status_text)
-    if not accepted:
-        print(f"[-] LUKS {source} отклонён: {reason}. Запуск остановлен.")
-        print("    Подготовка хоста: sudo bash scripts/host_bootstrap.sh")
-        sys.exit(1)
-    print(f"      Каталог Docker находится на LUKS-устройстве {source}.")
-    return mount_target(docker_root)
+    sys.exit(1)
 
 
 def mount_target(path: str) -> str:
@@ -263,23 +363,68 @@ def remove_legacy_host_certs(project: Path) -> None:
 
 
 def require_gcp_service_account(project: Path) -> None:
-    """Проверяет, что ключ GCP лежит в data/ и не доступен группе или остальным.
+    """Проверяет, что ключ GCP доступен контейнерам uid 10001 без прав доступа other.
+
+    Разрешены только режимы без доступа ``other`` и без записи/выполнения для группы:
+    ``0400``/``0600`` для владельца ``10001`` либо ``0440``/``0640`` для группы ``10001``.
 
     Аргументы:
         project: Корень репозитория на открытом LUKS-томе.
 
     Вызывает:
-        SystemExit: Файл отсутствует, не является обычным файлом или доступен шире владельца.
+        SystemExit: Файл отсутствует, является ссылкой, доступен ``other``/на запись группе
+            или нечитаем для процессов контейнеров ``uid=10001``.
     """
-    key_file = project / "data" / "gcp-service-account.json"
-    if not key_file.is_file():
+    data_dir = project / "data"
+    key_file = data_dir / "gcp-service-account.json"
+    if not key_file.is_file() or key_file.is_symlink():
         print(f"[-] Нет ключа GCP: {key_file}")
-        print("    Положите файл учётной записи на зашифрованный том и выставьте режим 0600.")
+        print(
+            f"    Положите файл учётной записи на зашифрованный том с владельцем {CONTAINER_UID}:{CONTAINER_GID} "
+            "и режимом 0400 (или группой 10001 и режимом 0640)."
+        )
         sys.exit(1)
-    mode = key_file.stat().st_mode & 0o777
-    if mode & 0o077:
-        print(f"[-] Ключ GCP {key_file} имеет режим {mode:o}. Требуется доступ только владельца, например 0600.")
+
+    st = key_file.stat()
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & (stat.S_IRWXO | stat.S_IWGRP | stat.S_IXGRP):
+        print(
+            f"[-] Ключ GCP {key_file} имеет слишком широкие права {mode:04o}. "
+            "Доступ other и запись группы запрещены "
+            "(используйте 0400/0600 для uid 10001 или 0440/0640 для gid 10001)."
+        )
         sys.exit(1)
+
+    if os.name == "posix":
+        owner_can_read = st.st_uid == CONTAINER_UID and bool(mode & stat.S_IRUSR)
+        group_can_read = st.st_gid == CONTAINER_GID and bool(mode & stat.S_IRGRP)
+        if not (owner_can_read or group_can_read):
+            print(
+                f"[-] Ключ GCP {key_file} недоступен контейнерам uid/gid {CONTAINER_UID}:{CONTAINER_GID} "
+                f"(uid={st.st_uid}, gid={st.st_gid}, mode={mode:04o})."
+            )
+            print(
+                f"    Выполните: sudo install -D -o {CONTAINER_UID} -g {CONTAINER_GID} -m 0400 "
+                f"<path/to/gcp-service-account.json> {key_file}"
+            )
+            print(
+                f"    Либо через группу 10001: sudo chown :{CONTAINER_GID} {key_file} && chmod 0640 {key_file}"
+            )
+            sys.exit(1)
+
+        dir_st = data_dir.stat()
+        dir_mode = stat.S_IMODE(dir_st.st_mode)
+        if dir_mode & stat.S_IWOTH:
+            print(f"[-] Каталог {data_dir} доступен на запись other ({dir_mode:04o}).")
+            sys.exit(1)
+        dir_traversable = (
+            (dir_st.st_uid == CONTAINER_UID and bool(dir_mode & stat.S_IXUSR))
+            or (dir_st.st_gid == CONTAINER_GID and bool(dir_mode & stat.S_IXGRP))
+            or bool(dir_mode & stat.S_IXOTH)
+        )
+        if not dir_traversable:
+            print(f"[-] Каталог {data_dir} не допускает проход для uid={CONTAINER_UID} (mode={dir_mode:04o}).")
+            sys.exit(1)
 
 
 def container_is_ready(raw_status: str) -> bool:
@@ -330,6 +475,7 @@ CRITICAL_SERVICES = (
     "digital-worker",
     "vector-worker",
     "caddy-server",
+    "agent-runtime",
 )
 SERVICE_ALIASES = {
     "financial-postgres": "postgres-db",
@@ -344,6 +490,7 @@ SERVICE_ALIASES = {
     "vector-worker": "vector-worker",
     "caddy-server": "caddy",
     "caddy-ingress": "caddy",
+    "agent-runtime": "agent-runtime",
 }
 
 
@@ -404,6 +551,95 @@ def read_env_value(env_path: Path, key: str, default: str) -> str:
         if line.startswith(prefix):
             return line[len(prefix):].strip().strip('"').strip("'")
     return default
+
+
+def read_rag_client_cert_sha256(docker_bin: str, compose_cmd: list[str], project: Path) -> str:
+    """Читает SHA-256 отпечаток сертификата rag_runtime, выпущенного root-ca.
+
+    Аргументы:
+        docker_bin: Исполняемый файл Docker.
+        compose_cmd: Команда Docker Compose.
+        project: Корень проекта.
+
+    Возвращает:
+        Строку из 64 строчных hex-символов или пустую строку, если файл не найден.
+    """
+    candidates = (
+        [docker_bin, "exec", "admin-server", "cat", "/certs/rag_runtime.sha256"],
+        compose_cmd + ["exec", "-T", "admin-server", "cat", "/certs/rag_runtime.sha256"],
+        compose_cmd
+        + [
+            "run",
+            "--rm",
+            "-T",
+            "--no-deps",
+            "--entrypoint",
+            "cat",
+            "root-ca",
+            "/export/ca_public/rag_runtime.sha256",
+        ],
+    )
+    for cmd in candidates:
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            cwd=str(project),
+            check=False,
+        )
+        if completed.returncode == 0:
+            candidate = completed.stdout.strip().lower()
+            if _SHA256_HEX_RE.fullmatch(candidate):
+                return candidate
+    return ""
+
+
+def sync_rag_client_cert_sha256(
+    project: Path,
+    docker_bin: str,
+    compose_cmd: list[str],
+) -> tuple[str, bool]:
+    """Сверяет и синхронизирует RAG_CLIENT_CERT_SHA256 в .env с отпечатком от root-ca.
+
+    Если в .env уже было записано другое непустое значение, пересоздаёт admin-server,
+    чтобы переменная окружения в процессе обновилась без ручного вмешательства.
+
+    Аргументы:
+        project: Корень проекта с файлом ``.env``.
+        docker_bin: Исполняемый файл Docker.
+        compose_cmd: Команда Docker Compose.
+
+    Возвращает:
+        Пару ``(sha256, restarted)``, где ``restarted`` показывает перезапуск admin-server.
+
+    Вызывает:
+        SystemExit: Отпечаток ``rag_runtime.sha256`` отсутствует или пересоздание не удалось.
+    """
+    actual_sha = read_rag_client_cert_sha256(docker_bin, compose_cmd, project)
+    if not actual_sha:
+        print("[-] Не удалось прочитать валидный отпечаток /certs/rag_runtime.sha256 после выпуска root-ca.")
+        sys.exit(1)
+
+    env_path = project / ".env"
+    previous_sha = read_env_value(env_path, "RAG_CLIENT_CERT_SHA256", "").strip().lower()
+    if previous_sha == actual_sha:
+        print("[+] RAG_CLIENT_CERT_SHA256 подтверждён и совпадает с rag_runtime.sha256.")
+        return actual_sha, False
+
+    upsert_env_value(env_path, "RAG_CLIENT_CERT_SHA256", actual_sha)
+    print("[+] RAG_CLIENT_CERT_SHA256 синхронизирован с /certs/rag_runtime.sha256 в .env.")
+    if previous_sha:
+        print("    Обнаружено изменение отпечатка; пересоздаётся admin-server для обновления окружения...")
+        recreated = subprocess.run(
+            compose_cmd + ["up", "-d", "--no-deps", "admin-server"],
+            cwd=str(project),
+            check=False,
+        )
+        if recreated.returncode != 0:
+            print("[-] Не удалось пересоздать admin-server после обновления RAG_CLIENT_CERT_SHA256.")
+            sys.exit(1)
+        return actual_sha, True
+    return actual_sha, False
 
 
 def collect_service_status(docker_bin: str, compose_cmd: list[str]) -> dict[str, str]:
@@ -518,6 +754,23 @@ def run_deployment(skip_build: bool = False, no_docker: bool = False, timeout: i
         print(f"[-] Сервисы не стали готовы за {timeout} с: {', '.join(pending) or 'граница Caddy'}.")
         print(f"    Журнал: {' '.join(compose_cmd)} logs")
         sys.exit(1)
+
+    _, admin_restarted = sync_rag_client_cert_sha256(PROJECT_ROOT, docker_bin, compose_cmd)
+    if admin_restarted:
+        restarted_deadline = time.monotonic() + timeout
+        while time.monotonic() < restarted_deadline:
+            report = collect_service_status(docker_bin, compose_cmd)
+            edge_ok = edge_health_ok(docker_bin)
+            if deployment_succeeded(report, edge_ok):
+                break
+            time.sleep(3)
+        if not deployment_succeeded(report, edge_ok):
+            pending = [name for name, status in report.items() if not container_is_ready(status)]
+            print(
+                f"[-] Сервисы не восстановили готовность после обновления RAG_CLIENT_CERT_SHA256: "
+                f"{', '.join(pending) or 'граница Caddy'}."
+            )
+            sys.exit(1)
 
     domain = read_env_value(PROJECT_ROOT / ".env", "ADMIN_DOMAIN", "admin.fin-ai-agent.ru")
     print("\n" + "=" * 78)

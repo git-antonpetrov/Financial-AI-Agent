@@ -48,6 +48,36 @@ class BankOperationStore(Protocol):
             ``True``, если поток закреплён впервые или уже принадлежит этому владельцу.
         """
 
+    def record_sent_nonce(
+        self,
+        tracking_key: str,
+        nonce: str,
+        *,
+        is_retry: bool,
+        max_nonces: int = 128,
+    ) -> frozenset[str] | None:
+        """Фиксирует отправленный ``request_nonce`` и возвращает допустимый набор при повторе.
+
+        Аргументы:
+            tracking_key: Идентификатор цепочки запроса и ключа идемпотентности.
+            nonce: Значение ``request_nonce`` текущей попытки.
+            is_retry: Признак повторной отправки операции.
+            max_nonces: Ограничение числа хранимых ``nonce`` для одного ключа.
+
+        Возвращает:
+            Множество допустимых ``nonce`` при наличии первичного вызова либо ``None``.
+        """
+
+    def has_primary_nonce(self, tracking_key: str) -> bool:
+        """Сообщает, сохранялся ли первичный вызов для ключа отслеживания.
+
+        Аргументы:
+            tracking_key: Идентификатор цепочки запроса и ключа идемпотентности.
+
+        Возвращает:
+            ``True``, если первичный вызов ранее фиксировался.
+        """
+
     def save_draft(self, record: BankOperationRecord) -> None:
         """Сохраняет новый проект банковской операции в статусе ``draft``.
 
@@ -201,6 +231,32 @@ class InMemoryBankOperationStore:
         self._records: dict[str, BankOperationRecord] = {}
         self._thread_ops: dict[str, list[str]] = {}
         self._thread_owners: dict[str, str | None] = {}
+        self._sent_nonces: dict[str, tuple[bool, list[str]]] = {}
+
+    def record_sent_nonce(
+        self,
+        tracking_key: str,
+        nonce: str,
+        *,
+        is_retry: bool,
+        max_nonces: int = 128,
+    ) -> frozenset[str] | None:
+        """Фиксирует отправленный ``request_nonce`` и возвращает разрешённое множество при повторе."""
+        with self._lock:
+            prev_primary, prev_bucket = self._sent_nonces.get(tracking_key, (False, []))
+            primary_seen = prev_primary or (not is_retry)
+            bucket = list(prev_bucket)
+            if nonce not in bucket:
+                bucket.append(nonce)
+                if len(bucket) > max_nonces:
+                    bucket = bucket[-max_nonces:]
+            self._sent_nonces[tracking_key] = (primary_seen, bucket)
+            return frozenset(bucket) if prev_primary else None
+
+    def has_primary_nonce(self, tracking_key: str) -> bool:
+        """Сообщает, был ли зафиксирован первичный вызов для ключа отслеживания."""
+        with self._lock:
+            return self._sent_nonces.get(tracking_key, (False, []))[0]
 
     def claim_thread_owner(self, thread_id: str, client_id: str | None) -> bool:
         """Атомарно закрепляет первого владельца ``thread_id`` в памяти процесса.
@@ -570,6 +626,16 @@ class SqliteBankOperationStore:
                 )
                 """
             )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bank_sent_nonces (
+                    tracking_key TEXT PRIMARY KEY,
+                    primary_seen INTEGER NOT NULL,
+                    nonces_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
             sqlite_utils._restrict_sqlite_files(self._db_path)
         except BaseException:
             self._conn.close()
@@ -638,6 +704,62 @@ class SqliteBankOperationStore:
             except Exception:
                 sqlite_utils._rollback_if_active(self._conn)
                 raise
+
+    def record_sent_nonce(
+        self,
+        tracking_key: str,
+        nonce: str,
+        *,
+        is_retry: bool,
+        max_nonces: int = 128,
+    ) -> frozenset[str] | None:
+        """Персистентно сохраняет отправленный ``request_nonce`` в SQLite для сверки после рестарта."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT primary_seen, nonces_json FROM bank_sent_nonces WHERE tracking_key = ?",
+                    (tracking_key,),
+                ).fetchone()
+                if row is not None:
+                    prev_primary = bool(row[0])
+                    raw_bucket = json.loads(row[1])
+                    bucket = [str(item) for item in raw_bucket] if isinstance(raw_bucket, list) else []
+                else:
+                    prev_primary = False
+                    bucket = []
+                primary_seen = prev_primary or (not is_retry)
+                if nonce not in bucket:
+                    bucket.append(nonce)
+                    if len(bucket) > max_nonces:
+                        bucket = bucket[-max_nonces:]
+                self._conn.execute(
+                    """
+                    INSERT INTO bank_sent_nonces (tracking_key, primary_seen, nonces_json, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(tracking_key) DO UPDATE SET
+                        primary_seen = excluded.primary_seen,
+                        nonces_json = excluded.nonces_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (tracking_key, 1 if primary_seen else 0, json.dumps(bucket), sqlite_utils._now_iso()),
+                )
+                sqlite_utils._restrict_sqlite_files(self._db_path)
+                self._conn.execute("COMMIT")
+                sqlite_utils._restrict_sqlite_files(self._db_path)
+                return frozenset(bucket) if prev_primary else None
+            except Exception:
+                sqlite_utils._rollback_if_active(self._conn)
+                raise
+
+    def has_primary_nonce(self, tracking_key: str) -> bool:
+        """Сообщает, сохранялся ли первичный вызов для ключа отслеживания в SQLite."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT primary_seen FROM bank_sent_nonces WHERE tracking_key = ?",
+                (tracking_key,),
+            ).fetchone()
+            return bool(row and row[0])
 
     def save_draft(self, record: BankOperationRecord) -> None:
         """Сохраняет новый черновик банковской операции в таблице SQLite.

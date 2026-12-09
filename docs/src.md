@@ -51,7 +51,7 @@ flowchart LR
 | `src/admin_server/core` | Общий для сервера и воркера журнал |
 | `src/admin_client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
 | `src/admin_client/frontend` | Интерфейс на React и оболочка Tauri |
-| `src/agent_runtime` | Python-приложение LangGraph с `supervisor.py` и CLI в корне. В `rag/`, `bank/`, `invest/`, `digital/` и `analytics/` лежат подграфы и их предметные адаптеры. В `shared/` лежат общие инструменты PKI, вызов модели, блокировка потоков и SQLite-checkpointer. [Локальный запуск](runtime.md#локальный-запуск-supervisor) |
+| `src/agent_runtime` | Контейнерное Python-приложение LangGraph (`Dockerfile`, без Gramine) с `supervisor.py` и CLI в корне. Работает в изолированной подсети `agent_runtime_net`, обращаясь к `admin_server` и `simulations` через Caddy по mTLS и к Vertex AI через Google ADC / шлюз. В `rag/`, `bank/`, `invest/`, `digital/` и `analytics/` лежат подграфы и предметные адаптеры, в `shared/` — инструменты PKI, вызов модели, блокировка потоков и SQLite-checkpointer. [Локальный запуск](runtime.md#локальный-запуск-supervisor) |
 | `src/simulations/api` | Единый шлюз банка, инвестиций и цифрового рубля |
 | `src/simulations/db` | Три базы и их модели: `bank`, `invest`, `digital_ruble`. Скрипты наполнения лежат в `scripts` каждой базы |
 | `src/simulations/workers` | Закрытие дня: `bank_eod`, `invest_eod`, `digital_eod`, общая блокировка `advisory_lock.py` |
@@ -70,7 +70,7 @@ flowchart LR
 
 Подграф `analytics/` использует интерфейсы HTTP-чтения тех же доменов и таблицы снимков в `AGENT_RUNTIME_STATE_DB`. Расчёт остатков и потоков выполняется в рантайме. Supervisor и CLI передают проверенного владельца, а ответ показывает охват каждого источника. [Аналитик](runtime.md#аналитик)
 
-`root-ca` не обслуживает запросы приложений. Он один раз заполняет тома `admin_certs`, `bank_certs`, `postgres_certs`, `redis_certs`, `minio_certs` и `ca_public`.
+`root-ca` не обслуживает запросы приложений. Он один раз заполняет тома `ca_public`, `admin_certs`, `bank_certs`, `edge_certs`, `caddy_internal_certs`, `agent_runtime_certs`, `admin_client_certs`, `enclave_certs`, `postgres_certs`, `redis_certs` и `minio_certs`. Приватный ключ корневого центра остаётся в `root_ca_data`.
 
 Шлюз симуляции и воркеры читают свои базы через роли `bank_app`, `invest_app` и `digital_app`. Пароли этих ролей задаются отдельно от `POSTGRES_PASSWORD`.
 

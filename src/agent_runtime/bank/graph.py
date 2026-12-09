@@ -688,6 +688,7 @@ class BankGraph:
             external_id, result_payload = _execute_bank_call(
                 record,
                 bank_service=context.bank_service,
+                operation_store=store,
                 is_retry=False,
                 receipt_not_before=_receipt_not_before(record),
             )
@@ -949,6 +950,7 @@ def _run_reconcile_for_record(record: BankOperationRecord, *, context: BankRunti
             external_id, result_payload = _execute_bank_call(
                 record,
                 bank_service=bank_service,
+                operation_store=store,
                 is_retry=True,
                 receipt_not_before=_receipt_not_before(record),
             )
@@ -1175,10 +1177,15 @@ def _execute_bank_call(
     record: BankOperationRecord,
     *,
     bank_service: BankService,
+    operation_store: BankOperationStore | None = None,
     is_retry: bool,
     receipt_not_before: datetime | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
     """Выполняет конкретный мутирующий вызов ``BankService`` и нормализует результат."""
+    if operation_store is not None:
+        binder = getattr(bank_service, "bind_nonce_store", None)
+        if callable(binder):
+            binder(operation_store)
     params = record.execution_params
     if record.action == "transfer":
         res = bank_service.transfer(
@@ -1215,6 +1222,7 @@ def _execute_bank_call(
             next_payment_date=dt.date.fromisoformat(params["next_payment_date"]),
             idempotency_key=record.idempotency_key,
             is_retry=is_retry,
+            receipt_not_before=receipt_not_before,
         )
         return res.id, {
             "action": "create_autopayment",
@@ -1283,6 +1291,7 @@ def _execute_bank_call(
             params["account_id"],
             is_retry=is_retry,
             receipt_not_before=receipt_not_before,
+            idempotency_key=record.idempotency_key,
         )
         return close_res.account_id, {
             "action": "close_account",

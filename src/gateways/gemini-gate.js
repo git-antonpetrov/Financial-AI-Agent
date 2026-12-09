@@ -1,15 +1,36 @@
 /**
  * Защищенный шлюз Cloudflare Worker для обращения к Google Gemini / Vertex AI.
- * Реализует строгую аутентификацию входящих запросов по секретному токену GATEWAY_SECRET.
+ * Единый секрет авторизации задаётся переменной окружения GATEWAY_SECRET
+ * (GEMINI_GATEWAY_SECRET сохранён как резервный fallback для совместимости).
  */
-function timingSafeEqual(a, b) {
+
+const UPSTREAM_TIMEOUT_MS = 150000;
+
+/**
+ * Сравнивает две строки за постоянное время через одноразовый HMAC-SHA-256,
+ * исключая утечку длины и содержимого секрета по времени ответа.
+ *
+ * @param {string} a - Полученный от клиента секрет.
+ * @param {string} b - Ожидаемый секрет из окружения воркера.
+ * @returns {Promise<boolean>} Истина, если оба значения являются строками и совпадают.
+ */
+async function timingSafeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
-  const aBuf = new TextEncoder().encode(a);
-  const bBuf = new TextEncoder().encode(b);
-  if (aBuf.byteLength !== bBuf.byteLength) return false;
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.generateKey(
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const [macA, macB] = await Promise.all([
+    crypto.subtle.sign("HMAC", key, encoder.encode(a)),
+    crypto.subtle.sign("HMAC", key, encoder.encode(b)),
+  ]);
+  const viewA = new Uint8Array(macA);
+  const viewB = new Uint8Array(macB);
   let diff = 0;
-  for (let i = 0; i < aBuf.byteLength; i++) {
-    diff |= aBuf[i] ^ bBuf[i];
+  for (let i = 0; i < viewA.byteLength; i++) {
+    diff |= viewA[i] ^ viewB[i];
   }
   return diff === 0;
 }
@@ -96,7 +117,7 @@ export default {
       });
     }
 
-    // 1. Проверка авторизации шлюза (Zero-Trust Fail-Closed Authentication)
+    // Проверяет единый секрет GATEWAY_SECRET (или legacy GEMINI_GATEWAY_SECRET) в режиме fail-closed.
     const expectedSecret = env.GATEWAY_SECRET || env.GEMINI_GATEWAY_SECRET;
     if (!expectedSecret) {
       return applyCorsHeaders(
@@ -110,7 +131,7 @@ export default {
 
     const clientSecret = request.headers.get("X-Gateway-Secret") ||
       (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-    if (!clientSecret || !timingSafeEqual(clientSecret, expectedSecret)) {
+    if (!clientSecret || !(await timingSafeEqual(clientSecret, expectedSecret))) {
       return applyCorsHeaders(
         new Response(JSON.stringify({ error: "Unauthorized: Invalid or missing gateway secret" }), {
           status: 401,
@@ -143,7 +164,7 @@ export default {
     forwardHeaders.delete("X-Gateway-Secret");
 
     const authHeader = forwardHeaders.get("authorization") || forwardHeaders.get("Authorization");
-    if (authHeader && timingSafeEqual(authHeader.replace(/^Bearer\s+/i, ""), expectedSecret)) {
+    if (authHeader && (await timingSafeEqual(authHeader.replace(/^Bearer\s+/i, ""), expectedSecret))) {
       forwardHeaders.delete("authorization");
       forwardHeaders.delete("Authorization");
     }
@@ -161,9 +182,9 @@ export default {
 
     const forwardRequest = new Request(url, requestInit);
     try {
-      // Строгий таймаут апстрима 10с (AbortSignal.timeout(10000))
+      // Ограничивает ожидание апстрима Vertex AI 150 секундами под длинные запросы моделей.
       const response = await fetch(forwardRequest, {
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
         redirect: "manual",
       });
       return applyCorsHeaders(response, allowedOrigin);

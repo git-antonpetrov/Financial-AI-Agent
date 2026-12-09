@@ -5,3 +5,4 @@ langgraph==1.2.24
 langsmith==0.16.2
 litellm==1.83.7
 pydantic==2.12.5
+tzdata==2026.6

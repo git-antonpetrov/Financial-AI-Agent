@@ -190,3 +190,46 @@ def _raise_replay_error(*args, **kwargs):
 def _empty_redis_reply(*args, **kwargs) -> None:
     """Имитирует неоднозначный пустой ответ Redis о статусе отзыва."""
     return None
+
+
+def test_search_allows_real_encrypted_text_850kb_and_rejects_over_1mib(rag_system) -> None:
+    """Разрешает чтение зашифрованного ENC1/ENC2 документа ~850 КБ UTF-8 и отклоняет > 1 MiB."""
+    client, engine, models, cert, key, signer, _ = rag_system
+    ok_payload = "deposit правило " + ("Б" * 440_000)
+    assert len(ok_payload.encode("utf-8")) < 1024 * 1024
+    assert len(ok_payload.encode("utf-8")) > 850_000
+
+    with engine.begin() as conn:
+        conn.execute(models.Document.__table__.insert(), [_document(10, "05022026", "completed", ok_payload)])
+
+    # Проверяем, что в БД действительно лежит расширенный шифротекст (> 1 MiB символов)
+    with Session(engine) as session:
+        raw_stored = session.execute(models.Document.__table__.select().where(models.Document.id == 10)).first()
+        # TypeDecorator расшифровывает при select(table), поэтому читаем сырой text()
+        from sqlalchemy import text
+
+        stored_ciphertext = session.execute(text("SELECT raw_content FROM documents WHERE id = 10")).scalar_one()
+        padded = stored_ciphertext + "=" * (-len(stored_ciphertext) % 4)
+        assert stored_ciphertext.startswith(("ENC1:", "ENC2:")) or base64.urlsafe_b64decode(
+            padded[:8].encode("ascii")
+        ).startswith((b"ENC1", b"ENC2"))
+        assert len(stored_ciphertext) > 1024 * 1024
+        assert raw_stored is not None
+
+    headers, canonical = _authorized_headers(cert, key, "POST", _SEARCH, _BODY)
+    ok_resp = client.post(_SEARCH, content=_BODY, headers=headers)
+    assert ok_resp.status_code == 200, ok_resp.text
+    _verify_receipt(signer, ok_resp, headers, canonical)
+    assert [hit["document_id"] for hit in ok_resp.json()["hits"]] == ["10"]
+
+    too_big = "deposit " + ("Я" * ((1024 * 1024) // 2 + 100))
+    assert len(too_big.encode("utf-8")) > 1024 * 1024
+    with engine.begin() as conn:
+        conn.execute(
+            models.Document.__table__.insert(),
+            [_document(11, "06022026", "completed", too_big, name="oversize")],
+        )
+
+    headers2, _ = _authorized_headers(cert, key, "POST", _SEARCH, _BODY)
+    fail_resp = client.post(_SEARCH, content=_BODY, headers=headers2)
+    assert fail_resp.status_code == 503

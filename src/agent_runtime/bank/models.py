@@ -186,6 +186,7 @@ _RECEIPT_PRESERVED_FIELDS = frozenset(
         "transfer_type",
         "amount",
         "destination",
+        "idempotency_key",
     }
 )
 
@@ -697,6 +698,7 @@ class BankService(Protocol):
         next_payment_date: dt.date,
         idempotency_key: str,
         is_retry: bool = False,
+        receipt_not_before: dt.datetime | None = None,
     ) -> BankAutoPayment:
         """Создаёт регулярный автоплатёж с ключом идемпотентности.
 
@@ -708,6 +710,7 @@ class BankService(Protocol):
             next_payment_date: Дата ближайшего платежа.
             idempotency_key: Устойчивый ключ идемпотентности операции.
             is_retry: Признак повторной отправки при сверке ранее начатой операции.
+            receipt_not_before: Нижняя граница времени выпуска квитанции в UTC.
 
         Возвращает:
             Созданный объект автоплатежа ``BankAutoPayment``.
@@ -780,6 +783,7 @@ class BankService(Protocol):
         *,
         is_retry: bool = False,
         receipt_not_before: dt.datetime | None = None,
+        idempotency_key: str | None = None,
     ) -> BankCloseAccountResult:
         """Закрывает счёт с нулевым балансом и проверяет квитанцию банка.
 
@@ -787,6 +791,7 @@ class BankService(Protocol):
             account_id: Идентификатор закрываемого счёта.
             is_retry: Признак повторной проверки ранее отправленного закрытия.
             receipt_not_before: Нижняя граница времени выпуска квитанции в UTC.
+            idempotency_key: Необязательный устойчивый ключ идемпотентности операции.
 
         Возвращает:
             Подтверждённый результат закрытия счёта ``BankCloseAccountResult``.

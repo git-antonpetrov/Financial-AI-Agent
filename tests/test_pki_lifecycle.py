@@ -5,6 +5,7 @@
 
 import datetime
 import os
+import stat
 import sys
 from unittest.mock import MagicMock
 import pytest
@@ -27,6 +28,7 @@ sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
 sys.path.insert(0, os.path.abspath("src/simulations/core/crypto"))
 
 from src.pki.bootstrap_pki import PUBLIC_ADMIN_DNS_NAME, bootstrap_pki, certificate_remains_usable
+from src.pki.core.ca_engine import RootCAEngine
 from src.simulations.core.crypto.chain_validator import X509ChainValidator
 from src.simulations.core.crypto.bank_ca import BankCertificateAuthority
 from security import (
@@ -48,10 +50,20 @@ def clean_revoked_memory():
 @pytest.fixture
 def pki_test_env(tmp_path, monkeypatch):
     """Инициализирует тестовое изолированное окружение PKI."""
-    monkeypatch.delenv("BANK_CERTS_DIR", raising=False)
-    monkeypatch.delenv("ADMIN_CERTS_DIR", raising=False)
-    monkeypatch.delenv("ADMIN_CLIENT_CERTS_DIR", raising=False)
-    monkeypatch.delenv("CA_PUBLIC_DIR", raising=False)
+    for env_name in (
+        "BANK_CERTS_DIR",
+        "ADMIN_CERTS_DIR",
+        "ADMIN_CLIENT_CERTS_DIR",
+        "CA_PUBLIC_DIR",
+        "EDGE_CERTS_DIR",
+        "CADDY_INTERNAL_CERTS_DIR",
+        "AGENT_RUNTIME_CERTS_DIR",
+        "POSTGRES_CERTS_DIR",
+        "REDIS_CERTS_DIR",
+        "MINIO_CERTS_DIR",
+        "ENCLAVE_CERTS_DIR",
+    ):
+        monkeypatch.delenv(env_name, raising=False)
     data_dir = tmp_path / "ca_data"
     export_dir = tmp_path / "certs_export"
     passphrase = "StrictProductionPassphrase_2026_Test!"
@@ -78,15 +90,42 @@ def test_pki_bootstrap_full_lifecycle(pki_test_env):
     assert (export_dir / "ca.crt").exists()
     assert (pki_test_env["data_dir"] / "ca.key").exists()
 
-    service_files = ["admin_server", "admin_client", "bank", "postgres", "redis", "minio"]
+    service_files = [
+        "admin_server",
+        "caddy",
+        "caddy_internal",
+        "admin_client",
+        "runtime_sim",
+        "rag_runtime",
+        "bank",
+        "postgres",
+        "redis",
+        "minio",
+    ]
     for svc in service_files:
         assert (export_dir / f"{svc}.crt").exists()
         assert (export_dir / f"{svc}.key").exists()
 
-    expected_manifest_services = ["admin-server", "admin-client", "bank", "postgres", "redis", "minio"]
+    expected_manifest_services = [
+        "admin-server",
+        "caddy",
+        "caddy-internal",
+        "admin-client",
+        "runtime-sim",
+        "rag-runtime",
+        "bank",
+        "postgres",
+        "redis",
+        "minio",
+    ]
     for svc in expected_manifest_services:
         assert svc in manifest["services"]
         assert manifest["services"][svc]["status"] == "ISSUED"
+
+    # Проверка отпечатка rag_runtime.sha256
+    assert (export_dir / "rag_runtime.sha256").is_file()
+    assert (export_dir / "ca_public" / "rag_runtime.sha256").is_file()
+    assert (export_dir / "admin_certs" / "rag_runtime.sha256").is_file()
 
     # Проверка структуры MinIO
     assert (export_dir / "minio" / "public.crt").exists()
@@ -112,6 +151,9 @@ def test_bootstrap_sets_mode_0600_on_private_keys(tmp_path, monkeypatch):
         "ADMIN_CERTS_DIR",
         "ADMIN_CLIENT_CERTS_DIR",
         "CA_PUBLIC_DIR",
+        "EDGE_CERTS_DIR",
+        "CADDY_INTERNAL_CERTS_DIR",
+        "AGENT_RUNTIME_CERTS_DIR",
         "POSTGRES_CERTS_DIR",
         "REDIS_CERTS_DIR",
         "MINIO_CERTS_DIR",
@@ -183,7 +225,18 @@ def test_pki_chain_validation_across_all_services(pki_test_env):
     ca_cert_path = str(export_dir / "ca.crt")
     validator = X509ChainValidator(ca_cert_path=ca_cert_path)
 
-    for svc in ["admin_server", "caddy", "admin_client", "bank", "postgres", "redis", "minio"]:
+    for svc in [
+        "admin_server",
+        "caddy",
+        "caddy_internal",
+        "admin_client",
+        "runtime_sim",
+        "rag_runtime",
+        "bank",
+        "postgres",
+        "redis",
+        "minio",
+    ]:
         cert_path = str(export_dir / f"{svc}.crt")
         valid, msg = validator.validate_certificate_chain(cert_path)
         assert valid is True, f"Сертификат {svc} не прошел валидацию цепочки: {msg}"
@@ -376,4 +429,324 @@ def test_assign_private_key_owner_sets_service_uid(tmp_path, monkeypatch):
     assert recorded == [("bank.key", 10001, 10001)]
     assert bootstrap_module.KEY_OWNER_BY_DIRECTORY["BANK_CERTS_DIR"] == (10001, 10001)
     assert bootstrap_module.KEY_OWNER_BY_DIRECTORY["ADMIN_CERTS_DIR"] == (10001, 10001)
+    assert bootstrap_module.KEY_OWNER_BY_DIRECTORY["AGENT_RUNTIME_CERTS_DIR"] == (10001, 10001)
+    assert bootstrap_module.KEY_OWNER_BY_DIRECTORY["CADDY_INTERNAL_CERTS_DIR"] == (0, 0)
+    assert bootstrap_module.KEY_OWNER_BY_DIRECTORY["EDGE_CERTS_DIR"] == (0, 0)
     assert bootstrap_module.KEY_OWNER_BY_DIRECTORY["REDIS_CERTS_DIR"] == (999, 1000)
+
+
+def test_pki_caddy_internal_and_agent_runtime_cert_isolation(pki_test_env):
+    """Проверяет сертификаты caddy_internal, runtime_sim, rag_runtime и строгую изоляцию их томов."""
+    export_dir = pki_test_env["export_dir"]
+    ca_cert = x509.load_pem_x509_certificate((export_dir / "ca.crt").read_bytes())
+
+    caddy_internal = x509.load_pem_x509_certificate((export_dir / "caddy_internal.crt").read_bytes())
+    caddy_eku = caddy_internal.extensions.get_extension_for_oid(x509.ExtensionOID.EXTENDED_KEY_USAGE).value
+    assert ExtendedKeyUsageOID.SERVER_AUTH in caddy_eku
+    caddy_san = caddy_internal.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    dns_names = set(caddy_san.get_values_for_type(x509.DNSName))
+    assert {"simulation-api.internal", "bank-service.internal", "admin-server.internal"} <= dns_names
+
+    caddy_internal_dir = export_dir / "caddy_internal_certs"
+    assert sorted(p.name for p in caddy_internal_dir.iterdir()) == [
+        "ca.crt",
+        "caddy_internal.crt",
+        "caddy_internal.key",
+    ]
+
+    runtime_sim = x509.load_pem_x509_certificate((export_dir / "runtime_sim.crt").read_bytes())
+    assert runtime_sim.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == "agent-runtime-sim"
+    assert runtime_sim.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)[0].value == (
+        "AI Autonomous Financial Agent"
+    )
+    assert ExtendedKeyUsageOID.CLIENT_AUTH in (
+        runtime_sim.extensions.get_extension_for_oid(x509.ExtensionOID.EXTENDED_KEY_USAGE).value
+    )
+
+    rag_runtime = x509.load_pem_x509_certificate((export_dir / "rag_runtime.crt").read_bytes())
+    assert rag_runtime.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == "agent-runtime-rag"
+    assert rag_runtime.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)[0].value == (
+        "Financial AI RAG Reader"
+    )
+    assert ExtendedKeyUsageOID.CLIENT_AUTH in (
+        rag_runtime.extensions.get_extension_for_oid(x509.ExtensionOID.EXTENDED_KEY_USAGE).value
+    )
+
+    expected_sha = rag_runtime.fingerprint(hashes.SHA256()).hex()
+    assert (export_dir / "rag_runtime.sha256").read_text(encoding="utf-8").strip() == expected_sha
+    assert (export_dir / "ca_public" / "rag_runtime.sha256").read_text(encoding="utf-8").strip() == expected_sha
+    assert (export_dir / "admin_certs" / "rag_runtime.sha256").read_text(encoding="utf-8").strip() == expected_sha
+
+    validator = X509ChainValidator(ca_cert_path=export_dir / "ca.crt")
+    for cert_file in (export_dir / "caddy_internal.crt", export_dir / "runtime_sim.crt", export_dir / "rag_runtime.crt"):
+        ok, err = validator.validate_certificate_chain(cert_file)
+        assert ok is True, err
+    assert caddy_internal.issuer == ca_cert.subject
+
+    agent_dir = export_dir / "agent_runtime_certs"
+    assert sorted(p.name for p in agent_dir.iterdir()) == [
+        "admin_server.crt",
+        "bank.crt",
+        "ca.crt",
+        "rag_runtime.crt",
+        "rag_runtime.key",
+        "runtime_sim.crt",
+        "runtime_sim.key",
+    ]
+    assert not any(
+        (agent_dir / forbidden).exists()
+        for forbidden in ("ca.key", "admin_server.key", "bank.key", "admin_client.key", "caddy_internal.key")
+    )
+
+
+def test_bootstrap_pki_isolated_private_keys_idempotent_second_run(tmp_path, monkeypatch):
+    """Проверяет идемпотентность повторного bootstrap_pki(force=False) при ISOLATE_PRIVATE_KEYS=true."""
+    bootstrap_module = sys.modules["src.pki.bootstrap_pki"]
+    dirs = {
+        "CA_PUBLIC_DIR": tmp_path / "ca_public",
+        "BANK_CERTS_DIR": tmp_path / "bank_certs",
+        "ENCLAVE_CERTS_DIR": tmp_path / "enclave_certs",
+        "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
+        "EDGE_CERTS_DIR": tmp_path / "edge_certs",
+        "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
+        "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
+        "POSTGRES_CERTS_DIR": tmp_path / "postgres_certs",
+        "REDIS_CERTS_DIR": tmp_path / "redis_certs",
+        "MINIO_CERTS_DIR": tmp_path / "minio_certs",
+    }
+    for env_key, dir_path in dirs.items():
+        monkeypatch.setenv(env_key, str(dir_path))
+    monkeypatch.setenv("ISOLATE_ADMIN_CLIENT_KEY", "true")
+    monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+    monkeypatch.delenv("REVOKE_SERIALS", raising=False)
+
+    chmod_calls: list[tuple[str, int]] = []
+    original_chmod = bootstrap_module.os.chmod
+
+    def spy_chmod(path, mode):
+        chmod_calls.append((os.fspath(path), mode))
+        return original_chmod(path, mode)
+
+    monkeypatch.setattr(bootstrap_module.os, "chmod", spy_chmod)
+
+    data_dir = tmp_path / "ca_data"
+    export_dir = tmp_path / "shared_certs"
+    passphrase = "StrictIsolationIdempotent_2026!"
+
+    first = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=True)
+    assert all(entry["status"] == "ISSUED" for entry in first["services"].values())
+    assert list(export_dir.rglob("*.key")) == []
+
+    first_serials = {name: info["serial"] for name, info in first["services"].items()}
+    first_rag_sha = (dirs["CA_PUBLIC_DIR"] / "rag_runtime.sha256").read_text(encoding="utf-8")
+    chmod_calls.clear()
+
+    second = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=False)
+
+    assert set(second["services"]) == set(first["services"])
+    for name, info in second["services"].items():
+        assert info["status"] == "VALID", f"Сертификат {name} не должен перевыпускаться при повторном запуске"
+        assert info["serial"] == first_serials[name]
+
+    assert list(export_dir.rglob("*.key")) == []
+    assert not (export_dir / "admin_client_certs").exists()
+
+    for crl_path in (
+        export_dir / "ca.crl",
+        dirs["CA_PUBLIC_DIR"] / "ca.crl",
+        dirs["BANK_CERTS_DIR"] / "ca.crl",
+        dirs["ADMIN_CERTS_DIR"] / "ca.crl",
+    ):
+        crl = x509.load_pem_x509_crl(crl_path.read_bytes())
+        assert len(list(crl)) == 0
+
+    expected_files = {
+        "CA_PUBLIC_DIR": ["ca.crl", "ca.crt", "rag_runtime.sha256"],
+        "BANK_CERTS_DIR": ["bank.crt", "bank.key", "ca.crl", "ca.crt"],
+        "ENCLAVE_CERTS_DIR": ["ca.crt", "enclave_ca.crt", "enclave_public.pem"],
+        "ADMIN_CERTS_DIR": ["admin_server.crt", "admin_server.key", "ca.crl", "ca.crt", "rag_runtime.sha256"],
+        "EDGE_CERTS_DIR": ["ca.crt", "caddy.crt", "caddy.key"],
+        "CADDY_INTERNAL_CERTS_DIR": ["ca.crt", "caddy_internal.crt", "caddy_internal.key"],
+        "AGENT_RUNTIME_CERTS_DIR": [
+            "admin_server.crt",
+            "bank.crt",
+            "ca.crt",
+            "rag_runtime.crt",
+            "rag_runtime.key",
+            "runtime_sim.crt",
+            "runtime_sim.key",
+        ],
+        "ADMIN_CLIENT_CERTS_DIR": ["admin_client.crt", "admin_client.key", "ca.crt"],
+        "POSTGRES_CERTS_DIR": ["ca.crt", "postgres.crt", "postgres.key"],
+        "REDIS_CERTS_DIR": ["ca.crt", "redis.crt", "redis.key"],
+    }
+    for env_key, names in expected_files.items():
+        assert sorted(p.name for p in dirs[env_key].iterdir()) == names
+
+    minio_root = dirs["MINIO_CERTS_DIR"]
+    assert (minio_root / "ca.crt").is_file()
+    assert (minio_root / "minio" / "public.crt").is_file()
+    assert (minio_root / "minio" / "private.key").is_file()
+    assert (minio_root / "minio" / "CAs" / "ca.crt").is_file()
+
+    assert (dirs["CA_PUBLIC_DIR"] / "rag_runtime.sha256").read_text(encoding="utf-8") == first_rag_sha
+    assert (dirs["ADMIN_CERTS_DIR"] / "rag_runtime.sha256").read_text(encoding="utf-8") == first_rag_sha
+    assert second["services"]["rag-runtime"]["sha256"] == first_rag_sha.strip()
+
+    key_chmod_modes = {mode for path, mode in chmod_calls if path.endswith(".key")}
+    assert key_chmod_modes == {0o600}
+    for dir_path in dirs.values():
+        for key_path in dir_path.rglob("*.key"):
+            if os.name == "posix":
+                assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+    validator = X509ChainValidator(
+        ca_cert_path=dirs["CA_PUBLIC_DIR"] / "ca.crt",
+        crl_path=dirs["CA_PUBLIC_DIR"] / "ca.crl",
+    )
+    for cert_path in (
+        dirs["BANK_CERTS_DIR"] / "bank.crt",
+        dirs["ADMIN_CERTS_DIR"] / "admin_server.crt",
+        dirs["EDGE_CERTS_DIR"] / "caddy.crt",
+        dirs["CADDY_INTERNAL_CERTS_DIR"] / "caddy_internal.crt",
+        dirs["AGENT_RUNTIME_CERTS_DIR"] / "runtime_sim.crt",
+        dirs["AGENT_RUNTIME_CERTS_DIR"] / "rag_runtime.crt",
+        dirs["ADMIN_CLIENT_CERTS_DIR"] / "admin_client.crt",
+        dirs["POSTGRES_CERTS_DIR"] / "postgres.crt",
+        dirs["REDIS_CERTS_DIR"] / "redis.crt",
+        dirs["MINIO_CERTS_DIR"] / "minio" / "public.crt",
+    ):
+        ok, err = validator.validate_certificate_chain(cert_path)
+        assert ok is True, f"Цепочка сертификата {cert_path} не прошла проверку: {err}"
+
+
+def test_bootstrap_pki_isolated_reissues_only_missing_key_and_revoked_serial(tmp_path, monkeypatch):
+    """Проверяет точечный перевыпуск и отзыв только проблемных сертификатов при ISOLATE_PRIVATE_KEYS=true."""
+    dirs = {
+        "CA_PUBLIC_DIR": tmp_path / "ca_public",
+        "BANK_CERTS_DIR": tmp_path / "bank_certs",
+        "ENCLAVE_CERTS_DIR": tmp_path / "enclave_certs",
+        "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
+        "EDGE_CERTS_DIR": tmp_path / "edge_certs",
+        "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
+        "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
+        "POSTGRES_CERTS_DIR": tmp_path / "postgres_certs",
+        "REDIS_CERTS_DIR": tmp_path / "redis_certs",
+        "MINIO_CERTS_DIR": tmp_path / "minio_certs",
+    }
+    for env_key, dir_path in dirs.items():
+        monkeypatch.setenv(env_key, str(dir_path))
+    monkeypatch.setenv("ISOLATE_ADMIN_CLIENT_KEY", "true")
+    monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+
+    data_dir = tmp_path / "ca_data"
+    export_dir = tmp_path / "shared_certs"
+    passphrase = "StrictIsolationSelective_2026!"
+
+    first = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=True)
+    revoked_caddy_serial = first["services"]["caddy"]["serial"]
+    old_client_serial = first["services"]["admin-client"]["serial"]
+
+    (dirs["ADMIN_CLIENT_CERTS_DIR"] / "admin_client.key").unlink()
+    monkeypatch.setenv("REVOKE_SERIALS", str(revoked_caddy_serial))
+
+    second = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=False)
+    assert second["services"]["admin-client"]["status"] == "ISSUED"
+    assert second["services"]["admin-client"]["serial"] != old_client_serial
+    assert second["services"]["caddy"]["status"] == "ISSUED"
+    assert second["services"]["caddy"]["serial"] != revoked_caddy_serial
+
+    for unchanged in (
+        "enclave-ca",
+        "bank",
+        "admin-server",
+        "postgres",
+        "redis",
+        "minio",
+        "caddy-internal",
+        "runtime-sim",
+        "rag-runtime",
+    ):
+        assert second["services"][unchanged]["status"] == "VALID"
+        assert second["services"][unchanged]["serial"] == first["services"][unchanged]["serial"]
+
+    crl = x509.load_pem_x509_crl((dirs["CA_PUBLIC_DIR"] / "ca.crl").read_bytes())
+    revoked_numbers = {entry.serial_number for entry in crl}
+    assert revoked_numbers == {revoked_caddy_serial, old_client_serial}
+    assert list(export_dir.rglob("*.key")) == []
+
+
+def test_force_bootstrap_pki_resets_revoked_registry_and_clears_old_crl(tmp_path, monkeypatch):
+    """Проверяет, что force=True сбрасывает revoked.json и очищает ca.crl от старых серийников прежнего CA."""
+    dirs = {
+        "CA_PUBLIC_DIR": tmp_path / "ca_public",
+        "BANK_CERTS_DIR": tmp_path / "bank_certs",
+        "ENCLAVE_CERTS_DIR": tmp_path / "enclave_certs",
+        "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
+        "EDGE_CERTS_DIR": tmp_path / "edge_certs",
+        "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
+        "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
+        "POSTGRES_CERTS_DIR": tmp_path / "postgres_certs",
+        "REDIS_CERTS_DIR": tmp_path / "redis_certs",
+        "MINIO_CERTS_DIR": tmp_path / "minio_certs",
+    }
+    for env_key, dir_path in dirs.items():
+        monkeypatch.setenv(env_key, str(dir_path))
+    monkeypatch.setenv("ISOLATE_ADMIN_CLIENT_KEY", "true")
+    monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+    monkeypatch.delenv("REVOKE_SERIALS", raising=False)
+
+    data_dir = tmp_path / "ca_data"
+    export_dir = tmp_path / "shared_certs"
+    passphrase = "StrictForceResetRevoked_2026!"
+
+    # 1. Инициализируем первый Root CA и отзываем серийный номер старого сертификата.
+    first = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=True)
+    old_root_pem = (export_dir / "ca.crt").read_bytes()
+    old_caddy_serial = first["services"]["caddy"]["serial"]
+    monkeypatch.setenv("REVOKE_SERIALS", str(old_caddy_serial))
+    bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=False)
+    monkeypatch.delenv("REVOKE_SERIALS", raising=False)
+
+    assert (data_dir / "revoked.json").is_file()
+    old_crl = x509.load_pem_x509_crl((export_dir / "ca.crl").read_bytes())
+    assert old_crl.get_revoked_certificate_by_serial_number(old_caddy_serial) is not None
+
+    # 2. Перегенерируем Root CA с force=True: реестр отзыва и CRL должны очиститься.
+    second = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=True)
+    new_root_pem = (export_dir / "ca.crt").read_bytes()
+    assert new_root_pem != old_root_pem
+    new_root_cert = x509.load_pem_x509_certificate(new_root_pem)
+
+    assert not (data_dir / "revoked.json").exists()
+    engine = RootCAEngine(data_dir=data_dir, passphrase=passphrase)
+    assert engine.load_revoked_serials() == []
+
+    for crl_path in (
+        export_dir / "ca.crl",
+        dirs["CA_PUBLIC_DIR"] / "ca.crl",
+        dirs["BANK_CERTS_DIR"] / "ca.crl",
+        dirs["ADMIN_CERTS_DIR"] / "ca.crl",
+    ):
+        crl = x509.load_pem_x509_crl(crl_path.read_bytes())
+        assert crl.is_signature_valid(new_root_cert.public_key()) is True
+        assert list(crl) == []
+
+    # Новый сертификат, получивший тот же серийный номер, что был отозван у старого CA, валиден.
+    assert second["services"]["caddy"]["serial"] == old_caddy_serial
+    validator = X509ChainValidator(
+        ca_cert_path=dirs["CA_PUBLIC_DIR"] / "ca.crt",
+        crl_path=dirs["CA_PUBLIC_DIR"] / "ca.crl",
+    )
+    ok, err = validator.validate_certificate_chain(dirs["EDGE_CERTS_DIR"] / "caddy.crt")
+    assert ok is True, err
+
+    # 3. Прямой вызов RootCAEngine.initialize(..., force=True) также очищает revoked.json.
+    engine.revoke_serial(99)
+    assert (data_dir / "revoked.json").is_file()
+    engine.initialize(force=True)
+    assert not (data_dir / "revoked.json").exists()
+    assert engine.load_revoked_serials() == []

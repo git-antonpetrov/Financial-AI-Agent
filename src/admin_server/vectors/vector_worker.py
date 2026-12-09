@@ -6,18 +6,20 @@ import re
 import sys
 import time
 import chromadb
-
-# pyrefly: ignore [missing-import]
-import redis
+import urllib3
 import yaml
 from minio import Minio
 
 try:
     from src.common.llm import default_llm_client
+    from src.common.llm.client import sanitize_llm_error_text
     from src.common.logger import log_error, log_info, log_success, log_warning
+    from src.common.production_secrets import reject_known_placeholder_secrets, strict_security_enabled
 except ImportError:
     from common.llm import default_llm_client
+    from common.llm.client import sanitize_llm_error_text
     from common.logger import log_error, log_info, log_success, log_warning
+    from common.production_secrets import reject_known_placeholder_secrets, strict_security_enabled
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from psycopg2.pool import SimpleConnectionPool
 
@@ -137,7 +139,7 @@ redis_client = open_redis_or_none(
         REDIS_HOST,
         REDIS_PORT,
         REDIS_PASSWORD,
-        use_ssl=bool(REDIS_SSL and os.path.exists(REDIS_SSL_CA)),
+        use_ssl=REDIS_SSL,
         ca_file=REDIS_SSL_CA,
     )
 )
@@ -145,16 +147,13 @@ redis_client = open_redis_or_none(
 
 minio_http_client = None
 MINIO_SSL_CA = os.getenv("MINIO_SSL_CA_CERTS", "/certs/ca.crt")
-if MINIO_SECURE and os.path.exists(MINIO_SSL_CA):
-    try:
-        import urllib3
-
-        minio_http_client = urllib3.PoolManager(
-            ca_certs=MINIO_SSL_CA,
-            cert_reqs="CERT_REQUIRED",
-        )
-    except Exception as ce:
-        log_warning("MinIO", f"Не удалось инициализировать PoolManager с CA: {ce}")
+if MINIO_SECURE:
+    if not MINIO_SSL_CA or not os.path.isfile(MINIO_SSL_CA):
+        raise RuntimeError(f"TLS MinIO включён, но файл CA не найден: {MINIO_SSL_CA}")
+    minio_http_client = urllib3.PoolManager(
+        ca_certs=MINIO_SSL_CA,
+        cert_reqs="CERT_REQUIRED",
+    )
 
 minio_client = Minio(
     MINIO_URL,
@@ -242,8 +241,16 @@ def get_db_pool() -> SimpleConnectionPool:
     return db_pool
 
 
+def _validate_worker_security() -> None:
+    """Отклоняет плейсхолдеры секретов и открытое хранение ChromaDB в строгом режиме."""
+    reject_known_placeholder_secrets()
+    if strict_security_enabled() and not is_envelope_encryption_enabled():
+        raise RuntimeError("CHROMA_ENVELOPE_ENCRYPTION_ENABLED не может быть отключён при STRICT_SECURITY=true.")
+
+
 def init_resources(max_attempts: int = 30) -> None:
     """Ожидает готовности ChromaDB и инициализирует пул соединений при запуске процесса воркера."""
+    _validate_worker_security()
     log_info("Инициализация воркера", "Ожидание ChromaDB...")
     client = get_chroma_client()
     for attempt in range(max_attempts):
@@ -586,6 +593,10 @@ def process_task(task: dict):
                     if is_envelope_encryption_enabled():
                         docs_to_store, metadatas_to_store = encrypt_batch(batch_chunks, metadatas)
                     else:
+                        if strict_security_enabled():
+                            raise RuntimeError(
+                                "Конвертное шифрование ChromaDB обязательно при STRICT_SECURITY=true."
+                            )
                         docs_to_store, metadatas_to_store = batch_chunks, metadatas
 
                     collection.add(
@@ -602,7 +613,8 @@ def process_task(task: dict):
                         )
                         time.sleep(CHUNK_SLEEP_SECONDS)
             except Exception as e:
-                log_error("Векторизация", f"Ошибка векторизации для '{short_name}': {e}")
+                safe_error = sanitize_llm_error_text(e)
+                log_error("Векторизация", f"Ошибка векторизации для '{short_name}': {safe_error}")
                 # Транзакционный откат: удаляет все добавленные частичные вектора данного документа
                 try:
                     collection.delete(where={"short_name": short_name})
@@ -611,8 +623,8 @@ def process_task(task: dict):
                         f"Откат: удалены частичные вектора для short_name='{short_name}'",
                     )
                 except Exception as rollback_err:
-                    log_error("Откат ChromaDB", f"Ошибка при откате векторов: {rollback_err}")
-                update_document_status(file_hash, agent, "error", f"Vectorization error: {e}")
+                    log_error("Откат ChromaDB", f"Ошибка при откате векторов: {sanitize_llm_error_text(rollback_err)}")
+                update_document_status(file_hash, agent, "error", f"Vectorization error: {safe_error}")
                 return
 
             log_success(
@@ -704,16 +716,17 @@ def main():
             except json.JSONDecodeError as e:
                 log_error("Ошибка воркера", f"Некорректный JSON задачи: {e}")
             except Exception as e:
+                safe_error = sanitize_llm_error_text(e)
                 log_error(
                     "Ошибка воркера",
-                    f"Необработанная ошибка при выполнении задачи: {e}",
+                    f"Необработанная ошибка при выполнении задачи: {safe_error}",
                 )
                 if "task" in locals() and isinstance(task, dict):
                     update_document_status(
                         task.get("file_hash"),
                         task.get("agent"),
                         "error",
-                        f"Unhandled worker error: {e}",
+                        f"Unhandled worker error: {safe_error}",
                     )
             finally:
                 # Удаляет задачу из очереди только после завершения process_task.
@@ -725,7 +738,7 @@ def main():
                         f"Не удалось удалить задачу из {PROCESSING_QUEUE_NAME}: {e}",
                     )
         except Exception as e:
-            log_error("Ошибка воркера", f"Ошибка в главном цикле воркера: {e}")
+            log_error("Ошибка воркера", f"Ошибка в главном цикле воркера: {sanitize_llm_error_text(e)}")
             time.sleep(5)
 
 

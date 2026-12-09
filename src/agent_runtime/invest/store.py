@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from typing import Any
 
-from ..shared.sqlite_utils import _open_sqlite, _rollback_if_active
+from ..shared import sqlite_utils
 from .models import InvestOperation, InvestRejectedError, OperationState, PaperOrderResult, canonical_json
 
 _SCHEMA = """
@@ -66,19 +66,28 @@ class InvestStore:
     def __init__(self, path: str | Path) -> None:
         """Открывает локальный SQLite-журнал и создаёт инвестиционные таблицы."""
         self._lock = threading.RLock()
-        self._db = _open_sqlite(path)
+        self._db_path = sqlite_utils._resolve_file_db_path(path)
+        self._db = sqlite_utils._open_sqlite(path)
+        self._closed = False
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA synchronous=FULL")
         try:
             self._db.executescript(_SCHEMA)
+            sqlite_utils._restrict_sqlite_files(self._db_path)
         except BaseException:
             self._db.close()
+            self._closed = True
             raise
 
     def close(self) -> None:
         """Закрывает соединение после завершения вызовов подграфа."""
         with self._lock:
-            self._db.close()
+            if not self._closed:
+                try:
+                    sqlite_utils._restrict_sqlite_files(self._db_path)
+                finally:
+                    self._db.close()
+                    self._closed = True
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -87,9 +96,12 @@ class InvestStore:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 yield self._db
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._db.execute("COMMIT")
+                sqlite_utils._restrict_sqlite_files(self._db_path)
             except BaseException:
-                _rollback_if_active(self._db)
+                sqlite_utils._rollback_if_active(self._db)
+                sqlite_utils._restrict_sqlite_files(self._db_path)
                 raise
 
     def save_draft(self, operation: InvestOperation, *, replace: InvestOperation | None = None) -> None:

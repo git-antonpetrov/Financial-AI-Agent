@@ -9,6 +9,16 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.exc import (
+    DBAPIError,
+    DisconnectionError,
+    InterfaceError,
+    OperationalError,
+    SQLAlchemyError,
+)
+from sqlalchemy.exc import (
+    TimeoutError as SQLAlchemyTimeoutError,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -356,6 +366,35 @@ async def process_single_contract(
     return "pending"
 
 
+def _is_transient_infrastructure_error(error: BaseException) -> bool:
+    """Определяет временный сбой БД или транспорта, при котором контракт остаётся активным."""
+    visited: set[int] = set()
+    stack: list[BaseException | None] = [error]
+    while stack:
+        current = stack.pop()
+        if current is None or id(current) in visited:
+            continue
+        visited.add(id(current))
+        if isinstance(
+            current,
+            (
+                OperationalError,
+                InterfaceError,
+                DisconnectionError,
+                SQLAlchemyTimeoutError,
+                TimeoutError,
+                ConnectionError,
+                OSError,
+            ),
+        ):
+            return True
+        if isinstance(current, DBAPIError) and getattr(current, "connection_invalidated", False):
+            return True
+        stack.append(current.__cause__)
+        stack.append(current.__context__)
+    return False
+
+
 async def process_smart_contracts(session: AsyncSession, now: datetime | None = None) -> None:
     """Изолирует исполнение и аварийный возврат каждого контракта отдельными точками сохранения."""
     log_info("Ruble EOD", "Поиск активных смарт-контрактов для исполнения...")
@@ -363,6 +402,7 @@ async def process_smart_contracts(session: AsyncSession, now: datetime | None = 
     result = await session.execute(
         select(SmartContract)
         .where(SmartContract.status == "active")
+        .order_by(SmartContract.id)
         .with_for_update(skip_locked=True)
     )
     contracts = result.scalars().all()
@@ -376,9 +416,20 @@ async def process_smart_contracts(session: AsyncSession, now: datetime | None = 
 
     for contract in contracts:
         processed += 1
-        insp = sa_inspect(contract, raiseerr=False)
-        if insp is not None and insp.persistent and insp.expired and hasattr(session, "refresh"):
-            await session.refresh(contract)
+        contract_id = getattr(contract, "id", None)
+        try:
+            insp = sa_inspect(contract, raiseerr=False)
+            if insp is not None and insp.persistent and insp.expired and hasattr(session, "refresh"):
+                await session.refresh(contract)
+        except Exception as refresh_err:
+            if _is_transient_infrastructure_error(refresh_err) or isinstance(refresh_err, SQLAlchemyError):
+                log_error(
+                    "Ruble EOD",
+                    f"Временный сбой обновления контракта {contract_id} ({type(refresh_err).__name__}); "
+                    "контракт остаётся активным для повторной обработки",
+                )
+                continue
+            raise
         contract_id = contract.id
         creator_wallet_id = contract.creator_wallet_id
         contract_amount = _safe_decimal(contract.amount)
@@ -397,6 +448,28 @@ async def process_smart_contracts(session: AsyncSession, now: datetime | None = 
                 skipped += 1
         except Exception as error:
             error_type = type(error).__name__
+            if _is_transient_infrastructure_error(error):
+                log_error(
+                    "Ruble EOD",
+                    f"Временный сбой инфраструктуры при обработке контракта {contract_id} ({error_type}); "
+                    "контракт остаётся активным для повторной обработки",
+                )
+                try:
+                    t_insp = sa_inspect(contract, raiseerr=False)
+                    if (
+                        t_insp is not None
+                        and t_insp.persistent
+                        and t_insp.expired
+                        and hasattr(session, "refresh")
+                    ):
+                        await session.refresh(contract)
+                except Exception as refresh_err:
+                    log_error(
+                        "Ruble EOD",
+                        f"Не удалось обновить состояние контракта {contract_id} после сбоя "
+                        f"({type(refresh_err).__name__})",
+                    )
+                continue
             log_error(
                 "Ruble EOD",
                 f"Внутренний сбой при обработке контракта {contract_id} ({error_type})",
@@ -461,7 +534,25 @@ async def process_smart_contracts(session: AsyncSession, now: datetime | None = 
                 continue
             failed += 1
 
-    await session.commit()
+    try:
+        await session.commit()
+    except Exception as commit_err:
+        if not (_is_transient_infrastructure_error(commit_err) or isinstance(commit_err, SQLAlchemyError)):
+            raise
+        log_error(
+            "Ruble EOD",
+            f"Ошибка фиксации транзакции EOD цифрового рубля ({type(commit_err).__name__}); "
+            "активные контракты сохранены до следующего цикла",
+        )
+        if hasattr(session, "rollback"):
+            try:
+                await session.rollback()
+            except Exception as rollback_err:
+                log_error(
+                    "Ruble EOD",
+                    f"Ошибка отката сессии после сбоя фиксации ({type(rollback_err).__name__})",
+                )
+        return
     log_info(
         "Ruble EOD",
         f"Обработано контрактов: {processed}. Исполнено: {executed}. Истекло: {expired}. "

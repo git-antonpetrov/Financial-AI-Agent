@@ -37,7 +37,7 @@ flowchart TD
 | `/opt/financial-ai-agent` | Ссылка на клон | подготовка |
 | `.env` | Секреты приложения, режим `0600` | `setup_vds_security_env.py` |
 | `.secrets/initial_admin_password` | Первичный пароль администратора, режим `0600` | тот же скрипт |
-| `data/gcp-service-account.json` | Ключ учётной записи GCP, режим `0600` | оператор |
+| `data/gcp-service-account.json` | Ключ учётной записи GCP, владелец `10001:10001` и режим `0400` (или группа `10001`, режим `0640`) | оператор |
 
 Каталоги `.env`, `.secrets/`, `data/` и файл `admin_2fa_qr.html` перечислены в `.gitignore`. `git reset --hard` их не удаляет и не отправляет в репозиторий.
 
@@ -55,10 +55,10 @@ sudo bash scripts/host_bootstrap.sh
 
 Скрипт ставит Docker, Compose, Python 3, `cryptsetup` и `rsync`, останавливает Docker и вызывает `scripts/setup_encrypted_volumes.sh`. Если `/opt/financial-ai-agent` уже является обычным каталогом, ссылка не подменяется. Тогда каталог нужно убрать вручную и создать ссылку командой, которую скрипт печатает.
 
-После подготовки нужна новая SSH-сессия, чтобы группы применились. Затем на том кладётся ключ GCP:
+После подготовки нужна новая SSH-сессия, чтобы группы применились. Затем на том кладётся ключ GCP с правами чтения для контейнеров `vector-worker` и `agent-runtime` (`uid/gid 10001`, без прав для `other` и без записи группы; каталог `data/` должен допускать проход для `10001`):
 
 ```bash
-install -m 600 -D /path/to/gcp-service-account.json \
+sudo install -D -o 10001 -g 10001 -m 0400 /path/to/gcp-service-account.json \
   /opt/financial-ai-agent/data/gcp-service-account.json
 ```
 
@@ -76,14 +76,14 @@ bash scripts/deploy_vds_prod.sh
 
 `deploy_vds_prod.sh` создаёт `.venv`, ставит только `cryptography` и `bcrypt` из `scripts/host-requirements.txt` и передаёт управление `scripts/deploy_vds_prod.py`. Оркестратор делает четыре шага.
 
-1. Проверяет, что каталог Docker и каталог проекта смонтированы на одном открытом LUKS `aes-xts` с ключом не короче 512 бит.
-2. Удаляет устаревший хостовый `certs/`, если режим ключей позволяет, и заполняет `.env`. Первичный пароль администратора пишется в `.secrets/initial_admin_password`. В стандартный вывод попадает только путь к файлу.
-3. Проверяет режим ключа GCP и запускает `docker compose up -d --build --remove-orphans`.
-4. Ждёт до 180 секунд. Сервис с healthcheck готов только в состоянии `healthy`. `/health` запрашивается внутри контейнера Caddy по `http://127.0.0.1/health`. Если контур не готов, процесс завершается с кодом 1.
+1. Проверяет, что каталог Docker и каталог проекта смонтированы на одном открытом LUKS `aes-xts` с ключом не короче 512 бит. Если `cryptsetup status` запущен не от `root` (например, пользователем в группах `docker` и `finagent` без `sudo`), оркестратор подтверждает открытый LUKS-маппер через `sysfs` (`CRYPT-LUKS1/2`) и точку монтирования, выводя предупреждение.
+2. Удаляет устаревший хостовый `certs/`, если режим ключей позволяет, и заполняет `.env` (включая `GATEWAY_SECRET`, значения `AGENT_RUNTIME_*` по умолчанию и отпечаток `RAG_CLIENT_CERT_SHA256`, если файл `rag_runtime.sha256` уже доступен). Первичный пароль администратора пишется в `.secrets/initial_admin_password`. В стандартный вывод попадает только путь к файлу.
+3. Проверяет владельца/режим ключа GCP для `10001:10001`, валидирует `docker compose config -q` и запускает `docker compose up -d --build --remove-orphans`.
+4. Ждёт до 180 секунд готовности всех критических сервисов (включая `agent-runtime`) и `/health` внутри контейнера Caddy по `http://127.0.0.1/health`. После прогрева автоматически сверяет `RAG_CLIENT_CERT_SHA256` в `.env` с `/certs/rag_runtime.sha256` от `root-ca` и при изменении непустого значения пересоздаёт `admin-server` с повторным ожиданием готовности. Если контур не готов, процесс завершается с кодом 1.
 
 Профили Compose `seed` и `tools` не запускаются. Наполнение учебных баз и pgAdmin остаются отдельными командами. Шлюзы Cloudflare этим сценарием не выкладываются.
 
-Повторный запуск не пересоздаёт уже случайные секреты в `.env`.
+Повторный запуск не пересоздаёт уже случайные секреты в `.env`. Перед первым боевым выпуском рекомендуется зафиксировать digest MinIO в `.env` (`MINIO_IMAGE=elestio/minio@sha256:...` через `docker manifest inspect elestio/minio:latest`), так как по умолчанию Compose использует `elestio/minio:latest`.
 
 ### GitHub Action
 
@@ -126,6 +126,6 @@ HTML с QR-кодом создаётся только при явном `--html`
 | --- | --- |
 | Каталог Docker не на открытом LUKS | `sudo bash scripts/host_bootstrap.sh` или `sudo bash scripts/unlock_volumes.sh` |
 | Клон лежит не на том же томе | Работать из `/opt/financial-ai-agent` |
-| Нет `data/gcp-service-account.json` или режим шире `0600` | Положить ключ и оставить доступ только владельцу |
+| Нет `data/gcp-service-account.json`, права слишком широкие или нет чтения для `10001:10001` | Положить ключ с `sudo install -D -o 10001 -g 10001 -m 0400 ...` (или `gid=10001` и `0640`) и проходным каталогом `data/` |
 | Хостовый `*.key` в `certs/` имеет режим не `0600` | Исправить режим. Каталог после проверки удаляется: боевые сертификаты живут в томах Docker |
 | Контейнер не стал `healthy` за 180 секунд | `docker compose logs`. Код выхода выпуска — 1 |

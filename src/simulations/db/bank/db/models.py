@@ -132,16 +132,16 @@ class BankIdempotencyClaim(Base):
 
 
 class IdempotencyRecord(Base):
-    """
-    Таблица дедупликации и кэширования идемпотентных запросов перевода средств.
-    """
+    """Хранит запись дедупликации и кэшированный подписанный ответ идемпотентной операции."""
+
     __tablename__ = "idempotency_records"
     id = Column(String, primary_key=True, default=generate_uuid)
     key = Column(String, unique=True, nullable=False, index=True)
+    operation_type = Column(String, nullable=True, default="bank_transfer")
     from_account_id = Column(String, ForeignKey("accounts.id"), nullable=False, index=True)
     to_account_id = Column(String, ForeignKey("accounts.id"), nullable=False, index=True)
     amount = Column(EncryptedDecimal, nullable=False)
-    transaction_id = Column(String, ForeignKey("transactions.id"), nullable=False, index=True)
+    transaction_id = Column(String, ForeignKey("transactions.id"), nullable=True, index=True)
     response_payload = Column(EncryptedText, nullable=True)
     created_at = Column(DateTime, default=get_moscow_now)
 

@@ -76,9 +76,10 @@ def test_caddyfile_security_headers():
 def test_caddyfile_streaming_timeouts():
     """Проверяет увеличенные таймауты для LLM и SSE streaming (180 секунд)."""
     content = load_caddyfile()
-    assert "response_header_timeout 180s" in content
-    assert "read_timeout 180s" in content
-    assert "write_timeout 180s" in content
+    assert "60s" not in content
+    assert content.count("response_header_timeout 180s") >= 2
+    assert content.count("read_timeout 180s") >= 2
+    assert content.count("write_timeout 180s") >= 2
 
 
 def test_caddyfile_internal_inter_service_tls_routing():
@@ -94,10 +95,10 @@ def test_internal_sites_bind_only_docker_networks():
     content = load_caddyfile()
     assert "172.16.0.0/12" not in content
     assert "bind 10.90.10.10" in content
-    assert content.count("bind 10.90.20.10 10.90.30.10") == 2
-    assert "remote_ip 10.90.10.1 10.90.20.1 10.90.30.1" in content
+    assert content.count("bind 10.90.20.10 10.90.30.10 10.90.40.10") == 2
+    assert "remote_ip 10.90.10.1 10.90.20.1 10.90.30.1 10.90.40.1" in content
     assert "abort @docker_proxy" in content
-    assert "not remote_ip 10.90.20.0/24 10.90.30.0/24" in content
+    assert "not remote_ip 10.90.20.0/24 10.90.30.0/24 10.90.40.0/24" in content
     public_block = content.split("simulation-api.internal", 1)[0]
     assert "admin.fin-ai-agent.ru" in public_block
     assert "bind 10.90.20.10" not in public_block
@@ -107,6 +108,8 @@ def test_public_site_presents_platform_certificate_and_rejects_bank_client():
     """Проверяет сертификат платформы и отказ банку на публичном входе."""
     content = load_caddyfile()
     assert "tls /etc/caddy/edge/caddy.crt /etc/caddy/edge/caddy.key" in content
+    assert content.count("tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key") == 2
+    assert "tls internal" not in content
     assert "admin_server.key" not in content
     assert "request_header X-Edge-Client-Subject {tls_client_subject}" in content
     assert "header_regexp X-Edge-Client-Subject bank_service|bank_operator|bank-simulation" in content

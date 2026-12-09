@@ -77,10 +77,14 @@ from fastapi.security import OAuth2PasswordRequestForm
 
 try:
     from src.common.llm import default_llm_client
+    from src.common.llm.client import sanitize_llm_error_text
     from src.common.logger import log_error, log_info, log_success, log_warning
+    from src.common.redis_factory import redis_connection_kwargs
 except ImportError:
     from common.llm import default_llm_client
+    from common.llm.client import sanitize_llm_error_text
     from common.logger import log_error, log_info, log_success, log_warning
+    from common.redis_factory import redis_connection_kwargs
 
 VALID_AGENTS = {"main", "bank", "invest", "digital"}
 VALID_ACTIONS = {"upsert", "delete"}
@@ -92,14 +96,13 @@ MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "")
 
 minio_http_client = None
 minio_ca = os.getenv("MINIO_SSL_CA_CERTS", "/certs/ca.crt")
-if settings.MINIO_SECURE and os.path.exists(minio_ca):
-    try:
-        minio_http_client = urllib3.PoolManager(
-            ca_certs=minio_ca,
-            cert_reqs="CERT_REQUIRED",
-        )
-    except Exception as ce:
-        log_warning("MinIO", f"Не удалось инициализировать PoolManager с CA: {ce}")
+if settings.MINIO_SECURE:
+    if not minio_ca or not os.path.isfile(minio_ca):
+        raise RuntimeError(f"TLS MinIO включён, но файл CA не найден: {minio_ca}")
+    minio_http_client = urllib3.PoolManager(
+        ca_certs=minio_ca,
+        cert_reqs="CERT_REQUIRED",
+    )
 
 minio_client = Minio(
     MINIO_URL,
@@ -115,13 +118,11 @@ REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "")
 REDIS_SSL_CA = os.getenv("REDIS_SSL_CA_CERTS", "/certs/ca.crt")
 
-from src.common.redis_factory import redis_connection_kwargs
-
 redis_kwargs = redis_connection_kwargs(
     REDIS_HOST,
     REDIS_PORT,
     REDIS_PASSWORD,
-    use_ssl=settings.REDIS_SSL and os.path.exists(REDIS_SSL_CA),
+    use_ssl=settings.REDIS_SSL,
     ca_file=REDIS_SSL_CA,
 )
 redis_client = redis.Redis(**redis_kwargs)
@@ -474,12 +475,53 @@ def _memory_record_login_failure(key: str, now: float) -> int:
         return len(stamps)
 
 
+def _memory_clear_login_failures(key: str) -> None:
+    """Синхронно очищает счётчик неудачных входов в памяти процесса."""
+    with _login_failure_lock:
+        _in_memory_login_failures.pop(key, None)
+
+
+def _is_login_failure_blocked(failed_key: str) -> bool:
+    """Проверяет превышение лимита неудачных попыток входа через Redis с in-memory fallback."""
+    if redis_client:
+        try:
+            failed_count = int(redis_client.get(failed_key) or 0)
+            return failed_count >= _LOGIN_FAILURE_LIMIT
+        except Exception as e:
+            log_warning("RateLimit", f"Failed to check failed attempts in Redis: {e}")
+    return _memory_login_failure_count(failed_key, time.time()) >= _LOGIN_FAILURE_LIMIT
+
+
+def _record_login_failure(failed_key: str) -> None:
+    """Фиксирует неудачную попытку входа в Redis или потокобезопасном in-memory хранилище."""
+    if redis_client:
+        try:
+            curr = redis_client.incr(failed_key)
+            if curr == 1:
+                redis_client.expire(failed_key, _LOGIN_FAILURE_WINDOW_SECONDS)
+            return
+        except Exception as e:
+            log_warning("RateLimit", f"Failed to increment failed attempts in Redis: {e}")
+    _memory_record_login_failure(failed_key, time.time())
+
+
+def _clear_login_failures(failed_key: str) -> None:
+    """Сбрасывает счётчик неудачных попыток входа в Redis и локальном кэше процесса."""
+    _memory_clear_login_failures(failed_key)
+    if redis_client:
+        try:
+            redis_client.delete(failed_key)
+        except Exception:
+            pass
+
+
 def check_and_record_totp_replay(username: str, totp_code: str, window_seconds: int = 90) -> bool:
     """
     Атомарно проверяет и регистрирует одноразовый TOTP код (защита от Replay Attack и TOCTOU гонок).
     Возвращает True если код уникален и успешно зафиксирован, False если код уже был использован.
     """
-    replay_key = f"totp_used:{username}:{totp_code}"
+    normalized_user = (username or "admin").strip().lower()
+    replay_key = f"totp_used:{normalized_user}:{totp_code}"
     now = time.time()
     if redis_client:
         try:
@@ -489,13 +531,9 @@ def check_and_record_totp_replay(username: str, totp_code: str, window_seconds: 
         except Exception as e:
             log_warning("Auth", f"Redis недоступен для TOTP replay check ({e})")
             if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
-                from src.admin_server.fastapi.security import ReplayStoreUnavailable
-
                 raise ReplayStoreUnavailable("Проверка TOTP недоступна") from e
 
     if not redis_client and os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
-        from src.admin_server.fastapi.security import ReplayStoreUnavailable
-
         raise ReplayStoreUnavailable("Проверка TOTP недоступна")
 
     # In-memory fallback с потокобезопасной блокировкой
@@ -542,53 +580,27 @@ async def login(
 
     # Защита от подбора пароля: не более 5 неудачных попыток в течение 5 минут
     failed_key = f"ratelimit:login_failed:{client_ip}"
-    try:
-        failed_count = int(redis_client.get(failed_key) or 0)
-        if failed_count >= 5:
-            log_warning("Auth", f"Account lockout: IP {client_ip} has 5+ failed login attempts")
-            await audit.log_audit_event(
-                db,
-                actor=form_data.username,
-                action="AUTH_LOCKOUT",
-                status="WARNING",
-                actor_ip=client_ip,
-                details="Account lockout (5+ failed attempts)",
-            )
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many failed login attempts. IP temporarily blocked for 5 minutes.",
-            )
-    except HTTPException:
-        raise
-    except Exception as e:
-        log_warning("Auth", f"Failed to check failed attempts in Redis: {e}")
-        if _memory_login_failure_count(failed_key, time.time()) >= _LOGIN_FAILURE_LIMIT:
-            log_warning("Auth", f"Account lockout: IP {client_ip} has 5+ failed login attempts")
-            await audit.log_audit_event(
-                db,
-                actor=form_data.username,
-                action="AUTH_LOCKOUT",
-                status="WARNING",
-                actor_ip=client_ip,
-                details="Account lockout (5+ failed attempts)",
-            )
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many failed login attempts. IP temporarily blocked for 5 minutes.",
-            )
+    if _is_login_failure_blocked(failed_key):
+        log_warning("Auth", f"Account lockout: IP {client_ip} has 5+ failed login attempts")
+        await audit.log_audit_event(
+            db,
+            actor=form_data.username,
+            action="AUTH_LOCKOUT",
+            status="WARNING",
+            actor_ip=client_ip,
+            details="Account lockout (5+ failed attempts)",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. IP temporarily blocked for 5 minutes.",
+        )
 
     matched_user = next(
         (u for u in VALID_ADMIN_USERS if secrets.compare_digest(form_data.username, u)),
         None,
     )
     if not matched_user:
-        try:
-            curr = redis_client.incr(failed_key)
-            if curr == 1:
-                redis_client.expire(failed_key, 300)
-        except Exception as e:
-            log_warning("RateLimit", f"Failed to increment login failed attempts in Redis: {e}")
-            _memory_record_login_failure(failed_key, time.time())
+        _record_login_failure(failed_key)
         log_warning(
             "Auth",
             f"Failed login attempt for user: {form_data.username} from IP: {client_ip}",
@@ -603,23 +615,18 @@ async def login(
         )
         raise HTTPException(status_code=400, detail="Incorrect username or password")
 
+    normalized_user = matched_user.lower()
     expected_hash = settings.get_password_hash_for_user(matched_user)
     if not expected_hash:
         log_error("Auth", f"Server not configured: password hash missing for user {matched_user}")
         raise HTTPException(status_code=500, detail="Server not configured: password hash missing")
 
     if not verify_password(form_data.password, expected_hash):
-        try:
-            curr = redis_client.incr(failed_key)
-            if curr == 1:
-                redis_client.expire(failed_key, 300)
-        except Exception as e:
-            log_warning("RateLimit", f"Failed to increment login failed attempts in Redis: {e}")
-            _memory_record_login_failure(failed_key, time.time())
+        _record_login_failure(failed_key)
         log_warning("Auth", f"Failed login attempt (bad password) from IP: {client_ip}")
         await audit.log_audit_event(
             db,
-            actor=form_data.username,
+            actor=matched_user,
             action="AUTH_LOGIN_FAILED",
             status="FAILURE",
             actor_ip=client_ip,
@@ -629,7 +636,7 @@ async def login(
 
     # ВТОРОЙ ФАКТОР: Проверка одноразового TOTP-кода (RFC 6238)
     totp_code = (otp_code or x_otp_code or "").strip()
-    pending_secret = get_pending_totp_secret(form_data.username, redis_conn=redis_client)
+    pending_secret = get_pending_totp_secret(normalized_user, redis_conn=redis_client)
     is_2fa_required = settings.is_2fa_enabled()
 
     if is_2fa_required or totp_code:
@@ -637,7 +644,7 @@ async def login(
             log_warning("Auth", f"Login attempt without required 2FA code from IP: {client_ip}")
             await audit.log_audit_event(
                 db,
-                actor=form_data.username,
+                actor=matched_user,
                 action="AUTH_2FA_REQUIRED",
                 status="WARNING",
                 actor_ip=client_ip,
@@ -648,29 +655,27 @@ async def login(
                 headers={"WWW-Authenticate": "Bearer", "X-2FA-Required": "true"},
             )
 
-        if form_data.username.lower() == "admin":
-            target_secret = settings.ADMIN_TOTP_SECRET or pending_secret
+        totp_setting_key = _totp_setting_key(normalized_user)
+        try:
+            stored_secret = await crud.get_system_setting(db, totp_setting_key)
+        except Exception:
+            stored_secret = None
+        if normalized_user == "admin":
+            existing_secret = settings.ADMIN_TOTP_SECRET or stored_secret
         else:
-            stored_secret = await crud.get_system_setting(
-                db, f"{form_data.username.upper()}_TOTP_SECRET"
-            )
-            target_secret = stored_secret or pending_secret
+            env_secret = os.getenv(totp_setting_key, "").strip()
+            existing_secret = stored_secret or env_secret
 
-        if not target_secret or not verify_totp_code(target_secret, totp_code):
-            try:
-                curr = redis_client.incr(failed_key)
-                if curr == 1:
-                    redis_client.expire(failed_key, 300)
-            except Exception as e:
-                log_warning(
-                    "RateLimit",
-                    f"Failed to increment login failed attempts in Redis: {e}",
-                )
-                _memory_record_login_failure(failed_key, time.time())
+        # При активной привязке/восстановлении новый pending_secret имеет приоритет над старым секретом.
+        used_pending_secret = False
+        if pending_secret and verify_totp_code(pending_secret, totp_code):
+            used_pending_secret = True
+        elif not (existing_secret and verify_totp_code(existing_secret, totp_code)):
+            _record_login_failure(failed_key)
             log_warning("Auth", f"Failed login attempt (bad 2FA TOTP code) from IP: {client_ip}")
             await audit.log_audit_event(
                 db,
-                actor=form_data.username,
+                actor=matched_user,
                 action="AUTH_2FA_FAILED",
                 status="FAILURE",
                 actor_ip=client_ip,
@@ -684,7 +689,7 @@ async def login(
 
         try:
             totp_is_fresh = check_and_record_totp_replay(
-                form_data.username, totp_code, window_seconds=90
+                normalized_user, totp_code, window_seconds=90
             )
         except ReplayStoreUnavailable as replay_error:
             raise HTTPException(
@@ -699,7 +704,7 @@ async def login(
             )
             await audit.log_audit_event(
                 db,
-                actor=form_data.username,
+                actor=matched_user,
                 action="AUTH_2FA_REPLAY_ATTACK",
                 status="FAILURE",
                 actor_ip=client_ip,
@@ -711,17 +716,13 @@ async def login(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        # Если валидация прошла успешно и это был первичный онбординг (pending_secret):
-        if pending_secret and (not settings.ADMIN_TOTP_SECRET or target_secret == pending_secret):
+        # Если подтверждён новый секрет онбординга или восстановления, сохраняем его и инвалидируем pending.
+        if used_pending_secret and pending_secret:
             # Персистентное сохранение в зашифрованное хранилище БД (AES-256-GCM)
             try:
                 await crud.set_system_setting(
                     db,
-                    key=(
-                        "ADMIN_TOTP_SECRET"
-                        if form_data.username.lower() == "admin"
-                        else f"{form_data.username.upper()}_TOTP_SECRET"
-                    ),
+                    key=totp_setting_key,
                     value=pending_secret,
                     description="Admin TOTP 2FA secret (AES-256-GCM encrypted)",
                 )
@@ -731,43 +732,40 @@ async def login(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Не удалось сохранить секрет 2FA",
                 ) from e
-            if form_data.username.lower() == "admin":
+            if normalized_user == "admin":
                 settings.ADMIN_TOTP_SECRET = pending_secret
-            clear_pending_totp_secret(form_data.username, redis_conn=redis_client)
+            clear_pending_totp_secret(normalized_user, redis_conn=redis_client)
             await audit.log_audit_event(
                 db,
-                actor=form_data.username,
+                actor=matched_user,
                 action="AUTH_2FA_ONBOARDED_PERSISTED",
                 status="SUCCESS",
                 actor_ip=client_ip,
                 details="2FA successfully onboarded and persisted to encrypted storage",
             )
 
-        # Отмечает завершение привязки 2FA в Redis
+        # Отмечает завершение привязки 2FA в Redis по нормализованному имени пользователя
         if redis_client:
             try:
-                redis_client.set(f"auth:totp_enrolled:{form_data.username}", "1")
+                redis_client.set(f"auth:totp_enrolled:{normalized_user}", "1")
             except Exception:
                 pass
 
     # Сбрасывает счетчик неудачных попыток при успешной авторизации
-    try:
-        redis_client.delete(failed_key)
-    except Exception:
-        pass
+    _clear_login_failures(failed_key)
 
     # Определение роли пользователя согласно ролевой матрице RBAC
-    user_role = USER_ROLE_MAPPING.get(form_data.username, Role.OPERATOR)
+    user_role = USER_ROLE_MAPPING.get(matched_user, Role.OPERATOR)
 
-    access_token = create_access_token(data={"sub": form_data.username}, role=user_role)
-    refresh_token = create_refresh_token(data={"sub": form_data.username}, role=user_role)
+    access_token = create_access_token(data={"sub": matched_user}, role=user_role)
+    refresh_token = create_refresh_token(data={"sub": matched_user}, role=user_role)
     log_success(
         "Auth",
         f"Successful login with 2FA verification from IP: {client_ip}, role: {user_role.value}",
     )
     await audit.log_audit_event(
         db,
-        actor=form_data.username,
+        actor=matched_user,
         action="AUTH_LOGIN_SUCCESS",
         status="SUCCESS",
         actor_ip=client_ip,
@@ -807,53 +805,64 @@ async def get_role_matrix(current_user: CurrentUser = Depends(get_current_user))
     return schemas.RoleMatrixResponse(roles=roles_info, all_permissions=sorted([p.value for p in Permission]))
 
 
+def _totp_setting_key(username: str) -> str:
+    """Возвращает единый ключ хранения TOTP-секрета пользователя в настройках."""
+    normalized = (username or "admin").strip()
+    return "ADMIN_TOTP_SECRET" if normalized.lower() == "admin" else f"{normalized.upper()}_TOTP_SECRET"
+
+
 async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool:
     """Проверяет, завершена ли первичная привязка 2FA хотя бы одним успешным входом."""
+    normalized_user = (username or "admin").strip().lower()
     if redis_client:
         try:
-            val = redis_client.get(f"auth:totp_enrolled:{username}")
+            val = redis_client.get(f"auth:totp_enrolled:{normalized_user}")
             if val is not None:
                 return str(val) == "1"
         except Exception:
             pass
+    setting_key = _totp_setting_key(normalized_user)
     try:
-        setting_key = "ADMIN_TOTP_SECRET" if username == "admin" else f"ADMIN_TOTP_SECRET_{username.upper()}"
         db_secret = await crud.get_system_setting(db, setting_key)
         if db_secret:
             if redis_client:
                 try:
-                    redis_client.set(f"auth:totp_enrolled:{username}", "1")
+                    redis_client.set(f"auth:totp_enrolled:{normalized_user}", "1")
                 except Exception:
                     pass
             return True
     except Exception:
         pass
-    if username == "admin":
-        try:
-            from db.models import AuditLog
-            from sqlalchemy import select
+    if normalized_user != "admin":
+        if os.getenv(setting_key, "").strip():
+            return True
+        return False
+    try:
+        from db.models import AuditLog
+        from sqlalchemy import select
 
-            res = await db.execute(
-                select(AuditLog.id)
-                .where(AuditLog.action.in_(["AUTH_LOGIN_SUCCESS", "AUTH_2FA_ONBOARDED_PERSISTED"]))
-                .limit(1)
-            )
-            has_login = res.scalar_one_or_none() is not None
-            if has_login and redis_client:
-                try:
-                    redis_client.set("auth:totp_enrolled:admin", "1")
-                except Exception:
-                    pass
-            return has_login
-        except Exception:
-            pass
+        res = await db.execute(
+            select(AuditLog.id)
+            .where(AuditLog.action.in_(["AUTH_LOGIN_SUCCESS", "AUTH_2FA_ONBOARDED_PERSISTED"]))
+            .limit(1)
+        )
+        has_login = res.scalar_one_or_none() is not None
+        if has_login and redis_client:
+            try:
+                redis_client.set("auth:totp_enrolled:admin", "1")
+            except Exception:
+                pass
+        return has_login
+    except Exception:
+        pass
     return False
 
 
 @app.get("/api/auth/2fa/status")
-async def get_2fa_status(db: AsyncSession = Depends(get_db)):
+async def get_2fa_status(db: AsyncSession = Depends(get_db), username: str = "admin"):
     """Возвращает статус активности обязательной двухфакторной аутентификации 2FA."""
-    enrolled = await check_totp_enrolled(db)
+    target_user = username if isinstance(username, str) and username.strip() else "admin"
+    enrolled = await check_totp_enrolled(db, username=target_user)
     return {
         "enabled": settings.is_2fa_enabled(),
         "enrolled": enrolled,
@@ -875,7 +884,7 @@ async def pair_2fa(
     Защищен ограничением частоты запросов (rate limiting) и аудитом.
     """
     client_ip = get_client_ip(request)
-    failed_key = f"failed_logins:{client_ip}"
+    failed_key = f"ratelimit:login_failed:{client_ip}"
     if not check_rate_limit(f"2fa_pair:{client_ip}", max_requests=10, window_seconds=60):
         log_warning("Auth", f"Too many 2FA pair attempts from IP: {client_ip} (In-Memory)")
         raise HTTPException(
@@ -883,46 +892,30 @@ async def pair_2fa(
             detail="Too many requests. Please try again later.",
         )
 
-    # Защита от брутфорса
-    if redis_client:
-        try:
-            failed_attempts = int(redis_client.get(failed_key) or 0)
-            if failed_attempts >= 5:
-                log_warning(
-                    "Auth",
-                    f"Too many failed login/2fa-pair attempts from IP: {client_ip}",
-                )
-                await audit.log_audit_event(
-                    db,
-                    actor=payload.username,
-                    action="AUTH_RATE_LIMIT_BLOCKED",
-                    status="FAILURE",
-                    actor_ip=client_ip,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many failed attempts. Please try again later.",
-                )
-        except HTTPException:
-            raise
-        except Exception as e:
-            log_warning("RateLimit", f"Failed to check 2FA rate limit in Redis: {e}")
+    # Единая защита от брутфорса через Redis с потокобезопасным in-memory fallback
+    if _is_login_failure_blocked(failed_key):
+        log_warning(
+            "Auth",
+            f"Too many failed login/2fa-pair attempts from IP: {client_ip}",
+        )
+        await audit.log_audit_event(
+            db,
+            actor=payload.username,
+            action="AUTH_RATE_LIMIT_BLOCKED",
+            status="FAILURE",
+            actor_ip=client_ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Please try again later.",
+        )
 
     matched_user = next(
         (u for u in VALID_ADMIN_USERS if secrets.compare_digest(payload.username, u)),
         None,
     )
     if not matched_user:
-        if redis_client:
-            try:
-                curr = redis_client.incr(failed_key)
-                if curr == 1:
-                    redis_client.expire(failed_key, 300)
-            except Exception as e:
-                log_warning(
-                    "RateLimit",
-                    f"Failed to increment 2FA failed attempts in Redis: {e}",
-                )
+        _record_login_failure(failed_key)
         log_warning(
             "Auth",
             f"Failed 2FA pair attempt for user: {payload.username} from IP: {client_ip}",
@@ -937,26 +930,18 @@ async def pair_2fa(
         )
         raise HTTPException(status_code=400, detail="Incorrect username or password")
 
-    expected_hash = settings.get_password_hash_for_user(payload.username)
+    normalized_user = matched_user.lower()
+    expected_hash = settings.get_password_hash_for_user(matched_user)
     if not expected_hash:
-        log_error("Auth", f"User {payload.username} has no password configured")
+        log_error("Auth", f"User {matched_user} has no password configured")
         raise HTTPException(status_code=400, detail="Incorrect username or password")
 
     if not verify_password(payload.password, expected_hash):
-        if redis_client:
-            try:
-                curr = redis_client.incr(failed_key)
-                if curr == 1:
-                    redis_client.expire(failed_key, 300)
-            except Exception as e:
-                log_warning(
-                    "RateLimit",
-                    f"Failed to increment 2FA failed attempts in Redis: {e}",
-                )
+        _record_login_failure(failed_key)
         log_warning("Auth", f"Failed 2FA pair attempt (bad password) from IP: {client_ip}")
         await audit.log_audit_event(
             db,
-            actor=payload.username,
+            actor=matched_user,
             action="AUTH_2FA_PAIR_FAILED",
             status="FAILURE",
             actor_ip=client_ip,
@@ -964,21 +949,24 @@ async def pair_2fa(
         )
         raise HTTPException(status_code=400, detail="Incorrect username or password")
 
-    is_enrolled = await check_totp_enrolled(db, username=payload.username)
+    is_enrolled = await check_totp_enrolled(db, username=normalized_user)
 
     # Проверка recovery / bootstrap токена администратора (полная изоляция от токенов агентов)
     expected_setup_token = os.getenv("ADMIN_SETUP_TOKEN", "").strip()
+    supplied_setup_token = (payload.setup_token or "").strip()
     has_valid_setup_token = bool(
-        payload.setup_token
+        supplied_setup_token
         and expected_setup_token
-        and secrets.compare_digest(payload.setup_token.strip(), expected_setup_token)
+        and secrets.compare_digest(supplied_setup_token, expected_setup_token)
     )
 
     if is_enrolled and not has_valid_setup_token:
+        if supplied_setup_token:
+            _record_login_failure(failed_key)
         log_warning("Auth", f"2FA pair request rejected: already enrolled for IP: {client_ip}")
         await audit.log_audit_event(
             db,
-            actor=payload.username,
+            actor=matched_user,
             action="AUTH_2FA_PAIR_REJECTED",
             status="FAILURE",
             actor_ip=client_ip,
@@ -991,29 +979,25 @@ async def pair_2fa(
             ),
         )
 
-    # Сбрасывает счетчик неудачных попыток при успешной проверке пароля
-    if redis_client:
-        try:
-            redis_client.delete(failed_key)
-        except Exception:
-            pass
+    # Сбрасывает счетчик неудачных попыток только после прохождения пароля и проверки допуска.
+    _clear_login_failures(failed_key)
 
     # 1. Если это супер-администратор и ADMIN_TOTP_SECRET уже настроен:
     #    - Отдаёт настроенный постоянный секрет супер-администратора.
     # 2. Для оператора, аудитора или при первом онбординге:
     #    - Генерирует новый персональный 160-битный секрет и сохраняет его в pending до подтверждения кодом.
-    if settings.ADMIN_TOTP_SECRET and payload.username.lower() == "admin":
+    if settings.ADMIN_TOTP_SECRET and normalized_user == "admin":
         secret = settings.ADMIN_TOTP_SECRET
     else:
         secret = generate_totp_secret()
-        set_pending_totp_secret(payload.username, secret, ttl_seconds=300, redis_conn=redis_client)
+        set_pending_totp_secret(normalized_user, secret, ttl_seconds=300, redis_conn=redis_client)
 
-    uri = get_totp_uri(secret, username=payload.username)
+    uri = get_totp_uri(secret, username=matched_user)
     qr_svg = generate_qr_svg(uri)
 
     await audit.log_audit_event(
         db,
-        actor=payload.username,
+        actor=matched_user,
         action="AUTH_2FA_PAIR_PROVISIONED",
         status="SUCCESS",
         actor_ip=client_ip,
@@ -1770,8 +1754,8 @@ async def llm_analyze(
         return schemas.LLMAnalyzeResponse(**parsed)
 
     except Exception as e:
-        log_error("LLM", f"Error in analyze: {e!s}")
-        raise HTTPException(status_code=500, detail=f"LLM Error: {e!s}")
+        log_error("LLM", f"Error in analyze: {sanitize_llm_error_text(e)}")
+        raise HTTPException(status_code=500, detail="LLM Error") from None
 
 
 @app.post("/api/llm/find_repealed", response_model=schemas.LLMRepealedResponse)
@@ -1825,8 +1809,8 @@ async def llm_find_repealed(
         return schemas.LLMRepealedResponse(**data)
 
     except Exception as e:
-        log_error("LLM", f"Error in find_repealed: {e!s}")
-        raise HTTPException(status_code=500, detail=f"LLM Error: {e!s}")
+        log_error("LLM", f"Error in find_repealed: {sanitize_llm_error_text(e)}")
+        raise HTTPException(status_code=500, detail="LLM Error") from None
 
 
 # --- МАРШРУТЫ: УПРАВЛЕНИЕ ЗАЯВКАМИ АГЕНТОВ ---

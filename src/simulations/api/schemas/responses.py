@@ -53,11 +53,14 @@ class AccountResponse(BaseResponseModel):
 
 
 class CardResponse(BaseResponseModel):
+    """Описывает банковскую карту и необязательную подписанную квитанцию мутации."""
+
     id: str | None = None
     account_id: str | None = None
     card_number: str | None = None
     status: str | None = "active"
     created_at: dt.datetime | None = None
+    signed_receipt: dict[str, Any] | None = None
 
 
 class TransactionResponse(BaseResponseModel):
@@ -83,7 +86,7 @@ class BankAnalyticsTransactionResponse(TransactionResponse):
 
 
 class AutoPaymentResponse(BaseResponseModel):
-    """Возвращает исходную и текущую даты автоплатежа, если они известны."""
+    """Возвращает исходную и текущую даты автоплатежа и необязательную подписанную квитанцию."""
 
     id: str | None = None
     account_id: str | None = None
@@ -93,6 +96,7 @@ class AutoPaymentResponse(BaseResponseModel):
     first_payment_date: dt.date | None = None
     next_payment_date: dt.date | None = None
     is_active: bool | None = True
+    signed_receipt: dict[str, Any] | None = None
 
 
 # ============================================================================

@@ -283,3 +283,42 @@ def test_failed_maturity_payout_does_not_compound_interest_again(monkeypatch):
 
     asyncio.run(_test())
 
+
+def test_process_broker_accounts_uses_decimal_noise_and_half_up_rounding(monkeypatch):
+    """Использует Decimal без float и округление ROUND_HALF_UP при расчёте доходности и комиссии."""
+    from src.simulations.db.invest.db.models import BrokerAccount, InvestmentStrategy
+    from src.simulations.workers.invest_eod import tasks as invest_eod
+
+    async def _test():
+        strategy = InvestmentStrategy(
+            id="strat-half-up",
+            name="Сбалансированная",
+            risk_level="Medium",
+            expected_yield=Decimal("12.00"),
+            commission_fee=Decimal("10.00"),
+        )
+        # noise=0 (randint=0) -> 1.00% доход на 1005.50 = 10.055 -> ROUND_HALF_UP = 10.06, fee = 1.006 -> 1.01
+        acc = BrokerAccount(
+            id="br-1",
+            client_id="cl-br",
+            account_number="40801810000000000001",
+            balance=Decimal("1005.50"),
+            monthly_income=Decimal("0.00"),
+            status="active",
+            next_commission_date=datetime(2026, 10, 1),
+            strategy=strategy,
+        )
+        invest_session = AsyncMock()
+        invest_session.commit = AsyncMock()
+        mock_res = MagicMock()
+        mock_res.scalars().all.return_value = [acc]
+        invest_session.execute = AsyncMock(return_value=mock_res)
+        monkeypatch.setattr(invest_eod.random, "randint", lambda _a, _b: 0)
+
+        await invest_eod.process_broker_accounts(invest_session, date(2026, 10, 1))
+
+        assert acc.monthly_income == Decimal("10.06")
+        assert acc.balance == Decimal("1014.55")
+
+    asyncio.run(_test())
+
