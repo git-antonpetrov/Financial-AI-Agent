@@ -17,6 +17,57 @@ ADMIN_CLIENT_ROLE = "admin_operator"
 ADMIN_DEVICE_VALIDITY_DAYS = 90
 
 
+def admin_device_subject() -> x509.Name:
+    """Возвращает фиксированный субъект сертификата рабочей станции администратора."""
+    return x509.Name([
+        x509.NameAttribute(NameOID.COUNTRY_NAME, "RU"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Financial AI Agent Platform"),
+        x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, ADMIN_CLIENT_ROLE),
+        x509.NameAttribute(NameOID.COMMON_NAME, ADMIN_CLIENT_COMMON_NAME),
+    ])
+
+
+def admin_device_key_usage() -> x509.KeyUsage:
+    """Разрешает рабочей станции только цифровую подпись."""
+    return x509.KeyUsage(
+        digital_signature=True,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        key_cert_sign=False,
+        crl_sign=False,
+        encipher_only=False,
+        decipher_only=False,
+    )
+
+
+def sign_admin_device_certificate(
+    public_key: rsa.RSAPublicKey,
+    serial_number: int,
+    now: datetime.datetime,
+    ca_cert: x509.Certificate,
+    ca_key: rsa.RSAPrivateKey,
+) -> x509.Certificate:
+    """Выпускает ClientAuth для рабочего места без права подписывать сертификаты."""
+    expires_at = min(ca_cert.not_valid_after_utc, now + datetime.timedelta(days=ADMIN_DEVICE_VALIDITY_DAYS))
+    return (
+        x509.CertificateBuilder()
+        .subject_name(admin_device_subject())
+        .issuer_name(ca_cert.subject)
+        .public_key(public_key)
+        .serial_number(serial_number)
+        .not_valid_before(max(ca_cert.not_valid_before_utc, now - datetime.timedelta(minutes=5)))
+        .not_valid_after(expires_at)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(admin_device_key_usage(), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+
 class CertificateIssuer:
     """
     Эмитент X.509 сертификатов, подписанных доверенным Root CA.
@@ -170,40 +221,8 @@ class CertificateIssuer:
         now: datetime.datetime,
     ) -> x509.Certificate:
         """Подписывает открытый ключ устройства с фиксированным профилем администратора."""
-        ca_cert = self.ca_engine.get_ca_cert()
-        ca_key = self.ca_engine.get_ca_private_key()
-        subject = x509.Name([
-            x509.NameAttribute(NameOID.COUNTRY_NAME, "RU"),
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Financial AI Agent Platform"),
-            x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, ADMIN_CLIENT_ROLE),
-            x509.NameAttribute(NameOID.COMMON_NAME, ADMIN_CLIENT_COMMON_NAME),
-        ])
-        key_usage = x509.KeyUsage(
-            digital_signature=True,
-            content_commitment=False,
-            key_encipherment=False,
-            data_encipherment=False,
-            key_agreement=False,
-            key_cert_sign=False,
-            crl_sign=False,
-            encipher_only=False,
-            decipher_only=False,
-        )
-        expires_at = min(ca_cert.not_valid_after_utc, now + datetime.timedelta(days=ADMIN_DEVICE_VALIDITY_DAYS))
-        return (
-            x509.CertificateBuilder()
-            .subject_name(subject)
-            .issuer_name(ca_cert.subject)
-            .public_key(public_key)
-            .serial_number(serial_number)
-            .not_valid_before(max(ca_cert.not_valid_before_utc, now - datetime.timedelta(minutes=5)))
-            .not_valid_after(expires_at)
-            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .add_extension(key_usage, critical=True)
-            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
-            .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
-            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
-            .sign(ca_key, hashes.SHA256())
+        return sign_admin_device_certificate(
+            public_key, serial_number, now, self.ca_engine.get_ca_cert(), self.ca_engine.get_ca_private_key()
         )
 
     @staticmethod

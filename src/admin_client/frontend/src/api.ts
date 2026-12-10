@@ -39,3 +39,13 @@ export const localFetch = async (endpoint: string, options: RequestInit = {}): P
     headers,
   })
 }
+
+/** Запускает продление в локальном API и сообщает, требуется ли повторный вход. */
+export async function requestCertificateRenewal(): Promise<'renewed' | 'not_due' | 'sign_in' | 'failed'> {
+  const response = await localFetch('/api/local/security/enrollment/renew', { method: 'POST' })
+  if (response.status === 401) return 'sign_in'
+  if (!response.ok) return 'failed'
+  const result: { status?: string } = await response.json()
+  if (result.status === 'renewed' || result.status === 'not_due') return result.status
+  return 'failed'
+}

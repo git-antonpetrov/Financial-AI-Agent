@@ -25,14 +25,16 @@ def test_windows_enrollment_routes_require_ipc_secret(
     ipc_client: TestClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Отклоняет анонимные и межсайтовые запросы до доступа к хранилищу."""
-    get_status, prepare, install = Mock(), Mock(), Mock()
+    get_status, prepare, install, renew = Mock(), Mock(), Mock(), Mock()
     monkeypatch.setattr(main, "get_enrollment_status", get_status)
     monkeypatch.setattr(main, "prepare_request", prepare)
     monkeypatch.setattr(main, "install_response", install)
+    monkeypatch.setattr(main, "renew_windows_identity", renew)
 
     assert ipc_client.get(_ENROLLMENT_URL).status_code == 403
     assert ipc_client.post(f"{_ENROLLMENT_URL}/request").status_code == 403
     assert ipc_client.post(f"{_ENROLLMENT_URL}/install").status_code == 403
+    assert ipc_client.post(f"{_ENROLLMENT_URL}/renew").status_code == 403
     rejected = ipc_client.post(
         f"{_ENROLLMENT_URL}/request", headers={**_IPC_HEADERS, "Origin": "https://untrusted.example"},
     )
@@ -40,6 +42,7 @@ def test_windows_enrollment_routes_require_ipc_secret(
     get_status.assert_not_called()
     prepare.assert_not_called()
     install.assert_not_called()
+    renew.assert_not_called()
 
 
 def test_windows_enrollment_exposes_public_csr_and_installs_response(
@@ -174,3 +177,23 @@ def test_windows_enrollment_can_restart_pending_request(
     assert response.status_code == 200
     assert response.json() == request
     prepare.assert_called_once_with(replace_pending=True)
+
+
+def test_renewal_ipc_requires_local_session_and_keeps_it_after_success(
+    ipc_client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Запускает продление с удалённой сессией по IPC без отдельного одобрения."""
+    remote_client = Mock()
+    remote_client.is_authenticated.return_value = False
+    monkeypatch.setattr(main, "remote_client", remote_client)
+    renew = Mock(return_value={"status": "renewed"})
+    monkeypatch.setattr(main, "renew_windows_identity", renew)
+
+    assert ipc_client.post(f"{_ENROLLMENT_URL}/renew", headers=_IPC_HEADERS).status_code == 401
+    renew.assert_not_called()
+    remote_client.is_authenticated.return_value = True
+    response = ipc_client.post(f"{_ENROLLMENT_URL}/renew", headers=_IPC_HEADERS)
+    assert response.status_code == 200
+    assert response.json() == {"status": "renewed"}
+    renew.assert_called_once_with(remote_client.renew_device_certificate)
+    remote_client.logout.assert_not_called()

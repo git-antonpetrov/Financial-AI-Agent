@@ -10,8 +10,16 @@
         protocols tls1.3
         client_auth {
             mode {$CADDY_CLIENT_AUTH_MODE:require_and_verify}
-            trusted_ca_cert_file /etc/caddy/certs/ca.crt
+            trust_pool file {
+                pem_file /etc/caddy/certs/ca.crt
+                pem_file /etc/caddy/admin-device-renewal/ca.crt
+            }
         }
+    }
+
+    @device_renewal {
+        method POST
+        path /api/auth/device-certificate/renew
     }
 
     # Субъект сертификата в CEL имеет тип pkix.Name. Приведение string()
@@ -19,6 +27,9 @@
     # Replacer вызывает String() и кладёт DN в заголовок, по которому
     # публичный вход узнаёт сертификат банка.
     route {
+        request_body @device_renewal {
+            max_size 64KB
+        }
         request_header X-Edge-Client-Subject {tls_client_subject}
 
         @bank_client header_regexp X-Edge-Client-Subject bank_service|bank_operator|bank-simulation

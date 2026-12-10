@@ -293,11 +293,10 @@ def test_pki_zero_trust_key_isolation(pki_test_env):
     assert bank_ca.bank_cert is not None
 
 
-def _self_signed_certificate(dns_names: list[str], days: int) -> x509.Certificate:
+def _self_signed_certificate(dns_names: list[str], days: int, now: datetime.datetime) -> x509.Certificate:
     """Выпускает самоподписанный сертификат для проверки решения о перевыпуске."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "admin-server")])
-    now = datetime.datetime.now(datetime.UTC)
     builder = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -318,13 +317,13 @@ def _self_signed_certificate(dns_names: list[str], days: int) -> x509.Certificat
 def test_certificate_without_public_name_is_reissued():
     """Проверяет, что сертификат без публичного имени администратора не остаётся в обороте."""
     now = datetime.datetime.now(datetime.UTC)
-    missing_name = _self_signed_certificate(["admin-server", "localhost"], days=200)
+    missing_name = _self_signed_certificate(["admin-server", "localhost"], days=200, now=now)
     assert certificate_remains_usable(missing_name, [PUBLIC_ADMIN_DNS_NAME, "localhost"], now) is False
 
-    covered = _self_signed_certificate([PUBLIC_ADMIN_DNS_NAME, "localhost"], days=200)
+    covered = _self_signed_certificate([PUBLIC_ADMIN_DNS_NAME, "localhost"], days=200, now=now)
     assert certificate_remains_usable(covered, [PUBLIC_ADMIN_DNS_NAME], now) is True
 
-    expiring = _self_signed_certificate([PUBLIC_ADMIN_DNS_NAME], days=10)
+    expiring = _self_signed_certificate([PUBLIC_ADMIN_DNS_NAME], days=10, now=now)
     assert certificate_remains_usable(expiring, [PUBLIC_ADMIN_DNS_NAME], now) is False
 
 

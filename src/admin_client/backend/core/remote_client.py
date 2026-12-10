@@ -81,6 +81,8 @@ class RemoteAdminClient:
         self.client_key_path = client_key_path
 
         self._lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
+        self._authenticated_server_url: str | None = None
         self._contentai_cache: dict[str, Any] | None = None
 
         self.session = WindowsMtlsSession()
@@ -164,12 +166,17 @@ class RemoteAdminClient:
         if self.client_cert_path and self.client_key_path:
             self.session.cert = (self.client_cert_path, self.client_key_path)
 
-    def set_server_url(self, server_url: str) -> None:
-        """Устанавливает и форматирует целевой URL сервера."""
+    @staticmethod
+    def _normalize_server_url(server_url: str) -> str:
+        """Нормализует адрес сервера для входа и последующих запросов."""
         url = server_url.strip()
         if not url.startswith("http://") and not url.startswith("https://"):
             url = "https://" + url
-        self.server_url = url.rstrip("/")
+        return url.rstrip("/")
+
+    def set_server_url(self, server_url: str) -> None:
+        """Устанавливает форматированный адрес сервера."""
+        self.server_url = self._normalize_server_url(server_url)
 
     def is_authenticated(self) -> bool:
         """Возвращает флаг наличия активного токена доступа."""
@@ -207,9 +214,9 @@ class RemoteAdminClient:
         if not password:
             raise AuthenticationError("Пароль не может быть пустым")
 
-        self.set_server_url(server_url)
-
-        endpoint = f"{self.server_url}/login"
+        login_url = self._normalize_server_url(server_url)
+        self.server_url = login_url
+        endpoint = f"{login_url}/login"
         form_data = {
             "username": username,
             "password": password,
@@ -226,11 +233,13 @@ class RemoteAdminClient:
         except requests.exceptions.SSLError as e:
             raise AuthenticationError(f"Ошибка TLS/mTLS рукопожатия с сервером: {e}")
         except requests.exceptions.RequestException as e:
-            raise AuthenticationError(f"Ошибка сетевого соединения с сервером {self.server_url}: {e}")
+            raise AuthenticationError(f"Ошибка сетевого соединения с сервером {login_url}: {e}")
 
         if resp.status_code == 200:
             data = resp.json()
             with self._lock:
+                self.server_url = login_url
+                self._authenticated_server_url = login_url
                 self.access_token = data.get("access_token")
                 self.refresh_token = data.get("refresh_token")
                 self.username = username
@@ -240,7 +249,7 @@ class RemoteAdminClient:
                 "status": "ok",
                 "username": self.username,
                 "role": self.role,
-                "server_url": self.server_url,
+                "server_url": login_url,
             }
 
         # Обработка статусных ошибок
@@ -260,46 +269,107 @@ class RemoteAdminClient:
 
         raise AuthenticationError(err_msg)
 
+    @staticmethod
+    def _post_refresh(session: requests.Session, server_url: str, token: str) -> dict[str, Any] | None:
+        """Обновляет токены через переданное удостоверение и сервер."""
+        resp = session.post(f"{server_url}/api/auth/refresh", json={"refresh_token": token}, timeout=10.0)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        return data if isinstance(data, dict) and isinstance(data.get("access_token"), str) else None
+
     def refresh_session(self) -> bool:
-        """
-        Выполняет прозрачную ротацию токена доступа (RTR) через удаленный сервер.
-        Возвращает True в случае успеха, False при истечении срока сессии.
-        """
-        with self._lock:
-            cur_refresh = self.refresh_token
-            cur_url = self.server_url
-
-        if not cur_refresh or not cur_url:
-            return False
-
-        endpoint = f"{cur_url}/api/auth/refresh"
-        try:
-            resp = self.session.post(
-                endpoint,
-                json={"refresh_token": cur_refresh},
-                headers={"Content-Type": "application/json"},
-                timeout=10.0,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
+        """Выполняет прозрачную ротацию токенов через удалённый сервер."""
+        with self._refresh_lock:
+            with self._lock:
+                cur_refresh = self.refresh_token
+                cur_url = self._authenticated_server_url or self.server_url
+            if not cur_refresh or not cur_url:
+                return False
+            try:
+                data = self._post_refresh(self.session, cur_url, cur_refresh)
+            except Exception:
+                data = None
+            if data is not None:
                 with self._lock:
-                    self.access_token = data.get("access_token")
+                    if self.refresh_token != cur_refresh:
+                        return False
+                    self.access_token = data["access_token"]
                     if data.get("refresh_token"):
-                        self.refresh_token = data.get("refresh_token")
+                        self.refresh_token = data["refresh_token"]
                 return True
-        except Exception:
-            pass
-
-        # При сбое ротации очищает сессию
         self.logout()
         return False
+
+    def _refresh_renewal_session(
+        self, session: requests.Session, server_url: str, previous_access_token: str,
+    ) -> str:
+        """Обновляет токен на том же защищённом соединении, не переключая активную сессию."""
+        error = "Войди снова с паролем и кодом 2FA, чтобы продлить сертификат."
+        with self._refresh_lock:
+            with self._lock:
+                if self._authenticated_server_url != server_url or not self.access_token or not self.refresh_token:
+                    raise SessionExpiredError(error)
+                if self.access_token != previous_access_token:
+                    return self.access_token
+                refresh_token = self.refresh_token
+            data = self._post_refresh(session, server_url, refresh_token)
+            if data is None:
+                raise SessionExpiredError(error)
+            with self._lock:
+                if self._authenticated_server_url != server_url or self.refresh_token != refresh_token:
+                    raise SessionExpiredError(error)
+                self.access_token = data["access_token"]
+                if data.get("refresh_token"):
+                    self.refresh_token = data["refresh_token"]
+                return data["access_token"]
+
+    def renew_device_certificate(self, identity: WindowsIdentity, csr_pem: str, proof: str) -> tuple[str, str]:
+        """Отправляет CSR и доказательство владения прежним ключом через Schannel и сессию администратора."""
+        with self._lock:
+            server_url, token = self._authenticated_server_url, self.access_token
+        if not server_url or not token or not server_url.startswith("https://"):
+            raise SessionExpiredError("Войди на сервер по HTTPS с паролем и кодом 2FA, чтобы продлить сертификат.")
+
+        endpoint = f"{server_url}/api/auth/device-certificate/renew"
+        body = {"csr_pem": csr_pem, "proof": proof}
+        try:
+            with WindowsMtlsSession(lambda: identity) as session:
+                response = session.post(endpoint, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=15.0)
+                if response.status_code == 401:
+                    token = self._refresh_renewal_session(session, server_url, token)
+                    response = session.post(
+                        endpoint, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=15.0,
+                    )
+            if response.status_code == 401:
+                raise SessionExpiredError("Войди снова с паролем и кодом 2FA, чтобы продлить сертификат.")
+            if response.status_code == 403:
+                try:
+                    denial = response.json()
+                except ValueError:
+                    denial = None
+                if isinstance(denial, dict) and denial.get("detail") == "device_renewal_relogin_required":
+                    raise SessionExpiredError("Войди снова с паролем и кодом 2FA, чтобы продлить сертификат.")
+                raise RemoteClientError("Сервер отклонил продление сертификата. Проверь доступ рабочего места.")
+            if response.status_code != 200:
+                raise RemoteClientError("Сервер не завершил продление сертификата. Повтори попытку.")
+            data = response.json()
+            certificate_pem, issuer_pem = data["certificate_pem"], data["issuer_pem"]
+            if not isinstance(certificate_pem, str) or not isinstance(issuer_pem, str):
+                raise ValueError("invalid renewal response")
+        except requests.exceptions.RequestException as exc:
+            raise RemoteClientError("Не удалось соединиться с сервером для продления сертификата.") from exc
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RemoteClientError("Сервер вернул некорректные данные для продления сертификата.") from exc
+        return certificate_pem, issuer_pem
 
     def logout(self) -> None:
         """Аннулирует активную сессию администратора."""
         with self._lock:
             token = self.access_token
             r_token = self.refresh_token
-            url = self.server_url
+            url = self._authenticated_server_url or self.server_url
+            self._authenticated_server_url = None
             self.access_token = None
             self.refresh_token = None
             self.username = None

@@ -722,7 +722,12 @@ async def get_current_admin(token: str = Depends(oauth2_scheme)) -> CurrentUser:
     else:
         perms = ROLE_PERMISSIONS.get(role_enum, set()).copy()
 
-    return CurrentUser(username=username, role=role_enum, permissions=perms)
+    return CurrentUser(
+        username=username,
+        role=role_enum,
+        permissions=perms,
+        totp_verified=payload.get("amr") == ["pwd", "otp"],
+    )
 
 
 def verify_and_rotate_refresh_token(refresh_token: str) -> tuple[str, str]:
@@ -813,8 +818,11 @@ def verify_and_rotate_refresh_token(refresh_token: str) -> tuple[str, str]:
             detail="Invalid or missing role in refresh token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    new_access = create_access_token(data={"sub": username}, role=role_str)
-    new_refresh = create_refresh_token(data={"sub": username}, role=role_str)
+    claims: dict[str, Any] = {"sub": username}
+    if payload.get("amr") in (["pwd"], ["pwd", "otp"]):
+        claims["amr"] = payload["amr"]
+    new_access = create_access_token(data=claims, role=role_str)
+    new_refresh = create_refresh_token(data=claims, role=role_str)
     return new_access, new_refresh
 
 
@@ -1800,16 +1808,23 @@ def _reject_revoked_client_certificate(cert_info: dict[str, Any], *, require_crl
 def _verify_client_certificate_revocation(cert_info: dict[str, Any], *, strict: bool = False) -> None:
     """Проверяет отзыв сертификата в подписанном CRL и в Redis."""
     _reject_revoked_client_certificate(cert_info, require_crl=strict)
-    if cert_info.get("serial") or cert_info.get("fingerprint"):
-        if is_certificate_revoked_in_redis(cert_info.get("serial"), cert_info.get("fingerprint"), require_redis=strict):
-            log_warning(
-                "mTLS",
-                f"Отказ в доступе: клиентский сертификат (serial: {cert_info.get('serial')}) отозван",
-            )
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Клиентский сертификат mTLS отозван (Certificate has been revoked)",
-            )
+    serial = cert_info.get("serial")
+    fingerprint = cert_info.get("fingerprint")
+    if not serial and not fingerprint:
+        return
+    revoked = is_certificate_revoked_in_redis(serial, fingerprint, require_redis=strict)
+    if not revoked and fingerprint:
+        normalized = fingerprint.strip().lower()
+        if re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", normalized):
+            bare = normalized.removeprefix("sha256:")
+            alternate = bare if normalized != bare else f"sha256:{bare}"
+            revoked = is_certificate_revoked_in_redis(fingerprint=alternate, require_redis=strict)
+    if revoked:
+        log_warning("mTLS", f"Отказ в доступе: клиентский сертификат (serial: {serial}) отозван")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Клиентский сертификат mTLS отозван (Certificate has been revoked)",
+        )
 
 
 def rag_client_fingerprint() -> str:

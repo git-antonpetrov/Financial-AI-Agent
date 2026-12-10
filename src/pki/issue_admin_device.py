@@ -41,21 +41,17 @@ class DeviceIssuanceError(ValueError):
     """Обозначает отказ офлайн-выпуска с причиной для оператора."""
 
 
-def _load_approved_key(csr_bytes: bytes, approved_sha256: str) -> rsa.RSAPublicKey:
-    """Проверяет одобренный отпечаток, подпись запроса и ограничения ключа."""
-    if not SHA256_HEX_PATTERN.fullmatch(approved_sha256):
-        raise DeviceIssuanceError("Отпечаток CSR должен содержать ровно 64 шестнадцатеричных символа.")
+def load_device_request(csr_bytes: bytes) -> x509.CertificateSigningRequest:
+    """Читает ограниченный по размеру PKCS#10 в PEM или DER."""
     if not 0 < len(csr_bytes) <= MAX_CSR_BYTES:
         raise DeviceIssuanceError("Размер CSR должен быть от 1 до 16384 байт.")
-
     if csr_bytes.lstrip().startswith(b"-----BEGIN "):
-        request = x509.load_pem_x509_csr(csr_bytes.strip())
-    else:
-        request = x509.load_der_x509_csr(csr_bytes)
-    digest = hashlib.sha256(request.public_bytes(serialization.Encoding.DER)).hexdigest()
-    if not hmac.compare_digest(digest, approved_sha256.lower()):
-        raise DeviceIssuanceError("Отпечаток CSR не совпадает с одобренным.")
+        return x509.load_pem_x509_csr(csr_bytes.strip())
+    return x509.load_der_x509_csr(csr_bytes)
 
+
+def validate_device_request(request: x509.CertificateSigningRequest) -> rsa.RSAPublicKey:
+    """Проверяет владение ключом CSR, алгоритмы и границы профиля устройства."""
     public_key = request.public_key()
     if (
         not isinstance(public_key, rsa.RSAPublicKey)
@@ -77,6 +73,17 @@ def _load_approved_key(csr_bytes: bytes, approved_sha256: str) -> rsa.RSAPublicK
             case ExtensionOID.EXTENDED_KEY_USAGE if set(extension.value) - {ExtendedKeyUsageOID.CLIENT_AUTH}:
                 raise DeviceIssuanceError("В CSR запрошено расширенное назначение, отличное от ClientAuth.")
     return public_key
+
+
+def _load_approved_key(csr_bytes: bytes, approved_sha256: str) -> rsa.RSAPublicKey:
+    """Проверяет одобренный отпечаток, подпись запроса и ограничения ключа."""
+    if not SHA256_HEX_PATTERN.fullmatch(approved_sha256):
+        raise DeviceIssuanceError("Отпечаток CSR должен содержать ровно 64 шестнадцатеричных символа.")
+    request = load_device_request(csr_bytes)
+    digest = hashlib.sha256(request.public_bytes(serialization.Encoding.DER)).hexdigest()
+    if not hmac.compare_digest(digest, approved_sha256.lower()):
+        raise DeviceIssuanceError("Отпечаток CSR не совпадает с одобренным.")
+    return validate_device_request(request)
 
 
 def _load_signing_ca(engine: RootCAEngine, now: datetime) -> x509.Certificate:

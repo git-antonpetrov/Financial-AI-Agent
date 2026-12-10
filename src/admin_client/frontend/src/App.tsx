@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import Dashboard from './Dashboard'
 import WindowsEnrollment from './WindowsEnrollment'
-import { localFetch } from './api'
+import { localFetch, requestCertificateRenewal } from './api'
 
 // Словарь локализации
 const translations = {
@@ -43,6 +43,9 @@ const translations = {
     closeBtn: 'Close',
     certificateBtn: 'Device certificate',
     certificateInstalled: 'The certificate is installed. Sign in to continue.',
+    renewalFailed: 'The device certificate could not be renewed.',
+    renewalSignIn: 'Sign in again to renew the device certificate.',
+    signInAgain: 'Sign in again',
   },
   ru: {
     title: 'Доступ администратора',
@@ -78,6 +81,9 @@ const translations = {
     closeBtn: 'Закрыть',
     certificateBtn: 'Сертификат устройства',
     certificateInstalled: 'Сертификат установлен. Войди снова.',
+    renewalFailed: 'Не удалось продлить сертификат устройства.',
+    renewalSignIn: 'Для продления сертификата устройства нужен повторный вход.',
+    signInAgain: 'Войти снова',
   }
 }
 
@@ -92,6 +98,8 @@ function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false)
   const [showEnrollment, setShowEnrollment] = useState(false)
   const [certificateInstalled, setCertificateInstalled] = useState(false)
+  const [certificateRevision, setCertificateRevision] = useState(0)
+  const [renewalProblem, setRenewalProblem] = useState<'sign_in' | 'failed' | null>(null)
 
   // Проверка статуса сессии в локальном бэкенде (BFF) при запуске интерфейса
   useEffect(() => {
@@ -104,6 +112,37 @@ function App() {
       })
       .catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+    const hour = 60 * 60 * 1000
+    let closed = false
+    let retryDelay = 60 * 1000
+    let timer: number
+
+    async function checkRenewal(): Promise<void> {
+      const outcome = await requestCertificateRenewal().catch(() => 'failed' as const)
+      if (closed) return
+      if (outcome === 'renewed' || outcome === 'not_due') {
+        setRenewalProblem(null)
+        if (outcome === 'renewed') setCertificateRevision(previous => previous + 1)
+        retryDelay = 60 * 1000
+        timer = window.setTimeout(() => void checkRenewal(), hour)
+        return
+      }
+      setRenewalProblem(outcome)
+      if (outcome === 'failed') {
+        timer = window.setTimeout(() => void checkRenewal(), retryDelay)
+        retryDelay = Math.min(retryDelay * 2, hour)
+      }
+    }
+
+    timer = window.setTimeout(() => void checkRenewal(), 0)
+    return () => {
+      closed = true
+      window.clearTimeout(timer)
+    }
+  }, [isAuthenticated])
 
   // Состояние модального окна первичной привязки 2FA / QR-кода
   const [show2FaModal, setShow2FaModal] = useState(false)
@@ -178,6 +217,7 @@ function App() {
 
     // Сохраняет адрес сервера для подсказки при следующем вводе
     localStorage.setItem('admin_server', baseUrl.replace(/\/$/, ''))
+    setRenewalProblem(null)
     setIsAuthenticated(true)
   }
 
@@ -284,7 +324,13 @@ function App() {
   const enrollmentDialog = showEnrollment && (
     <WindowsEnrollment
       lang={lang}
+      authenticated={isAuthenticated}
+      revision={certificateRevision}
       onClose={() => setShowEnrollment(false)}
+      onRenewed={() => {
+        setRenewalProblem(null)
+        setCertificateRevision(previous => previous + 1)
+      }}
       onInstalled={() => {
         setShowEnrollment(false)
         setCertificateInstalled(true)
@@ -305,6 +351,21 @@ function App() {
           onLogout={handleLogout}
           onEnrollment={() => setShowEnrollment(true)}
         />
+        {renewalProblem && (
+          <aside role="alert" className="fixed inset-x-4 bottom-4 z-40 mx-auto max-w-lg rounded-xl border border-amber-400/30 bg-[#211631] p-4 text-sm text-amber-100">
+            <p>{renewalProblem === 'sign_in' ? t.renewalSignIn : t.renewalFailed}</p>
+            <button
+              type="button"
+              className="mt-2 font-medium underline"
+              onClick={() => {
+                if (renewalProblem === 'sign_in') void handleLogout()
+                else setShowEnrollment(true)
+              }}
+            >
+              {renewalProblem === 'sign_in' ? t.signInAgain : t.certificateBtn}
+            </button>
+          </aside>
+        )}
         {enrollmentDialog}
       </>
     )

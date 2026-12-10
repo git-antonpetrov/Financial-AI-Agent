@@ -125,6 +125,7 @@ flowchart TB
 | **`vector-worker`** | **`minio`** | `admin_backend_net` $\rightarrow$ `data_net` | **HTTPS S3 TLS** (Порт `9000`) | `MINIO_SECURE=true`. Передача документов защищена TLS и серверным шифрованием MinIO (`MINIO_SSE_TYPE=s3` по умолчанию, опционально `SSE-C`). |
 | **`vector-worker`** | **`chromadb`** | `admin_backend_net` $\rightarrow$ `data_net` | **HTTP + Token Auth + Конвертное шифрование** | Векторная база изолирована флагом `internal: true`. Текстовые чанки и метаданные шифруются на прикладном уровне **AES-256-GCM** перед отправкой в коллекцию. |
 | **`root-ca`** | **Сервисы платформы** | `pki_net` $\rightarrow$ выделенные тома | **X.509 PKI Bootstrap** | Контейнер `root-ca` выпускает сертификаты сервисов, экспортирует `rag_runtime.sha256` в `admin_certs` и `ca_public` и завершается. Том `admin_client_certs` сохраняет ранее выпущенные действующие PEM-комплекты. Том `certs_data` доступен только `root-ca`. |
+| **Admin Server** | **`admin-device-renewal`** | Unix-сокет в `admin_device_renewal_socket` | **Продление клиентского X.509** | Admin Server проверяет клиента и передаёт запрос изолированному подписанту. Открытый сертификат его CA используется для mTLS на публичном административном входе Caddy. |
 
 ---
 

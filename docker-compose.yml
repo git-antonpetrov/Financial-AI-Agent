@@ -51,6 +51,40 @@ services:
     cpus: 1.0
     pids_limit: 50
 
+  admin-device-renewal:
+    build:
+      context: .
+      dockerfile: src/pki/Dockerfile.ca
+    container_name: admin-device-renewal
+    depends_on:
+      root-ca:
+        condition: service_completed_successfully
+    entrypoint: ["python", "renew_admin_device.py"]
+    user: "10001:10001"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+    volumes:
+      - ca_public:/project-ca:ro
+      - admin_device_renewal_private:/var/lib/admin-device-renewal
+      - admin_device_renewal_socket:/run/admin-device-renewal
+      - admin_device_renewal_ca:/run/admin-device-renewal-ca
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; sock = socket.socket(socket.AF_UNIX); sock.settimeout(2); sock.connect('/run/admin-device-renewal/issuer.sock'); sock.close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 25
+
   postgres-db:
     image: postgres:15-alpine
     container_name: financial-postgres
@@ -402,6 +436,8 @@ services:
     depends_on:
       root-ca:
         condition: service_completed_successfully
+      admin-device-renewal:
+        condition: service_healthy
       postgres-db:
         condition: service_healthy
       redis:
@@ -433,6 +469,8 @@ services:
     volumes:
       - ./data:/app/data:ro
       - admin_certs:/certs:ro
+      - admin_device_renewal_socket:/run/admin-device-renewal:ro
+      - admin_device_renewal_ca:/run/admin-device-renewal-ca:ro
     env_file:
       - .env
     healthcheck:
@@ -581,6 +619,7 @@ services:
       - ca_public:/etc/caddy/certs:ro
       - edge_certs:/etc/caddy/edge:ro
       - caddy_internal_certs:/etc/caddy/internal:ro
+      - admin_device_renewal_ca:/etc/caddy/admin-device-renewal:ro
       - caddy_data:/data
       - caddy_config:/config
     healthcheck:
@@ -767,6 +806,9 @@ volumes:
   edge_certs:
   bank_certs:
   admin_client_certs:
+  admin_device_renewal_private:
+  admin_device_renewal_socket:
+  admin_device_renewal_ca:
   caddy_internal_certs:
   agent_runtime_certs:
   postgres_data:

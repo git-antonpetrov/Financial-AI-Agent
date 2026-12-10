@@ -346,6 +346,12 @@ except ImportError:
 
 app.include_router(rag_router)
 app.include_router(rag_search_router)
+if __package__:
+    from .admin_device_renewal import router as admin_device_renewal_router
+else:
+    from admin_device_renewal import router as admin_device_renewal_router
+
+app.include_router(admin_device_renewal_router)
 for r in rag_router.routes:
     if r not in app.routes:
         app.routes.append(r)
@@ -757,8 +763,10 @@ async def login(
     # Определение роли пользователя согласно ролевой матрице RBAC
     user_role = USER_ROLE_MAPPING.get(matched_user, Role.OPERATOR)
 
-    access_token = create_access_token(data={"sub": matched_user}, role=user_role)
-    refresh_token = create_refresh_token(data={"sub": matched_user}, role=user_role)
+    auth_methods = ["pwd", "otp"] if totp_code else ["pwd"]
+    auth_claims = {"sub": matched_user, "amr": auth_methods}
+    access_token = create_access_token(data=auth_claims, role=user_role)
+    refresh_token = create_refresh_token(data=auth_claims, role=user_role)
     log_success(
         "Auth",
         f"Successful login with 2FA verification from IP: {client_ip}, role: {user_role.value}",

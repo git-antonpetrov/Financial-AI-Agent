@@ -51,6 +51,7 @@ try:
         get_enrollment_status,
         install_response,
         prepare_request,
+        renew_windows_identity,
     )
 except ModuleNotFoundError:
     from core.crypto.windows_enrollment import (
@@ -59,6 +60,7 @@ except ModuleNotFoundError:
         get_enrollment_status,
         install_response,
         prepare_request,
+        renew_windows_identity,
     )
 
 try:
@@ -660,6 +662,22 @@ def local_install_windows_certificate(body: WindowsEnrollmentInstallRequest) -> 
     if remote_client is not None and remote_client.is_authenticated():
         remote_client.logout()
     return result
+
+
+@app.post("/api/local/security/enrollment/renew")
+def local_renew_windows_certificate() -> dict[str, str]:
+    """Продлевает действующий сертификат через защищённую сессию администратора."""
+    client = get_remote_client()
+    if not client.is_authenticated():
+        raise HTTPException(status_code=401, detail="Войди с паролем и кодом 2FA для продления сертификата.")
+    try:
+        return renew_windows_identity(client.renew_device_certificate)
+    except EnrollmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except SessionExpiredError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except RemoteClientError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.get("/api/local/agent-requests")
