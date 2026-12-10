@@ -173,4 +173,4 @@ CLI читает настройки из окружения процесса. Д
 | `STRICT_SECURITY` | Включённый строгий контур. В Compose для сервера и шлюза задано `true` |
 | `REQUIRE_ENCLAVE_SIGNATURE` | Требовать подпись программного контура анклава |
 | `REQUIRE_ORACLE_SIGNATURE` | Требовать подпись оракула |
-| `ISOLATE_ADMIN_CLIENT_KEY` | В примере `false`. У контейнера `root-ca` Compose всё равно задаёт `true`: ключ клиента администратора не кладётся в общий экспорт |
+| `ISOLATE_ADMIN_CLIENT_KEY` | Compose задаёт `true` для `root-ca`. Ранее выпущенный клиентский PEM-ключ сохраняется только в `admin_client_certs`. Ключ для регистрации Windows создаётся на рабочей станции. |

@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.abspath("src/simulations/core/crypto"))
 
 from src.pki.bootstrap_pki import PUBLIC_ADMIN_DNS_NAME, bootstrap_pki, certificate_remains_usable
 from src.pki.core.ca_engine import RootCAEngine
+from src.pki.core.cert_issuer import CertificateIssuer
 from src.simulations.core.crypto.chain_validator import X509ChainValidator
 from src.simulations.core.crypto.bank_ca import BankCertificateAuthority
 from security import (
@@ -94,7 +95,6 @@ def test_pki_bootstrap_full_lifecycle(pki_test_env):
         "admin_server",
         "caddy",
         "caddy_internal",
-        "admin_client",
         "runtime_sim",
         "rag_runtime",
         "bank",
@@ -110,7 +110,6 @@ def test_pki_bootstrap_full_lifecycle(pki_test_env):
         "admin-server",
         "caddy",
         "caddy-internal",
-        "admin-client",
         "runtime-sim",
         "rag-runtime",
         "bank",
@@ -121,6 +120,10 @@ def test_pki_bootstrap_full_lifecycle(pki_test_env):
     for svc in expected_manifest_services:
         assert svc in manifest["services"]
         assert manifest["services"][svc]["status"] == "ISSUED"
+    assert "admin-client" not in manifest["services"]
+    assert not (export_dir / "admin_client_certs").exists()
+    assert not (export_dir / "admin_client.key").exists()
+    assert not (export_dir / "client.key").exists()
 
     # Проверка отпечатка rag_runtime.sha256
     assert (export_dir / "rag_runtime.sha256").is_file()
@@ -212,8 +215,8 @@ def test_pki_x509_extensions_and_key_usage(pki_test_env):
     assert (edge_dir / "caddy.key").exists()
     assert not (edge_dir / "admin_server.key").exists()
 
-    # 3. Клиентский сертификат (admin_client.crt)
-    client_bytes = (export_dir / "admin_client.crt").read_bytes()
+    # 3. Клиентский сертификат чтения RAG
+    client_bytes = (export_dir / "rag_runtime.crt").read_bytes()
     client_cert = x509.load_pem_x509_certificate(client_bytes)
     client_eku = client_cert.extensions.get_extension_for_oid(x509.ExtensionOID.EXTENDED_KEY_USAGE).value
     assert ExtendedKeyUsageOID.CLIENT_AUTH in client_eku
@@ -229,7 +232,6 @@ def test_pki_chain_validation_across_all_services(pki_test_env):
         "admin_server",
         "caddy",
         "caddy_internal",
-        "admin_client",
         "runtime_sim",
         "rag_runtime",
         "bank",
@@ -245,7 +247,7 @@ def test_pki_chain_validation_across_all_services(pki_test_env):
 def test_pki_crl_revocation_blocks_access(pki_test_env):
     """Проверяет сценарий отзыва сертификата (CRL) и блокировку доступа через verify_mtls_client_identity."""
     export_dir = pki_test_env["export_dir"]
-    client_cert_path = export_dir / "admin_client.crt"
+    client_cert_path = export_dir / "rag_runtime.crt"
     client_cert = x509.load_pem_x509_certificate(client_cert_path.read_bytes())
     serial = str(client_cert.serial_number)
 
@@ -342,9 +344,9 @@ def test_admin_certificate_with_public_name_is_reused(pki_test_env):
 def test_replaced_client_certificate_is_rejected_by_crl(pki_test_env, monkeypatch):
     """Проверяет, что заменённый клиентский сертификат попадает в CRL и больше не проходит проверку."""
     export_dir = pki_test_env["export_dir"]
-    old_bytes = (export_dir / "admin_client.crt").read_bytes()
+    old_bytes = (export_dir / "rag_runtime.crt").read_bytes()
     old_cert = x509.load_pem_x509_certificate(old_bytes)
-    (export_dir / "admin_client.key").unlink()
+    (export_dir / "rag_runtime.key").unlink()
     bootstrap_pki(
         data_dir=pki_test_env["data_dir"],
         export_dir=export_dir,
@@ -360,7 +362,7 @@ def test_replaced_client_certificate_is_rejected_by_crl(pki_test_env, monkeypatc
     validator = X509ChainValidator(ca_cert_path=export_dir / "ca.crt", crl_path=export_dir / "ca.crl")
     rejected, _message = validator.validate_certificate_chain(old_bytes)
     assert rejected is False
-    accepted, message = validator.validate_certificate_chain(export_dir / "admin_client.crt")
+    accepted, message = validator.validate_certificate_chain(export_dir / "rag_runtime.crt")
     assert accepted is True, message
 
     monkeypatch.setenv("CRL_PATH", str(export_dir / "ca.crl"))
@@ -577,12 +579,12 @@ def test_bootstrap_pki_isolated_private_keys_idempotent_second_run(tmp_path, mon
             "runtime_sim.crt",
             "runtime_sim.key",
         ],
-        "ADMIN_CLIENT_CERTS_DIR": ["admin_client.crt", "admin_client.key", "ca.crt"],
         "POSTGRES_CERTS_DIR": ["ca.crt", "postgres.crt", "postgres.key"],
         "REDIS_CERTS_DIR": ["ca.crt", "redis.crt", "redis.key"],
     }
     for env_key, names in expected_files.items():
         assert sorted(p.name for p in dirs[env_key].iterdir()) == names
+    assert not dirs["ADMIN_CLIENT_CERTS_DIR"].exists()
 
     minio_root = dirs["MINIO_CERTS_DIR"]
     assert (minio_root / "ca.crt").is_file()
@@ -612,7 +614,6 @@ def test_bootstrap_pki_isolated_private_keys_idempotent_second_run(tmp_path, mon
         dirs["CADDY_INTERNAL_CERTS_DIR"] / "caddy_internal.crt",
         dirs["AGENT_RUNTIME_CERTS_DIR"] / "runtime_sim.crt",
         dirs["AGENT_RUNTIME_CERTS_DIR"] / "rag_runtime.crt",
-        dirs["ADMIN_CLIENT_CERTS_DIR"] / "admin_client.crt",
         dirs["POSTGRES_CERTS_DIR"] / "postgres.crt",
         dirs["REDIS_CERTS_DIR"] / "redis.crt",
         dirs["MINIO_CERTS_DIR"] / "minio" / "public.crt",
@@ -647,14 +648,14 @@ def test_bootstrap_pki_isolated_reissues_only_missing_key_and_revoked_serial(tmp
 
     first = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=True)
     revoked_caddy_serial = first["services"]["caddy"]["serial"]
-    old_client_serial = first["services"]["admin-client"]["serial"]
+    old_runtime_serial = first["services"]["runtime-sim"]["serial"]
 
-    (dirs["ADMIN_CLIENT_CERTS_DIR"] / "admin_client.key").unlink()
+    (dirs["AGENT_RUNTIME_CERTS_DIR"] / "runtime_sim.key").unlink()
     monkeypatch.setenv("REVOKE_SERIALS", str(revoked_caddy_serial))
 
     second = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=False)
-    assert second["services"]["admin-client"]["status"] == "ISSUED"
-    assert second["services"]["admin-client"]["serial"] != old_client_serial
+    assert second["services"]["runtime-sim"]["status"] == "ISSUED"
+    assert second["services"]["runtime-sim"]["serial"] != old_runtime_serial
     assert second["services"]["caddy"]["status"] == "ISSUED"
     assert second["services"]["caddy"]["serial"] != revoked_caddy_serial
 
@@ -666,7 +667,6 @@ def test_bootstrap_pki_isolated_reissues_only_missing_key_and_revoked_serial(tmp
         "redis",
         "minio",
         "caddy-internal",
-        "runtime-sim",
         "rag-runtime",
     ):
         assert second["services"][unchanged]["status"] == "VALID"
@@ -674,8 +674,49 @@ def test_bootstrap_pki_isolated_reissues_only_missing_key_and_revoked_serial(tmp
 
     crl = x509.load_pem_x509_crl((dirs["CA_PUBLIC_DIR"] / "ca.crl").read_bytes())
     revoked_numbers = {entry.serial_number for entry in crl}
-    assert revoked_numbers == {revoked_caddy_serial, old_client_serial}
+    assert revoked_numbers == {revoked_caddy_serial, old_runtime_serial}
     assert list(export_dir.rglob("*.key")) == []
+
+
+def test_bootstrap_reuses_legacy_admin_pem_without_replacing_missing_key(pki_test_env, monkeypatch, tmp_path):
+    """Сохраняет действующую PEM-пару в отдельном томе и пропускает выпуск при потере ключа."""
+    data_dir = pki_test_env["data_dir"]
+    export_dir = pki_test_env["export_dir"]
+    passphrase = pki_test_env["passphrase"]
+    admin_client_dir = tmp_path / "dedicated_admin_client_certs"
+    admin_client_dir.mkdir()
+    cert_path = admin_client_dir / "admin_client.crt"
+    key_path = admin_client_dir / "admin_client.key"
+    issuer = CertificateIssuer(RootCAEngine(data_dir, passphrase))
+    cert, key = issuer.issue_certificate(
+        common_name="superadmin-workstation",
+        role="admin_operator",
+        san_dns_names=["localhost"],
+        validity_days=7,
+        is_server=False,
+        is_client=True,
+    )
+    issuer.save_cert_and_key(cert, key, cert_path, key_path)
+    original_cert = cert_path.read_bytes()
+    original_key = key_path.read_bytes()
+    monkeypatch.setenv("ADMIN_CLIENT_CERTS_DIR", str(admin_client_dir))
+    monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+
+    reused = bootstrap_pki(data_dir, export_dir, passphrase)
+
+    assert reused["services"]["admin-client"]["status"] == "VALID"
+    assert reused["services"]["admin-client"]["serial"] == cert.serial_number
+    assert cert_path.read_bytes() == original_cert
+    assert key_path.read_bytes() == original_key
+    assert not (export_dir / "admin_client.key").exists()
+    assert not (export_dir / "client.key").exists()
+
+    key_path.unlink()
+    skipped = bootstrap_pki(data_dir, export_dir, passphrase)
+
+    assert "admin-client" not in skipped["services"]
+    assert cert_path.read_bytes() == original_cert
+    assert not key_path.exists()
 
 
 def test_force_bootstrap_pki_resets_revoked_registry_and_clears_old_crl(tmp_path, monkeypatch):

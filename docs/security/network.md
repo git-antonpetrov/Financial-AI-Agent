@@ -124,7 +124,7 @@ flowchart TB
 | **`admin-server`** | **`minio`** | `admin_backend_net` $\rightarrow$ `data_net` | **HTTPS S3 TLS** (Порт `9000`) | `MINIO_SECURE=true`. MinIO монтирует сертификаты из `/certs/minio`. Плюс серверное шифрование MinIO SSE-KMS. |
 | **`vector-worker`** | **`minio`** | `admin_backend_net` $\rightarrow$ `data_net` | **HTTPS S3 TLS** (Порт `9000`) | `MINIO_SECURE=true`. Передача документов защищена TLS и серверным шифрованием MinIO (`MINIO_SSE_TYPE=s3` по умолчанию, опционально `SSE-C`). |
 | **`vector-worker`** | **`chromadb`** | `admin_backend_net` $\rightarrow$ `data_net` | **HTTP + Token Auth + Конвертное шифрование** | Векторная база изолирована флагом `internal: true`. Текстовые чанки и метаданные шифруются на прикладном уровне **AES-256-GCM** перед отправкой в коллекцию. |
-| **`root-ca`** | **Сервисы платформы** | `pki_net` $\rightarrow$ выделенные тома | **X.509 PKI Bootstrap** | Контейнер `root-ca` выпускает сертификаты в отдельные тома (`admin_certs`, `edge_certs`, `bank_certs`, `admin_client_certs`, `enclave_certs`, `caddy_internal_certs`, `agent_runtime_certs`, `postgres_certs`, `redis_certs`, `minio_certs`, `ca_public`), экспортирует `rag_runtime.sha256` в `admin_certs` и `ca_public` и завершается. Том `certs_data` остаётся только у `root-ca`. |
+| **`root-ca`** | **Сервисы платформы** | `pki_net` $\rightarrow$ выделенные тома | **X.509 PKI Bootstrap** | Контейнер `root-ca` выпускает сертификаты сервисов, экспортирует `rag_runtime.sha256` в `admin_certs` и `ca_public` и завершается. Том `admin_client_certs` сохраняет ранее выпущенные действующие PEM-комплекты. Том `certs_data` доступен только `root-ca`. |
 
 ---
 

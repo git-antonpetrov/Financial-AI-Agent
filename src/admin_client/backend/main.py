@@ -37,8 +37,29 @@ except ImportError:
 from contextlib import asynccontextmanager
 
 from fastapi.middleware.cors import CORSMiddleware
-from pipeline import DocumentPipeline
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+if __package__:
+    from .pipeline import DocumentPipeline
+else:
+    from pipeline import DocumentPipeline
+
+try:
+    from src.admin_client.backend.core.crypto.windows_enrollment import (
+        EnrollmentError,
+        get_active_windows_identity,
+        get_enrollment_status,
+        install_response,
+        prepare_request,
+    )
+except ModuleNotFoundError:
+    from core.crypto.windows_enrollment import (
+        EnrollmentError,
+        get_active_windows_identity,
+        get_enrollment_status,
+        install_response,
+        prepare_request,
+    )
 
 try:
     from src.admin_client.backend.core.crypto import (
@@ -119,6 +140,13 @@ class Pair2FARequest(BaseModel):
     server_url: str | None = None
     username: str = "admin"
     password: str
+
+
+class WindowsEnrollmentInstallRequest(BaseModel):
+    """Принимает публичный сертификат для незавершённого запроса рабочей станции."""
+
+    request_id: str = Field(min_length=1, max_length=128)
+    certificate_pem: str = Field(min_length=1, max_length=32768)
 
 
 class AgentRevokeRequest(BaseModel):
@@ -603,6 +631,37 @@ async def local_get_mtls_status():
     return client.get_mtls_status()
 
 
+@app.get("/api/local/security/enrollment")
+def local_get_windows_enrollment() -> dict[str, object]:
+    """Возвращает состояние локальной регистрации сертификата Windows."""
+    try:
+        return get_enrollment_status()
+    except EnrollmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/local/security/enrollment/request")
+def local_prepare_windows_enrollment(replace_pending: bool = False) -> dict[str, str]:
+    """Создаёт запрос на выпуск сертификата для ключа текущего пользователя."""
+    try:
+        return prepare_request(replace_pending=replace_pending)
+    except EnrollmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/local/security/enrollment/install")
+def local_install_windows_certificate(body: WindowsEnrollmentInstallRequest) -> dict[str, str]:
+    """Активирует проверенный сертификат и завершает старую локальную сессию."""
+    try:
+        result = install_response(body.request_id, body.certificate_pem)
+    except EnrollmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if remote_client is not None and remote_client.is_authenticated():
+        remote_client.logout()
+    return result
+
+
 @app.get("/api/local/agent-requests")
 async def local_get_agent_requests():
     """Возвращает список запросов на регламентные документы от агентов."""
@@ -705,7 +764,11 @@ async def process_document(
         client_key_path = client_key_path or remote_client.client_key_path or ""
 
     # Проверка Zero-Trust сертификатов перед постановкой задачи
-    if use_zero_trust:
+    try:
+        windows_identity = get_active_windows_identity() if use_zero_trust else None
+    except EnrollmentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if use_zero_trust and windows_identity is None:
         has_ca = (
             bool(ca_cert_path and os.path.exists(ca_cert_path))
             or bool(os.getenv("CA_CERT_PATH") and os.path.exists(os.getenv("CA_CERT_PATH", "")))
@@ -806,11 +869,20 @@ async def get_security_status():
     cert_mounted = False
     signer_fp = "none"
     signer_error = None
+    enrollment_invalid = False
     if ZeroTrustClientSigner:
         try:
-            signer = ZeroTrustClientSigner()
+            windows_identity = get_active_windows_identity()
+            if windows_identity is None:
+                signer = ZeroTrustClientSigner()
+            else:
+                signer = ZeroTrustClientSigner(mode="windows_store", windows_identity=windows_identity)
+                win_client_found = win_root_found = True
             signer_fp = signer.get_key_fingerprint()
             cert_mounted = bool(signer.get_certificate_pem())
+        except EnrollmentError as e:
+            signer_error = str(e)
+            enrollment_invalid = True
         except Exception as e:
             signer_error = str(e)
 
@@ -831,7 +903,9 @@ async def get_security_status():
     return {
         "hardware_tpm_available": tpm_available,
         "platform": sys.platform,
-        "zero_trust_ready": cert_mounted or (tpm_available and (win_root_found or bool(os.getenv("CA_CERT_PATH")))),
+        "zero_trust_ready": not enrollment_invalid and (
+            cert_mounted or (tpm_available and (win_root_found or bool(os.getenv("CA_CERT_PATH"))))
+        ),
         "client_key_fingerprint": signer_fp,
         "windows_cert_store": {
             "client_cert_found": win_client_found,

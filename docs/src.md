@@ -70,7 +70,7 @@ flowchart LR
 
 Подграф `analytics/` использует интерфейсы HTTP-чтения тех же доменов и таблицы снимков в `AGENT_RUNTIME_STATE_DB`. Расчёт остатков и потоков выполняется в рантайме. Supervisor и CLI передают проверенного владельца, а ответ показывает охват каждого источника. [Аналитик](runtime.md#аналитик)
 
-`root-ca` не обслуживает запросы приложений. Он один раз заполняет тома `ca_public`, `admin_certs`, `bank_certs`, `edge_certs`, `caddy_internal_certs`, `agent_runtime_certs`, `admin_client_certs`, `enclave_certs`, `postgres_certs`, `redis_certs` и `minio_certs`. Приватный ключ корневого центра остаётся в `root_ca_data`.
+`root-ca` работает как одноразовый контейнер. Он заполняет тома `ca_public`, `admin_certs`, `bank_certs`, `edge_certs`, `caddy_internal_certs`, `agent_runtime_certs`, `enclave_certs`, `postgres_certs`, `redis_certs` и `minio_certs`. Том `admin_client_certs` служит для действующих PEM-комплектов, выпущенных ранее. Приватный ключ корневого центра остаётся в `root_ca_data`. [Выпуск сертификата для рабочего места Windows](deploy/vds.md#подключение-административной-рабочей-станции-windows)
 
 Шлюз симуляции и воркеры читают свои базы через роли `bank_app`, `invest_app` и `digital_app`. Пароли этих ролей задаются отдельно от `POSTGRES_PASSWORD`.
 

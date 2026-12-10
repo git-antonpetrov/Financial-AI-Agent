@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.abspath("src/simulations/core/crypto"))
 
 from src.pki.bootstrap_pki import bootstrap_pki
 from src.pki.core.ca_engine import RootCAEngine
+from src.pki.core.cert_issuer import CertificateIssuer
 from src.admin_client.backend.core.crypto.signer import ZeroTrustClientSigner
 from src.admin_client.backend.core.crypto.canonical import compute_rag_canonical_digest
 from security import (
@@ -292,8 +293,18 @@ def test_e2e_rag_signing_and_encrypted_pipeline(tmp_path, monkeypatch):
 
     bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=True)
 
-    client_cert_path = str(export_dir / "admin_client.crt")
-    client_key_path = str(export_dir / "admin_client.key")
+    client_cert = tmp_path / "admin_client.crt"
+    client_key = tmp_path / "admin_client.key"
+    issuer = CertificateIssuer(RootCAEngine(data_dir, passphrase))
+    cert, key = issuer.issue_certificate(
+        common_name="superadmin-workstation",
+        role="admin_operator",
+        is_server=False,
+        is_client=True,
+    )
+    issuer.save_cert_and_key(cert, key, client_cert, client_key)
+    client_cert_path = str(client_cert)
+    client_key_path = str(client_key)
     server_cert_path = str(export_dir / "admin_server.crt")
     server_key_path = str(export_dir / "admin_server.key")
     ca_cert_path = str(export_dir / "ca.crt")

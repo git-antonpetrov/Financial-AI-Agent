@@ -42,6 +42,8 @@ def certificate_remains_usable(
     certificate: x509.Certificate,
     required_dns_names: list[str] | None,
     now: datetime.datetime,
+    *,
+    minimum_remaining: datetime.timedelta = _REUSE_MIN_REMAINING,
 ) -> bool:
     """Сообщает, можно ли оставить уже выпущенный сертификат без перевыпуска.
 
@@ -50,11 +52,12 @@ def certificate_remains_usable(
         required_dns_names: Имена DNS, которые обязаны присутствовать в SAN.
             Пустой список не требует расширения SAN.
         now: Текущий момент в UTC.
+        minimum_remaining: Минимальный остаточный срок действия сертификата.
 
     Возвращает:
-        True, если до истечения больше 30 суток и SAN покрывает требуемые имена.
+        True, если остаточный срок превышает порог и SAN покрывает требуемые имена.
     """
-    if certificate.not_valid_after_utc <= now + _REUSE_MIN_REMAINING:
+    if certificate.not_valid_before_utc > now or certificate.not_valid_after_utc <= now + minimum_remaining:
         return False
     if not required_dns_names:
         return True
@@ -233,10 +236,13 @@ def _candidate_key_paths(spec: dict[str, Any], export_path: Path) -> list[Path]:
     candidates = [export_path / spec["key_filename"]]
     target = _SPEC_ISOLATED_TARGETS.get(spec["name"])
     if target is not None:
-        env_var, _export_subdir, _cert_rel, key_rel = target
+        env_var, export_subdir, _cert_rel, key_rel = target
         env_dir = os.getenv(env_var, "").strip()
-        if env_dir and key_rel is not None:
-            candidates.append(Path(env_dir).resolve() / key_rel)
+        if key_rel is not None:
+            if env_dir:
+                candidates.append(Path(env_dir).resolve() / key_rel)
+            if spec["name"] == "admin-client":
+                candidates.append(export_path / export_subdir / key_rel)
     return candidates
 
 
@@ -308,7 +314,10 @@ def _find_reusable_material(
         except Exception:
             continue
         if not (
-            certificate_remains_usable(existing_cert, spec.get("san_dns"), now)
+            certificate_remains_usable(
+                existing_cert, spec.get("san_dns"), now,
+                minimum_remaining=spec.get("minimum_remaining", _REUSE_MIN_REMAINING),
+            )
             and _certificate_subject_matches(existing_cert, spec["cn"], spec["role"])
         ):
             continue
@@ -350,6 +359,7 @@ def bootstrap_pki(
 
     Повторный запуск оставляет сертификат, если до истечения больше 30 суток
     и SAN содержит все имена из спецификации, включая публичное имя администратора.
+    Действующий клиентский PEM-комплект сохраняется до истечения срока действия.
 
     Аргументы:
         data_dir: Каталог закрытых данных Root CA.
@@ -483,7 +493,7 @@ def bootstrap_pki(
             "is_client": False,
             "validity_days": 365,
         },
-        # 3. Клиент Администратора (Admin Client mTLS)
+        # Существующий PEM-комплект клиента администратора.
         {
             "name": "admin-client",
             "cert_filename": "admin_client.crt",
@@ -491,10 +501,8 @@ def bootstrap_pki(
             "cn": "superadmin-workstation",
             "role": "admin_operator",
             "san_dns": ["localhost"],
-            "san_ip": ["127.0.0.1"],
-            "is_server": False,
-            "is_client": True,
-            "validity_days": 365,
+            "minimum_remaining": datetime.timedelta(),
+            "reuse_only": True,
         },
         # 4. PostgreSQL Database
         {
@@ -610,6 +618,10 @@ def bootstrap_pki(
                 }
                 continue
 
+        if spec.get("reuse_only"):
+            print(f"  [*] {spec['name']:<14} Выпуск выполняется отдельно по запросу от устройства")
+            continue
+
         previous_serial = None if force else _previous_issued_serial(spec, root_cert, export_path)
 
         cert, key = issuer.issue_certificate(
@@ -670,16 +682,6 @@ def bootstrap_pki(
         admin_server_key_src = resolved_keys["admin-server"]
         assert admin_server_key_src is not None
         _copy_file_if_different(admin_server_key_src, export_path / "server.key")
-
-    admin_client_reissued = manifest["services"]["admin-client"]["status"] == "ISSUED"
-    if not (export_path / "client.crt").exists() or force or admin_client_reissued:
-        _copy_file_if_different(export_path / "admin_client.crt", export_path / "client.crt")
-    if not isolate_keys and (
-        not (export_path / "client.key").exists() or force or admin_client_reissued
-    ):
-        admin_client_key_src = resolved_keys["admin-client"]
-        assert admin_client_key_src is not None
-        _copy_file_if_different(admin_client_key_src, export_path / "client.key")
 
     # Вычисляет публичный SHA-256 отпечаток DER сертификата чтения RAG для admin-server.
     rag_cert = x509.load_pem_x509_certificate((export_path / "rag_runtime.crt").read_bytes())
@@ -798,15 +800,18 @@ def bootstrap_pki(
 
     # admin_client_certs: изолированное хранилище ключей супер-администратора
     admin_client_dir = export_path / "admin_client_certs"
-    admin_client_dir.mkdir(parents=True, exist_ok=True)
-    admin_client_key_src = resolved_keys["admin-client"]
-    assert admin_client_key_src is not None
-    _copy_file_if_different(export_path / "ca.crt", admin_client_dir / "ca.crt")
-    _copy_file_if_different(export_path / "admin_client.crt", admin_client_dir / "admin_client.crt")
-    _copy_file_if_different(admin_client_key_src, admin_client_dir / "admin_client.key")
-    if not isolate_keys and (export_path / "client.key").exists():
-        _copy_file_if_different(export_path / "client.crt", admin_client_dir / "client.crt")
-        _copy_file_if_different(export_path / "client.key", admin_client_dir / "client.key")
+    admin_client_key_src = resolved_keys.get("admin-client")
+    if admin_client_key_src is not None:
+        admin_client_cert_src = export_path / "admin_client.crt"
+        _copy_file_if_different(export_path / "ca.crt", admin_client_dir / "ca.crt")
+        _copy_file_if_different(admin_client_cert_src, admin_client_dir / "admin_client.crt")
+        _copy_file_if_different(admin_client_key_src, admin_client_dir / "admin_client.key")
+        _copy_file_if_different(admin_client_cert_src, export_path / "client.crt")
+        if not isolate_keys:
+            _copy_file_if_different(admin_client_key_src, export_path / "admin_client.key")
+            _copy_file_if_different(admin_client_key_src, export_path / "client.key")
+            _copy_file_if_different(admin_client_cert_src, admin_client_dir / "client.crt")
+            _copy_file_if_different(admin_client_key_src, admin_client_dir / "client.key")
 
     # Копирование в выделенные целевые тома из переменных окружения
     dedicated_mounts = {
@@ -837,10 +842,6 @@ def bootstrap_pki(
                 "rag_runtime.key",
             ],
         ),
-        "ADMIN_CLIENT_CERTS_DIR": (
-            admin_client_dir,
-            ["ca.crt", "admin_client.crt", "admin_client.key"],
-        ),
         "POSTGRES_CERTS_DIR": (
             postgres_dir,
             ["ca.crt", "postgres.crt", "postgres.key"],
@@ -854,6 +855,11 @@ def bootstrap_pki(
             ["ca.crt"],
         ),
     }
+    if admin_client_key_src is not None:
+        dedicated_mounts["ADMIN_CLIENT_CERTS_DIR"] = (
+            admin_client_dir,
+            ["ca.crt", "admin_client.crt", "admin_client.key"],
+        )
     for env_var, (src_d, file_list) in dedicated_mounts.items():
         dst_path_str = os.getenv(env_var)
         if dst_path_str:

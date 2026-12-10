@@ -9,6 +9,13 @@ import requests
 import yaml
 
 try:
+    from src.admin_client.backend.core.crypto.windows_enrollment import get_active_windows_identity
+    from src.admin_client.backend.core.crypto.windows_mtls import WindowsMtlsSession
+except ImportError:
+    from core.crypto.windows_enrollment import get_active_windows_identity
+    from core.crypto.windows_mtls import WindowsMtlsSession
+
+try:
     from src.common.logger import log_error, log_info, log_warning
 except ImportError:
     from core.utils.console_logger import log_error, log_info, log_warning
@@ -96,6 +103,7 @@ class DocumentPipeline:
         self.contentai_password = contentai_password
         self.contentai_api_uri = contentai_api_uri
         self.use_zero_trust = True  # Zero-Trust PKI режим является единственным и обязательным
+        self._windows_identity = get_active_windows_identity()
 
         # Zero-Trust mTLS & PKI конфигурация
         self.ca_cert_path = ca_cert_path or os.getenv("CA_CERT_PATH")
@@ -140,7 +148,7 @@ class DocumentPipeline:
                     break
 
         # Настройка защищенной сессии requests с mTLS
-        self.session = requests.Session()
+        self.session = WindowsMtlsSession(lambda: self._windows_identity)
         if self.ca_cert_path and os.path.exists(self.ca_cert_path):
             self.session.verify = self.ca_cert_path
         if (
@@ -154,6 +162,10 @@ class DocumentPipeline:
         # Инициализация ZeroTrustClientSigner
         if signer is not None:
             self.signer = signer
+        elif self._windows_identity is not None:
+            if ZeroTrustClientSigner is None:
+                raise RuntimeError("Подпись документов ключом Windows недоступна.")
+            self.signer = ZeroTrustClientSigner(mode="windows_store", windows_identity=self._windows_identity)
         elif ZeroTrustClientSigner is not None and self.use_zero_trust:
             try:
                 has_key_file = bool(self.client_key_path and os.path.exists(self.client_key_path))

@@ -12,6 +12,17 @@ from typing import Any
 import requests
 
 try:
+    from src.admin_client.backend.core.crypto.windows_enrollment import (
+        EnrollmentError,
+        WindowsIdentity,
+        get_active_windows_identity,
+    )
+    from src.admin_client.backend.core.crypto.windows_mtls import WindowsMtlsSession
+except ImportError:
+    from core.crypto.windows_enrollment import EnrollmentError, WindowsIdentity, get_active_windows_identity
+    from core.crypto.windows_mtls import WindowsMtlsSession
+
+try:
     from src.admin_client.backend.core.crypto.cert_validator import (
         export_windows_cert_to_cache,
         find_certificate_file,
@@ -72,7 +83,7 @@ class RemoteAdminClient:
         self._lock = threading.Lock()
         self._contentai_cache: dict[str, Any] | None = None
 
-        self.session = requests.Session()
+        self.session = WindowsMtlsSession()
         self.configure_mtls(ca_cert_path, client_cert_path, client_key_path)
 
     def configure_mtls(
@@ -167,14 +178,17 @@ class RemoteAdminClient:
 
     def get_session_info(self) -> dict[str, Any]:
         """Возвращает текущую информацию о сессии для клиентского UI."""
+        windows_identity = self._get_windows_identity_status()
         with self._lock:
             return {
                 "is_authenticated": bool(self.access_token),
                 "server_url": self.server_url,
                 "username": self.username,
                 "role": self.role,
-                "has_ca_cert": bool(self.ca_cert_path and os.path.exists(self.ca_cert_path)),
-                "has_client_cert": bool(self.client_cert_path and os.path.exists(self.client_cert_path)),
+                "has_ca_cert": bool(windows_identity or (self.ca_cert_path and os.path.exists(self.ca_cert_path))),
+                "has_client_cert": bool(
+                    windows_identity or (self.client_cert_path and os.path.exists(self.client_cert_path))
+                ),
             }
 
     def login(
@@ -478,14 +492,24 @@ class RemoteAdminClient:
 
     def get_mtls_status(self) -> dict[str, Any]:
         """Возвращает информацию о текущем статусе mTLS сессии и настроенных сертификатах."""
+        windows_identity = self._get_windows_identity_status()
         return {
             "server_url": self.server_url,
-            "mtls_configured": bool(self.session.cert),
-            "ca_configured": bool(self.session.verify and self.session.verify is not True),
-            "ca_cert_path": self.ca_cert_path,
-            "client_cert_path": self.client_cert_path,
-            "client_key_path": self.client_key_path,
+            "mtls_configured": bool(windows_identity or self.session.cert),
+            "ca_configured": bool(windows_identity or (self.session.verify and self.session.verify is not True)),
+            "ca_cert_path": None if windows_identity else self.ca_cert_path,
+            "client_cert_path": None if windows_identity else self.client_cert_path,
+            "client_key_path": None if windows_identity else self.client_key_path,
+            "windows_thumbprint": windows_identity.thumbprint if windows_identity else None,
             "authenticated": self.is_authenticated(),
             "username": self.username,
             "role": self.role,
         }
+
+    @staticmethod
+    def _get_windows_identity_status() -> WindowsIdentity | None:
+        """Читает удостоверение для диагностики интерфейса, сохраняя отказ в транспорте."""
+        try:
+            return get_active_windows_identity()
+        except EnrollmentError:
+            return None
