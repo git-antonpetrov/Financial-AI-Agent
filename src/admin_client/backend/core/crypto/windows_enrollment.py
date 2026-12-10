@@ -1,10 +1,10 @@
 """Регистрирует удостоверение рабочего места в хранилище Windows."""
 
 import base64
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 import os
@@ -21,12 +21,29 @@ from uuid import uuid4
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, ExtensionOID, NameOID
 
 _ROOT_NAME = "Financial AI Agent Root Authority"
+_RENEWAL_CA_NAME = "Financial AI Agent Admin Device Renewal Authority"
 _WORKSTATION_NAME = "superadmin-workstation"
 _WORKSTATION_ROLE = "admin_operator"
+_WORKSTATION_SUBJECT = x509.Name([
+    x509.NameAttribute(NameOID.COUNTRY_NAME, "RU"),
+    x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Financial AI Agent Platform"),
+    x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, _WORKSTATION_ROLE),
+    x509.NameAttribute(NameOID.COMMON_NAME, _WORKSTATION_NAME),
+])
 _MAX_PEM_BYTES = 32 * 1024
+_RENEWAL_WINDOW = timedelta(days=15)
+_RENEWAL_PROOF_PREFIX = b"FIAA-ADMIN-DEVICE-RENEWAL-V1\n"
+_RENEWAL_LEAF_EXTENSIONS = frozenset({
+    ExtensionOID.BASIC_CONSTRAINTS,
+    ExtensionOID.KEY_USAGE,
+    ExtensionOID.EXTENDED_KEY_USAGE,
+    ExtensionOID.SUBJECT_KEY_IDENTIFIER,
+    ExtensionOID.AUTHORITY_KEY_IDENTIFIER,
+})
 _LOCK = threading.RLock()
 _CSR_POLICY = f"""[Version]
 Signature="$Windows NT$"
@@ -99,7 +116,7 @@ def _read_state() -> dict[str, Any]:
     except (OSError, ValueError) as exc:
         raise EnrollmentError("Не удалось прочитать локальное состояние регистрации.") from exc
     if not isinstance(state, dict) or any(
-        state.get(key) is not None and not isinstance(state[key], dict) for key in ("active", "pending")
+        state.get(key) is not None and not isinstance(state[key], dict) for key in ("active", "pending", "renewal")
     ):
         raise EnrollmentError("Некорректное локальное состояние регистрации.")
     return state
@@ -209,8 +226,10 @@ def _load_csr(pem: str) -> x509.CertificateSigningRequest:
     raise EnrollmentError("Запрос сертификата Windows не прошёл проверку подписи.")
 
 
-def _find_trusted_root(certificate: x509.Certificate) -> x509.Certificate:
-    """Находит подписавший сертификат корень проекта в доверенных центрах Windows."""
+def _find_trusted_root(
+    certificate: x509.Certificate | None = None, *, fingerprint: str | None = None,
+) -> x509.Certificate:
+    """Находит корень проекта Windows по подписи первичного сертификата или закреплённому SHA-256."""
     now = datetime.now(UTC)
     try:
         roots = ssl.enum_certificates("ROOT")
@@ -223,7 +242,9 @@ def _find_trusted_root(certificate: x509.Certificate) -> x509.Certificate:
             continue
         try:
             root = x509.load_der_x509_certificate(encoded)
-            if root.subject != certificate.issuer or root.subject != root.issuer:
+            if root.subject != root.issuer:
+                continue
+            if fingerprint is not None and root.fingerprint(hashes.SHA256()).hex() != fingerprint:
                 continue
             names = root.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
             if len(names) != 1 or names[0].value != _ROOT_NAME:
@@ -233,7 +254,8 @@ def _find_trusted_root(certificate: x509.Certificate) -> x509.Certificate:
             if not root.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
                 continue
             root.verify_directly_issued_by(root)
-            certificate.verify_directly_issued_by(root)
+            if certificate is not None:
+                certificate.verify_directly_issued_by(root)
             return root
         except (ValueError, TypeError, InvalidSignature, UnsupportedAlgorithm, x509.ExtensionNotFound):
             continue
@@ -274,12 +296,36 @@ def get_enrollment_status() -> dict[str, object]:
         return {"supported": False, "active": False, "pending": None}
     with _LOCK:
         state = _read_state()
-        active = state.get("active")
+        try:
+            identity = _active_identity(state)
+        except EnrollmentError:
+            identity = None
         pending = state.get("pending")
-        result: dict[str, object] = {"supported": True, "active": bool(active), "pending": pending}
-        if active:
-            result.update(thumbprint=active.get("thumbprint"), expires_at=active.get("expires_at"))
+        result: dict[str, object] = {"supported": True, "active": identity is not None, "pending": pending}
+        if identity is not None:
+            renewal_due = datetime.fromisoformat(identity.expires_at) - datetime.now(UTC) <= _RENEWAL_WINDOW
+            result.update(thumbprint=identity.thumbprint, expires_at=identity.expires_at, renewal_due=renewal_due)
         return result
+
+
+def _create_request() -> dict[str, str]:
+    """Создаёт отдельный ключ Windows и возвращает только публичные данные CSR."""
+    with TemporaryDirectory() as temp:
+        config, request = Path(temp) / "workstation.inf", Path(temp) / "workstation.req"
+        try:
+            config.write_text(_CSR_POLICY, encoding="ascii")
+            _run_windows_tool(
+                "certreq.exe", ["-q", "-new", "-user", str(config), str(request)],
+                "Windows не смогла создать запрос на клиентский сертификат.",
+            )
+            csr = _load_csr(request.read_text(encoding="utf-8-sig"))
+        except OSError as exc:
+            raise EnrollmentError("Не удалось подготовить запрос на клиентский сертификат.") from exc
+    return {
+        "request_id": uuid4().hex,
+        "csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        "csr_sha256": sha256(csr.public_bytes(serialization.Encoding.DER)).hexdigest(),
+    }
 
 
 def prepare_request(*, replace_pending: bool = False) -> dict[str, str]:
@@ -288,22 +334,7 @@ def prepare_request(*, replace_pending: bool = False) -> dict[str, str]:
         state = _read_state()
         if (pending := state.get("pending")) and not replace_pending:
             return pending
-        with TemporaryDirectory() as temp:
-            config, request = Path(temp) / "workstation.inf", Path(temp) / "workstation.req"
-            try:
-                config.write_text(_CSR_POLICY, encoding="ascii")
-                _run_windows_tool(
-                    "certreq.exe", ["-q", "-new", "-user", str(config), str(request)],
-                    "Windows не смогла создать запрос на клиентский сертификат.",
-                )
-                csr = _load_csr(request.read_text(encoding="utf-8-sig"))
-            except OSError as exc:
-                raise EnrollmentError("Не удалось подготовить запрос на клиентский сертификат.") from exc
-        pending = {
-            "request_id": uuid4().hex,
-            "csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode("ascii"),
-            "csr_sha256": sha256(csr.public_bytes(serialization.Encoding.DER)).hexdigest(),
-        }
+        pending = _create_request()
         _write_state({**state, "pending": pending})
         return pending
 
@@ -347,23 +378,182 @@ def get_active_windows_identity() -> WindowsIdentity | None:
     if sys.platform != "win32":
         return None
     with _LOCK:
-        active = _read_state().get("active")
-        if not active:
-            return None
-        try:
-            certificate = x509.load_pem_x509_certificate(active["certificate_pem"].encode("ascii"))
-            now = datetime.now(UTC)
-            thumbprint = certificate.fingerprint(hashes.SHA1()).hex().upper()
-            if thumbprint != active["thumbprint"] or not certificate.not_valid_before_utc <= now < (
-                certificate.not_valid_after_utc
-            ):
-                raise ValueError("invalid local identity")
-        except (KeyError, AttributeError, TypeError, ValueError) as exc:
-            raise EnrollmentError("Активный сертификат Windows недействителен. Обнови регистрацию.") from exc
+        return _active_identity(_read_state())
+
+
+def _active_identity(state: dict[str, Any]) -> WindowsIdentity | None:
+    """Проверяет удостоверение и отдельно восстанавливает корень для TLS сервера."""
+    active = state.get("active")
+    if not active:
+        return None
+    try:
+        certificate = x509.load_pem_x509_certificate(active["certificate_pem"].encode("ascii"))
+        now = datetime.now(UTC)
+        thumbprint = certificate.fingerprint(hashes.SHA1()).hex().upper()
+        if thumbprint != active["thumbprint"] or not certificate.not_valid_before_utc <= now < (
+            certificate.not_valid_after_utc
+        ):
+            raise ValueError("invalid local identity")
+    except (KeyError, AttributeError, TypeError, ValueError) as exc:
+        raise EnrollmentError("Активный сертификат Windows недействителен. Обнови регистрацию.") from exc
+
+    if "renewal_issuer_pem" in active:
+        issuer_pin = active.get("renewal_issuer_sha256")
+        server_pin = active.get("server_ca_sha256")
+        if not isinstance(server_pin, str) or re.fullmatch(r"[0-9a-f]{64}", server_pin) is None:
+            raise EnrollmentError("Отсутствует закреплённый отпечаток корня TLS сервера.")
+        if not isinstance(issuer_pin, str) or re.fullmatch(r"[0-9a-f]{64}", issuer_pin) is None:
+            raise EnrollmentError("Отсутствует закреплённый отпечаток центра продления.")
+        issuer = _validate_renewal_issuer(active["renewal_issuer_pem"], issuer_pin)
+        _verify_renewed_certificate(certificate, issuer)
+        root = _find_trusted_root(fingerprint=server_pin)
+    else:
         root = _find_trusted_root(certificate)
-        return WindowsIdentity(
-            thumbprint=thumbprint,
-            certificate_pem=active["certificate_pem"],
-            ca_pem=root.public_bytes(serialization.Encoding.PEM).decode("ascii"),
-            expires_at=certificate.not_valid_after_utc.isoformat(),
-        )
+    return WindowsIdentity(
+        thumbprint=thumbprint,
+        certificate_pem=active["certificate_pem"],
+        ca_pem=root.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        expires_at=certificate.not_valid_after_utc.isoformat(),
+    )
+
+
+def _validate_renewal_issuer(pem: str, fingerprint: str | None) -> x509.Certificate:
+    """Проверяет полномочия отдельного CA продления, полученного через подтверждённый TLS."""
+    try:
+        if not isinstance(pem, str) or len(pem) > _MAX_PEM_BYTES:
+            raise ValueError("invalid CA response")
+        issuer, = x509.load_pem_x509_certificates(pem.encode("ascii"))
+        expected_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, _RENEWAL_CA_NAME)])
+        now = datetime.now(UTC)
+        constraints = issuer.extensions.get_extension_for_class(x509.BasicConstraints)
+        usage = issuer.extensions.get_extension_for_class(x509.KeyUsage)
+        eku = issuer.extensions.get_extension_for_class(x509.ExtendedKeyUsage)
+        key = issuer.public_key()
+        if (
+            issuer.subject != expected_name or issuer.issuer != expected_name
+            or not issuer.not_valid_before_utc <= now < issuer.not_valid_after_utc
+            or constraints.value != x509.BasicConstraints(ca=True, path_length=0) or not constraints.critical
+            or not usage.critical
+            or usage.value != x509.KeyUsage(False, False, False, False, False, True, True, False, False)
+            or not eku.critical or list(eku.value) != [ExtendedKeyUsageOID.CLIENT_AUTH]
+            or not isinstance(key, rsa.RSAPublicKey) or key.key_size != 3072 or key.public_numbers().e != 65537
+            or (fingerprint is not None and issuer.fingerprint(hashes.SHA256()).hex() != fingerprint)
+        ):
+            raise ValueError("invalid CA profile")
+        issuer.verify_directly_issued_by(issuer)
+    except (ValueError, TypeError, InvalidSignature, UnsupportedAlgorithm, x509.ExtensionNotFound) as exc:
+        raise EnrollmentError("Сервер вернул недоверенный центр продления сертификата.") from exc
+    return issuer
+
+
+def _verify_renewed_certificate(certificate: x509.Certificate, issuer: x509.Certificate) -> None:
+    """Проверяет профиль, сроки и подпись сертификата из отдельного центра продления."""
+    try:
+        usage = certificate.extensions.get_extension_for_class(x509.KeyUsage)
+        constraints = certificate.extensions.get_extension_for_class(x509.BasicConstraints)
+        eku = certificate.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+        key = certificate.public_key()
+        now = datetime.now(UTC)
+        if (
+            certificate.subject != _WORKSTATION_SUBJECT or constraints.value.ca or not constraints.critical
+            or not usage.critical
+            or usage.value != x509.KeyUsage(True, False, False, False, False, False, False, False, False)
+            or list(eku) != [ExtendedKeyUsageOID.CLIENT_AUTH]
+            or not isinstance(key, rsa.RSAPublicKey) or not 2048 <= key.key_size <= 4096
+            or key.public_numbers().e != 65537 or certificate.serial_number.bit_length() != 159
+            or {ext.oid for ext in certificate.extensions} != _RENEWAL_LEAF_EXTENSIONS
+            or not issuer.not_valid_before_utc <= certificate.not_valid_before_utc <= now
+            or not now < certificate.not_valid_after_utc <= issuer.not_valid_after_utc
+            or certificate.not_valid_after_utc - certificate.not_valid_before_utc > timedelta(days=90, minutes=5)
+        ):
+            raise ValueError("invalid renewed certificate profile")
+        certificate.verify_directly_issued_by(issuer)
+    except (ValueError, TypeError, InvalidSignature, UnsupportedAlgorithm, x509.ExtensionNotFound) as exc:
+        raise EnrollmentError("Сертификат продления не соответствует доверенному профилю администратора.") from exc
+
+
+def _link_renewed_certificate(certificate: x509.Certificate, thumbprint: str) -> None:
+    """Связывает проверенный открытый сертификат с существующим неэкспортируемым ключом CNG."""
+    try:
+        _store_key_operation(thumbprint)
+        return
+    except EnrollmentError:
+        pass
+    message = "Windows не смогла связать продлённый сертификат с новым ключом."
+    try:
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "workstation.cer"
+            path.write_bytes(certificate.public_bytes(serialization.Encoding.DER))
+            _run_windows_tool("certutil.exe", ["-user", "-f", "-addstore", "My", str(path)], message)
+            _run_windows_tool("certutil.exe", ["-user", "-repairstore", "My", thumbprint], message)
+    except OSError as exc:
+        raise EnrollmentError(message) from exc
+    _store_key_operation(thumbprint)
+
+
+def renew_windows_identity(
+    issue: Callable[[WindowsIdentity, str, str], tuple[str, str]],
+) -> dict[str, str]:
+    """Продлевает действующее удостоверение через закреплённый TLS-канал и сохраняет CSR для повторов."""
+    if sys.platform != "win32":
+        return {"status": "not_due"}
+    with _mutation_lock():
+        state = _read_state()
+        identity = _active_identity(state)
+        if identity is None or datetime.fromisoformat(identity.expires_at) - datetime.now(UTC) > _RENEWAL_WINDOW:
+            return {"status": "not_due"}
+        previous = x509.load_pem_x509_certificate(identity.certificate_pem.encode("ascii"))
+        previous_pin = previous.fingerprint(hashes.SHA256()).hex()
+        pending = state.get("renewal")
+        if not pending or pending.get("previous_sha256") != previous_pin:
+            _store_key_operation(identity.thumbprint)
+            pending = {**_create_request(), "previous_sha256": previous_pin}
+            _write_state({**state, "renewal": pending})
+        issuer_pin = state["active"].get("renewal_issuer_sha256")
+
+    csr_pem = pending.get("csr_pem")
+    if not isinstance(csr_pem, str):
+        raise EnrollmentError("Сохранённый запрос продления недействителен.")
+    csr = _load_csr(csr_pem)
+    csr_pin = sha256(csr.public_bytes(serialization.Encoding.DER)).hexdigest()
+    if csr_pin != pending.get("csr_sha256") or csr.public_key() == previous.public_key():
+        raise EnrollmentError("Сохранённый запрос продления недействителен.")
+    message = _RENEWAL_PROOF_PREFIX + f"{previous_pin}\n{csr_pin}".encode("ascii")
+    certificate_pem, issuer_pem = issue(identity, csr_pem, sign_with_windows_identity(identity, message))
+    issuer = _validate_renewal_issuer(issuer_pem, issuer_pin)
+    certificate = _validate_response(certificate_pem, csr)
+    _verify_renewed_certificate(certificate, issuer)
+    if certificate.not_valid_after_utc <= previous.not_valid_after_utc:
+        raise EnrollmentError("Сервер вернул сертификат без продления срока действия.")
+    return _activate_renewed_certificate(identity, pending, certificate, issuer)
+
+
+def _activate_renewed_certificate(
+    identity: WindowsIdentity, pending: dict[str, str], certificate: x509.Certificate, issuer: x509.Certificate,
+) -> dict[str, str]:
+    """Активирует продление после сохранения того же CSR, сохраняя прежний сертификат при сбое."""
+    thumbprint = certificate.fingerprint(hashes.SHA1()).hex().upper()
+    expiry = certificate.not_valid_after_utc.isoformat()
+    result = {"status": "renewed", "thumbprint": thumbprint, "expires_at": expiry}
+    with _mutation_lock():
+        state = _read_state()
+        active = state.get("active") or {}
+        if active.get("thumbprint") == thumbprint:
+            return result
+        if active.get("thumbprint") != identity.thumbprint or state.get("renewal") != pending:
+            raise EnrollmentError("Локальная регистрация изменилась во время продления.")
+        root = x509.load_pem_x509_certificate(identity.ca_pem.encode("ascii"))
+        server_ca_sha256 = root.fingerprint(hashes.SHA256()).hex()
+        _find_trusted_root(fingerprint=server_ca_sha256)
+        _link_renewed_certificate(certificate, thumbprint)
+        state["active"] = {
+            "thumbprint": thumbprint,
+            "expires_at": expiry,
+            "certificate_pem": certificate.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+            "server_ca_sha256": server_ca_sha256,
+            "renewal_issuer_pem": issuer.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+            "renewal_issuer_sha256": issuer.fingerprint(hashes.SHA256()).hex(),
+        }
+        del state["renewal"]
+        _write_state(state)
+    return result

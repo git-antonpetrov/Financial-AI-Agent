@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { Copy, Download, Loader2, X } from 'lucide-react'
-import { localFetch } from './api'
+import { localFetch, requestCertificateRenewal } from './api'
 
 interface EnrollmentRequest {
   request_id: string
@@ -12,13 +12,17 @@ interface EnrollmentStatus {
   supported: boolean
   active: boolean
   expires_at?: string
+  renewal_due?: boolean
   pending?: EnrollmentRequest | null
 }
 
 interface WindowsEnrollmentProps {
   lang: 'en' | 'ru'
+  authenticated: boolean
+  revision: number
   onClose: () => void
   onInstalled: () => void
+  onRenewed: () => void
 }
 
 const endpoint = '/api/local/security/enrollment'
@@ -30,6 +34,9 @@ const labels = {
     unsupported: 'Device enrollment is available on Windows.',
     prepare: 'Create a certificate request',
     renew: 'Renew certificate',
+    renewed: 'Device certificate renewed.',
+    signInForRenewal: 'Sign in with your password and 2FA code to renew.',
+    recovery: 'Recover access with a new request',
     activeUntil: 'Certificate expires',
     pending: 'A request is waiting for approval.',
     replace: 'Create a new request',
@@ -48,6 +55,9 @@ const labels = {
     unsupported: 'Подключение устройства доступно в Windows.',
     prepare: 'Создать запрос на сертификат',
     renew: 'Обновить сертификат',
+    renewed: 'Сертификат устройства обновлён.',
+    signInForRenewal: 'Войди с паролем и кодом 2FA для продления.',
+    recovery: 'Восстановить доступ новым запросом',
     activeUntil: 'Сертификат действует до',
     pending: 'Запрос ожидает подтверждения.',
     replace: 'Создать новый запрос',
@@ -81,7 +91,9 @@ function saveRequest(request: EnrollmentRequest): void {
 }
 
 /** Показывает состояние регистрации, публичный CSR и установку выданного сертификата. */
-export default function WindowsEnrollment({ lang, onClose, onInstalled }: WindowsEnrollmentProps) {
+export default function WindowsEnrollment({
+  lang, authenticated, revision, onClose, onInstalled, onRenewed,
+}: WindowsEnrollmentProps) {
   const titleId = useId()
   const t = labels[lang]
   const [state, setState] = useState<EnrollmentStatus | null>(null)
@@ -89,6 +101,8 @@ export default function WindowsEnrollment({ lang, onClose, onInstalled }: Window
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
+  const [recovering, setRecovering] = useState(false)
+  const [renewed, setRenewed] = useState(false)
 
   useEffect(() => {
     let closed = false
@@ -100,7 +114,25 @@ export default function WindowsEnrollment({ lang, onClose, onInstalled }: Window
       })
       .finally(() => { if (!closed) setLoading(false) })
     return () => { closed = true }
-  }, [t.error])
+  }, [t.error, revision])
+
+  async function renewCertificate(): Promise<void> {
+    setError('')
+    setLoading(true)
+    try {
+      const result = await requestCertificateRenewal()
+      if (result === 'sign_in') throw new Error(t.signInForRenewal)
+      if (result === 'failed') throw new Error(t.error)
+      if (result === 'renewed') {
+        setRenewed(true)
+        onRenewed()
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t.error)
+    } finally {
+      setLoading(false)
+    }
+  }
 
   async function prepareRequest(replacePending = false): Promise<void> {
     setError('')
@@ -152,7 +184,8 @@ export default function WindowsEnrollment({ lang, onClose, onInstalled }: Window
 
   const actionClass = 'flex items-center gap-2 rounded-lg border border-purple-500/30 px-3 py-2 '
     + 'text-sm text-purple-100 hover:bg-purple-500/20 disabled:opacity-50'
-  const pending = state?.pending
+  const showOfflineRequest = state?.supported && (!state.active || (recovering && !authenticated))
+  const pending = showOfflineRequest ? state?.pending : undefined
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md">
@@ -171,13 +204,27 @@ export default function WindowsEnrollment({ lang, onClose, onInstalled }: Window
         <div className="space-y-4 text-sm text-purple-200">
           {loading && <Loader2 className="h-5 w-5 animate-spin" aria-label={t.title} />}
           {error && <p role="alert" className="rounded-lg bg-red-500/10 p-3 text-red-300">{error}</p>}
+          {renewed && <p role="status" className="text-green-300">{t.renewed}</p>}
           {state?.supported === false && <p>{t.unsupported}</p>}
           {state?.active && state.expires_at && (
             <p>{t.activeUntil} <time dateTime={state.expires_at}>{new Date(state.expires_at).toLocaleString(lang)}</time></p>
           )}
-          {state?.supported && !pending && (
+          {state?.active && state.renewal_due && authenticated && (
+            <button type="button" disabled={loading} onClick={() => void renewCertificate()} className={actionClass}>
+              {t.renew}
+            </button>
+          )}
+          {state?.active && !authenticated && !recovering && (
+            <>
+              {state.renewal_due && <p>{t.signInForRenewal}</p>}
+              <button type="button" disabled={loading} onClick={() => setRecovering(true)} className={actionClass}>
+                {t.recovery}
+              </button>
+            </>
+          )}
+          {showOfflineRequest && !pending && (
             <button type="button" disabled={loading} onClick={() => void prepareRequest()} className={actionClass}>
-              {state.active ? t.renew : t.prepare}
+              {t.prepare}
             </button>
           )}
           {pending && (

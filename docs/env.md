@@ -117,7 +117,7 @@ CLI читает настройки из окружения процесса. Д
 | `FORCE_REGENERATE` | Перевыпустить сертификаты при следующем запуске `root-ca` |
 | `REQUIRE_MTLS` | Требовать клиентский сертификат |
 | `ALLOWED_MTLS_SUBJECTS` | Допустимые субъекты через запятую. Пустое значение скрипт заполняет CN выпущенного клиента или `superadmin-workstation` |
-| `ALLOWED_MTLS_ISSUERS` | Допустимые издатели через запятую. Пустой список не сужает издателя |
+| `ALLOWED_MTLS_ISSUERS` | Допустимые издатели через запятую. Если список задан, для продления Windows включи `Financial AI Agent Admin Device Renewal Authority` вместе с корневым издателем платформы. Пустое значение оставляет проверку доверенных CA в Caddy. |
 | `CADDY_CLIENT_AUTH_MODE` | Режим клиента Caddy. Боевое значение `require_and_verify` |
 | `PROXY_INTERNAL_SECRET` | Секрет заголовка `X-Proxy-Secret`. Без него Compose не запускает Caddy, административный сервер и шлюз симуляции |
 | `ADMIN_DOMAIN` | Публичное имя входа |

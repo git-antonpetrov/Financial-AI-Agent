@@ -72,6 +72,8 @@ flowchart LR
 
 `root-ca` работает как одноразовый контейнер. Он заполняет тома `ca_public`, `admin_certs`, `bank_certs`, `edge_certs`, `caddy_internal_certs`, `agent_runtime_certs`, `enclave_certs`, `postgres_certs`, `redis_certs` и `minio_certs`. Том `admin_client_certs` служит для действующих PEM-комплектов, выпущенных ранее. Приватный ключ корневого центра остаётся в `root_ca_data`. [Выпуск сертификата для рабочего места Windows](deploy/vds.md#подключение-административной-рабочей-станции-windows)
 
+`admin-device-renewal` подписывает сертификаты продления по запросу административного API через Unix-сокет. Контейнер работает без подключения к сетям Docker и хранит пару своего CA и журнал продлений в `admin_device_renewal_private`. Caddy и административный API читают открытый сертификат из `admin_device_renewal_ca`.
+
 Шлюз симуляции и воркеры читают свои базы через роли `bank_app`, `invest_app` и `digital_app`. Пароли этих ролей задаются отдельно от `POSTGRES_PASSWORD`.
 
 Подпись анклава и подпись оракула проверяет код в `src/simulations/core/crypto`. Это проверка подписи в процессе, а не отдельный аппаратный процессор.

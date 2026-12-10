@@ -10,7 +10,11 @@ RUN apk add --no-cache gcc musl-dev libffi-dev && \
         /export/caddy_internal_certs /export/agent_runtime_certs \
         /export/bank_certs /export/admin_client_certs /export/enclave_certs \
         /export/postgres_certs /export/redis_certs /export/minio_certs /app && \
-    chown -R appuser:appgroup /data/ca /shared_certs /export /app
+    chown -R appuser:appgroup /data/ca /shared_certs /export /app && \
+    mkdir -p /var/lib/admin-device-renewal /run/admin-device-renewal /run/admin-device-renewal-ca && \
+    chown 10001:10001 /var/lib/admin-device-renewal /run/admin-device-renewal /run/admin-device-renewal-ca && \
+    chmod 700 /var/lib/admin-device-renewal && \
+    chmod 750 /run/admin-device-renewal
 
 COPY src/pki/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt

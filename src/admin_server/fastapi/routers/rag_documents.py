@@ -26,6 +26,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 
 try:
+    from admin_device_renewal import get_rag_workstation_issuer
+except ImportError:
+    from ..admin_device_renewal import get_rag_workstation_issuer
+
+try:
     from src.common.crl import parse_serial_number
 except ImportError:
     from common.crl import parse_serial_number
@@ -212,6 +217,8 @@ def _authorize_rag_write_certificate(
     cert_identity: dict[str, Any],
     redis_client: Any,
     action_label: str,
+    request: Request | None = None,
+    explicit_device_cert: str | None = None,
 ) -> tuple[Any, Any]:
     """Проверяет цепочку X.509, привязку к Caddy mTLS и запрещает запись сертификатом чтения RAG."""
     if not raw_cert:
@@ -220,8 +227,11 @@ def _authorize_rag_write_certificate(
             detail="Клиентский сертификат X.509 обязателен (отсутствует заголовок X-Cert / X-Agent-Cert)",
         )
 
+    renewal_issuer = (
+        get_rag_workstation_issuer(request, explicit_device_cert, cert_identity) if request is not None else None
+    )
     leaf_cert, client_pub_key = validate_x509_certificate_chain(
-        cert_input=raw_cert, enclave_cert_input=x_enclave_cert, redis_conn=redis_client
+        cert_input=raw_cert, enclave_cert_input=x_enclave_cert, root_ca_input=renewal_issuer, redis_conn=redis_client
     )
 
     from cryptography.hazmat.primitives import hashes
@@ -389,7 +399,9 @@ async def submit_rag_document(
             or request.headers.get("x-client-cert-pem")
         )
         leaf_cert, client_pub_key = _authorize_rag_write_certificate(
+            request=request,
             raw_cert=raw_cert,
+            explicit_device_cert=x_cert if not x_agent_cert and not x_enclave_cert else None,
             x_enclave_cert=x_enclave_cert,
             cert_identity=cert_identity,
             redis_client=redis_client,
@@ -709,7 +721,9 @@ async def submit_rag_documents_delete(
     )
     try:
         leaf_cert, client_pub_key = _authorize_rag_write_certificate(
+            request=request,
             raw_cert=raw_cert,
+            explicit_device_cert=x_cert if not x_agent_cert and not x_enclave_cert else None,
             x_enclave_cert=x_enclave_cert,
             cert_identity=cert_identity,
             redis_client=redis_client,

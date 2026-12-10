@@ -103,12 +103,15 @@ class CurrentUser(str):
 
     role: Role
     permissions: set[Permission]
+    totp_verified: bool
 
     def __new__(
         cls,
         username: str,
         role: Role | str,
         permissions: set[Permission] | None = None,
+        *,
+        totp_verified: bool = False,
     ):
         """Создаёт пользователя только с переданной ролью.
 
@@ -116,6 +119,7 @@ class CurrentUser(str):
             username: Имя учётной записи.
             role: Роль RBAC. Параметр обязателен.
             permissions: Набор разрешений. Если не передан, берётся из роли.
+            totp_verified: Подтверждение TOTP при входе, извлечённое из подписанного JWT.
 
         Возвращает:
             Экземпляр CurrentUser.
@@ -135,6 +139,7 @@ class CurrentUser(str):
 
         instance = str.__new__(cls, username)
         instance.role = role_enum
+        instance.totp_verified = totp_verified
         if permissions is not None:
             instance.permissions = permissions
         else:
