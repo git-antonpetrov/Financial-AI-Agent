@@ -28,6 +28,8 @@ _EXTRA_WEAK_SECRETS = {
     "PROXY_INTERNAL_SECRET": "financial-core-proxy-token-2026",
 }
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_BCRYPT_HASH_KEYS = frozenset({"ADMIN_PASSWORD_HASH", "OPERATOR_PASSWORD_HASH", "AUDITOR_PASSWORD_HASH"})
+_BCRYPT_HASH_RE = re.compile(r"\$2[abxy]?\$[0-9]{2}\$[./A-Za-z0-9]{53}")
 _AGENT_RUNTIME_DEFAULTS: dict[str, str] = {
     "AGENT_RUNTIME_CLIENT_ID": "",
     "AGENT_RUNTIME_STATE_DB": "/app/var/agent_runtime.db",
@@ -238,6 +240,15 @@ def resolve_rag_client_cert_sha256(project_dir: str) -> str:
     return ""
 
 
+def _format_env_assignment(key: str, value: str) -> str:
+    """Записывает bcrypt как литерал, чтобы Compose не подставлял переменные из хеша."""
+    if key in _BCRYPT_HASH_KEYS:
+        hash_value = value.replace("$$", "$")
+        if _BCRYPT_HASH_RE.fullmatch(hash_value):
+            value = f"'{hash_value}'"
+    return f"{key}={value}\n"
+
+
 def upsert_env_value(env_path: Path, key: str, value: str) -> None:
     """Обновляет или добавляет одну переменную в файле окружения без печати секретов.
 
@@ -252,19 +263,20 @@ def upsert_env_value(env_path: Path, key: str, value: str) -> None:
     lines = env_path.read_text(encoding="utf-8").splitlines(keepends=True) if env_path.is_file() else []
     updated: list[str] = []
     replaced = False
+    assignment = _format_env_assignment(key, value)
     for line in lines:
         stripped = line.strip()
         if stripped and not stripped.startswith("#") and "=" in stripped:
             current_key, _ = stripped.split("=", 1)
             if current_key.strip() == key:
-                updated.append(f"{key}={value}\n")
+                updated.append(assignment)
                 replaced = True
                 continue
         updated.append(line)
     if not replaced:
         if updated and not updated[-1].endswith("\n"):
             updated[-1] = updated[-1] + "\n"
-        updated.append(f"{key}={value}\n")
+        updated.append(assignment)
     env_path.write_text("".join(updated), encoding="utf-8")
     try:
         os.chmod(env_path, 0o600)
@@ -495,8 +507,7 @@ def setup_vds(
             k, _ = line_s.split("=", 1)
             k = k.strip()
             if k in env_dict:
-                val = env_dict[k]
-                output_lines.append(f"{k}={val}\n" if not val.startswith('"') else f"{k}={val}\n")
+                output_lines.append(_format_env_assignment(k, env_dict[k]))
                 written_keys.add(k)
                 continue
         output_lines.append(line)
@@ -506,8 +517,7 @@ def setup_vds(
     if missing_keys:
         output_lines.append("\n# Security Hardening & Zero-Trust In-Transit TLS\n")
         for k in missing_keys:
-            val = env_dict[k]
-            output_lines.append(f"{k}={val}\n")
+            output_lines.append(_format_env_assignment(k, env_dict[k]))
 
     with open(env_path, "w", encoding="utf-8") as f:
         f.writelines(output_lines)

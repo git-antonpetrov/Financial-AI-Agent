@@ -114,6 +114,49 @@ def _env_value(content: str, key: str) -> str:
     raise AssertionError(f"Ключ {key} отсутствует")
 
 
+def test_setup_vds_quotes_new_bcrypt_hash_and_keeps_the_initial_password(tmp_path: Path) -> None:
+    """Сохраняет сгенерированный bcrypt буквально и оставляет его при повторном запуске."""
+    import bcrypt
+
+    setup_vds(str(tmp_path))
+    env_path = tmp_path / ".env"
+    initial_file = tmp_path / ".secrets" / "initial_admin_password"
+    password = initial_file.read_text(encoding="utf-8").strip()
+    value = _env_value(env_path.read_text(encoding="utf-8"), "ADMIN_PASSWORD_HASH")
+    assert value.startswith("'$2b$") and value.endswith("'")
+    assert bcrypt.checkpw(password.encode(), value[1:-1].encode())
+
+    report = setup_vds(str(tmp_path))
+    assert _env_value(env_path.read_text(encoding="utf-8"), "ADMIN_PASSWORD_HASH") == value
+    assert initial_file.read_text(encoding="utf-8").strip() == password
+    assert "INITIAL_ADMIN_PASSWORD" not in report
+
+
+def test_setup_vds_preserves_existing_bcrypt_hashes_as_compose_literals(tmp_path: Path) -> None:
+    """Сохраняет хеши трёх ролей при переводе прежних форматов к литералу Compose."""
+    values = {
+        "ADMIN_PASSWORD_HASH": "$2b$04$" + "A" * 53,
+        "OPERATOR_PASSWORD_HASH": "$2a$05$" + "B" * 53,
+        "AUDITOR_PASSWORD_HASH": "$2y$06$" + "C" * 53,
+    }
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        f"ADMIN_PASSWORD_HASH={values['ADMIN_PASSWORD_HASH']}\n"
+        f'AUDITOR_PASSWORD_HASH="{values["AUDITOR_PASSWORD_HASH"]}"\n'
+        f"OPERATOR_PASSWORD_HASH={values['OPERATOR_PASSWORD_HASH'].replace('$', '$$')}\n"
+        "CUSTOM_VALUE=prefix-${REFERENCED_VALUE}\n",
+        encoding="utf-8",
+    )
+
+    for _ in range(2):
+        report = setup_vds(str(tmp_path))
+        content = env_path.read_text(encoding="utf-8")
+        for key, hash_value in values.items():
+            assert _env_value(content, key) == f"'{hash_value}'"
+        assert _env_value(content, "CUSTOM_VALUE") == "prefix-${REFERENCED_VALUE}"
+        assert "INITIAL_ADMIN_PASSWORD" not in report
+
+
 def test_setup_keeps_random_secrets_and_fills_empty_mtls_subjects(tmp_path):
     """Проверяет замену известных плейсхолдеров и сохранение уже случайных секретов."""
     import base64
