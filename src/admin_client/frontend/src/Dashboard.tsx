@@ -46,6 +46,7 @@ interface DashboardProps {
   lang: 'en' | 'ru'
   setLang: (lang: 'en' | 'ru') => void
   onLogout?: (reason?: string) => void
+  onEnrollment?: () => void
 }
 
 const formatAgentName = (name: string, lang: 'en' | 'ru') => {
@@ -120,7 +121,7 @@ const translateStatusMessage = (msg: string | undefined, lang: 'en' | 'ru') => {
 
 
 
-export default function Dashboard({ lang, setLang, onLogout }: DashboardProps) {
+export default function Dashboard({ lang, setLang, onLogout, onEnrollment }: DashboardProps) {
   const [activeTab, setActiveTab] = useState<Tab>('rag')
   const [localFiles, setLocalFiles] = useState<LocalFile[]>([])
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -532,6 +533,17 @@ export default function Dashboard({ lang, setLang, onLogout }: DashboardProps) {
 
       {/* Шапка интерфейса: переключатель языка и выход из системы */}
       <div className="absolute top-6 right-6 z-20 flex items-center gap-3">
+        {onEnrollment && (
+          <button
+            type="button"
+            onClick={onEnrollment}
+            title={lang === 'en' ? 'Device certificate' : 'Сертификат устройства'}
+            aria-label={lang === 'en' ? 'Device certificate' : 'Сертификат устройства'}
+            className="rounded-full border border-white/10 bg-white/5 p-2.5 hover:bg-white/10"
+          >
+            <ShieldCheck className="h-4 w-4" />
+          </button>
+        )}
         <button
           onClick={() => setLang(lang === 'en' ? 'ru' : 'en')}
           className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 hover:bg-white/10 transition-colors border border-white/10 text-sm font-medium backdrop-blur-sm"

@@ -181,8 +181,8 @@ def test_bootstrap_pki_full_flow(tmp_path: Path, monkeypatch):
     assert (export_dir / "bank.key").exists()
     assert (export_dir / "admin_server.crt").exists()
     assert (export_dir / "admin_server.key").exists()
-    assert (export_dir / "admin_client.crt").exists()
-    assert (export_dir / "admin_client.key").exists()
+    assert not (export_dir / "admin_client.crt").exists()
+    assert not (export_dir / "admin_client.key").exists()
     assert (export_dir / "postgres.crt").exists()
     assert (export_dir / "redis.crt").exists()
     assert (export_dir / "minio.crt").exists()
@@ -194,11 +194,11 @@ def test_bootstrap_pki_full_flow(tmp_path: Path, monkeypatch):
 
     # Проверяем обратную совместимость
     assert (export_dir / "server.crt").exists()
-    assert (export_dir / "client.crt").exists()
+    assert not (export_dir / "client.crt").exists()
 
     # Загружаем ca.crt и проверяем, что все сервисные сертификаты подписаны им
     root_cert = x509.load_pem_x509_certificate((export_dir / "ca.crt").read_bytes())
-    for svc_name in ["bank", "admin_server", "admin_client", "postgres", "redis", "minio"]:
+    for svc_name in ["bank", "admin_server", "postgres", "redis", "minio"]:
         svc_cert = x509.load_pem_x509_certificate((export_dir / f"{svc_name}.crt").read_bytes())
         root_cert.public_key().verify(
             svc_cert.signature,

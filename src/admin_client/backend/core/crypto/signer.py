@@ -21,13 +21,40 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from .canonical import compute_rag_canonical_digest, compute_receipt_canonical_bytes
 from .hardware_bridge import HardwareSigningBridge, SimulatedTPMBridge
 from .software_bridge import SoftwareSigningBridge
+from .windows_enrollment import WindowsIdentity, sign_with_windows_identity
+
+
+class _WindowsStoreSigningBridge:
+    """Использует сертификат из той же записи Windows, которая предъявляется в mTLS."""
+
+    def __init__(self, identity: WindowsIdentity) -> None:
+        """Сохраняет удостоверение на время операции."""
+        self._identity = identity
+
+    def get_certificate_pem(self) -> str:
+        """Возвращает открытый сертификат из состояния регистрации."""
+        return self._identity.certificate_pem
+
+    def get_public_key_pem(self) -> str:
+        """Возвращает открытый ключ, связанный с сертификатом."""
+        certificate = x509.load_pem_x509_certificate(self._identity.certificate_pem.encode("ascii"))
+        return certificate.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        ).decode("ascii")
+
+    def sign_digest(self, canonical_bytes: bytes, scheme: str = "PSS") -> str:
+        """Подписывает канонические байты закрытым ключом Windows через RSA-PSS."""
+        if scheme != "PSS":
+            raise ValueError("Удостоверение Windows поддерживает подпись RAG только через RSA-PSS.")
+        return sign_with_windows_identity(self._identity, canonical_bytes)
 
 
 class ZeroTrustClientSigner:
     """
     Управляет клиентской криптографической подписью запросов к RAG API и валидацией квитанций сервера.
-    Система функционирует строго в аппаратном режиме:
+    В рабочих режимах подпись использует ключи, управляемые средствами Windows:
     - 'hardware': Строго аппаратный TPM 2.0 (Windows CNG). Используется по умолчанию.
+    - 'windows_store': Выбранный неэкспортируемый ключ из системного хранилища Windows.
     Для изолированного тестирования в CI/тестовых стендах доступны специализированные мосты:
     - 'simulated_tpm': Эмуляция TPM 2.0 / Windows Hello с подтверждением биометрии;
     - 'software': Программные ключи (admin_client.key / admin_client.crt).
@@ -47,7 +74,9 @@ class ZeroTrustClientSigner:
         signing_scheme: str = "PSS",
         hardware_key_name: str = "FinancialAI_Admin_TPM_Key",
         require_biometrics: bool = False,
+        windows_identity: WindowsIdentity | None = None,
     ):
+        """Выбирает источник закрытого ключа и доверенного корня для подписи."""
         if mode == "auto":
             raise ValueError(
                 "Режим 'auto' запрещен спецификацией безопасности Zero-Trust: "
@@ -61,9 +90,16 @@ class ZeroTrustClientSigner:
         self.ca_cert_path = ca_cert_path
         self._ca_cert_pem = ca_cert_pem
 
-        self._active_bridge: HardwareSigningBridge | SimulatedTPMBridge | SoftwareSigningBridge
+        self._active_bridge: (
+            HardwareSigningBridge | SimulatedTPMBridge | SoftwareSigningBridge | _WindowsStoreSigningBridge
+        )
 
-        if mode == "hardware":
+        if mode == "windows_store":
+            if windows_identity is None:
+                raise ValueError("Для выбранного режима требуется удостоверение Windows.")
+            self._active_bridge = _WindowsStoreSigningBridge(windows_identity)
+            self._ca_cert_pem = windows_identity.ca_pem
+        elif mode == "hardware":
             if not HardwareSigningBridge.is_tpm_available():
                 raise RuntimeError("Аппаратный криптомодуль TPM 2.0 недоступен на данном хосте")
             self._active_bridge = HardwareSigningBridge(
@@ -145,12 +181,16 @@ class ZeroTrustClientSigner:
         canonical = compute_rag_canonical_digest(timestamp=req_ts, nonce=req_nonce, body_bytes=body_bytes)
 
         sig_b64 = self.sign(canonical)
+        certificate_header = self.get_certificate_pem()
+        if self.mode == "windows_store":
+            certificate = x509.load_pem_x509_certificate(certificate_header.encode("ascii"))
+            certificate_header = base64.b64encode(certificate.public_bytes(serialization.Encoding.DER)).decode("ascii")
 
         return {
             "X-Timestamp": str(req_ts),
             "X-Nonce": req_nonce,
             "X-Signature": sig_b64,
-            "X-Cert": self.get_certificate_pem(),
+            "X-Cert": certificate_header,
         }
 
     def _resolve_trusted_root_ca_pem(self) -> str | None:

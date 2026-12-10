@@ -4,6 +4,7 @@ import {
   QrCode, ShieldCheck, Copy, Check, X, CheckCircle2
 } from 'lucide-react'
 import Dashboard from './Dashboard'
+import WindowsEnrollment from './WindowsEnrollment'
 import { localFetch } from './api'
 
 // Словарь локализации
@@ -40,6 +41,8 @@ const translations = {
     enterPasswordFirst: 'Enter admin password to fetch 2FA QR code:',
     getQrBtn: 'Get QR Code',
     closeBtn: 'Close',
+    certificateBtn: 'Device certificate',
+    certificateInstalled: 'The certificate is installed. Sign in to continue.',
   },
   ru: {
     title: 'Доступ администратора',
@@ -73,6 +76,8 @@ const translations = {
     enterPasswordFirst: 'Введите пароль администратора для получения QR-кода:',
     getQrBtn: 'Получить QR-код',
     closeBtn: 'Закрыть',
+    certificateBtn: 'Сертификат устройства',
+    certificateInstalled: 'Сертификат установлен. Войди снова.',
   }
 }
 
@@ -85,6 +90,8 @@ function App() {
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
   const [isAuthenticated, setIsAuthenticated] = useState(false)
+  const [showEnrollment, setShowEnrollment] = useState(false)
+  const [certificateInstalled, setCertificateInstalled] = useState(false)
 
   // Проверка статуса сессии в локальном бэкенде (BFF) при запуске интерфейса
   useEffect(() => {
@@ -274,8 +281,33 @@ function App() {
     }
   }
 
+  const enrollmentDialog = showEnrollment && (
+    <WindowsEnrollment
+      lang={lang}
+      onClose={() => setShowEnrollment(false)}
+      onInstalled={() => {
+        setShowEnrollment(false)
+        setCertificateInstalled(true)
+        setIsAuthenticated(false)
+        setPassword('')
+        setOtpCode('')
+        setError('')
+      }}
+    />
+  )
+
   if (isAuthenticated) {
-    return <Dashboard lang={lang} setLang={setLang} onLogout={handleLogout} />
+    return (
+      <>
+        <Dashboard
+          lang={lang}
+          setLang={setLang}
+          onLogout={handleLogout}
+          onEnrollment={() => setShowEnrollment(true)}
+        />
+        {enrollmentDialog}
+      </>
+    )
   }
 
   return (
@@ -393,6 +425,10 @@ function App() {
                 </div>
               )}
 
+              {certificateInstalled && (
+                <p role="status" className="text-sm text-emerald-300">{t.certificateInstalled}</p>
+              )}
+
               <button
                 type="submit"
                 disabled={isLoading}
@@ -408,10 +444,20 @@ function App() {
                 )}
               </button>
             </form>
+            <button
+              type="button"
+              onClick={() => setShowEnrollment(true)}
+              className="mt-4 flex items-center gap-2 text-sm text-purple-200 hover:text-white"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              {t.certificateBtn}
+            </button>
           </div>
           </div>
         </div>
       </div>
+
+      {enrollmentDialog}
 
       {/* Модальное окно первоначальной настройки 2FA / QR-кода */}
       {show2FaModal && (
