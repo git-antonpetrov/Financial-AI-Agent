@@ -76,11 +76,21 @@ from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 
 try:
+    from src.common.domain_validation import (
+        DEFAULT_ADMIN_DOMAIN as DEFAULT_ADMIN_DOMAIN,
+        DEFAULT_ADMIN_LOCAL_DOMAIN as DEFAULT_ADMIN_LOCAL_DOMAIN,
+        build_service_cors_origins,
+    )
     from src.common.llm import default_llm_client
     from src.common.llm.client import sanitize_llm_error_text
     from src.common.logger import log_error, log_info, log_success, log_warning
     from src.common.redis_factory import redis_connection_kwargs
 except ImportError:
+    from common.domain_validation import (
+        DEFAULT_ADMIN_DOMAIN as DEFAULT_ADMIN_DOMAIN,
+        DEFAULT_ADMIN_LOCAL_DOMAIN as DEFAULT_ADMIN_LOCAL_DOMAIN,
+        build_service_cors_origins,
+    )
     from common.llm import default_llm_client
     from common.llm.client import sanitize_llm_error_text
     from common.logger import log_error, log_info, log_success, log_warning
@@ -162,10 +172,6 @@ def _rag_completion_options(
     }
 
 
-def get_vertex_api_base(model_name: str) -> str | None:
-    return default_llm_client.get_vertex_api_base(model_name)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Валидация обязательных настроек перед стартом сервера
@@ -237,18 +243,36 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Financial MAS - Admin Server", version="1.0.0", lifespan=lifespan)
 
+ADMIN_WEBVIEW_ORIGINS: tuple[str, ...] = (
+    "http://localhost:8001",
+    "http://localhost:5173",
+    "tauri://localhost",
+    "https://tauri.localhost",
+    "http://tauri.localhost",
+    "asset://localhost",
+)
+
+
+def build_cors_allowed_origins() -> list[str]:
+    """Формирует список разрешённых CORS origin административного сервера.
+
+    Сохраняет локальные WebView-ориджины, добавляет ``https://``-ориджины из
+    ``ADMIN_DOMAIN`` и ``ADMIN_LOCAL_DOMAIN`` (с дефолтами при пустых значениях)
+    и при наличии дополняет список валидированными origin из ``CORS_ALLOWED_ORIGINS``.
+
+    Возвращает:
+        Уникальный список разрешённых origin с сохранением порядка.
+
+    Вызывает:
+        ValueError: Обнаружен невалидный домен или небезопасный origin.
+    """
+    return build_service_cors_origins(webview_origins=ADMIN_WEBVIEW_ORIGINS)
+
+
 # Ограничивает CORS списком origin, потому что клиент работает из WebView.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:8001",
-        "http://localhost:5173",
-        "tauri://localhost",
-        "https://tauri.localhost",
-        "http://tauri.localhost",
-        "asset://localhost",
-        "https://admin.fin-ai-agent.ru",  # Разрешает CORS для production домена
-    ],
+    allow_origins=build_cors_allowed_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=[

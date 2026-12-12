@@ -14,6 +14,7 @@ MAPPER_NAME="${FIN_AGENT_MAPPER}"
 STORAGE_DIR="${FIN_AGENT_STORAGE}"
 CONTAINER_FILE="${FIN_AGENT_CONTAINER}"
 DOCKER_DIR="${FIN_AGENT_DOCKER_DIR}"
+DOCKER_CONFIG="/etc/docker/daemon.json"
 SIZE_GB="${FIN_AGENT_VOLUME_GB:-20}"
 
 docker_daemon_is_running() {
@@ -75,6 +76,20 @@ append_once() {
     if ! grep -Fxq "${line}" "${file}"; then
         printf '%s\n' "${line}" >> "${file}"
     fi
+}
+
+write_docker_config() {
+    # У нового Docker 29+ хранилище containerd находится вне data-root по умолчанию.
+    # Отключение snapshotter при первой установке сохраняет слои и образы на LUKS.
+    local config_path="$1"
+    shift
+    local config_features=""
+    if [[ "${1:-}" == "--fresh-docker" ]]; then
+        config_features=',"features":{"containerd-snapshotter":false}'
+    fi
+    mkdir -p "$(dirname "${config_path}")"
+    printf '{"data-root":"%s"%s}\n' "${DOCKER_DIR}" "${config_features}" > "${config_path}"
+    chmod 644 "${config_path}"
 }
 
 require_root
@@ -160,12 +175,10 @@ if [[ -d /var/lib/docker ]]; then
     if [[ "${current_root}" != "${next_root}" ]]; then
         echo "[+] Переносит data-root Docker на ${DOCKER_DIR}."
         rsync -aHAX /var/lib/docker/ "${DOCKER_DIR}/"
-        mkdir -p /etc/docker
-        if [[ ! -f /etc/docker/daemon.json ]]; then
-            printf '%s\n' "{\"data-root\":\"${DOCKER_DIR}\"}" > /etc/docker/daemon.json
-            chmod 644 /etc/docker/daemon.json
-        elif ! grep -Fq "\"${DOCKER_DIR}\"" /etc/docker/daemon.json; then
-            echo "[-] /etc/docker/daemon.json не указывает data-root на ${DOCKER_DIR}." >&2
+        if [[ ! -f "${DOCKER_CONFIG}" ]]; then
+            write_docker_config "${DOCKER_CONFIG}" "$@"
+        elif ! grep -Fq "\"${DOCKER_DIR}\"" "${DOCKER_CONFIG}"; then
+            echo "[-] ${DOCKER_CONFIG} не указывает data-root на ${DOCKER_DIR}." >&2
             exit 1
         fi
         rm -rf /var/lib/docker
@@ -173,12 +186,8 @@ if [[ -d /var/lib/docker ]]; then
             fstrim -v / || true
         fi
     fi
-else
-    mkdir -p /etc/docker
-    if [[ ! -f /etc/docker/daemon.json ]]; then
-        printf '%s\n' "{\"data-root\":\"${DOCKER_DIR}\"}" > /etc/docker/daemon.json
-        chmod 644 /etc/docker/daemon.json
-    fi
+elif [[ ! -f "${DOCKER_CONFIG}" ]]; then
+    write_docker_config "${DOCKER_CONFIG}" "$@"
 fi
 
 mkdir -p /etc/systemd/system/docker.service.d

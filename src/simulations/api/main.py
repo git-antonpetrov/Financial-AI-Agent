@@ -17,6 +17,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from src.common.crl import client_serial_is_revoked, parse_serial_number
+from src.common.domain_validation import (
+    DEFAULT_ADMIN_DOMAIN as DEFAULT_ADMIN_DOMAIN,
+    DEFAULT_ADMIN_LOCAL_DOMAIN as DEFAULT_ADMIN_LOCAL_DOMAIN,
+    build_service_cors_origins,
+)
 from src.common.production_secrets import reject_known_placeholder_secrets
 from src.simulations.api.core.auth import is_simulation_entity_revoked, run_simulation_revocation_listener
 from src.simulations.core.crypto.enclave_verifier import get_enclave_verifier
@@ -42,6 +47,31 @@ from src.simulations.db.invest.db.client import get_async_engine as get_invest_e
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+SIMULATION_WEBVIEW_ORIGINS: tuple[str, ...] = (
+    "http://localhost:8001",
+    "http://localhost:8002",
+    "http://localhost:5173",
+    "tauri://localhost",
+    "https://tauri.localhost",
+    "http://tauri.localhost",
+    "asset://localhost",
+)
+
+
+def build_cors_allowed_origins() -> list[str]:
+    """Формирует список разрешённых CORS origin шлюза симуляций.
+
+    Сохраняет локальные WebView-ориджины, добавляет ``https://``-ориджины из
+    ``ADMIN_DOMAIN`` и ``ADMIN_LOCAL_DOMAIN`` (с дефолтами при пустых значениях)
+    и при наличии дополняет список валидированными origin из ``CORS_ALLOWED_ORIGINS``.
+
+    Возвращает:
+        Уникальный список разрешённых origin с сохранением порядка.
+
+    Вызывает:
+        ValueError: Обнаружен невалидный домен или небезопасный origin.
+    """
+    return build_service_cors_origins(webview_origins=SIMULATION_WEBVIEW_ORIGINS)
 
 
 def validate_simulation_security() -> None:
@@ -170,24 +200,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "")
-if cors_env.strip():
-    allowed_origins = [o.strip() for o in cors_env.split(",") if o.strip()]
-else:
-    allowed_origins = [
-        "http://localhost:8001",
-        "http://localhost:8002",
-        "http://localhost:5173",
-        "tauri://localhost",
-        "https://tauri.localhost",
-        "http://tauri.localhost",
-        "asset://localhost",
-        "https://admin.fin-ai-agent.ru",
-    ]
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
+    allow_origins=build_cors_allowed_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=[

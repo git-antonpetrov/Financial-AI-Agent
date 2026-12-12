@@ -890,6 +890,49 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
         vector_worker._validate_worker_security()
 
 
+def test_vector_worker_handles_idle_queue_and_redis_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет запас времени ответа и атомарный опрос очереди через API redis-py."""
+    from unittest.mock import Mock, create_autospec
+
+    from redis import Redis
+    from redis.exceptions import ResponseError, TimeoutError as RedisTimeoutError
+
+    from src.admin_server.vectors import vector_worker
+
+    monkeypatch.setenv("REDIS_CONNECT_TIMEOUT", "0.3")
+    redis_client = create_autospec(Redis, instance=True)
+    open_redis = Mock(return_value=redis_client)
+    monkeypatch.setattr(vector_worker, "open_redis_or_none", open_redis)
+    monkeypatch.setattr(vector_worker, "redis_client", vector_worker._open_queue_client())
+
+    redis_client.blmove.return_value = None
+    assert vector_worker.fetch_task_reliable() is None
+    redis_client.blmove.assert_called_once_with(
+        vector_worker.QUEUE_NAME,
+        vector_worker.PROCESSING_QUEUE_NAME,
+        timeout=5,
+        src="RIGHT",
+        dest="LEFT",
+    )
+    assert open_redis.call_args.kwargs["socket_connect_timeout"] == 0.3
+    assert open_redis.call_args.kwargs["socket_timeout"] > redis_client.blmove.call_args.kwargs["timeout"]
+    assert open_redis.call_args.kwargs["retry_on_timeout"] is False
+
+    redis_client.blmove.side_effect = RedisTimeoutError("Timeout reading from socket")
+    with pytest.raises(RedisTimeoutError):
+        vector_worker.fetch_task_reliable()
+    redis_client.brpoplpush.assert_not_called()
+
+    redis_client.blmove.side_effect = ResponseError("unknown command 'BLMOVE', with args beginning with:")
+    redis_client.brpoplpush.return_value = "task"
+    assert vector_worker.fetch_task_reliable() == "task"
+    redis_client.brpoplpush.assert_called_once_with(
+        vector_worker.QUEUE_NAME,
+        vector_worker.PROCESSING_QUEUE_NAME,
+        timeout=5,
+    )
+
+
 def test_admin_llm_endpoints_and_vector_worker_sanitize_secrets_on_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

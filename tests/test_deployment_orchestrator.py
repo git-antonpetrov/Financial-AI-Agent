@@ -1,5 +1,7 @@
+import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -271,7 +273,7 @@ def test_luks_gate_rejects_plain_disk(monkeypatch):
 
     def fake_command(args):
         if args[0] == "docker":
-            return 0, "/var/lib/docker\n"
+            return 0, '{"root":"/var/lib/docker","status":[["Backing Filesystem","extfs"]]}'
         if args[0] == "findmnt":
             return 0, "/dev/sda1\n"
         return 1, ""
@@ -296,7 +298,7 @@ def test_luks_gate_accepts_open_mapper(monkeypatch):
 
     def fake_command(args):
         if args[0] == "docker":
-            return 0, "/var/lib/docker\n"
+            return 0, '{"root":"/var/lib/docker","status":[["Backing Filesystem","extfs"]]}'
         if args[0] == "findmnt":
             return 1, ""
         if args[0] == "df":
@@ -330,7 +332,7 @@ def test_luks_gate_accepts_other_mapper_name(monkeypatch):
 
     def fake_command(args):
         if args[0] == "docker":
-            return 0, "/var/lib/docker\n"
+            return 0, '{"root":"/var/lib/docker","status":[["Backing Filesystem","extfs"]]}'
         if args[0] == "findmnt":
             return 0, "/dev/mapper/dm_fin_agent_secure_data\n"
         if args[0] == "cryptsetup":
@@ -361,7 +363,7 @@ def test_luks_gate_rejects_weak_cipher(monkeypatch):
 
     def fake_command(args):
         if args[0] == "docker":
-            return 0, "/var/lib/docker\n"
+            return 0, '{"root":"/var/lib/docker","status":[["Backing Filesystem","extfs"]]}'
         if args[0] == "findmnt":
             return 0, "/dev/mapper/docker_crypt\n"
         if args[0] == "cryptsetup":
@@ -428,13 +430,42 @@ def test_encrypted_volume_script_refuses_live_docker_and_prints_move():
     assert "noauto" not in unlock
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Требуется Bash для Linux-хоста")
+@pytest.mark.parametrize("flags", [(), ("--fresh-docker",)])
+def test_luks_docker_config_places_fresh_image_store_under_data_root(tmp_path, flags):
+    """Проверяет создание daemon.json во временном каталоге без запуска Docker и LUKS."""
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash не установлен")
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "setup_encrypted_volumes.sh"
+    script = script_path.read_text(encoding="utf-8")
+    function_body = script.split("write_docker_config() {", 1)[1].split("\n}\n", 1)[0]
+    data_root = "/mnt/fin_agent_encrypted_volumes/docker"
+    daemon_config = tmp_path / "docker" / "daemon.json"
+    test_script = tmp_path / "generate_config.sh"
+    test_script.write_text(
+        f'write_docker_config() {{{function_body}\n}}\nDOCKER_DIR="$1"; shift\nwrite_docker_config "$@"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    subprocess.run(
+        [bash, "-eu", test_script.as_posix(), data_root, daemon_config.as_posix(), *flags],
+        check=True,
+    )
+    expected = {"data-root": data_root}
+    if flags:
+        expected["features"] = {"containerd-snapshotter": False}
+    assert json.loads(daemon_config.read_text(encoding="utf-8")) == expected
+
+
 def test_luks_gate_rejects_closed_mapper(monkeypatch):
     """Проверяет отказ, если mapper есть, но cryptsetup не подтверждает открытый том."""
     import scripts.deploy_vds_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
-            return 0, "/mnt/docker\n"
+            return 0, '{"root":"/mnt/docker","status":[["Backing Filesystem","extfs"]]}'
         if args[0] == "findmnt":
             return 0, "/dev/mapper/docker_crypt\n"
         if args[0] == "cryptsetup":
@@ -452,6 +483,37 @@ def test_luks_gate_rejects_closed_mapper(monkeypatch):
     monkeypatch.setattr(deploy_mod.os.path, "exists", fake_exists)
     with pytest.raises(SystemExit):
         deploy_mod.assert_docker_root_on_open_luks()
+
+
+@pytest.mark.parametrize(
+    ("docker_info", "reason"),
+    [
+        (
+            (0, '{"root":"/mnt/fin_agent_encrypted_volumes/docker",'
+                '"status":[["driver-type","io.containerd.snapshotter.v1"]]}'),
+            "отдельное хранилище образов containerd",
+        ),
+        ((0, '{"root":"/mnt/fin_agent_encrypted_volumes/docker"}'), "docker info не подтвердил"),
+        ((1, ""), "docker info не подтвердил"),
+    ],
+)
+def test_run_deployment_requires_a_confirmed_classic_docker_store(tmp_path, monkeypatch, capsys, docker_info, reason):
+    """Прерывает выпуск до записи окружения, если каталог слоёв Docker не подтверждён."""
+    import scripts.deploy_vds_prod as deploy_mod
+
+    def fake_command(args):
+        """Возвращает ответ Docker и фиксирует преждевременный переход к проверке LUKS."""
+        assert args[:3] == ["docker", "info", "--format"]
+        assert ".DockerRootDir" in args[3] and ".DriverStatus" in args[3]
+        return docker_info
+
+    monkeypatch.setattr(deploy_mod, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(deploy_mod, "command_output", fake_command)
+    with pytest.raises(SystemExit) as exc:
+        deploy_mod.run_deployment(skip_build=True, no_docker=False)
+    assert exc.value.code == 1
+    assert reason in capsys.readouterr().out
+    assert not (tmp_path / ".env").exists()
 
 
 def test_run_deployment_stops_before_compose_up_without_luks(tmp_path, monkeypatch):
@@ -545,8 +607,8 @@ def test_project_must_share_mount_with_docker(monkeypatch):
         deploy_mod.assert_project_on_mount("/srv/repo", "/mnt/fin_agent_encrypted_volumes")
 
 
-def test_setup_vds_populates_gateway_secret_runtime_defaults_and_rag_sha(tmp_path):
-    """Проверяет замену GATEWAY_SECRET, автозаполнение AGENT_RUNTIME_* и RAG_CLIENT_CERT_SHA256."""
+def test_setup_vds_populates_runtime_defaults_and_rag_sha_without_worker_secrets(tmp_path):
+    """Проверяет параметры рантайма, отпечаток RAG и отсутствие секретов Workers в новом окружении."""
     pytest.importorskip("bcrypt")
     pytest.importorskip("cryptography")
     root_dir = Path(__file__).resolve().parent.parent
@@ -556,8 +618,8 @@ def test_setup_vds_populates_gateway_secret_runtime_defaults_and_rag_sha(tmp_pat
     info = setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
     content = (tmp_path / ".env").read_text(encoding="utf-8")
 
-    assert "change_this_gateway_secret" not in content
-    assert _env_value(content, "GATEWAY_SECRET")
+    for variable in ("VERTEX_BASE_URL", "GATEWAY_SECRET", "TAVILY_API_KEY", "TAVILY_BASE_URL"):
+        assert f"{variable}=" not in content
     assert info["RAG_CLIENT_CERT_SHA256"]
     assert _env_value(content, "RAG_CLIENT_CERT_SHA256") == sha_value
     assert _env_value(content, "AGENT_RUNTIME_STATE_DB") == "/app/var/agent_runtime.db"
@@ -573,7 +635,7 @@ def test_luks_gate_accepts_non_root_open_mapper_via_sysfs(monkeypatch):
 
     def fake_command(args):
         if args[0] == "docker":
-            return 0, "/mnt/fin_agent_encrypted_volumes/docker\n"
+            return 0, '{"root":"/mnt/fin_agent_encrypted_volumes/docker","status":[["Backing Filesystem","extfs"]]}'
         if args[0] == "findmnt" and args[2] == "SOURCE":
             return 0, "/dev/mapper/dm_fin_agent_secure_data\n"
         if args[0] == "findmnt" and args[2] == "TARGET":
@@ -761,3 +823,61 @@ def test_gcp_install_hint_uses_dash_d_and_matches_host_bootstrap_and_docs(tmp_pa
         deploy_mod.require_gcp_service_account(tmp_path)
     out = capsys.readouterr().out
     assert expected_cmd in out
+
+
+def test_setup_vds_fills_empty_admin_domains_and_preserves_custom_domains(tmp_path: Path) -> None:
+    """Проверяет заполнение пустых доменов дефолтами и сохранение уже заданных доменов."""
+    pytest.importorskip("bcrypt")
+    pytest.importorskip("cryptography")
+
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "\n".join(
+            [
+                "ADMIN_DOMAIN=",
+                "ADMIN_LOCAL_DOMAIN=   ",
+                'JWT_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----"',
+                'JWT_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----\\nabc\\n-----END PUBLIC KEY-----"',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    setup_vds(str(tmp_path))
+    content_default = env_path.read_text(encoding="utf-8")
+    assert _env_value(content_default, "ADMIN_DOMAIN") == "admin.fin-ai-agent.ru"
+    assert _env_value(content_default, "ADMIN_LOCAL_DOMAIN") == "admin.fin-ai-agent.local"
+
+    custom_dir = tmp_path / "custom"
+    custom_dir.mkdir()
+    custom_env = custom_dir / ".env"
+    custom_env.write_text(
+        "\n".join(
+            [
+                "ADMIN_DOMAIN= Admin.Finance-AI.Site ",
+                "ADMIN_LOCAL_DOMAIN= Intranet.Finance-AI.Local ",
+                'JWT_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----"',
+                'JWT_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----\\nabc\\n-----END PUBLIC KEY-----"',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    setup_vds(str(custom_dir))
+    setup_vds(str(custom_dir))
+    content_custom = custom_env.read_text(encoding="utf-8")
+    assert _env_value(content_custom, "ADMIN_DOMAIN") == "admin.finance-ai.site"
+    assert _env_value(content_custom, "ADMIN_LOCAL_DOMAIN") == "intranet.finance-ai.local"
+
+
+@pytest.mark.parametrize("setting", ["ADMIN_DOMAIN=https://admin.example.com", "CORS_ALLOWED_ORIGINS=*"])
+def test_setup_vds_rejects_invalid_admin_origins_before_writing(tmp_path: Path, setting: str) -> None:
+    """Отклоняет неверное имя или CORS origin до записи окружения."""
+    env_path = tmp_path / ".env"
+    env_path.write_text(f"{setting}\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        setup_vds(str(tmp_path))
+    assert env_path.read_text(encoding="utf-8") == f"{setting}\n"
+    assert not (tmp_path / ".secrets").exists()

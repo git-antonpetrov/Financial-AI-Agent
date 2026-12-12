@@ -22,6 +22,8 @@ except ImportError:
     from common.production_secrets import reject_known_placeholder_secrets, strict_security_enabled
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from psycopg2.pool import SimpleConnectionPool
+from redis import Redis
+from redis.exceptions import ResponseError
 
 try:
     from chroma_envelope import (
@@ -48,6 +50,8 @@ REDIS_PASSWORD = os.getenv("REDIS_PASSWORD", "")
 REDIS_SSL = os.getenv("REDIS_SSL", "true" if _strict_sec else "false").lower() in ("true", "1", "yes")
 QUEUE_NAME = "document_tasks"
 PROCESSING_QUEUE_NAME = "document_tasks_processing"
+_QUEUE_WAIT_SECONDS = 5
+_QUEUE_REPLY_MARGIN_SECONDS = 2
 
 # MinIO
 MINIO_URL = os.getenv("MINIO_URL", "minio:9000")
@@ -98,12 +102,8 @@ CHROMA_HOST = os.getenv("CHROMA_HOST", "chromadb")
 CHROMA_PORT = int(os.getenv("CHROMA_PORT", "8000"))
 CHROMA_AUTH_TOKEN = os.getenv("CHROMA_AUTH_TOKEN", "")
 
-# Google Vertex AI (через прокси)
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL_NAME", "gemini-embedding-2")
-
-
-def get_vertex_api_base(model_name: str) -> str | None:
-    return default_llm_client.get_vertex_api_base(model_name)
+# Google Vertex AI
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL_NAME", "vertex_ai/gemini-embedding-2")
 
 
 # База данных
@@ -134,15 +134,20 @@ try:
 except ImportError:
     from common.redis_factory import open_redis_or_none, redis_connection_kwargs
 
-redis_client = open_redis_or_none(
-    **redis_connection_kwargs(
+def _open_queue_client() -> Redis | None:
+    """Открывает Redis с запасом времени на ответ после ожидания задачи на сервере."""
+    options = redis_connection_kwargs(
         REDIS_HOST,
         REDIS_PORT,
         REDIS_PASSWORD,
         use_ssl=REDIS_SSL,
         ca_file=REDIS_SSL_CA,
     )
-)
+    options["socket_timeout"] = _QUEUE_WAIT_SECONDS + _QUEUE_REPLY_MARGIN_SECONDS
+    return open_redis_or_none(**options)
+
+
+redis_client = _open_queue_client()
 
 
 minio_http_client = None
@@ -679,22 +684,21 @@ def recover_abandoned_tasks():
         log_error("Восстановление", f"Ошибка при восстановлении незавершенных задач: {e}")
 
 
-def fetch_task_reliable(timeout: int = 5) -> str | None:
-    """
-    Атомарно перемещает задачу из очереди задач в очередь обработки (паттерн надежной очереди).
-    """
+def fetch_task_reliable() -> str | None:
+    """Атомарно перемещает задачу в очередь обработки или возвращает None после ожидания."""
     try:
-        # Метод blmove доступен в Redis 6.2+
         return redis_client.blmove(
             QUEUE_NAME,
             PROCESSING_QUEUE_NAME,
-            timeout=timeout,
-            where_from="RIGHT",
-            where_to="LEFT",
+            timeout=_QUEUE_WAIT_SECONDS,
+            src="RIGHT",
+            dest="LEFT",
         )
-    except Exception:
-        # Резервный вызов brpoplpush для совместимости
-        return redis_client.brpoplpush(QUEUE_NAME, PROCESSING_QUEUE_NAME, timeout=timeout)
+    except ResponseError as error:
+        if not str(error).lower().startswith("unknown command 'blmove'"):
+            raise
+    # Старый Redis явно отклонил BLMOVE, поэтому резервная команда не дублирует перемещение.
+    return redis_client.brpoplpush(QUEUE_NAME, PROCESSING_QUEUE_NAME, timeout=_QUEUE_WAIT_SECONDS)
 
 
 def main():
@@ -706,7 +710,7 @@ def main():
     while True:
         try:
             # Атомарное получение задачи с помещением в PROCESSING_QUEUE_NAME
-            message_json = fetch_task_reliable(timeout=5)
+            message_json = fetch_task_reliable()
             if not message_json:
                 continue
 

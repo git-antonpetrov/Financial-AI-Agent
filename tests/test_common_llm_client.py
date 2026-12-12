@@ -2,8 +2,12 @@
 Тесты для модуля common.llm.client: проверка устойчивости к сбоям (Retry on RateLimitError 429).
 """
 
+import asyncio
+import json
 from unittest.mock import MagicMock, patch
 
+import google.auth
+import httpx
 import pytest
 
 try:
@@ -22,21 +26,17 @@ from src.common.llm import LLMClient
 
 
 def test_llm_client_initialization():
+    """Читает параметры клиента и настройки повторов."""
     client = LLMClient(
         vertex_project="test-project",
         vertex_location="europe-west1",
-        vertex_base_url="https://gateway.example.com",
         max_retries=3,
         initial_backoff=0.01,
     )
     assert client.vertex_project == "test-project"
     assert client.vertex_location == "europe-west1"
-    assert client.vertex_base_url == "https://gateway.example.com"
     assert client.timeout == 150.0
     assert client.max_retries == 3
-    assert client.get_vertex_api_base("vertex_ai/gemini-2.0-flash") == (
-        "https://gateway.example.com/v1/projects/test-project/locations/europe-west1/publishers/google/models/gemini-2.0-flash"
-    )
 
 
 def test_llm_client_transient_error_detection():
@@ -51,13 +51,10 @@ def test_llm_client_transient_error_detection():
     assert client._is_transient_error(Exception("HTTP 429 Too Many Requests")) is True
 
 
-def test_llm_client_sync_retry_success(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("GATEWAY_SECRET", "gateway-secret-value")
-    creds = MagicMock(valid=True, token="adc-access-token")
-    monkeypatch.setattr("src.common.llm.client.google.auth.default", lambda scopes: (creds, "test-proj"))
+def test_llm_client_sync_retry_success():
+    """Повторяет синхронный вызов SDK при исчерпании квоты."""
     client = LLMClient(
         vertex_project="test-proj",
-        vertex_base_url="https://gateway.test",
         max_retries=3,
         initial_backoff=0.01,
     )
@@ -87,19 +84,15 @@ def test_llm_client_sync_retry_success(monkeypatch: pytest.MonkeyPatch):
         assert res.choices[0].message.content == "Success!"
         assert call_count == 3
         assert seen_kwargs[0]["timeout"] >= 150.0
-        assert seen_kwargs[0]["extra_headers"]["X-Gateway-Secret"] == "gateway-secret-value"
-        assert seen_kwargs[0]["extra_headers"]["Authorization"] == "Bearer adc-access-token"
+        assert seen_kwargs[0]["vertex_project"] == "test-proj"
+        assert "api_base" not in seen_kwargs[0]
+        assert "extra_headers" not in seen_kwargs[0]
 
 
-def test_llm_client_async_retry_success(monkeypatch: pytest.MonkeyPatch):
-    import asyncio
-
-    monkeypatch.setenv("GATEWAY_SECRET", "gateway-secret-value")
-    creds = MagicMock(valid=True, token="adc-access-token")
-    monkeypatch.setattr("src.common.llm.client.google.auth.default", lambda scopes: (creds, "test-proj"))
+def test_llm_client_async_retry_success():
+    """Повторяет асинхронный вызов SDK при исчерпании квоты."""
     client = LLMClient(
         vertex_project="test-proj",
-        vertex_base_url="https://gateway.test",
         max_retries=3,
         initial_backoff=0.01,
     )
@@ -129,141 +122,91 @@ def test_llm_client_async_retry_success(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.parametrize(
-    "bad_url",
+    "name", ["VERTEXAI_API_BASE", "VERTEX_API_BASE", "VERTEXAI_CREDENTIALS", "VERTEX_CREDENTIALS"]
+)
+def test_llm_client_rejects_vertex_sdk_environment_override(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отклоняет SDK-переопределения адреса и учётных данных до вызова модели."""
+    monkeypatch.setenv(name, "untrusted-test-override")
+    client = LLMClient(vertex_project="test-proj")
+
+    with patch.object(litellm, "completion") as complete:
+        with pytest.raises(RuntimeError, match="Переопределения"):
+            client.completion(model="vertex_ai/gemini-flash", messages=[{"role": "user", "content": "hi"}])
+    complete.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "override",
     [
-        "http://gateway.example.com",
-        "https://user:pass@gateway.example.com",
-        "https://gateway.example.com/proxy",
-        "https://gateway.example.com?foo=bar",
-        "https://gateway.example.com#frag",
-        "   ",
+        {"api_base": "https://example.test/v1"},
+        {"vertex_credentials": "untrusted-test-credentials"},
+        {"headers": {"Authorization": "Bearer test-token"}},
+        {"extra_headers": {"x-goog-api-key": "test-key"}},
     ],
 )
-def test_llm_client_rejects_untrusted_vertex_base_url(bad_url: str) -> None:
-    """Отклоняет небезопасный или некорректный origin в VERTEX_BASE_URL."""
-    with pytest.raises(ValueError, match="VERTEX_BASE_URL"):
-        LLMClient(vertex_project="test-proj", vertex_base_url=bad_url)
+def test_llm_client_rejects_explicit_route_or_auth_override(override: dict[str, object]) -> None:
+    """Отклоняет пользовательский адрес и переопределение Google ADC ещё до вызова SDK."""
+    client = LLMClient(vertex_project="test-proj")
 
-
-def test_llm_client_fails_closed_when_gateway_secret_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Останавливает вызов через шлюз при пустом GATEWAY_SECRET."""
-    monkeypatch.delenv("GATEWAY_SECRET", raising=False)
-    client = LLMClient(vertex_project="test-proj", vertex_base_url="https://gateway.test")
-
-    with pytest.raises(RuntimeError, match="GATEWAY_SECRET"):
-        client.completion(model="vertex_ai/gemini-flash", messages=[{"role": "user", "content": "hi"}])
-
-
-def test_llm_client_direct_mode_omits_gateway_headers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Сохраняет прямой вызов Vertex AI без GATEWAY_SECRET при пустом VERTEX_BASE_URL."""
-    monkeypatch.delenv("VERTEX_BASE_URL", raising=False)
-    monkeypatch.delenv("GATEWAY_SECRET", raising=False)
-    client = LLMClient(vertex_project="test-proj", vertex_base_url="")
-    captured: list[dict[str, object]] = []
-
-    def mock_completion(*args, **kwargs):
-        captured.append(kwargs)
-        mock_resp = MagicMock()
-        mock_resp.choices = [MagicMock(message=MagicMock(content="Direct"))]
-        return mock_resp
-
-    with patch.object(litellm, "completion", side_effect=mock_completion):
-        res = client.completion(model="vertex_ai/gemini-flash", messages=[{"role": "user", "content": "hi"}])
-
-    assert res.choices[0].message.content == "Direct"
-    assert "api_base" not in captured[0]
-    assert "extra_headers" not in captured[0]
-    assert captured[0]["timeout"] >= 150.0
-
-
-def test_llm_client_rejects_missing_project_or_foreign_api_base_without_secrets(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Отклоняет вызов без project или с чужим api_base, не запрашивая ADC и секрет шлюза."""
-    monkeypatch.setenv("GATEWAY_SECRET", "top-secret-gateway-value")
-    adc_calls: list[object] = []
-
-    def _fail_if_adc_called(*args, **kwargs):
-        adc_calls.append((args, kwargs))
-        raise AssertionError("ADC token must not be requested for untrusted target")
-
-    monkeypatch.setattr("src.common.llm.client.google.auth.default", _fail_if_adc_called)
-
-    # 1. Задан VERTEX_BASE_URL, но отсутствует VERTEX_PROJECT -> fail-closed без обращения к ADC и LiteLLM.
-    monkeypatch.delenv("VERTEX_PROJECT", raising=False)
-    client_no_project = LLMClient(
-        vertex_project="",
-        vertex_base_url="https://gateway.example.com",
-        max_retries=0,
-    )
-    with patch.object(litellm, "completion") as mock_completion:
-        with pytest.raises(RuntimeError, match="VERTEX_PROJECT"):
-            client_no_project.completion(
-                model="vertex_ai/gemini-flash",
-                messages=[{"role": "user", "content": "hi"}],
-            )
-    mock_completion.assert_not_called()
-    assert adc_calls == []
-
-    # 2. Передан посторонний api_base -> отклоняется до чтения GATEWAY_SECRET/ADC и вызова LiteLLM.
-    client_with_project = LLMClient(
-        vertex_project="trusted-proj",
-        vertex_base_url="https://gateway.example.com",
-        max_retries=0,
-    )
-    with patch.object(litellm, "acompletion") as mock_acompletion:
-        import asyncio
-
-        with pytest.raises(RuntimeError, match="VERTEX_BASE_URL"):
+    with patch.object(litellm, "acompletion") as complete:
+        with pytest.raises(RuntimeError):
             asyncio.run(
-                client_with_project.acompletion(
-                    model="vertex_ai/gemini-flash",
-                    messages=[{"role": "user", "content": "hi"}],
-                    api_base="https://evil.example.net/v1",
-                )
+                client.acompletion(model="vertex_ai/gemini-flash", messages=[{"role": "user", "content": "hi"}], **override)
             )
-    mock_acompletion.assert_not_called()
-    assert adc_calls == []
+    complete.assert_not_called()
 
-    # 3. Доверенный api_base с тем же HTTPS origin проходит и получает заголовки шлюза.
-    creds = MagicMock(valid=True, token="adc-trusted-token")
-    monkeypatch.setattr("src.common.llm.client.google.auth.default", lambda scopes: (creds, "trusted-proj"))
-    captured: list[dict[str, object]] = []
 
-    def _trusted_completion(*args, **kwargs):
-        captured.append(kwargs)
-        resp = MagicMock()
-        resp.choices = [MagicMock(message=MagicMock(content="ok"))]
-        return resp
+@pytest.mark.parametrize("model", ["gemini-embedding-2", "vertex_ai/gemini-embedding-2"])
+def test_gemini_embedding_2_uses_vertex_embed_content(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    """Отправляет каждый фрагмент через Vertex :embedContent и извлекает его вектор через LiteLLM."""
+    from litellm.llms.custom_httpx.http_handler import HTTPHandler
+    from litellm.llms.vertex_ai.gemini_embeddings import batch_embed_content_handler
 
-    with patch.object(litellm, "completion", side_effect=_trusted_completion):
-        res = client_with_project.completion(
-            model="vertex_ai/gemini-flash",
-            messages=[{"role": "user", "content": "hi"}],
-            api_base="https://gateway.example.com:443/v1/projects/trusted-proj/locations/global/publishers/google/models/gemini-flash",
+    project = "embedding-contract-test"
+    credentials = MagicMock(token="test-adc-token", expired=False)
+    monkeypatch.setattr(google.auth, "default", lambda scopes: (credentials, project))
+    monkeypatch.setenv("VERTEX_BASE_URL", "https://old-worker.example.test")
+    captured: list[httpx.Request] = []
+
+    def send(request: httpx.Request) -> httpx.Response:
+        """Сохраняет сформированный SDK запрос и возвращает фиктивный вектор."""
+        captured.append(request)
+        return httpx.Response(200, json={"embedding": {"values": [float(len(captured)), 0.2]}})
+
+    with httpx.Client(transport=httpx.MockTransport(send)) as http:
+        handler = HTTPHandler(client=http)
+        monkeypatch.setattr(batch_embed_content_handler, "HTTPHandler", lambda **_kwargs: handler)
+        result = LLMClient(vertex_project=project).get_embeddings_batch(
+            model, ["Первый фрагмент", "Второй фрагмент"], sleep_between_items=0,
         )
-    assert res.choices[0].message.content == "ok"
-    assert captured[0]["extra_headers"]["X-Gateway-Secret"] == "top-secret-gateway-value"
-    assert captured[0]["extra_headers"]["Authorization"] == "Bearer adc-trusted-token"
+
+    assert result == [[1.0, 0.2], [2.0, 0.2]]
+    assert [json.loads(request.content)["content"]["parts"] for request in captured] == [
+        [{"text": "Первый фрагмент"}],
+        [{"text": "Второй фрагмент"}],
+    ]
+    for request in captured:
+        assert request.method == "POST"
+        assert request.url.host == "aiplatform.googleapis.com"
+        assert request.url.path == (
+            f"/v1/projects/{project}/locations/global/publishers/google/models/gemini-embedding-2:embedContent"
+        )
+        assert request.headers["authorization"] == "Bearer test-adc-token"
+        assert "x-gateway-secret" not in request.headers
 
 
 def test_llm_client_sanitizes_secrets_and_suppresses_cause_on_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Маскирует секреты и обрывает __cause__/__context__ при ошибках LiteLLM."""
-    import asyncio
-
     gw_secret = "gw-ultra-secret-999"
     adc_secret = "ya29.super-secret-adc-token"
     monkeypatch.setenv("GATEWAY_SECRET", gw_secret)
-    creds = MagicMock(valid=True, token=adc_secret)
-    monkeypatch.setattr("src.common.llm.client.google.auth.default", lambda scopes: (creds, "proj"))
     logged: list[tuple[str, str]] = []
     monkeypatch.setattr("src.common.llm.client.log_error", lambda src, msg: logged.append((src, msg)))
 
     client = LLMClient(
         vertex_project="proj",
-        vertex_base_url="https://gateway.example.com",
         max_retries=0,
     )
 

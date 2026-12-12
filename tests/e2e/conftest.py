@@ -331,8 +331,6 @@ def configure_e2e_environment(pki_ca_authority, cert_factory, monkeypatch):
         "DATA_ENCRYPTION_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "CHROMA_ENVELOPE_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "PROXY_INTERNAL_SECRET": "test-e2e-proxy-secret-token-32b!",
-        "GATEWAY_SECRET": "test-e2e-gateway-secret-token-42",
-        "GEMINI_GATEWAY_SECRET": "test-e2e-gateway-secret-token-42",
         "ADMIN_PASSWORD": "TestAdminPassword123!",
         "ADMIN_TOTP_SECRET": "JBSWY3DPEHPK3PXP",
         "AGENT_MAIN_BOOTSTRAP_TOKEN": "test-main-token",

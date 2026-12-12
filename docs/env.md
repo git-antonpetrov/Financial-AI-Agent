@@ -6,23 +6,19 @@
 
 ---
 
-## 1. Модели и поиск
+## 1. Модели Google Cloud
 
 | Переменная | Назначение |
 | --- | --- |
 | `VERTEX_PROJECT` | Проект Google Cloud |
 | `VERTEX_LOCATION` | Регион моделей. В примере `global` |
-| `VERTEX_BASE_URL` | Базовый адрес шлюза Gemini, а не прямой адрес Google |
-| `GATEWAY_SECRET` | Единый секрет авторизации шлюзов Cloudflare Workers (`gemini-gate` и `tavily-gate`) |
-| `MAIN_MODEL_NAME` | Модель Supervisor в Vertex AI. В примере `vertex_ai/gemini-4-neon` (fallback в Compose `vertex_ai/gemini-2.5-pro`) |
+| `MAIN_MODEL_NAME` | Модель Supervisor в Vertex AI. По умолчанию `vertex_ai/gemini-4-neon` |
 | `MAIN_REASONING_EFFORT` | Усилие рассуждения основной модели |
 | `RAG_DATA_MODEL_NAME` | Модель разбора документов RAG. В примере `vertex_ai/gemini-4-hydrogen` |
 | `RAG_DATA_REASONING_EFFORT` | Уровень рассуждения модели RAG. Для Gemini 4 Hydrogen доступны `low`, `medium`, `high` и `xhigh` |
-| `TAVILY_API_KEY` | Ключ поискового API |
-| `TAVILY_BASE_URL` | Базовый адрес шлюза Tavily |
-| `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP (в контейнере `agent-runtime` задан как `/app/data/gcp-service-account.json`) |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP. Compose задаёт его как `/app/data/gcp-service-account.json` для `agent-runtime`, `admin-server` и `vector-worker` |
 
-Шлюзы лежат в `src/gateways` и на VDS этим репозиторием не выкладываются.
+Вызовы моделей идут напрямую в Vertex AI через LiteLLM и Google Application Default Credentials (ADC).
 
 ### Настройки поиска по базе знаний
 
@@ -120,8 +116,9 @@ CLI читает настройки из окружения процесса. Д
 | `ALLOWED_MTLS_ISSUERS` | Допустимые издатели через запятую. Если список задан, для продления Windows включи `Financial AI Agent Admin Device Renewal Authority` вместе с корневым издателем платформы. Пустое значение оставляет проверку доверенных CA в Caddy. |
 | `CADDY_CLIENT_AUTH_MODE` | Режим клиента Caddy. Боевое значение `require_and_verify` |
 | `PROXY_INTERNAL_SECRET` | Секрет заголовка `X-Proxy-Secret`. Без него Compose не запускает Caddy, административный сервер и шлюз симуляции |
-| `ADMIN_DOMAIN` | Публичное имя входа |
-| `ADMIN_LOCAL_DOMAIN` | Локальное имя входа |
+| `ADMIN_DOMAIN` | Публичное DNS-имя входа. Шаблон для нового VPS задаёт `admin.finance-ai.site`. При пустом значении применяется совместимый резервный адрес `admin.fin-ai-agent.ru`. До 64 символов для `CN`. Управляет сайтом Caddy, `CN` и `SAN` его сертификата, `SAN` сертификата административного API и CORS обоих API |
+| `ADMIN_LOCAL_DOMAIN` | Локальное DNS-имя входа. По умолчанию `admin.fin-ai-agent.local`. Входит в конфигурацию Caddy, SAN сертификатов Caddy и административного API, а также в CORS обоих API |
+| `CORS_ALLOWED_ORIGINS` | Дополнительные точные origin через запятую для административного API и шлюза симуляций. Разрешены HTTPS, HTTP для loopback и точные origin приложения Tauri. Пути, credentials и wildcard отклоняются |
 
 ---
 
@@ -140,7 +137,7 @@ CLI читает настройки из окружения процесса. Д
 | `MINIO_SSE_C_KEY` | Необязательный ключ клиента, если тип `ssec` |
 | `REDIS_PASSWORD` | Пароль Redis |
 | `REDIS_SSL` | Ходить в Redis по TLS |
-| `EMBEDDING_MODEL_NAME` | Модель эмбеддингов |
+| `EMBEDDING_MODEL_NAME` | Модель эмбеддингов Vertex AI. В примере `vertex_ai/gemini-embedding-2` |
 | `CHUNK_BATCH_SIZE` | Размер пакета нарезки |
 | `CHUNK_SLEEP_SECONDS` | Пауза между пакетами |
 | `CHUNK_SIZE` | Длина чанка |

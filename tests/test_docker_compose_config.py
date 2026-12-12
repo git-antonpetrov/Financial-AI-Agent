@@ -119,7 +119,7 @@ def test_docker_compose_six_isolated_networks():
     - Наличие pki_net, edge_net, admin_backend_net, data_net, simulation_net, agent_runtime_net;
     - Строгая изоляция: pki_net и data_net имеют флаг internal: true;
     - Изоляция Root CA: ни один другой сервис не подключен к pki_net;
-    - Сеть agent_runtime_net открыта для внешнего шлюза, но содержит только caddy и agent-runtime.
+    - Сеть agent_runtime_net обеспечивает выход к Vertex AI и содержит только caddy и agent-runtime.
     """
     compose_path = Path(__file__).parent.parent / "docker-compose.yml"
     with open(compose_path, "r", encoding="utf-8") as f:
@@ -257,7 +257,7 @@ def test_docker_compose_root_ca_race_condition_protection():
 
 
 def test_env_example_pki_and_mtls_variables():
-    """Проверяет наличие параметров центрального Root CA, mTLS, 2FA и нейтрального шлюза в .env.example."""
+    """Проверяет наличие параметров центрального Root CA, mTLS и 2FA в .env.example."""
     env_example_path = Path(__file__).parent.parent / ".env.example"
     assert env_example_path.exists()
 
@@ -271,8 +271,6 @@ def test_env_example_pki_and_mtls_variables():
     assert "CADDY_CLIENT_AUTH_MODE=require_and_verify" in env_content
     assert "REQUIRE_MTLS=true" in env_content
     assert "REQUIRE_2FA=true" in env_content
-    assert "your-worker-subdomain.workers.dev" in env_content
-    assert "est-jennyrobertson.workers.dev" not in env_content
 
 
 def test_docker_compose_admin_client_key_isolation():
@@ -341,7 +339,6 @@ def test_vector_worker_does_not_receive_proxy_secret():
         "MINIO_SECRET_KEY=",
         "DATA_ENCRYPTION_KEY=",
         "VERTEX_PROJECT=",
-        "GATEWAY_SECRET=",
     ):
         assert any(required in item for item in worker_env), required
 
@@ -443,8 +440,6 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
         "VERTEX_PROJECT=",
         "VERTEX_LOCATION=",
         "MAIN_MODEL_NAME=",
-        "VERTEX_BASE_URL=",
-        "GATEWAY_SECRET=",
     )
     for prefix in expected_prefixes:
         assert any(item.startswith(prefix) for item in runtime_env), prefix
@@ -456,4 +451,43 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     assert services["minio"]["image"] == "${MINIO_IMAGE:-elestio/minio:latest}"
 
 
+def test_vertex_services_use_adc_and_public_tls_roots():
+    """Проверяет read-only ADC и отсутствие переопределения публичного TLS для Vertex AI."""
+    root = Path(__file__).parent.parent
+    compose_data = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))
+    services = compose_data["services"]
+    networks = compose_data["networks"]
+    template_variables = {
+        line.partition("=")[0]
+        for line in (root / ".env.example").read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    }
 
+    blocked_variables = {"SSL_CERT_FILE", "VERTEX_BASE_URL", "GATEWAY_SECRET"}
+    assert blocked_variables.isdisjoint(template_variables)
+    for service_name in ("admin-server", "vector-worker", "agent-runtime"):
+        service = services[service_name]
+        environment = set(service["environment"])
+        env_keys = {item.partition("=")[0] for item in environment}
+        assert blocked_variables.isdisjoint(env_keys), service_name
+        assert "GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json" in environment
+        assert "./data:/app/data:ro" in service["volumes"], service_name
+        assert any(not networks[network].get("internal", False) for network in service["networks"])
+
+    vector_env = services["vector-worker"]["environment"]
+    assert "EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}" in vector_env
+    runtime_env = services["agent-runtime"]["environment"]
+    assert "MAIN_MODEL_NAME=${MAIN_MODEL_NAME:-vertex_ai/gemini-4-neon}" in runtime_env
+
+
+def test_docker_compose_passes_admin_domains_and_cors_origins():
+    """Проверяет передачу настраиваемых доменов в PKI, Caddy и оба API."""
+    compose_path = Path(__file__).parent.parent / "docker-compose.yml"
+    services = yaml.safe_load(compose_path.read_text(encoding="utf-8"))["services"]
+
+    for name in ("root-ca", "admin-server", "simulation-api", "caddy"):
+        environment = services[name]["environment"]
+        assert "ADMIN_DOMAIN=${ADMIN_DOMAIN:-admin.fin-ai-agent.ru}" in environment
+        assert "ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}" in environment
+        if name in {"admin-server", "simulation-api"}:
+            assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}" in environment

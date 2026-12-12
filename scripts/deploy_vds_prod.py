@@ -6,6 +6,7 @@
 """
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -32,6 +33,7 @@ from setup_vds_security_env import setup_vds, upsert_env_value  # noqa: E402
 CONTAINER_UID = 10001
 CONTAINER_GID = 10001
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_DOCKER_STORAGE_FORMAT = '{"root":{{json .DockerRootDir}},"status":{{json .DriverStatus}}}'
 
 
 def find_docker_compose_cmd() -> list[str]:
@@ -201,10 +203,39 @@ def _query_cryptsetup_status(luks_name: str, source: str) -> tuple[int, str]:
     return status_code, status_text
 
 
+def _read_docker_storage_root(docker_bin: str) -> str:
+    """Возвращает data-root классического хранилища или останавливает выпуск."""
+    code, output = command_output([docker_bin, "info", "--format", _DOCKER_STORAGE_FORMAT])
+    try:
+        report = json.loads(output) if code == 0 else None
+    except json.JSONDecodeError:
+        report = None
+    if isinstance(report, dict) and isinstance(report.get("root"), str) and "status" in report:
+        root = report["root"].strip()
+        status = report["status"]
+        if root.startswith("/") and (
+            status is None
+            or isinstance(status, list) and all(
+                isinstance(entry, list) and len(entry) == 2 and all(isinstance(value, str) for value in entry)
+                for entry in status
+            )
+        ):
+            if ["driver-type", "io.containerd.snapshotter.v1"] in (status or []):
+                print(
+                    "[-] Docker использует отдельное хранилище образов containerd вне проверки data-root. "
+                    "Выпуск требует классическое хранилище на LUKS. "
+                    "См. docs/deploy/vds.md перед сменой драйвера."
+                )
+                sys.exit(1)
+            return root
+    print("[-] docker info не подтвердил каталог и тип хранилища Docker. Запуск остановлен.")
+    sys.exit(1)
+
+
 def assert_docker_root_on_open_luks(docker_bin: str = "docker") -> str:
     """Останавливает запуск, если каталог Docker не лежит на открытом LUKS.
 
-    Корень берётся из docker info, источник блока — из findmnt или df.
+    Корень классического хранилища берётся из docker info, источник блока — из findmnt или df.
     При наличии прав вызывает cryptsetup status для подтверждения LUKS и шифра
     aes-xts от 512 бит. Без прав root проверяет открытый маппер через sysfs
     (CRYPT-LUKS1/2) и точку монтирования, не падая из-за ограничений ioctl.
@@ -216,12 +247,9 @@ def assert_docker_root_on_open_luks(docker_bin: str = "docker") -> str:
         Точку монтирования каталога Docker. Пустую строку, если findmnt её не назвал.
 
     Вызывает:
-        SystemExit: Каталог не найден, устройство не LUKS или шифр слабее политики.
+        SystemExit: Хранилище не подтверждено, устройство не LUKS или шифр слабее политики.
     """
-    code, output = command_output([docker_bin, "info", "-f", "{{.DockerRootDir}}"])
-    docker_root = output.strip() if code == 0 else ""
-    if not docker_root:
-        docker_root = "/var/lib/docker"
+    docker_root = _read_docker_storage_root(docker_bin)
     if not os.path.exists(docker_root):
         print(f"[-] Каталог данных Docker не найден: {docker_root}")
         sys.exit(1)

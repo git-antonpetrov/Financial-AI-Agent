@@ -18,6 +18,7 @@ if [[ ! -t 0 ]]; then
     exit 1
 fi
 
+storage_setup_args=()
 if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
@@ -32,10 +33,17 @@ if command -v apt-get >/dev/null 2>&1; then
         rsync \
         util-linux
     if ! command -v docker >/dev/null 2>&1; then
+        if [[ ! -e /var/lib/docker && ! -e /var/lib/containerd && ! -e /etc/docker/daemon.json ]]; then
+            storage_setup_args+=(--fresh-docker)
+        fi
         apt-get install -y docker.io
     fi
     if ! docker compose version >/dev/null 2>&1; then
         apt-get install -y docker-compose-v2 || apt-get install -y docker-compose-plugin
+    fi
+    if ! docker buildx version >/dev/null 2>&1; then
+        apt-get install -y docker-buildx-plugin || apt-get install -y docker-buildx
+        docker buildx version
     fi
 else
     echo "[-] Поддерживается только хост с apt-get." >&2
@@ -59,7 +67,7 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet docker; t
     done
 fi
 
-bash "${SCRIPT_DIR}/setup_encrypted_volumes.sh"
+bash "${SCRIPT_DIR}/setup_encrypted_volumes.sh" "${storage_setup_args[@]}"
 
 mkdir -p "${FIN_AGENT_APP_DIR}"
 source_root="$(realpath "${PROJECT_ROOT}")"

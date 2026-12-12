@@ -10,6 +10,14 @@ import time
 import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+
+# В Windows-сборке без консоли PyInstaller оставляет эти потоки пустыми.
+# Логгерам нужны файловые объекты уже при импорте модулей.
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 import requests
 
@@ -33,8 +41,6 @@ except ImportError:
         from fastapi.responses import EventSourceResponse
     except ImportError:
         from starlette.responses import StreamingResponse as EventSourceResponse
-# pyrefly: ignore [missing-import]
-from contextlib import asynccontextmanager
 
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field

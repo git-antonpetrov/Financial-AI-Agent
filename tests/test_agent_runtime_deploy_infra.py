@@ -1,8 +1,5 @@
-"""Проверяет инфраструктуру контейнеризации, шлюзов, PKI и инициализации БД для запуска и деплоя."""
+"""Проверяет инфраструктуру контейнеризации, PKI и инициализации БД для запуска и выпуска."""
 
-import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -57,102 +54,19 @@ def test_postgres_wrapper_and_init_roles_manage_sentinel_and_lf():
     assert init_text.rstrip().endswith("chmod 644 /var/run/postgresql/.app_roles_ready 2>/dev/null || true")
 
 
-def test_gateways_enforce_constant_time_hmac_timeout_and_unified_secret():
-    """Проверяет тайминго-стойкий HMAC, таймаут Vertex >=120с и единый GATEWAY_SECRET в JS-шлюзах."""
-    gemini_text = (PROJECT_ROOT / "src" / "gateways" / "gemini-gate.js").read_text(encoding="utf-8")
-    tavily_text = (PROJECT_ROOT / "src" / "gateways" / "tavily-gate.js").read_text(encoding="utf-8")
-
-    assert "const UPSTREAM_TIMEOUT_MS = 150000;" in gemini_text
-    assert "const UPSTREAM_TIMEOUT_MS = 30000;" in tavily_text
-
-    for text in (gemini_text, tavily_text):
-        assert "a.length !== b.length" not in text
-        assert 'crypto.subtle.sign("HMAC"' in text
-        assert "env.GATEWAY_SECRET" in text
-        assert "await timingSafeEqual(" in text
-
-    node_bin = shutil.which("node")
-    if node_bin is None:
-        return
-
-    script = r"""
-import gemini from './src/gateways/gemini-gate.js';
-import tavily from './src/gateways/tavily-gate.js';
-
-globalThis.fetch = async () => new Response(JSON.stringify({ ok: true }), {
-  status: 200,
-  headers: { 'Content-Type': 'application/json' },
-});
-
-const env = {
-  GATEWAY_SECRET: 'uniform-gateway-secret-123456',
-  GCP_SA_CLIENT_EMAIL: 'bot@example.iam.gserviceaccount.com',
-  GCP_SA_PRIVATE_KEY: 'unused-for-auth-rejection-test',
-  TAVILY_API_KEY: 'tvly-live-secret',
-};
-
-const badShort = await gemini.fetch(
-  new Request('https://gemini.example/v1/models', { method: 'POST', headers: { 'X-Gateway-Secret': 'short' } }),
-  env,
-);
-const badSameLen = await gemini.fetch(
-  new Request('https://gemini.example/v1/models', {
-    method: 'POST',
-    headers: { 'X-Gateway-Secret': 'uniform-gateway-secret-000000' },
-  }),
-  env,
-);
-const missingEnv = await tavily.fetch(
-  new Request('https://tavily.example/search', {
-    method: 'POST',
-    headers: { 'X-Gateway-Secret': 'any' },
-  }),
-  {},
-);
-const okTavily = await tavily.fetch(
-  new Request('https://tavily.example/search', {
-    method: 'POST',
-    headers: { 'X-Gateway-Secret': 'uniform-gateway-secret-123456', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query: 'cbr rate' }),
-  }),
-  env,
-);
-
-console.log(JSON.stringify({
-  badShort: badShort.status,
-  badSameLen: badSameLen.status,
-  missingEnv: missingEnv.status,
-  okTavily: okTavily.status,
-}));
-"""
-    completed = subprocess.run(
-        [node_bin, "--input-type=module", "-e", script],
-        cwd=str(PROJECT_ROOT),
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    statuses = json.loads(completed.stdout.strip().splitlines()[-1])
-    assert statuses == {"badShort": 401, "badSameLen": 401, "missingEnv": 500, "okTavily": 200}
-
-
-def test_production_secrets_rejects_gateway_and_bcrypt_placeholders(monkeypatch):
-    """Проверяет отклонение плейсхолдеров GATEWAY_SECRET и ADMIN_PASSWORD_HASH в STRICT_SECURITY=true."""
-    assert is_known_placeholder_secret("GATEWAY_SECRET", "change_this_gateway_secret") is True
+def test_production_secrets_rejects_bcrypt_placeholder(monkeypatch):
+    """Проверяет отклонение плейсхолдера ADMIN_PASSWORD_HASH в строгом режиме."""
     assert (
         is_known_placeholder_secret("ADMIN_PASSWORD_HASH", "$2b$12$eXampLeHaShValueForAdMinPassWordPlaceholder")
         is True
     )
 
     monkeypatch.setattr(production_secrets.os, "environ", {"STRICT_SECURITY": "true"})
-    with pytest.raises(RuntimeError, match="GATEWAY_SECRET"):
-        reject_known_placeholder_secrets({"GATEWAY_SECRET": "change_this_gateway_secret"})
-
     with pytest.raises(RuntimeError, match="ADMIN_PASSWORD_HASH"):
         reject_known_placeholder_secrets({"ADMIN_PASSWORD_HASH": "$2b$12$eXampLeHaShValueForAdMinPassWordPlaceholder"})
 
     monkeypatch.setattr(production_secrets.os, "environ", {"STRICT_SECURITY": "false"})
-    reject_known_placeholder_secrets({"GATEWAY_SECRET": "change_this_gateway_secret"})
+    reject_known_placeholder_secrets({"ADMIN_PASSWORD_HASH": "$2b$12$eXampLeHaShValueForAdMinPassWordPlaceholder"})
 
 
 def test_bootstrap_isolate_private_keys_cleans_shared_dir_and_separates_runtime_mounts(tmp_path, monkeypatch):

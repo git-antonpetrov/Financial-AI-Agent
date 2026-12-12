@@ -17,7 +17,7 @@ python scripts/setup_vds_security_env.py
 
 На Windows путь к интерпретатору может быть `py -3.11`. Скрипт пишет `.env` с режимом `0600` и первичный пароль администратора в `.secrets/initial_admin_password`. Оба пути перечислены в `.gitignore`.
 
-Для вызовов моделей положите ключ учётной записи GCP в `data/gcp-service-account.json`. Без файла контейнеры поднимутся, но обращения к Vertex AI завершатся ошибкой. Каталог `data/` в git не входит.
+Для вызовов моделей укажи проект в `VERTEX_PROJECT` и положи ключ учётной записи GCP в `data/gcp-service-account.json`. Для прямых запросов к Vertex AI контейнерам нужен исходящий HTTPS-доступ к Google. Если ключ отсутствует, контейнеры могут запуститься, но вызовы моделей завершатся ошибкой. Каталог `data/` в git не входит.
 
 `docker compose` не стартует, если в `.env` пустой `PROXY_INTERNAL_SECRET`. Скрипт выше заполняет его сам.
 
@@ -58,5 +58,3 @@ docker compose down
 docker compose --profile seed up simulations-seeder
 docker compose --profile tools up -d pgadmin
 ```
-
-Шлюзы Cloudflare в `src/gateways` этим файлом Compose не выкладываются. Пока `VERTEX_BASE_URL` и `TAVILY_BASE_URL` указывают на заглушки из примера, модели и поиск с локального стека не заработают.

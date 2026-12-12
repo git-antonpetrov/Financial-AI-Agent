@@ -20,6 +20,18 @@ import subprocess
 import sys
 from pathlib import Path
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from src.common.domain_validation import (  # noqa: E402
+    DEFAULT_ADMIN_DOMAIN,
+    DEFAULT_ADMIN_LOCAL_DOMAIN,
+    MAX_CN_LENGTH,
+    MAX_DNS_LENGTH,
+    parse_cors_allowed_origins_env,
+    resolve_admin_domain,
+)
+
 _REPEATED_HEX_BLOCK = "0123456789abcdef"
 _WEAK_TOTP_BLOCK = "JBSWY3DPEHPK3PXP"
 _SUPERADMIN_CLIENT_CN = "superadmin-workstation"
@@ -323,7 +335,8 @@ def setup_vds(
     """Заполняет .env криптостойкими секретами и настройками рантайма без правки кода сервисов.
 
     Заменяет известные плейсхолдеры из шаблона и оставляет уже случайные значения.
-    Пустой ALLOWED_MTLS_SUBJECTS получает CN клиента superadmin-workstation.
+    Пустые ADMIN_DOMAIN и ADMIN_LOCAL_DOMAIN заполняются значениями по умолчанию,
+    а пустой ALLOWED_MTLS_SUBJECTS получает CN клиента superadmin-workstation.
     Заполняет отсутствующие настройки AGENT_RUNTIME_* безопасными умолчаниями и,
     при наличии отпечатка rag_runtime, обновляет RAG_CLIENT_CERT_SHA256. Пароль
     администратора пишет в файл и не печатает.
@@ -367,6 +380,16 @@ def setup_vds(
         if line_s and not line_s.startswith("#") and "=" in line_s:
             k, v = line_s.split("=", 1)
             env_dict[k.strip()] = v.strip().strip('"').strip("'")
+
+    env_dict["ADMIN_DOMAIN"] = resolve_admin_domain(
+        "ADMIN_DOMAIN", DEFAULT_ADMIN_DOMAIN, max_length=MAX_CN_LENGTH,
+        raw_value=env_dict.get("ADMIN_DOMAIN", ""),
+    )
+    env_dict["ADMIN_LOCAL_DOMAIN"] = resolve_admin_domain(
+        "ADMIN_LOCAL_DOMAIN", DEFAULT_ADMIN_LOCAL_DOMAIN, max_length=MAX_DNS_LENGTH,
+        raw_value=env_dict.get("ADMIN_LOCAL_DOMAIN", ""),
+    )
+    parse_cors_allowed_origins_env(env_dict.get("CORS_ALLOWED_ORIGINS", ""))
 
     generated_info: dict[str, str] = {}
 
@@ -415,8 +438,6 @@ def setup_vds(
         "ORACLE_BOOTSTRAP_TOKEN": ("bootstrap_token_oracle_secret", lambda: secrets.token_urlsafe(32)),
         "AGENT_ORACLE_BOOTSTRAP_TOKEN": ("bootstrap_token_oracle_agent_secret", lambda: secrets.token_urlsafe(32)),
         "PROXY_INTERNAL_SECRET": ("change_this_proxy_internal_secret", lambda: secrets.token_urlsafe(32)),
-        "GATEWAY_SECRET": ("change_this_gateway_secret", lambda: secrets.token_urlsafe(32)),
-        "TAVILY_API_KEY": ("tvly-example-key", lambda: secrets.token_urlsafe(32)),
         "CONTENTAI_PASSWORD": ("contentai_password", lambda: secrets.token_urlsafe(24)),
     }
 
@@ -474,8 +495,6 @@ def setup_vds(
     env_dict["REQUIRE_MTLS"] = env_dict.get("REQUIRE_MTLS", "true")
     env_dict["REQUIRE_2FA"] = env_dict.get("REQUIRE_2FA", "true")
     env_dict["STRICT_SECURITY"] = env_dict.get("STRICT_SECURITY", "true")
-    env_dict["ADMIN_DOMAIN"] = env_dict.get("ADMIN_DOMAIN", "admin.fin-ai-agent.ru")
-    env_dict["ADMIN_LOCAL_DOMAIN"] = env_dict.get("ADMIN_LOCAL_DOMAIN", "admin.fin-ai-agent.local")
     env_dict["FORCE_REGENERATE"] = env_dict.get("FORCE_REGENERATE", "false")
 
     for runtime_key, runtime_default in _AGENT_RUNTIME_DEFAULTS.items():
