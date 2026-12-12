@@ -34,27 +34,27 @@ jobs:
         run: |
           pytest
 
-  build-frontend:
-    name: Frontend Build Check
-    runs-on: ubuntu-latest
-
+  build-desktop:
+    name: Windows desktop client
+    runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: "src/admin_client/frontend/package-lock.json"
-
-      - name: Install frontend dependencies
-        working-directory: src/admin_client/frontend
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install packaging dependencies
         run: |
-          npm install
-
-      - name: Build React Vite application
-        working-directory: src/admin_client/frontend
-        run: |
-          npm run build
+          python -m pip install -r src/admin_client/backend/requirements.txt pyinstaller==6.22.3
+          choco install nsis -y --no-progress
+      - name: Package the application
+        run: ./src/admin_client/backend/build_all.ps1 -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+      - name: Run native contract tests
+        run: dotnet run --project tests/native -c Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FinancialAdmin-win-x64
+          path: src/admin_client/backend/dist/FinancialAdmin-Setup-x64.exe
+          if-no-files-found: error

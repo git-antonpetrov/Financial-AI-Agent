@@ -1,17 +1,25 @@
-Write-Host "Building hardened backend with PyInstaller (bytecode optimization level 2, debug stripping)..."
-pyinstaller --noconfirm --clean admin-backend-x86_64-pc-windows-msvc.spec
-if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+# Собирает автономный клиент Windows x64 и установщик NSIS.
+[CmdletBinding()]
+param(
+    [string]$Python = 'python',
+    [string]$MakeNSIS = 'makensis.exe'
+)
 
-Write-Host "Copying backend executable to src-tauri/bin..."
-$exePath = "dist\admin-backend-x86_64-pc-windows-msvc.exe"
-$targetDir = "..\frontend\src-tauri\bin"
-if (-not (Test-Path $targetDir)) { New-Item -ItemType Directory -Force -Path $targetDir }
-Copy-Item -Path $exePath -Destination $targetDir -Force
+$ErrorActionPreference = 'Stop'
+Push-Location $PSScriptRoot
+try {
+    & $Python -m PyInstaller --noconfirm --clean admin-backend.spec
+    if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
 
-Write-Host "Building frontend with Tauri..."
-Set-Location ..\frontend
-npm install
-if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
-npx tauri build
-if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
-Write-Host "Build finished successfully!"
+    dotnet publish ../native/FinancialAdmin.csproj -c Release -r win-x64 --self-contained true `
+        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:DebugType=None -o dist/client
+    if ($LASTEXITCODE -ne 0) { throw 'WPF publish failed' }
+
+    & $MakeNSIS /INPUTCHARSET UTF8 ../installer.nsi
+    if ($LASTEXITCODE -ne 0) { throw 'NSIS failed' }
+    Get-FileHash -Algorithm SHA256 dist/FinancialAdmin-Setup-x64.exe
+}
+finally {
+    Pop-Location
+}

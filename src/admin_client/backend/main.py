@@ -1,14 +1,17 @@
 import asyncio
 import ipaddress
+import json
 import os
 import re
 import secrets
 import socket
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import uuid
+from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
@@ -33,16 +36,8 @@ from fastapi import (
     status,
 )
 
-# pyrefly: ignore [missing-import]
-try:
-    from sse_starlette.sse import EventSourceResponse
-except ImportError:
-    try:
-        from fastapi.responses import EventSourceResponse
-    except ImportError:
-        from starlette.responses import StreamingResponse as EventSourceResponse
-
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 if __package__:
@@ -198,14 +193,14 @@ job_creation_times = {}
 # Пул потоков с ограничением параллельной нагрузки (максимум 3 одновременных файла)
 pipeline_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="pipeline_worker")
 
-# Секрет рукопожатия IPC, переданный родительским процессом Tauri
-SIDECAR_IPC_SECRET = os.getenv("SIDECAR_IPC_SECRET", "").strip()
+# Исключает передачу секрета дочерним процессам конвертации документов.
+SIDECAR_IPC_SECRET = os.environ.pop("SIDECAR_IPC_SECRET", "").strip()
 
 # Защита от автономного запуска скомпилированного бинарника в обход родительского процесса
 if getattr(sys, "frozen", False) and not SIDECAR_IPC_SECRET:
     sys.stderr.write(
         "FATAL: Standalone execution of frozen sidecar is prohibited. "
-        "Must be spawned by Tauri with SIDECAR_IPC_SECRET.\n"
+        "Must be spawned by FinancialAdmin with SIDECAR_IPC_SECRET.\n"
     )
     sys.exit(1)
 
@@ -263,7 +258,7 @@ app.add_middleware(
 async def ipc_security_guard(request: Request, call_next):
     """Выполняет комплексную защиту локального sidecar:
     1. Защита от межсайтовых атак (Origin / CSRF).
-    2. Проверка криптографического токена рукопожатия IPC (X-Local-Secret / ?secret=).
+    2. Проверка криптографического токена рукопожатия IPC (X-Local-Secret).
     """
     if request.method == "OPTIONS":
         return await call_next(request)
@@ -633,10 +628,16 @@ async def local_get_audit_summary():
 
 
 @app.get("/api/local/auth/mtls/status")
-async def local_get_mtls_status():
-    """Возвращает статус взаимной аутентификации TLS (mTLS) и сертификатов."""
+def local_get_mtls_status(probe: bool = False) -> dict[str, object]:
+    """Возвращает локальный статус mTLS и по запросу проверяет соединение с сервером текущей сессии."""
     client = get_remote_client()
-    return client.get_mtls_status()
+    if not probe:
+        return client.get_mtls_status()
+    try:
+        verified = client.probe_mtls()
+    except SessionExpiredError as exc:
+        raise HTTPException(status_code=401, detail="Session expired") from exc
+    return {**client.get_mtls_status(), "connected": verified is True, "certificate_verified": verified}
 
 
 @app.get("/api/local/security/enrollment")
@@ -828,7 +829,10 @@ async def process_document(
     MAX_SIZE = 100 * 1024 * 1024
     bytes_read = 0
     raw_name = os.path.basename(file.filename or "uploaded_file")
-    safe_filename = re.sub(r"[^a-zA-Z0-9_\-\.]", "_", raw_name).strip("._") or "file"
+    stem, extension = os.path.splitext(raw_name)
+    safe_stem = re.sub(r"[^a-zA-Z0-9_.-]", "_", stem).strip("._") or "file"
+    safe_extension = re.sub(r"[^a-zA-Z0-9_.-]", "_", extension).rstrip("._")
+    safe_filename = safe_stem + safe_extension
     file_path = os.path.join(TEMP_DIR, f"{job_id}_{safe_filename}")
     try:
         with open(file_path, "wb") as buffer:
@@ -941,23 +945,25 @@ async def get_security_status():
     }
 
 
-@app.get("/api/local/progress/{job_id}", response_class=EventSourceResponse)
-async def get_progress(job_id: str):
+@app.get("/api/local/progress/{job_id}")
+async def get_progress(job_id: str) -> StreamingResponse:
     """Предоставляет SSE-поток событий о ходе обработки документа для клиентского интерфейса."""
     if job_id not in job_queues:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    queue = job_queues[job_id]
+    return StreamingResponse(progress_events(job_id, job_queues[job_id]), media_type="text/event-stream")
 
+
+async def progress_events(job_id: str, queue: asyncio.Queue) -> AsyncIterator[str]:
+    """Кодирует объект прогресса как одно JSON-событие SSE независимо от версии провайдера SSE."""
     is_completed = False
     try:
         while True:
             # Ожидание события
             event = await queue.get()
-            yield event
-
-            if event.get("status") in ["done", "error", "skipped"]:
-                is_completed = True
+            is_completed = event.get("status") in {"done", "completed", "error", "skipped"}
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            if is_completed:
                 break
     finally:
         # Очищает ресурсы только если получен терминальный статус или пайплайн уже завершен
@@ -967,7 +973,19 @@ async def get_progress(job_id: str):
             job_creation_times.pop(job_id, None)
 
 
+def _set_windows_app_id() -> None:
+    """Привязывает локальный процесс к идентификатору клиентского приложения Windows."""
+    app_id = os.environ.pop("FINANCIAL_ADMIN_APP_ID", "")
+    if sys.platform != "win32" or not app_id:
+        return
+
+    import ctypes
+
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p(app_id))
+
+
 if __name__ == "__main__":
+    _set_windows_app_id()
     import argparse
 
     import uvicorn
@@ -982,4 +1000,25 @@ if __name__ == "__main__":
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Host interface to bind to")
     args, _ = parser.parse_known_args()
 
-    uvicorn.run(app, host=args.host, port=args.port)
+    if args.port == 0:
+        # Передаёт номер уже занятого порта через канал родителя без окна для повторного bind.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            if sys.platform == "win32":
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            print(f"SIDECAR_PORT={listener.getsockname()[1]}", flush=True)
+            server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0))
+
+            def watch_parent() -> None:
+                """Запрашивает штатный выход при закрытии входного канала рабочей станцией."""
+                if sys.stdin is not None:
+                    try:
+                        sys.stdin.buffer.read(1)
+                    finally:
+                        server.should_exit = True
+
+            threading.Thread(target=watch_parent, daemon=True).start()
+            server.run(sockets=[listener])
+    else:
+        uvicorn.run(app, host=args.host, port=args.port)

@@ -6,10 +6,14 @@
 3. Интеграцию локальных эндпоинтов sidecar с защитой через X-Local-Secret и валидацию SSRF.
 """
 
+import json
 import os
 import sys
-import pytest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
 
 # Настройка путей импорта
 repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -43,6 +47,72 @@ IPC_SECRET = "unit-ipc-secret"
 def bind_ipc_secret(monkeypatch):
     """Подставляет IPC-секрет, потому что sidecar без секрета отклоняет запросы."""
     monkeypatch.setattr(main, "SIDECAR_IPC_SECRET", IPC_SECRET)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "error", "expected"),
+    [
+        (200, {"verified": True}, None, True),
+        (200, {"verified": False}, None, False),
+        (200, {"verified": 1}, None, False),
+        (200, {"verified": "true"}, None, False),
+        (200, {}, None, False),
+        (403, {"verified": True}, None, False),
+        (302, {"verified": True}, None, None),
+        (503, {}, None, None),
+        (0, {}, requests.exceptions.SSLError(), False),
+        (0, {}, requests.Timeout(), None),
+        (0, {}, requests.ConnectionError(), None),
+        (0, {}, requests.TooManyRedirects(), None),
+    ],
+)
+def test_mtls_probe(status: int, body: dict, error: Exception | None, expected: bool | None) -> None:
+    """Проверяет, что индикатор зависит от ответа сервера текущего входа, а не наличия локального токена."""
+    remote = main.remote_client
+    response = requests.Response()
+    response.status_code = status
+    response._content = json.dumps(body).encode()
+    response._content_consumed = True
+    client = TestClient(main.app, headers={"X-Local-Secret": IPC_SECRET})
+    with (
+        patch.object(remote, "access_token", "test-token"),
+        patch.object(remote, "_authenticated_server_url", "https://login.example"),
+        patch.object(remote, "server_url", "https://other.example"),
+        patch.object(remote, "_get_windows_identity_status", return_value=None),
+        patch.object(remote.session, "send", return_value=response, side_effect=error) as send,
+    ):
+        local = client.get("/api/local/auth/mtls/status").json()
+        assert "connected" not in local and "certificate_verified" not in local
+        send.assert_not_called()
+        result = client.get("/api/local/auth/mtls/status?probe=true")
+        assert result.status_code == 200
+        assert result.json() == {**local, "connected": expected is True, "certificate_verified": expected}
+        send.assert_called_once()
+        request = send.call_args.args[0]
+        assert request.method == "GET" and request.url == "https://login.example/api/auth/mtls/status"
+        assert not {"Authorization", "Cookie", "X-Local-Secret"}.intersection(request.headers)
+        assert send.call_args.kwargs["allow_redirects"] is False
+        assert 0 < send.call_args.kwargs["timeout"] <= 5
+
+
+def test_mtls_probe_requires_authenticated_https() -> None:
+    """Исключает обращение к серверу до входа, без секрета IPC и при открытом протоколе."""
+    remote = main.remote_client
+    client = TestClient(main.app)
+    url = "/api/local/auth/mtls/status?probe=true"
+    with (
+        patch.object(remote, "access_token", None),
+        patch.object(remote, "_authenticated_server_url", "http://insecure.example"),
+        patch.object(remote, "_get_windows_identity_status", return_value=None),
+        patch.object(remote.session, "send") as send,
+    ):
+        assert client.get(url).status_code == 403
+        client.headers["X-Local-Secret"] = IPC_SECRET
+        assert client.get(url).status_code == 401
+        remote.access_token = "test-token"
+        result = client.get(url).json()
+        assert result["connected"] is False and result["certificate_verified"] is None
+        send.assert_not_called()
 
 
 def test_remote_admin_client_login_success():
@@ -219,42 +289,25 @@ def test_remote_admin_client_contentai_caching():
 
 
 def test_frontend_zero_trust_strict_static_analysis():
-    """
-    Статический анализ безопасности исходного кода React/Tauri фронтенда.
-    Гарантирует, что фронтенд является 'Dumb UI' и не содержит утечек учетных данных.
-    """
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    app_tsx = os.path.join(repo_root, "src", "admin_client", "frontend", "src", "App.tsx")
-    dashboard_tsx = os.path.join(repo_root, "src", "admin_client", "frontend", "src", "Dashboard.tsx")
-
-    with open(app_tsx, "r", encoding="utf-8") as f:
-        app_code = f.read()
-
-    with open(dashboard_tsx, "r", encoding="utf-8") as f:
-        dashboard_code = f.read()
-
-    # 1. Запрет хранения токенов в sessionStorage
-    assert "sessionStorage" not in app_code, "App.tsx не должен использовать sessionStorage"
-    assert "sessionStorage" not in dashboard_code, "Dashboard.tsx не должен использовать sessionStorage"
-
-    # 2. Запрет прямых вызовов fetch к удаленным эндпоинтам
-    assert "${baseUrl}/login" not in app_code
-    assert "/api/auth/logout" not in app_code
-    assert "authFetch" not in dashboard_code, "Ручной authFetch должен быть удален из Dashboard.tsx"
-    assert "/api/config/contentai" not in dashboard_code, "Dashboard.tsx не должен запрашивать пароли OCR"
-
-    # 3. Все обращения должны идти через локальный модуль api.ts (localFetch)
-    assert "localFetch" in app_code
-    assert "localFetch" in dashboard_code
-    assert "/api/local/auth/login" in app_code
-    assert "/api/local/auth/status" in app_code
-    assert "/api/local/agents" in dashboard_code
-    assert "/api/local/agent-requests" in dashboard_code
-    assert "${sidecarBaseUrl}/api/local/process" in dashboard_code
+    """Проверяет, что только транспортный слой клиента обращается к локальному HTTP API."""
+    native = Path(repo_root, "src", "admin_client", "native")
+    transport = (native / "LocalApi.cs").read_text(encoding="utf-8")
+    screens = "\n".join(
+        path.read_text(encoding="utf-8") for path in native.glob("*.cs") if path.name != "LocalApi.cs"
+    )
+    for forbidden in ("new HttpClient", "access_token", "refresh_token", "contentai_password", "/api/config/contentai"):
+        assert forbidden not in screens
+    for endpoint in ("auth/login", "auth/status", "agents", "agent-requests", "process"):
+        assert f"/api/local/{endpoint}" in screens
+    assert "http://127.0.0.1:{port}/" in transport
+    assert "X-Local-Secret" in transport and "?secret=" not in transport
+    assert "UseProxy = false" in transport and "AllowAutoRedirect = false" in transport
+    assert "/api/local/progress/" in transport
 
 
-def test_bff_process_endpoint_injects_credentials():
-    """Проверяет прозрачную подстановку server_url, токена и паролей OCR в /api/local/process."""
+@pytest.mark.parametrize(("filename", "saved_name"), [("reglament.pdf", "reglament.pdf"), ("Тарифы.pdf", "file.pdf")])
+def test_bff_process_endpoint_injects_credentials(filename: str, saved_name: str, tmp_path: Path) -> None:
+    """Проверяет подстановку реквизитов и сохранение расширения при передаче файла в pipeline."""
     import io
     test_client = TestClient(main.app, headers={"X-Local-Secret": IPC_SECRET})
 
@@ -266,7 +319,9 @@ def test_bff_process_endpoint_injects_credentials():
              "password": "ocr_password_vault",
              "api_uri": "https://ocr.bank.internal"
          }), \
-         patch.object(main, "run_pipeline") as mock_pipeline:
+         patch.object(main, "TEMP_DIR", str(tmp_path)), \
+         patch.object(main.pipeline_executor, "submit") as submit, \
+         patch.dict(main.job_queues), patch.dict(main.job_statuses), patch.dict(main.job_creation_times):
 
         dummy_file = io.BytesIO(b"%PDF-1.4 Mock document")
         # Отправляем форму только с agent_name и file (без server_url, admin_token и паролей OCR)
@@ -276,16 +331,18 @@ def test_bff_process_endpoint_injects_credentials():
                 "agent_name": "digital",
                 "use_zero_trust": "false"
             },
-            files={"file": ("reglament.pdf", dummy_file, "application/pdf")}
+            files={"file": (filename, dummy_file, "application/pdf")}
         )
 
         assert res.status_code == 200
         assert "job_id" in res.json()
-        assert res.json()["filename"] == "reglament.pdf"
+        assert res.json()["filename"] == filename
 
         # Проверяем аргументы переданные в run_pipeline
-        mock_pipeline.assert_called_once()
-        args = mock_pipeline.call_args[0]
+        submit.assert_called_once()
+        target, *args = submit.call_args.args
+        assert target is main.run_pipeline
+        assert Path(args[1]) == tmp_path / f"{res.json()['job_id']}_{saved_name}"
         # args: (job_id, file_path, agent_name, server_url, admin_token, contentai_username, contentai_password, ...)
         assert args[2] == "digital"
         assert args[3] == "https://localhost:8000"

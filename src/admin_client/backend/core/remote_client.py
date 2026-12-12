@@ -8,6 +8,7 @@
 import os
 import threading
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
@@ -559,6 +560,35 @@ class RemoteAdminClient:
         return resp.json()
 
     # --- СТАТУС ВЗАИМНОГО TLS (mTLS) ---
+
+    def probe_mtls(self) -> bool | None:
+        """Проверяет mTLS на сервере текущего входа и отличает отказ в доверии от недоступности."""
+        with self._lock:
+            server_url = self._authenticated_server_url
+            if not self.access_token or not server_url:
+                raise SessionExpiredError("Session expired")
+        try:
+            address = urlsplit(server_url)
+            if address.scheme != "https" or not address.hostname or address.username is not None:
+                return None
+            if address.query or address.fragment:
+                return None
+            # Использует прежний транспорт Schannel/PEM без Bearer, cookie, netrc и обновления токенов.
+            request = requests.Request("GET", f"{server_url}/api/auth/mtls/status").prepare()
+            with self.session.send(request, timeout=4.0, allow_redirects=False) as response:
+                if response.status_code in {401, 403}:
+                    return False
+                if response.status_code != 200:
+                    return None
+                data = response.json()
+        except requests.exceptions.SSLError:
+            return False
+        except (OSError, ValueError):
+            return None
+        with self._lock:
+            if not self.access_token or self._authenticated_server_url != server_url:
+                raise SessionExpiredError("Session expired")
+        return isinstance(data, dict) and data.get("verified") is True
 
     def get_mtls_status(self) -> dict[str, Any]:
         """Возвращает информацию о текущем статусе mTLS сессии и настроенных сертификатах."""

@@ -1,0 +1,126 @@
+using System.IO;
+using System.Net.Http.Json;
+using System.Runtime.CompilerServices;
+
+namespace FinancialAdmin;
+
+/// <summary>Сохраняет код отказа и структурированный ответ для экранов с разными сценариями восстановления.</summary>
+internal sealed class ApiException(int status, JsonElement data) : Exception(
+    data.ValueKind == JsonValueKind.Object && data.TryGetProperty("detail", out var detail)
+    && detail.ValueKind == JsonValueKind.String ? detail.GetString() : $"HTTP {status}")
+{
+    public int Status { get; } = status;
+    public new JsonElement Data { get; } = data;
+}
+
+/// <summary>Ограничивает все запросы защищённым локальным API, включая поток событий.</summary>
+internal sealed class LocalApi : IDisposable
+{
+    private readonly HttpClient client;
+    private readonly Func<bool> running;
+    private int pending;
+    internal bool Busy => pending > 0;
+    internal bool Reachable { get; private set; } = true;
+    internal const string HealthRoute = "/api/local/auth/mtls/status?probe=true";
+
+    /// <summary>Создаёт клиент без внешних прокси, перенаправлений и хранения cookie.</summary>
+    internal LocalApi(ushort port, string secret, Func<bool> running, HttpMessageHandler? handler = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(secret);
+        this.running = running;
+        client = new HttpClient(handler ?? new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            UseCookies = false
+        })
+        {
+            BaseAddress = new Uri($"http://127.0.0.1:{port}/"),
+            Timeout = TimeSpan.FromMinutes(3)
+        };
+        client.DefaultRequestHeaders.Add("X-Local-Secret", secret);
+    }
+
+    /// <summary>Проверяет путь после нормализации URI и доступность процесса перед каждой отправкой.</summary>
+    private Uri Endpoint(string path)
+    {
+        if (!running()) throw new HttpRequestException();
+        var uri = new Uri(client.BaseAddress!, path);
+        if (!client.BaseAddress!.IsBaseOf(uri) || !uri.AbsolutePath.StartsWith("/api/local/", StringComparison.Ordinal))
+            throw new ArgumentException(nameof(path));
+        return uri;
+    }
+
+    /// <summary>Читает JSON-ответ локального сервиса.</summary>
+    internal Task<JsonElement> GetAsync(string path) => SendAsync(HttpMethod.Get, path, null, default);
+
+    /// <summary>Передаёт JSON или multipart без ручного формирования границ частей.</summary>
+    internal Task<JsonElement> PostAsync(string path, object? body = null, CancellationToken token = default)
+        => SendAsync(HttpMethod.Post, path, body, token);
+
+    /// <summary>Различает ошибку HTTP и некорректные данные успешного ответа.</summary>
+    private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(method, Endpoint(path))
+        {
+            Content = body switch
+            {
+                null => null,
+                HttpContent content => content,
+                _ => JsonContent.Create(body)
+            }
+        };
+        bool probe = path == HealthRoute;
+        bool remote = path.StartsWith("/api/local/agent", StringComparison.Ordinal)
+            || path.StartsWith("/api/local/audit", StringComparison.Ordinal) || path == "/api/local/auth/login";
+        if (!probe) pending++;
+        try
+        {
+            using var response = await client.SendAsync(request, token);
+            if (remote) Reachable = (int)response.StatusCode < 500 && response.StatusCode != System.Net.HttpStatusCode.Unauthorized;
+            var result = await ParseResponseAsync(response, token);
+            if (probe) Reachable = result.GetProperty("connected").GetBoolean();
+            return result;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            if (!token.IsCancellationRequested) Reachable = false;
+            throw;
+        }
+        finally { if (!probe) pending--; }
+    }
+
+    /// <summary>Разбирает полезную нагрузку и сообщения об ошибках локального сервиса.</summary>
+    private static async Task<JsonElement> ParseResponseAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        var bytes = await response.Content.ReadAsByteArrayAsync(token);
+        JsonElement data = default;
+        try
+        {
+            if (bytes.Length != 0) data = JsonSerializer.Deserialize<JsonElement>(bytes);
+        }
+        catch (JsonException) when (!response.IsSuccessStatusCode)
+        {
+            // Отказ защиты IPC может приходить без JSON.
+        }
+        if (!response.IsSuccessStatusCode) throw new ApiException((int)response.StatusCode, data);
+        return data;
+    }
+
+    /// <summary>Читает по одному событию прогресса, оставляя секрет только в заголовке запроса.</summary>
+    internal async IAsyncEnumerable<JsonElement> ProgressAsync(string jobId, [EnumeratorCancellation] CancellationToken token)
+    {
+        var url = Endpoint($"/api/local/progress/{Uri.EscapeDataString(jobId)}");
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+        if (!response.IsSuccessStatusCode) throw new ApiException((int)response.StatusCode, default);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(token));
+        while (await reader.ReadLineAsync(token) is { } line)
+        {
+            if (line.StartsWith("data:", StringComparison.Ordinal))
+                yield return JsonSerializer.Deserialize<JsonElement>(line.AsSpan(5));
+        }
+    }
+
+    /// <summary>Прерывает запросы при завершении работы.</summary>
+    public void Dispose() => client.Dispose();
+}
