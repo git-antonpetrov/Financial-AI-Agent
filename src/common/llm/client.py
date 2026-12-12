@@ -1,6 +1,5 @@
 """
-Модуль корпоративного клиента LLM с поддержкой Google Vertex AI, Cloudflare Gateway
-и автоматической обработкой квот и сбоев (Transient Faults: HTTP 429, 503).
+Подключает Google Vertex AI через LiteLLM и повторяет запросы при временных сбоях (HTTP 429, 503).
 """
 
 import asyncio
@@ -10,10 +9,7 @@ import re
 import threading
 import time
 from typing import Any
-from urllib.parse import urlsplit
 
-import google.auth
-from google.auth.transport.requests import Request as GoogleAuthRequest
 import litellm
 
 try:
@@ -34,8 +30,16 @@ except ImportError:
 
 
 _DEFAULT_TIMEOUT_SECONDS = 150.0
-_VERTEX_OVERRIDES = ("VERTEXAI_CREDENTIALS", "VERTEXAI_API_BASE")
-_CLOUD_PLATFORM_SCOPE = ("https://www.googleapis.com/auth/cloud-platform",)
+_VERTEX_OVERRIDES = ("VERTEXAI_CREDENTIALS", "VERTEXAI_API_BASE", "VERTEX_CREDENTIALS", "VERTEX_API_BASE")
+_VERTEX_ROUTE_PARAMS = (
+    "api_base",
+    "base_url",
+    "api_key",
+    "vertex_credentials",
+    "vertex_ai_credentials",
+    "custom_llm_provider",
+)
+_VERTEX_EMBEDDING_2 = "vertex_ai/gemini-embedding-2"
 _BEARER_PATTERN = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-~+/=]+")
 _GATEWAY_HEADER_PATTERN = re.compile(
     r"(?i)(['\"]?X-Gateway-Secret['\"]?\s*[:=]\s*['\"]?)[^'\",\s\[\}\]\\)]+"
@@ -60,55 +64,6 @@ class SanitizedLLMError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.original_type = original_type
-
-
-def _extract_https_origin(value: object) -> tuple[str, str, int] | None:
-    """Извлекает нормализованный кортеж ``(scheme, host, port)`` из HTTPS-адреса или возвращает None."""
-    if not isinstance(value, str) or not value.strip():
-        return None
-    if "\\" in value or any(ord(ch) <= 32 or ord(ch) == 127 for ch in value):
-        return None
-    parsed = urlsplit(value)
-    if parsed.scheme.lower() != "https" or not parsed.hostname:
-        return None
-    if parsed.username is not None or parsed.password is not None:
-        return None
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port is not None and not 1 <= port <= 65535:
-        return None
-    return ("https", parsed.hostname.lower(), port or 443)
-
-
-def _validate_https_origin(value: str, *, env_name: str) -> str:
-    """Проверяет, что адрес является чистым HTTPS origin без пути, параметров и учётных данных."""
-    error = f"{env_name} должен содержать HTTPS-адрес без пути и учётных данных."
-    if not isinstance(value, str):
-        raise ValueError(error)
-    if any(character in value for character in "?#\\") or any(
-        ord(character) <= 32 or ord(character) == 127 for character in value
-    ):
-        raise ValueError(error)
-    target = urlsplit(value)
-    if (
-        target.scheme != "https"
-        or not target.hostname
-        or target.username is not None
-        or target.password is not None
-        or target.path not in ("", "/")
-        or target.query != ""
-        or target.fragment != ""
-    ):
-        raise ValueError(error)
-    try:
-        port = target.port
-    except ValueError:
-        raise ValueError(error) from None
-    if port is not None and not 1 <= port <= 65535:
-        raise ValueError(error)
-    return value.rstrip("/")
 
 
 def sanitize_llm_error_text(error: BaseException | str, secrets: tuple[str, ...] = ()) -> str:
@@ -137,11 +92,6 @@ def sanitize_llm_error_text(error: BaseException | str, secrets: tuple[str, ...]
     return message
 
 
-def _sanitize_error_text(error: Exception, secrets: tuple[str, ...]) -> str:
-    """Удаляет секреты из текста ошибки перед записью в журнал."""
-    return sanitize_llm_error_text(error, secrets)
-
-
 def _extract_status_code(error: BaseException) -> int | None:
     """Извлекает HTTP-код состояния из исключения или связанного ответа при его наличии."""
     status_code = getattr(error, "status_code", None)
@@ -152,9 +102,9 @@ def _extract_status_code(error: BaseException) -> int | None:
     return resp_status if isinstance(resp_status, int) else None
 
 
-def _build_sanitized_exception(error: Exception, secrets: tuple[str, ...]) -> Exception:
+def _build_sanitized_exception(error: Exception) -> Exception:
     """Создаёт новое исключение без сырых HTTP-объектов, секретов и связанной цепочки причин."""
-    sanitized_msg = sanitize_llm_error_text(error, secrets)
+    sanitized_msg = sanitize_llm_error_text(error)
     status_code = _extract_status_code(error)
     err_type = type(error)
 
@@ -182,10 +132,9 @@ def _build_sanitized_exception(error: Exception, secrets: tuple[str, ...]) -> Ex
             rebuilt = None
 
     if rebuilt is not None:
-        all_secrets = [s for s in (*secrets, os.getenv("GATEWAY_SECRET", "").strip()) if s]
         rendered = f"{rebuilt!s} {rebuilt!r}"
         if (
-            all(secret not in rendered for secret in all_secrets)
+            rendered == sanitize_llm_error_text(rendered)
             and getattr(rebuilt, "request", None) is None
             and getattr(rebuilt, "response", None) is None
             and getattr(rebuilt, "headers", None) is None
@@ -201,44 +150,50 @@ def _build_sanitized_exception(error: Exception, secrets: tuple[str, ...]) -> Ex
     return SanitizedLLMError(sanitized_msg, status_code=status_code, original_type=err_type.__name__)
 
 
+def _vertex_embedding_model(model: str) -> str:
+    """Уточняет провайдера и включает поддержку GA Gemini Embedding 2 в LiteLLM 1.83.7."""
+    model = model if "/" in model else f"vertex_ai/{model}"
+    if model == _VERTEX_EMBEDDING_2 and not litellm.model_cost.get(model, {}).get("uses_embed_content"):
+        # В каталоге этой версии есть только preview. GA использует тот же метод embedContent.
+        litellm.register_model(
+            {
+                model: {
+                    "litellm_provider": "vertex_ai",
+                    "mode": "embedding",
+                    "supports_multimodal": True,
+                    "uses_embed_content": True,
+                }
+            }
+        )
+    return model
+
+
 class LLMClient:
     """
     Инфраструктурный фасад для взаимодействия с LLM и моделями эмбеддингов через LiteLLM.
-    Обеспечивает централизованную настройку роутинга через Cloudflare Gateway,
-    ограничение параллелизма и автоматические повторные попытки с Exponential Backoff и Full Jitter.
+    Настраивает прямое подключение к Vertex AI через Google ADC,
+    ограничивает параллелизм и повторяет запросы с Exponential Backoff и Full Jitter.
     """
 
     def __init__(
         self,
         vertex_project: str | None = None,
         vertex_location: str | None = None,
-        vertex_base_url: str | None = None,
         max_retries: int | None = None,
         initial_backoff: float = 2.0,
         max_backoff: float = 60.0,
         backoff_factor: float = 2.0,
         concurrency_limit: int = 3,
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
-        gateway_secret: str | None = None,
     ) -> None:
         """
         Инициализирует клиент LLM параметрами окружения или переданными значениями.
         """
         self.vertex_project = vertex_project or os.getenv("VERTEX_PROJECT")
         self.vertex_location = vertex_location or os.getenv("VERTEX_LOCATION", "global")
-        if vertex_base_url is not None:
-            raw_base_url = vertex_base_url
-        else:
-            raw_base_url = os.getenv("VERTEX_BASE_URL", "")
-        if not raw_base_url:
-            self.vertex_base_url = None
-        else:
-            self.vertex_base_url = _validate_https_origin(raw_base_url, env_name="VERTEX_BASE_URL")
-
         if timeout <= 0:
             raise ValueError("Таймаут LLMClient должен быть положительным числом.")
         self.timeout = float(timeout)
-        self.gateway_secret = gateway_secret
 
         env_retries = os.getenv("LLM_MAX_RETRIES")
         if max_retries is not None:
@@ -264,18 +219,6 @@ class LLMClient:
                 if self._async_semaphore is None:
                     self._async_semaphore = asyncio.Semaphore(self.concurrency_limit)
         return self._async_semaphore
-
-    def get_vertex_api_base(self, model_name: str) -> str | None:
-        """
-        Формирует базовый URL запроса к модели Vertex AI через прокси Cloudflare.
-        """
-        if not self.vertex_base_url or not self.vertex_project:
-            return None
-        clean_model = model_name.replace("vertex_ai/", "")
-        return (
-            f"{self.vertex_base_url}/v1/projects/{self.vertex_project}"
-            f"/locations/{self.vertex_location}/publishers/google/models/{clean_model}"
-        )
 
     def _is_transient_error(self, error: Exception) -> bool:
         """
@@ -316,75 +259,24 @@ class LLMClient:
         jittered_delay = random.uniform(raw_backoff * 0.5, raw_backoff)
         return round(jittered_delay, 2)
 
-    def _fetch_adc_bearer_token(self) -> str:
-        """Получает OAuth2-токен Google ADC для запросов через шлюз Vertex AI."""
-        credentials, _ = google.auth.default(scopes=list(_CLOUD_PLATFORM_SCOPE))
-        if not getattr(credentials, "valid", False) or not getattr(credentials, "token", None):
-            credentials.refresh(GoogleAuthRequest())
-        token = getattr(credentials, "token", None)
-        if not isinstance(token, str) or not token.strip():
-            raise RuntimeError("Не удалось получить токен Google ADC.")
-        return token.strip()
-
-    def _resolve_gateway_secret(self) -> str:
-        """Возвращает настроенный секрет шлюза или завершается отказом при пустом значении."""
-        raw_secret = self.gateway_secret if self.gateway_secret is not None else os.getenv("GATEWAY_SECRET", "")
-        secret = raw_secret.strip() if isinstance(raw_secret, str) else ""
-        if not secret:
-            raise RuntimeError("GATEWAY_SECRET не задан при включённом VERTEX_BASE_URL.")
-        return secret
-
-    def _prepare_kwargs(self, model: str, kwargs: dict[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
-        """Дополняет параметры вызова Vertex AI, заголовками шлюза и таймаутом клиента."""
+    def _prepare_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Готовит параметры прямого вызова Vertex AI и отклоняет замену маршрута или ADC."""
         if any(os.environ.get(name) for name in _VERTEX_OVERRIDES):
-            raise RuntimeError("Переопределения VERTEXAI_CREDENTIALS и VERTEXAI_API_BASE запрещены.")
+            raise RuntimeError("Переопределения адреса и учётных данных Vertex AI запрещены.")
+        if litellm.api_base or litellm.secret_manager_client or any(kwargs.get(name) for name in _VERTEX_ROUTE_PARAMS):
+            raise RuntimeError("Используй прямой вызов Vertex AI через Google ADC.")
 
         prepared = kwargs.copy()
-        secrets_to_mask: list[str] = []
+        prepared.setdefault("timeout", self.timeout)
+        prepared.setdefault("no-log", True)
 
-        if "timeout" not in prepared:
-            prepared["timeout"] = self.timeout
-
-        raw_extra_headers = prepared.get("extra_headers")
-        if isinstance(raw_extra_headers, dict):
-            for header_key, header_val in raw_extra_headers.items():
-                if isinstance(header_key, str) and isinstance(header_val, str) and header_key.lower() in {
-                    "authorization",
-                    "x-gateway-secret",
-                }:
-                    secrets_to_mask.append(header_val)
-                    if header_val.lower().startswith("bearer "):
-                        secrets_to_mask.append(header_val[7:].strip())
-
-        if self.vertex_base_url:
-            trusted_base = _validate_https_origin(self.vertex_base_url, env_name="VERTEX_BASE_URL")
-            trusted_origin = _extract_https_origin(trusted_base)
-            explicit_api_base = prepared.get("api_base")
-            if explicit_api_base is not None:
-                # Проверяем origin до загрузки секретов шлюза и ADC, чтобы не привязать их к чужому адресу.
-                target_origin = _extract_https_origin(explicit_api_base)
-                if target_origin is None or target_origin != trusted_origin:
-                    raise RuntimeError("Переданный api_base не относится к доверенному VERTEX_BASE_URL.")
-            else:
-                api_base = self.get_vertex_api_base(model)
-                if not api_base:
-                    raise RuntimeError("VERTEX_PROJECT не задан при включённом VERTEX_BASE_URL.")
-                prepared["api_base"] = api_base
-
-            gateway_secret = self._resolve_gateway_secret()
-            try:
-                adc_token = self._fetch_adc_bearer_token()
-            except Exception as exc:
-                raise SanitizedLLMError(
-                    sanitize_llm_error_text(exc, (gateway_secret, *secrets_to_mask)),
-                    status_code=_extract_status_code(exc),
-                    original_type=type(exc).__name__,
-                ) from None
-            secrets_to_mask.extend((gateway_secret, adc_token))
-            headers = dict(raw_extra_headers or {})
-            headers["X-Gateway-Secret"] = gateway_secret
-            headers.setdefault("Authorization", f"Bearer {adc_token}")
-            prepared["extra_headers"] = headers
+        for key in ("extra_headers", "headers"):
+            headers = prepared.get(key)
+            if isinstance(headers, dict) and any(
+                isinstance(name, str) and name.lower() in {"authorization", "x-gateway-secret", "x-goog-api-key"}
+                for name in headers
+            ):
+                raise RuntimeError("Заголовки авторизации Vertex AI формирует Google ADC.")
 
         if "vertex_project" not in prepared and self.vertex_project:
             prepared["vertex_project"] = self.vertex_project
@@ -392,14 +284,14 @@ class LLMClient:
         if "vertex_location" not in prepared and self.vertex_location:
             prepared["vertex_location"] = self.vertex_location
 
-        return prepared, tuple(secrets_to_mask)
+        return prepared
 
     async def acompletion(self, model: str, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
         """
         Асинхронный вызов генерации текста (LLM completion) с семафором параллелизма
         и автоматическими повторами при ошибках 429/503.
         """
-        call_kwargs, masked = self._prepare_kwargs(model, kwargs)
+        call_kwargs = self._prepare_kwargs(kwargs)
         sem = self._get_async_semaphore()
         terminal_error: Exception | None = None
 
@@ -417,7 +309,7 @@ class LLMClient:
                         )
                         await asyncio.sleep(delay)
                     else:
-                        terminal_error = _build_sanitized_exception(e, masked)
+                        terminal_error = _build_sanitized_exception(e)
                         log_error(
                             "LLM Resilience",
                             f"Критическая ошибка вызова acompletion для {model}: {terminal_error}",
@@ -431,7 +323,7 @@ class LLMClient:
         Синхронный вызов генерации текста (LLM completion) с семафором параллелизма
         и автоматическими повторами при ошибках 429/503.
         """
-        call_kwargs, masked = self._prepare_kwargs(model, kwargs)
+        call_kwargs = self._prepare_kwargs(kwargs)
         terminal_error: Exception | None = None
 
         with self._sync_semaphore:
@@ -448,7 +340,7 @@ class LLMClient:
                         )
                         time.sleep(delay)
                     else:
-                        terminal_error = _build_sanitized_exception(e, masked)
+                        terminal_error = _build_sanitized_exception(e)
                         log_error(
                             "LLM Resilience",
                             f"Критическая ошибка вызова completion для {model}: {terminal_error}",
@@ -462,7 +354,8 @@ class LLMClient:
         Асинхронный вызов создания эмбеддингов с автоматическими повторами при 429/503.
         """
         input_list = [input] if isinstance(input, str) else input
-        call_kwargs, masked = self._prepare_kwargs(model, kwargs)
+        call_kwargs = self._prepare_kwargs(kwargs)
+        model = _vertex_embedding_model(model)
         sem = self._get_async_semaphore()
         terminal_error: Exception | None = None
 
@@ -480,7 +373,7 @@ class LLMClient:
                         )
                         await asyncio.sleep(delay)
                     else:
-                        terminal_error = _build_sanitized_exception(e, masked)
+                        terminal_error = _build_sanitized_exception(e)
                         log_error(
                             "LLM Resilience",
                             f"Критическая ошибка aembedding для {model}: {terminal_error}",
@@ -494,7 +387,8 @@ class LLMClient:
         Синхронный вызов создания эмбеддингов с автоматическими повторами при 429/503.
         """
         input_list = [input] if isinstance(input, str) else input
-        call_kwargs, masked = self._prepare_kwargs(model, kwargs)
+        call_kwargs = self._prepare_kwargs(kwargs)
+        model = _vertex_embedding_model(model)
         terminal_error: Exception | None = None
 
         with self._sync_semaphore:
@@ -511,7 +405,7 @@ class LLMClient:
                         )
                         time.sleep(delay)
                     else:
-                        terminal_error = _build_sanitized_exception(e, masked)
+                        terminal_error = _build_sanitized_exception(e)
                         log_error(
                             "LLM Resilience",
                             f"Критическая ошибка embedding для {model}: {terminal_error}",

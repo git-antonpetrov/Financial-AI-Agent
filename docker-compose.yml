@@ -24,6 +24,8 @@ services:
       - ISOLATE_PRIVATE_KEYS=true
       - FORCE_REGENERATE=${FORCE_REGENERATE:-false}
       - STRICT_SECURITY=true
+      - ADMIN_DOMAIN=${ADMIN_DOMAIN:-admin.fin-ai-agent.ru}
+      - ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}
     volumes:
       - root_ca_data:/data/ca
       - certs_data:/shared_certs
@@ -312,6 +314,9 @@ services:
         condition: service_healthy
     environment:
       - STRICT_SECURITY=true
+      - ADMIN_DOMAIN=${ADMIN_DOMAIN:-admin.fin-ai-agent.ru}
+      - ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - PROXY_INTERNAL_SECRET=${PROXY_INTERNAL_SECRET:?PROXY_INTERNAL_SECRET is required}
       - BANK_DATABASE_URL=postgresql+asyncpg://bank_app:${BANK_DB_PASSWORD}@postgres-db:5432/bank_db
       - INVEST_DATABASE_URL=postgresql+asyncpg://invest_app:${INVEST_DB_PASSWORD}@postgres-db:5432/invest_db
@@ -462,10 +467,12 @@ services:
       - MINIO_SECURE=${MINIO_SECURE:-true}
       - REDIS_SSL=${REDIS_SSL:-true}
       - POSTGRES_SSLMODE=${POSTGRES_SSLMODE:-verify-full}
-      - SSL_CERT_FILE=/certs/ca.crt
       - CRL_PATH=/certs/ca.crl
       - REDIS_SSL_CA_CERTS=/certs/ca.crt
       - PROXY_INTERNAL_SECRET=${PROXY_INTERNAL_SECRET:?PROXY_INTERNAL_SECRET is required}
+      - ADMIN_DOMAIN=${ADMIN_DOMAIN:-admin.fin-ai-agent.ru}
+      - ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
     volumes:
       - ./data:/app/data:ro
       - admin_certs:/certs:ro
@@ -556,7 +563,6 @@ services:
       - MINIO_SECURE=${MINIO_SECURE:-true}
       - REDIS_SSL=${REDIS_SSL:-true}
       - POSTGRES_SSLMODE=${POSTGRES_SSLMODE:-verify-full}
-      - SSL_CERT_FILE=/certs/ca.crt
       - REDIS_SSL_CA_CERTS=/certs/ca.crt
       - REDIS_PASSWORD=${REDIS_PASSWORD}
       - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
@@ -565,9 +571,7 @@ services:
       - MINIO_SSL_CA_CERTS=/certs/ca.crt
       - VERTEX_PROJECT=${VERTEX_PROJECT:-}
       - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
-      - VERTEX_BASE_URL=${VERTEX_BASE_URL:-}
-      - GATEWAY_SECRET=${GATEWAY_SECRET:-}
-      - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-gemini-embedding-2}
+      - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}
       - CHUNK_BATCH_SIZE=${CHUNK_BATCH_SIZE:-10}
       - CHUNK_SLEEP_SECONDS=${CHUNK_SLEEP_SECONDS:-10}
       - CHUNK_SIZE=${CHUNK_SIZE:-1000}
@@ -721,9 +725,7 @@ services:
       - GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json
       - VERTEX_PROJECT=${VERTEX_PROJECT:-}
       - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
-      - MAIN_MODEL_NAME=${MAIN_MODEL_NAME:-vertex_ai/gemini-2.5-pro}
-      - VERTEX_BASE_URL=${VERTEX_BASE_URL:-}
-      - GATEWAY_SECRET=${GATEWAY_SECRET:-}
+      - MAIN_MODEL_NAME=${MAIN_MODEL_NAME:-vertex_ai/gemini-4-neon}
     volumes:
       - agent_runtime_data:/app/var
       - agent_runtime_certs:/app/certs:ro
@@ -756,7 +758,7 @@ services:
 # 4. data_net:      Изолированная сеть хранения (PostgreSQL, MinIO, ChromaDB) с internal: true
 #                   (запрещен любой прямой доступ в/из внешней сети Интернет).
 # 5. simulation_net: Изолированный контур банковских симуляций (API, воркеры EOD, смарт-контракты).
-# 6. agent_runtime_net: Изолированная подсеть agent-runtime и Caddy для mTLS к внутренним API и выхода в Vertex/Cloudflare.
+# 6. agent_runtime_net: Подсеть agent-runtime и Caddy для mTLS к внутренним API и выхода в Vertex AI.
 # 
 # Шифрование данных в транзите (In-Transit Encryption):
 # Для боевого контура переключите переменные окружения:

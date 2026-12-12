@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from fastapi import HTTPException, Request
@@ -27,7 +27,13 @@ sys.path.insert(0, os.path.abspath("src/admin_server"))
 sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
 sys.path.insert(0, os.path.abspath("src/simulations/core/crypto"))
 
-from src.pki.bootstrap_pki import PUBLIC_ADMIN_DNS_NAME, bootstrap_pki, certificate_remains_usable
+from src.pki.bootstrap_pki import (
+    LOCAL_ADMIN_DNS_NAME,
+    PUBLIC_ADMIN_DNS_NAME,
+    bootstrap_pki,
+    certificate_remains_usable,
+    validate_dns_domain,
+)
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
 from src.simulations.core.crypto.chain_validator import X509ChainValidator
@@ -63,6 +69,11 @@ def pki_test_env(tmp_path, monkeypatch):
         "REDIS_CERTS_DIR",
         "MINIO_CERTS_DIR",
         "ENCLAVE_CERTS_DIR",
+        "ADMIN_DOMAIN",
+        "ADMIN_LOCAL_DOMAIN",
+        "ISOLATE_PRIVATE_KEYS",
+        "ISOLATE_ADMIN_CLIENT_KEY",
+        "REVOKE_SERIALS",
     ):
         monkeypatch.delenv(env_name, raising=False)
     data_dir = tmp_path / "ca_data"
@@ -161,6 +172,11 @@ def test_bootstrap_sets_mode_0600_on_private_keys(tmp_path, monkeypatch):
         "REDIS_CERTS_DIR",
         "MINIO_CERTS_DIR",
         "ENCLAVE_CERTS_DIR",
+        "ADMIN_DOMAIN",
+        "ADMIN_LOCAL_DOMAIN",
+        "ISOLATE_PRIVATE_KEYS",
+        "ISOLATE_ADMIN_CLIENT_KEY",
+        "REVOKE_SERIALS",
     ):
         monkeypatch.delenv(env_name, raising=False)
 
@@ -520,6 +536,8 @@ def test_bootstrap_pki_isolated_private_keys_idempotent_second_run(tmp_path, mon
         monkeypatch.setenv(env_key, str(dir_path))
     monkeypatch.setenv("ISOLATE_ADMIN_CLIENT_KEY", "true")
     monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+    monkeypatch.delenv("ADMIN_DOMAIN", raising=False)
+    monkeypatch.delenv("ADMIN_LOCAL_DOMAIN", raising=False)
     monkeypatch.delenv("REVOKE_SERIALS", raising=False)
 
     chmod_calls: list[tuple[str, int]] = []
@@ -640,6 +658,8 @@ def test_bootstrap_pki_isolated_reissues_only_missing_key_and_revoked_serial(tmp
         monkeypatch.setenv(env_key, str(dir_path))
     monkeypatch.setenv("ISOLATE_ADMIN_CLIENT_KEY", "true")
     monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+    monkeypatch.delenv("ADMIN_DOMAIN", raising=False)
+    monkeypatch.delenv("ADMIN_LOCAL_DOMAIN", raising=False)
 
     data_dir = tmp_path / "ca_data"
     export_dir = tmp_path / "shared_certs"
@@ -737,6 +757,8 @@ def test_force_bootstrap_pki_resets_revoked_registry_and_clears_old_crl(tmp_path
         monkeypatch.setenv(env_key, str(dir_path))
     monkeypatch.setenv("ISOLATE_ADMIN_CLIENT_KEY", "true")
     monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+    monkeypatch.delenv("ADMIN_DOMAIN", raising=False)
+    monkeypatch.delenv("ADMIN_LOCAL_DOMAIN", raising=False)
     monkeypatch.delenv("REVOKE_SERIALS", raising=False)
 
     data_dir = tmp_path / "ca_data"
@@ -790,3 +812,314 @@ def test_force_bootstrap_pki_resets_revoked_registry_and_clears_old_crl(tmp_path
     engine.initialize(force=True)
     assert not (data_dir / "revoked.json").exists()
     assert engine.load_revoked_serials() == []
+
+
+def _isolated_pki_dirs(tmp_path):
+    """Создаёт словарь изолированных каталогов PKI во временной директории."""
+    return {
+        "CA_PUBLIC_DIR": tmp_path / "ca_public",
+        "BANK_CERTS_DIR": tmp_path / "bank_certs",
+        "ENCLAVE_CERTS_DIR": tmp_path / "enclave_certs",
+        "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
+        "EDGE_CERTS_DIR": tmp_path / "edge_certs",
+        "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
+        "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
+        "POSTGRES_CERTS_DIR": tmp_path / "postgres_certs",
+        "REDIS_CERTS_DIR": tmp_path / "redis_certs",
+        "MINIO_CERTS_DIR": tmp_path / "minio_certs",
+    }
+
+
+def _cert_cn_and_san_dns(cert_path) -> tuple[str, list[str]]:
+    """Извлекает CN и список DNS-имён SAN из PEM-сертификата."""
+    cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    cn = str(cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value)
+    san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    return cn, san.get_values_for_type(x509.DNSName)
+
+
+def test_bootstrap_pki_custom_admin_domains_and_empty_fallback(tmp_path, monkeypatch):
+    """Проверяет выпуск сертификатов с настраиваемыми доменами и fallback пустых значений."""
+    dirs = _isolated_pki_dirs(tmp_path / "custom")
+    for env_key, dir_path in dirs.items():
+        monkeypatch.setenv(env_key, str(dir_path))
+    monkeypatch.setenv("ISOLATE_ADMIN_CLIENT_KEY", "true")
+    monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+    monkeypatch.delenv("REVOKE_SERIALS", raising=False)
+    monkeypatch.setenv("ADMIN_DOMAIN", "  Admin.Finance-AI.Site  ")
+    monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "  Intranet.Finance-AI.Local  ")
+
+    data_dir = tmp_path / "custom_ca"
+    export_dir = tmp_path / "custom_shared"
+    passphrase = "CustomAdminDomains_2026_Test!"
+
+    bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=True)
+
+    caddy_cn, caddy_san = _cert_cn_and_san_dns(dirs["EDGE_CERTS_DIR"] / "caddy.crt")
+    assert caddy_cn == "admin.finance-ai.site"
+    assert caddy_san == ["admin.finance-ai.site", "intranet.finance-ai.local", "localhost"]
+
+    admin_cn, admin_san = _cert_cn_and_san_dns(dirs["ADMIN_CERTS_DIR"] / "admin_server.crt")
+    assert admin_cn == "admin-server"
+    assert admin_san == [
+        "admin-server",
+        "admin-server.internal",
+        "intranet.finance-ai.local",
+        "admin.finance-ai.site",
+        "localhost",
+    ]
+    assert (dirs["AGENT_RUNTIME_CERTS_DIR"] / "admin_server.crt").read_bytes() == (
+        dirs["ADMIN_CERTS_DIR"] / "admin_server.crt"
+    ).read_bytes()
+
+    monkeypatch.setenv("ADMIN_DOMAIN", "   ")
+    monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "")
+    fallback_dirs = _isolated_pki_dirs(tmp_path / "fallback")
+    for env_key, dir_path in fallback_dirs.items():
+        monkeypatch.setenv(env_key, str(dir_path))
+
+    bootstrap_pki(
+        data_dir=tmp_path / "fallback_ca",
+        export_dir=tmp_path / "fallback_shared",
+        passphrase=passphrase,
+        force=True,
+    )
+
+    fb_caddy_cn, fb_caddy_san = _cert_cn_and_san_dns(fallback_dirs["EDGE_CERTS_DIR"] / "caddy.crt")
+    assert fb_caddy_cn == PUBLIC_ADMIN_DNS_NAME
+    assert fb_caddy_san == [PUBLIC_ADMIN_DNS_NAME, LOCAL_ADMIN_DNS_NAME, "localhost"]
+
+    _fb_admin_cn, fb_admin_san = _cert_cn_and_san_dns(fallback_dirs["ADMIN_CERTS_DIR"] / "admin_server.crt")
+    assert fb_admin_san == [
+        "admin-server",
+        "admin-server.internal",
+        LOCAL_ADMIN_DNS_NAME,
+        PUBLIC_ADMIN_DNS_NAME,
+        "localhost",
+    ]
+
+
+def test_bootstrap_pki_deduplicates_identical_admin_domains(tmp_path, monkeypatch):
+    """Проверяет дедупликацию SAN с сохранением порядка при совпадении доменов."""
+    dirs = _isolated_pki_dirs(tmp_path)
+    for env_key, dir_path in dirs.items():
+        monkeypatch.setenv(env_key, str(dir_path))
+    monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+    monkeypatch.delenv("REVOKE_SERIALS", raising=False)
+    monkeypatch.setenv("ADMIN_DOMAIN", "admin.finance-ai.site")
+    monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "admin.finance-ai.site")
+
+    bootstrap_pki(
+        data_dir=tmp_path / "ca_data",
+        export_dir=tmp_path / "shared_certs",
+        passphrase="DedupeAdminDomains_2026!",
+        force=True,
+    )
+
+    caddy_cn, caddy_san = _cert_cn_and_san_dns(dirs["EDGE_CERTS_DIR"] / "caddy.crt")
+    assert caddy_cn == "admin.finance-ai.site"
+    assert caddy_san == ["admin.finance-ai.site", "localhost"]
+    assert len(caddy_san) == len(set(caddy_san))
+
+    _admin_cn, admin_san = _cert_cn_and_san_dns(dirs["ADMIN_CERTS_DIR"] / "admin_server.crt")
+    assert admin_san == [
+        "admin-server",
+        "admin-server.internal",
+        "admin.finance-ai.site",
+        "localhost",
+    ]
+    assert len(admin_san) == len(set(admin_san))
+
+
+@pytest.mark.parametrize(
+    ("env_name", "bad_value"),
+    [
+        ("ADMIN_DOMAIN", "https://admin.finance-ai.site"),
+        ("ADMIN_DOMAIN", "admin.finance-ai.site/login"),
+        ("ADMIN_DOMAIN", "admin.finance-ai.site?next=/"),
+        ("ADMIN_DOMAIN", "admin.finance-ai.site#frag"),
+        ("ADMIN_DOMAIN", "user@admin.finance-ai.site"),
+        ("ADMIN_DOMAIN", "admin.finance-ai.site:443"),
+        ("ADMIN_DOMAIN", "*.finance-ai.site"),
+        ("ADMIN_DOMAIN", "admin finance-ai.site"),
+        ("ADMIN_DOMAIN", ".admin.finance-ai.site"),
+        ("ADMIN_DOMAIN", "admin.finance-ai.site."),
+        ("ADMIN_DOMAIN", "admin..finance-ai.site"),
+        ("ADMIN_DOMAIN", "-admin.finance-ai.site"),
+        ("ADMIN_DOMAIN", "admin-.finance-ai.site"),
+        ("ADMIN_DOMAIN", "127.0.0.1"),
+        ("ADMIN_DOMAIN", f"{'a' * 50}.{'b' * 12}.ru"),
+        ("ADMIN_LOCAL_DOMAIN", "https://admin.finance-ai.local"),
+        ("ADMIN_LOCAL_DOMAIN", "*.finance-ai.local"),
+        ("ADMIN_LOCAL_DOMAIN", "admin.finance-ai.local/api"),
+        ("ADMIN_LOCAL_DOMAIN", "admin.finance-ai.local:8443"),
+        ("ADMIN_LOCAL_DOMAIN", f"{'a' * 62}.{'b' * 60}.{'c' * 60}.{'d' * 63}.local"),
+    ],
+)
+def test_bootstrap_pki_rejects_invalid_admin_domains(tmp_path, monkeypatch, env_name, bad_value):
+    """Отклоняет некорректные доменные имена через ValueError с указанием переменной."""
+    monkeypatch.delenv("ADMIN_DOMAIN", raising=False)
+    monkeypatch.delenv("ADMIN_LOCAL_DOMAIN", raising=False)
+    monkeypatch.setenv(env_name, bad_value)
+
+    data_dir = tmp_path / "ca_data"
+    export_dir = tmp_path / "shared_certs"
+    with pytest.raises(ValueError) as exc_info:
+        bootstrap_pki(
+            data_dir=data_dir,
+            export_dir=export_dir,
+            passphrase="RejectInvalidDomains_2026!",
+            force=True,
+        )
+    assert env_name in str(exc_info.value)
+    assert not data_dir.exists()
+
+
+def test_validate_dns_domain_enforces_cn_and_dns_length_boundaries():
+    """Проверяет граничные длины CN <= 64 и DNS <= 253 для публичного и локального доменов."""
+    cn_64 = f"{'a' * 50}.{'b' * 10}.ru"
+    assert len(cn_64) == 64
+    assert validate_dns_domain(cn_64, env_name="ADMIN_DOMAIN", max_length=64) == cn_64
+
+    local_69 = f"{'a' * 50}.{'b' * 12}.local"
+    assert len(local_69) == 69
+    assert validate_dns_domain(local_69, env_name="ADMIN_LOCAL_DOMAIN", max_length=253) == local_69
+
+    dns_253 = f"{'a' * 61}.{'b' * 60}.{'c' * 60}.{'d' * 63}.local"
+    assert len(dns_253) == 253
+    assert validate_dns_domain(dns_253, env_name="ADMIN_LOCAL_DOMAIN", max_length=253) == dns_253
+
+
+def test_bootstrap_pki_reissues_and_revokes_on_domain_change_isolated(tmp_path, monkeypatch):
+    """Проверяет автоперевыпуск и отзыв в CRL при смене ADMIN_DOMAIN/ADMIN_LOCAL_DOMAIN без force=True."""
+    dirs = _isolated_pki_dirs(tmp_path)
+    for env_key, dir_path in dirs.items():
+        monkeypatch.setenv(env_key, str(dir_path))
+    monkeypatch.setenv("ISOLATE_ADMIN_CLIENT_KEY", "true")
+    monkeypatch.setenv("ISOLATE_PRIVATE_KEYS", "true")
+    monkeypatch.delenv("REVOKE_SERIALS", raising=False)
+    monkeypatch.delenv("ADMIN_DOMAIN", raising=False)
+    monkeypatch.delenv("ADMIN_LOCAL_DOMAIN", raising=False)
+
+    data_dir = tmp_path / "ca_data"
+    export_dir = tmp_path / "shared_certs"
+    passphrase = "DomainRotationIsolated_2026!"
+
+    first = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=True)
+    old_caddy_serial = first["services"]["caddy"]["serial"]
+    old_admin_serial = first["services"]["admin-server"]["serial"]
+    old_caddy_pem = (dirs["EDGE_CERTS_DIR"] / "caddy.crt").read_bytes()
+    old_admin_pem = (dirs["ADMIN_CERTS_DIR"] / "admin_server.crt").read_bytes()
+
+    # Смена публичного домена без force=True должна перевыпустить только caddy и admin-server.
+    monkeypatch.setenv("ADMIN_DOMAIN", "admin.finance-ai.site")
+    second = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=False)
+
+    assert second["services"]["caddy"]["status"] == "ISSUED"
+    assert second["services"]["admin-server"]["status"] == "ISSUED"
+    assert second["services"]["caddy"]["serial"] != old_caddy_serial
+    assert second["services"]["admin-server"]["serial"] != old_admin_serial
+
+    unchanged_services = (
+        "enclave-ca",
+        "bank",
+        "postgres",
+        "redis",
+        "minio",
+        "caddy-internal",
+        "runtime-sim",
+        "rag-runtime",
+    )
+    for unchanged in unchanged_services:
+        assert second["services"][unchanged]["status"] == "VALID"
+        assert second["services"][unchanged]["serial"] == first["services"][unchanged]["serial"]
+
+    for crl_path in (
+        export_dir / "ca.crl",
+        dirs["CA_PUBLIC_DIR"] / "ca.crl",
+        dirs["BANK_CERTS_DIR"] / "ca.crl",
+        dirs["ADMIN_CERTS_DIR"] / "ca.crl",
+    ):
+        crl = x509.load_pem_x509_crl(crl_path.read_bytes())
+        revoked_numbers = {entry.serial_number for entry in crl}
+        assert revoked_numbers == {old_caddy_serial, old_admin_serial}
+
+    caddy_cn, caddy_san = _cert_cn_and_san_dns(dirs["EDGE_CERTS_DIR"] / "caddy.crt")
+    assert caddy_cn == "admin.finance-ai.site"
+    assert caddy_san == ["admin.finance-ai.site", LOCAL_ADMIN_DNS_NAME, "localhost"]
+    _admin_cn, admin_san = _cert_cn_and_san_dns(dirs["ADMIN_CERTS_DIR"] / "admin_server.crt")
+    assert admin_san == [
+        "admin-server",
+        "admin-server.internal",
+        LOCAL_ADMIN_DNS_NAME,
+        "admin.finance-ai.site",
+        "localhost",
+    ]
+    assert (dirs["AGENT_RUNTIME_CERTS_DIR"] / "admin_server.crt").read_bytes() == (
+        dirs["ADMIN_CERTS_DIR"] / "admin_server.crt"
+    ).read_bytes()
+
+    # Новые ключи соответствуют новым сертификатам в выделенных томах.
+    new_caddy_cert = x509.load_pem_x509_certificate((dirs["EDGE_CERTS_DIR"] / "caddy.crt").read_bytes())
+    new_caddy_key = serialization.load_pem_private_key(
+        (dirs["EDGE_CERTS_DIR"] / "caddy.key").read_bytes(), password=None
+    )
+    assert new_caddy_cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    ) == new_caddy_key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+
+    validator = X509ChainValidator(
+        ca_cert_path=dirs["CA_PUBLIC_DIR"] / "ca.crt",
+        crl_path=dirs["CA_PUBLIC_DIR"] / "ca.crl",
+    )
+    assert validator.validate_certificate_chain(old_caddy_pem)[0] is False
+    assert validator.validate_certificate_chain(old_admin_pem)[0] is False
+    assert validator.validate_certificate_chain(dirs["EDGE_CERTS_DIR"] / "caddy.crt")[0] is True
+    assert validator.validate_certificate_chain(dirs["ADMIN_CERTS_DIR"] / "admin_server.crt")[0] is True
+    assert list(export_dir.rglob("*.key")) == []
+
+    # Смена локального домена также перевыпускает только caddy и admin-server.
+    mid_caddy_serial = second["services"]["caddy"]["serial"]
+    mid_admin_serial = second["services"]["admin-server"]["serial"]
+    monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "admin.finance-ai.local")
+    third = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=False)
+
+    assert third["services"]["caddy"]["status"] == "ISSUED"
+    assert third["services"]["admin-server"]["status"] == "ISSUED"
+    for unchanged in unchanged_services:
+        assert third["services"][unchanged]["status"] == "VALID"
+        assert third["services"][unchanged]["serial"] == first["services"][unchanged]["serial"]
+
+    crl_after_local = x509.load_pem_x509_crl((dirs["CA_PUBLIC_DIR"] / "ca.crl").read_bytes())
+    assert {entry.serial_number for entry in crl_after_local} == {
+        old_caddy_serial,
+        old_admin_serial,
+        mid_caddy_serial,
+        mid_admin_serial,
+    }
+    _c_cn, c_san = _cert_cn_and_san_dns(dirs["EDGE_CERTS_DIR"] / "caddy.crt")
+    assert c_san == ["admin.finance-ai.site", "admin.finance-ai.local", "localhost"]
+    assert (dirs["AGENT_RUNTIME_CERTS_DIR"] / "admin_server.crt").read_bytes() == (
+        dirs["ADMIN_CERTS_DIR"] / "admin_server.crt"
+    ).read_bytes()
+
+    # Повторный запуск с теми же доменами оставляет все сертификаты в статусе VALID.
+    fourth = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=False)
+    assert all(entry["status"] == "VALID" for entry in fourth["services"].values())
+    assert list(export_dir.rglob("*.key")) == []
+
+    # При сужении набора имён прежний SAN покрывает новые имена, но должен быть заменён.
+    monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "admin.finance-ai.site")
+    fifth = bootstrap_pki(data_dir=data_dir, export_dir=export_dir, passphrase=passphrase, force=False)
+    narrowed_crl = x509.load_pem_x509_crl((dirs["CA_PUBLIC_DIR"] / "ca.crl").read_bytes())
+    revoked_after_narrowing = {entry.serial_number for entry in narrowed_crl}
+    for service in ("caddy", "admin-server"):
+        assert fifth["services"][service]["status"] == "ISSUED"
+        assert fourth["services"][service]["serial"] in revoked_after_narrowing
+    assert _cert_cn_and_san_dns(dirs["EDGE_CERTS_DIR"] / "caddy.crt")[1] == [
+        "admin.finance-ai.site", "localhost",
+    ]
+    assert "admin.finance-ai.local" not in _cert_cn_and_san_dns(dirs["ADMIN_CERTS_DIR"] / "admin_server.crt")[1]

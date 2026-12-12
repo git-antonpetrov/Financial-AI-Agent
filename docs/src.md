@@ -10,8 +10,8 @@
 flowchart LR
     subgraph edge ["Граница"]
         Caddy["caddy"]
-        Gates["gateways"]
     end
+    Vertex["Vertex AI"]
     subgraph control ["Управление"]
         Admin["admin_server"]
         Client["admin_client"]
@@ -33,7 +33,8 @@ flowchart LR
     Sim --> Common
     Pki --> Admin
     Pki --> Sim
-    Gates --> Admin
+    Runtime --> Vertex
+    Admin --> Vertex
 ```
 
 ---
@@ -43,7 +44,6 @@ flowchart LR
 | Каталог | Что внутри |
 | --- | --- |
 | `src/caddy` | `Caddyfile`. Публичный вход на `10.90.10.10` с сертификатом платформы и mTLS. Внутренние имена слушают адреса мостов. `/health` отвечает только на `127.0.0.1` внутри контейнера |
-| `src/gateways` | `gemini-gate.js` и `tavily-gate.js`, прокси Cloudflare Workers. В `docker-compose.yml` их нет |
 | `src/pki` | Контейнер корневого центра. `bootstrap_pki.py` выпускает сертификаты, `core` хранит ключ корня и подписывает запросы. После выпуска контейнер завершается |
 | `src/common` | Код, который подключают несколько сервисов: журнал, клиент Redis, разбор CRL, клиент LLM, мелкие криптографические помощники, параметры TLS для asyncpg и общий пакет `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |
 | `src/admin_server/fastapi` | Административный API: вход, JWT, TOTP, RBAC, журнал аудита, документы RAG |
@@ -51,7 +51,7 @@ flowchart LR
 | `src/admin_server/core` | Общий для сервера и воркера журнал |
 | `src/admin_client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
 | `src/admin_client/frontend` | Интерфейс на React и оболочка Tauri |
-| `src/agent_runtime` | Контейнерное Python-приложение LangGraph (`Dockerfile`, без Gramine) с `supervisor.py` и CLI в корне. Работает в изолированной подсети `agent_runtime_net`, обращаясь к `admin_server` и `simulations` через Caddy по mTLS и к Vertex AI через Google ADC / шлюз. В `rag/`, `bank/`, `invest/`, `digital/` и `analytics/` лежат подграфы и предметные адаптеры, в `shared/` — инструменты PKI, вызов модели, блокировка потоков и SQLite-checkpointer. [Локальный запуск](runtime.md#локальный-запуск-supervisor) |
+| `src/agent_runtime` | Контейнерное Python-приложение LangGraph (`Dockerfile`, без Gramine) с `supervisor.py` и CLI в корне. Работает в изолированной подсети `agent_runtime_net`, обращаясь к `admin_server` и `simulations` через Caddy по mTLS и напрямую к Vertex AI через LiteLLM и Google ADC. В `rag/`, `bank/`, `invest/`, `digital/` и `analytics/` лежат подграфы и предметные адаптеры, в `shared/` — инструменты PKI, вызов модели, блокировка потоков и SQLite-checkpointer. [Локальный запуск](runtime.md#локальный-запуск-supervisor) |
 | `src/simulations/api` | Единый шлюз банка, инвестиций и цифрового рубля |
 | `src/simulations/db` | Три базы и их модели: `bank`, `invest`, `digital_ruble`. Скрипты наполнения лежат в `scripts` каждой базы |
 | `src/simulations/workers` | Закрытие дня: `bank_eod`, `invest_eod`, `digital_eod`, общая блокировка `advisory_lock.py` |

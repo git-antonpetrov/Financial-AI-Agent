@@ -1,4 +1,4 @@
-"""Регрессионные тесты контрактов рантайма агента и шлюза перед деплоем на VDS."""
+"""Регрессионные тесты контрактов рантайма агента перед деплоем на VDS."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
+import google.auth
 import httpx
 import pytest
 from cryptography import x509
@@ -162,61 +164,26 @@ def _patch_httpx_transport(monkeypatch: pytest.MonkeyPatch, module: Any, handler
     monkeypatch.setattr(module.httpx, "Client", _client_factory)
 
 
-def test_vertex_model_gateway_adc_secret_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверяет прямой вызов Vertex gateway с ADC и X-Gateway-Secret, fail-closed и таймаут >= 150 с."""
+def test_vertex_model_uses_direct_google_endpoint_and_adc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет реальный запрос LiteLLM к Vertex AI и отключение маршрута через прежний шлюз."""
     import src.agent_runtime.shared.vertex as vertex_mod
 
+    project = "supervisor-contract-test"
     assert VERTEX_TIMEOUT_SECONDS >= 150.0
-    monkeypatch.setenv("VERTEX_PROJECT", "proj-vds-1")
-    monkeypatch.setenv("MAIN_MODEL_NAME", "vertex_ai/gemini-4-neon")
+    monkeypatch.setenv("VERTEX_PROJECT", project)
+    monkeypatch.delenv("MAIN_MODEL_NAME", raising=False)
     monkeypatch.setenv("VERTEX_LOCATION", "global")
+    monkeypatch.setenv("VERTEX_BASE_URL", "https://old-worker.example.test")
+    credentials = MagicMock(token="test-adc-token", expired=False)
+    monkeypatch.setattr(google.auth, "default", lambda scopes: (credentials, project))
 
-    for bad_origin in (
-        "http://gateway.example.test",
-        "https://user:pass@gateway.example.test",
-        "https://gateway.example.test/prefix",
-        "https://gateway.example.test?q=1",
-        "   ",
-    ):
-        monkeypatch.setenv("VERTEX_BASE_URL", bad_origin)
-        with pytest.raises(ValueError):
-            VertexModelConfig.from_env()
-
-    monkeypatch.setenv("VERTEX_BASE_URL", "https://gemini-gate.example.test/")
-    cfg = VertexModelConfig.from_env()
-    assert cfg.base_url == "https://gemini-gate.example.test"
-    model = VertexModel(cfg)
-
-    monkeypatch.delenv("GATEWAY_SECRET", raising=False)
-    called_urls: list[str] = []
-
-    def _should_not_send(request: httpx.Request) -> httpx.Response:
-        """Фиксирует недопустимую сетевую отправку без GATEWAY_SECRET."""
-        called_urls.append(str(request.url))
-        return httpx.Response(500)
-
-    _patch_httpx_transport(monkeypatch, vertex_mod, _should_not_send)
-    with pytest.raises(ModelCallError):
-        model.generate("sys", "msg")
-    assert called_urls == []
-
-    monkeypatch.setenv("GATEWAY_SECRET", "top-secret-gateway-value")
-
-    class _FakeCreds:
-        valid = False
-        token = ""
-
-        def refresh(self, _req: Any) -> None:
-            """Выдаёт фиктивный Google ADC bearer-токен при обновлении."""
-            self.valid = True
-            self.token = "adc-bearer-token-123"
-
-    monkeypatch.setattr(vertex_mod.google.auth, "default", lambda scopes=None: (_FakeCreds(), "proj-vds-1"))
-
+    config = VertexModelConfig.from_env()
+    assert config.model == "vertex_ai/gemini-4-neon"
+    model = VertexModel(config)
     captured: list[httpx.Request] = []
 
-    def _ok_handler(request: httpx.Request) -> httpx.Response:
-        """Проверяет REST-путь Vertex AI, заголовки ADC/шлюза и возвращает валидный ответ."""
+    def send(request: httpx.Request) -> httpx.Response:
+        """Сохраняет сформированный SDK запрос и возвращает фиктивный ответ модели."""
         captured.append(request)
         return httpx.Response(
             200,
@@ -226,23 +193,32 @@ def test_vertex_model_gateway_adc_secret_and_timeout(monkeypatch: pytest.MonkeyP
                         "finishReason": "STOP",
                         "content": {"role": "model", "parts": [{"text": '{"route":"answer","text":"Готово."}'}]},
                     }
-                ]
+                ],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 10, "totalTokenCount": 20},
             },
         )
 
-    _patch_httpx_transport(monkeypatch, vertex_mod, _ok_handler)
-    reply = model.generate("Инструкция", "Привет")
-    assert reply == '{"route":"answer","text":"Готово."}'
+    _patch_httpx_transport(monkeypatch, vertex_mod, send)
+    assert model.generate("Инструкция", "Привет") == '{"route":"answer","text":"Готово."}'
     assert len(captured) == 1
-    req = captured[0]
-    assert req.url.path == "/v1/projects/proj-vds-1/locations/global/publishers/google/models/gemini-4-neon:generateContent"
-    assert req.headers["authorization"] == "Bearer adc-bearer-token-123"
-    assert req.headers["x-gateway-secret"] == "top-secret-gateway-value"
+    request = captured[0]
+    assert request.url.host == "aiplatform.googleapis.com"
+    assert request.url.path == (
+        f"/v1/projects/{project}/locations/global/publishers/google/models/gemini-4-neon:generateContent"
+    )
+    assert request.headers["authorization"] == "Bearer test-adc-token"
+    assert "x-gateway-secret" not in request.headers
+    payload = json.loads(request.content)
+    assert payload["systemInstruction"] == {"parts": [{"text": "Инструкция"}]}
+    assert payload["contents"] == [{"role": "user", "parts": [{"text": "Привет"}]}]
+    assert payload["generationConfig"]["responseMimeType"] == "application/json"
+    assert payload["generationConfig"]["responseJsonSchema"]["required"] == ["route"]
+    assert payload["generationConfig"]["maxOutputTokens"] == 1024
 
     monkeypatch.setenv("VERTEXAI_API_BASE", "https://override.example.test")
     with pytest.raises(ModelCallError):
         model.generate("Инструкция", "Привет")
-    monkeypatch.delenv("VERTEXAI_API_BASE", raising=False)
+    assert len(captured) == 1
 
 
 def test_agent_runtime_exports_analytics_and_formats_instruments() -> None:

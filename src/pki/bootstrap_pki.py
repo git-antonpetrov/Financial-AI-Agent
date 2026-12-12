@@ -7,11 +7,15 @@
 import datetime
 import os
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 try:
     from src.pki.core.ca_engine import RootCAEngine
@@ -28,8 +32,32 @@ except ImportError:
         from core.passphrase_vault import resolve_root_ca_passphrase
 
 
-PUBLIC_ADMIN_DNS_NAME = "admin.fin-ai-agent.ru"
+try:
+    from src.common.domain_validation import (
+        DEFAULT_ADMIN_DOMAIN as PUBLIC_ADMIN_DNS_NAME,
+        DEFAULT_ADMIN_LOCAL_DOMAIN as LOCAL_ADMIN_DNS_NAME,
+        MAX_CN_LENGTH,
+        MAX_DNS_LENGTH,
+        resolve_admin_domain,
+        validate_dns_domain as validate_dns_domain,
+    )
+except ImportError:
+    from common.domain_validation import (
+        DEFAULT_ADMIN_DOMAIN as PUBLIC_ADMIN_DNS_NAME,
+        DEFAULT_ADMIN_LOCAL_DOMAIN as LOCAL_ADMIN_DNS_NAME,
+        MAX_CN_LENGTH,
+        MAX_DNS_LENGTH,
+        resolve_admin_domain,
+        validate_dns_domain as validate_dns_domain,
+    )
+
+
 _REUSE_MIN_REMAINING = datetime.timedelta(days=30)
+
+
+def _dedupe(items: list[str]) -> list[str]:
+    """Удаляет повторяющиеся DNS-имена с сохранением исходного порядка."""
+    return list(dict.fromkeys(items))
 
 
 def get_cert_fingerprint(cert: x509.Certificate) -> str:
@@ -44,6 +72,7 @@ def certificate_remains_usable(
     now: datetime.datetime,
     *,
     minimum_remaining: datetime.timedelta = _REUSE_MIN_REMAINING,
+    exact_dns_names: bool = False,
 ) -> bool:
     """Сообщает, можно ли оставить уже выпущенный сертификат без перевыпуска.
 
@@ -53,6 +82,7 @@ def certificate_remains_usable(
             Пустой список не требует расширения SAN.
         now: Текущий момент в UTC.
         minimum_remaining: Минимальный остаточный срок действия сертификата.
+        exact_dns_names: Требует точного совпадения набора имён DNS в SAN.
 
     Возвращает:
         True, если остаточный срок превышает порог и SAN покрывает требуемые имена.
@@ -66,7 +96,8 @@ def certificate_remains_usable(
     except x509.ExtensionNotFound:
         return False
     present = set(san.get_values_for_type(x509.DNSName))
-    return set(required_dns_names).issubset(present)
+    required = set(required_dns_names)
+    return present == required if exact_dns_names else required <= present
 
 
 def restrict_private_key_permissions(root: Path) -> None:
@@ -317,6 +348,7 @@ def _find_reusable_material(
             certificate_remains_usable(
                 existing_cert, spec.get("san_dns"), now,
                 minimum_remaining=spec.get("minimum_remaining", _REUSE_MIN_REMAINING),
+                exact_dns_names=spec.get("exact_dns_names", False),
             )
             and _certificate_subject_matches(existing_cert, spec["cn"], spec["role"])
         ):
@@ -358,7 +390,8 @@ def bootstrap_pki(
     """Выполняет полный цикл инициализации Root CA и выпуска сертификатов сервисов.
 
     Повторный запуск оставляет сертификат, если до истечения больше 30 суток
-    и SAN содержит все имена из спецификации, включая публичное имя администратора.
+    и SAN соответствует спецификации. Для сертификатов Caddy и admin-server
+    набор DNS-имён должен точно совпадать, чтобы исключить прежние домены.
     Действующий клиентский PEM-комплект сохраняется до истечения срока действия.
 
     Аргументы:
@@ -370,10 +403,24 @@ def bootstrap_pki(
     Возвращает:
         Манифест с серийными номерами и статусом VALID или ISSUED.
 
+    Вызывает:
+        ValueError: Значение ``ADMIN_DOMAIN`` или ``ADMIN_LOCAL_DOMAIN`` не проходит валидацию DNS.
+
     Побочные эффекты:
         Создаёт каталоги, записывает сертификаты и выставляет режим 0600
         каждому закрытому ключу в каталоге экспорта и выделенных томах.
     """
+    public_admin_domain = resolve_admin_domain(
+        "ADMIN_DOMAIN",
+        PUBLIC_ADMIN_DNS_NAME,
+        max_length=MAX_CN_LENGTH,
+    )
+    local_admin_domain = resolve_admin_domain(
+        "ADMIN_LOCAL_DOMAIN",
+        LOCAL_ADMIN_DNS_NAME,
+        max_length=MAX_DNS_LENGTH,
+    )
+
     data_path = Path(data_dir).resolve()
     export_path = Path(export_dir).resolve()
 
@@ -460,17 +507,20 @@ def bootstrap_pki(
         # 2. Сервер Администратора (Admin Server)
         {
             "name": "admin-server",
+            "exact_dns_names": True,
             "cert_filename": "admin_server.crt",
             "key_filename": "admin_server.key",
             "cn": "admin-server",
             "role": "Security Operations",
-            "san_dns": [
-                "admin-server",
-                "admin-server.internal",
-                "admin.fin-ai-agent.local",
-                PUBLIC_ADMIN_DNS_NAME,
-                "localhost",
-            ],
+            "san_dns": _dedupe(
+                [
+                    "admin-server",
+                    "admin-server.internal",
+                    local_admin_domain,
+                    public_admin_domain,
+                    "localhost",
+                ]
+            ),
             "san_ip": ["127.0.0.1"],
             "is_server": True,
             "is_client": True,
@@ -479,15 +529,18 @@ def bootstrap_pki(
         # Публичный TLS границы. Это не ключ подписи JWT.
         {
             "name": "caddy",
+            "exact_dns_names": True,
             "cert_filename": "caddy.crt",
             "key_filename": "caddy.key",
-            "cn": PUBLIC_ADMIN_DNS_NAME,
+            "cn": public_admin_domain,
             "role": "edge_tls",
-            "san_dns": [
-                PUBLIC_ADMIN_DNS_NAME,
-                "admin.fin-ai-agent.local",
-                "localhost",
-            ],
+            "san_dns": _dedupe(
+                [
+                    public_admin_domain,
+                    local_admin_domain,
+                    "localhost",
+                ]
+            ),
             "san_ip": ["127.0.0.1"],
             "is_server": True,
             "is_client": False,

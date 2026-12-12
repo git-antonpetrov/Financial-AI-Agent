@@ -7,13 +7,15 @@ import Dashboard from './Dashboard'
 import WindowsEnrollment from './WindowsEnrollment'
 import { localFetch, requestCertificateRenewal } from './api'
 
+const defaultAdminDomain = 'admin.finance-ai.site'
+
 // Словарь локализации
 const translations = {
   en: {
     title: 'Admin Access',
     subtitle: 'Sign in to Financial AI Agent',
     serverLabel: 'Server Address',
-    serverPlaceholder: 'admin.fin-ai-agent.ru',
+    serverPlaceholder: defaultAdminDomain,
     passwordLabel: 'Password',
     passwordPlaceholder: 'Enter your password',
     otpLabel: '2FA Code (TOTP)',
@@ -51,7 +53,7 @@ const translations = {
     title: 'Доступ администратора',
     subtitle: 'Войдите в Financial AI Agent',
     serverLabel: 'Адрес сервера',
-    serverPlaceholder: 'admin.fin-ai-agent.ru',
+    serverPlaceholder: defaultAdminDomain,
     passwordLabel: 'Пароль',
     passwordPlaceholder: 'Введите ваш пароль',
     otpLabel: 'Код 2FA (TOTP)',
@@ -163,7 +165,7 @@ function App() {
   const t = translations[lang]
 
   const executeLogin = async (otpToUse: string, passwordToUse: string) => {
-    let baseUrl = serverUrl.trim() || 'admin.fin-ai-agent.ru'
+    let baseUrl = serverUrl.trim() || defaultAdminDomain
     
     if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
       baseUrl = 'https://' + baseUrl
@@ -248,7 +250,7 @@ function App() {
     setTwoFaLoading(true)
     setTwoFaError('')
     try {
-      let baseUrl = serverUrl.trim() || 'admin.fin-ai-agent.ru'
+      let baseUrl = serverUrl.trim() || defaultAdminDomain
       if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
         baseUrl = 'https://' + baseUrl
       }

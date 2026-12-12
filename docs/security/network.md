@@ -9,9 +9,9 @@
 ```mermaid
 flowchart TB
     %% Внешний мир
-    subgraph External [" ВНЕШНЯЯ СЕТЬ (ИНТЕРНЕТ / РАБОЧАЯ СТАНЦИЯ / CLOUDFLARE) "]
+    subgraph External [" ВНЕШНЯЯ СЕТЬ (ИНТЕРНЕТ / РАБОЧАЯ СТАНЦИЯ / GOOGLE CLOUD) "]
         AdminWorkstation["Рабочая станция Администратора<br/>(Admin Client Desktop)"]
-        CloudGateways["Шлюзы Cloudflare Workers и Google ADC<br/>(gemini-gate, tavily-gate, Vertex OAuth)"]
+        Vertex["Vertex AI и Google OAuth"]
     end
 
     %% ПОДСЕТЬ 1: edge_net
@@ -70,9 +70,11 @@ flowchart TB
     Caddy -->|"Проксирование на admin-server:8000<br/>Заголовки X-Client-Cert-*<br/>(admin_backend_net)"| AdminServer
     Caddy -->|"Внутренний TLS 1.3 (caddy_internal.crt от Root CA)<br/>https://simulation-api.internal:443<br/>(simulation_net)"| SimAPI
 
-    %% Трафик agent-runtime через Caddy и в облачные шлюзы
+    %% Трафик рантайма через Caddy и прямые исходящие вызовы Google Cloud
     AgentRuntime ==>|"HTTPS TLS 1.3 + mTLS<br/>(ca.crt + rag_runtime / runtime_sim)<br/>(agent_runtime_net: 10.90.40.10)"| Caddy
-    AgentRuntime -.->|"HTTPS (VERTEX_BASE_URL, ADC)<br/>X-Gateway-Secret (GATEWAY_SECRET)"| CloudGateways
+    AgentRuntime -.->|"HTTPS (LiteLLM, ADC)"| Vertex
+    AdminServer -.->|"HTTPS (LiteLLM, ADC)"| Vertex
+    VectorWorker -.->|"HTTPS (LiteLLM, ADC)"| Vertex
 
     %% Межсетевое взаимодействие через Caddy
     AdminServer -.->|"Межсетевой запрос к симуляции<br/>HTTPS TLS 1.3 через Caddy"| Caddy
@@ -110,7 +112,7 @@ flowchart TB
 | **`caddy`** | **`admin-server`** | `edge_net` $\rightarrow$ `admin_backend_net` | **HTTP Reverse Proxy с mTLS заголовками** / **TLS 1.3** (`admin-server.internal`) | Caddy терминирует внешний mTLS и передает проверенные метаданные (`X-Client-Cert-Verify`, `X-Client-Cert-Subject`, `Serial`) во внутренний FastAPI. |
 | **`caddy`** | **`simulation-api`** | `edge_net` / `admin_backend_net` / `agent_runtime_net` $\rightarrow$ `simulation_net` | **HTTPS TLS 1.3** (`caddy_internal.crt`, таймауты `180s`) | Внутренние имена `simulation-api.internal`, `bank-service.internal` и `admin-server.internal` обслуживает сертификат `caddy_internal.crt` от Root CA (`caddy_internal_certs`). Публичный вход использует `edge_certs`. Ключ JWT остаётся в `admin_certs`. |
 | **`agent-runtime`** | **`caddy`** (`admin-server.internal`, `simulation-api.internal`) | `agent_runtime_net` $\rightarrow$ `admin_backend_net` / `simulation_net` | **HTTPS TLS 1.3 / mTLS** (`10.90.40.10`) | Рантайм проверяет Caddy по `ca.crt` (Root CA), предъявляет `rag_runtime.crt` (`CN=agent-runtime-rag`, `OU=Financial AI RAG Reader`) для RAG или `runtime_sim.crt` (`CN=agent-runtime-sim`, `OU=AI Autonomous Financial Agent`) для симуляций, и валидирует квитанции по `admin_server.crt` / `bank.crt`. Заголовок `X-Proxy-Secret` добавляет только Caddy. |
-| **`agent-runtime`** / **`vector-worker`** | **Cloudflare Workers / Google OAuth** | `agent_runtime_net` / `admin_backend_net` $\rightarrow$ Интернет | **HTTPS TLS + `X-Gateway-Secret` + GCP ADC** | Запросы к `VERTEX_BASE_URL` передают заголовок `X-Gateway-Secret` (`GATEWAY_SECRET`) и токен сервисного аккаунта из `/app/data/gcp-service-account.json`. Шлюзы сверяют секрет постоянным временем. |
+| **`agent-runtime`** / **`admin-server`** / **`vector-worker`** | **Vertex AI / Google OAuth** | `agent_runtime_net` / `admin_backend_net` $\rightarrow$ Интернет | **HTTPS TLS + Google ADC** | Сервисы обращаются напрямую через LiteLLM. Google ADC получает токен по учётным данным сервисного аккаунта из `/app/data/gcp-service-account.json`. |
 | **`admin-server`** | **`redis`** | Внутри `admin_backend_net` | **Redis TLS 1.3** (Порт `6379`) | `REDIS_SSL=true`. Redis выключает plaintext (`--port 0`), проверяет `ca.crt`. Клиент сверяет сертификат `/certs/redis.crt`. |
 | **`vector-worker`** | **`redis`** | Внутри `admin_backend_net` | **Redis TLS 1.3** (Порт `6379`) | `REDIS_SSL=true`. Клиент проверяет доверенный якорь `REDIS_SSL_CA_CERTS=/certs/ca.crt`. |
 | **`simulation-api`** | **In-Memory Store / Redis** | Внутри `simulation_net` | **In-Memory TTL Store / Redis TLS** | Потокобезопасное хранилище с защитой от Replay Attacks (атомарная запись Nonce) и мгновенным отзывом сертификатов (CRL). |

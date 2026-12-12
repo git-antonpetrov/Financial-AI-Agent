@@ -10,7 +10,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api_proxy': {
-        target: 'https://admin.fin-ai-agent.ru',
+        target: 'https://admin.finance-ai.site',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api_proxy/, '')
       }

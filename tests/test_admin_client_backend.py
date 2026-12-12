@@ -3,6 +3,7 @@
 """
 
 import os
+import subprocess
 import sys
 import pytest
 from unittest.mock import patch
@@ -172,10 +173,45 @@ def test_pyinstaller_spec_hardening():
     assert "'tkinter'" in content
 
 
-def test_frozen_execution_requires_secret():
-    """Проверяет логику запрета запуска упакованного бинарника без IPC-секрета."""
-    # При sys.frozen == False и пустом секрете (режим разработки) модуль импортируется без ошибок
-    assert getattr(sys, "frozen", False) is False
+@pytest.mark.parametrize("with_secret", [False, True])
+def test_frozen_startup_without_console(with_secret: bool) -> None:
+    """Запускает точку входа без консоли и проверяет IPC gate и логирование Uvicorn."""
+    script = """
+import runpy
+import sys
+import traceback
+
+import uvicorn
+
+diagnostics = sys.stderr
+sys.frozen = True
+sys.stdout = sys.stderr = None
+
+def start(app, *, host, port):
+    assert host == "127.0.0.1"
+    assert port == 8123
+    uvicorn.Config(app, host=host, port=port)
+    raise SystemExit(23)
+
+uvicorn.run = start
+sys.argv = ["main.py", "--port", "8123"]
+try:
+    runpy.run_path("main.py", run_name="__main__")
+except Exception:
+    traceback.print_exc(file=diagnostics)
+    raise SystemExit(2)
+"""
+    environment = {**os.environ, "SIDECAR_IPC_SECRET": IPC_SECRET if with_secret else ""}
+    process = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=backend_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert process.returncode == (23 if with_secret else 1), process.stderr
 
 
 def test_local_auth_login_and_status():

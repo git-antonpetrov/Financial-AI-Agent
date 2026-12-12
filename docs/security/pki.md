@@ -148,7 +148,7 @@ flowchart TD
 ```
 
 * **`edge_net`:** публичный контур. Доступен снаружи. Единственный контейнер в этой сети — **Caddy** (`gw_priority: 100`).
-* **`agent_runtime_net`:** изолированная подсеть контейнера `agent-runtime` (`10.90.40.0/24`) и Caddy (`10.90.40.10`, `gw_priority: 0`). Даёт рантайму выход к Cloudflare/Google ADC и mTLS к внутренним именам Caddy без прямого доступа к `data_net`, `admin_backend_net`, `simulation_net` и `pki_net`.
+* **`agent_runtime_net`:** изолированная подсеть контейнера `agent-runtime` (`10.90.40.0/24`) и Caddy (`10.90.40.10`, `gw_priority: 0`). Даёт рантайму прямой HTTPS-доступ к Vertex AI и Google OAuth и mTLS к внутренним именам Caddy без прямого доступа к `data_net`, `admin_backend_net`, `simulation_net` и `pki_net`.
 * **`admin_backend_net`:** внутренняя сеть управления (Admin Server, воркеры, Redis). Прямой доступ из интернета закрыт.
 * **`simulation_net`:** изолированный контур симуляции банковских сервисов. К этой сети также подключён Redis, чтобы шлюз симуляции получал отзыв сертификатов.
 * **`data_net`:** внутренняя сеть баз данных с флагом `internal: true`. Контейнеры в этой сети физически не имеют маршрута во внешнюю сеть интернет.
@@ -174,10 +174,10 @@ flowchart LR
     CaddyBox -->|"HTTPS во внутренней сети<br/>proxy к simulation-api:8002"| BankBox
 ```
 
-1. **Публичный сайт** `admin.fin-ai-agent.ru` предъявляет сертификат и ключ из тома `edge_certs`. Это отдельная пара от ключа JWT и ключа подписи `admin_server.key` в `admin_certs`. Режим клиента — `require_and_verify`, доверенный корень — `ca.crt` платформы.
+1. **Публичный сайт** задаётся переменной `ADMIN_DOMAIN` (по умолчанию `admin.fin-ai-agent.ru`), локальный вход — `ADMIN_LOCAL_DOMAIN` (по умолчанию `admin.fin-ai-agent.local`). Для этого входа Caddy предъявляет сертификат `caddy.crt` и ключ `caddy.key` из тома `edge_certs`. Контейнер `root-ca` использует `ADMIN_DOMAIN` в `CN` и `SAN` сертификата `caddy.crt`, а оба значения — в `SAN` `caddy.crt` и `admin_server.crt`; при смене домена без `FORCE_REGENERATE=true` эти сертификаты перевыпускаются автоматически с отзывом прежних серийных номеров в `ca.crl`. Это отдельная пара от ключа JWT и ключа подписи `admin_server.key` в `admin_certs`. Режим клиента — `require_and_verify`, доверенный корень — `ca.crt` платформы.
 2. **Внутренние имена** `simulation-api.internal`, `bank-service.internal` и `admin-server.internal` слушают адреса Docker-мостов (`10.90.20.10`, `10.90.30.10`, `10.90.40.10`) и используют сертификат `/etc/caddy/internal/caddy_internal.crt` с ключом `/etc/caddy/internal/caddy_internal.key` из выделенного тома `caddy_internal_certs` (подписан Root CA платформы, EKU `serverAuth`, без доступа Caddy к `admin_server.key`).
 3. **Изоляция сертификатов `agent-runtime`:** контейнер `root-ca` выпускает для рантайма пару `runtime_sim.{crt,key}` (`CN=agent-runtime-sim`, `OU=AI Autonomous Financial Agent`) и пару `rag_runtime.{crt,key}` (`CN=agent-runtime-rag`, `OU=Financial AI RAG Reader`) в выделенный том `agent_runtime_certs` (`/app/certs:ro`, ключи принадлежат `10001:10001`, режим `0600`). В этот том копируются только открытые `ca.crt`, `bank.crt` и `admin_server.crt` без чужих закрытых ключей. SHA-256 отпечаток DER сертификата `rag_runtime.crt` пишется в `rag_runtime.sha256` (`ca_public` и `admin_certs`).
-4. **Проверка клиентов платформы** идёт по `SSL_CERT_FILE=/certs/ca.crt` (и `/app/certs/ca.crt` в `agent-runtime`). Так как и публичный, и внутренний TLS Caddy подписаны Root CA платформы, одного `ca.crt` достаточно для проверки и TLS Caddy, и прикладных квитанций `admin_server.crt` / `bank.crt`.
+4. **Доверие клиентов платформы.** Для внутренних TLS-соединений клиенты используют CA платформы из `/certs/ca.crt` или `/app/certs/ca.crt` в `agent-runtime`. Для подписи прикладных квитанций рантайм проверяет отдельные сертификаты `admin_server.crt` и `bank.crt` по CA платформы. При исходящих запросах к Google Cloud клиенты доверяют публичным корневым сертификатам.
 5. **Проверка живости** `/health` отвечает только на `127.0.0.1:80` внутри контейнера Caddy. С хоста этот адрес не публикуется как отдельный открытый сервис.
 
 #### Подключение административного клиента Windows
