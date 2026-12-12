@@ -1,0 +1,353 @@
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using FinancialAdmin;
+
+/// <summary>Проверяет рабочее окно WPF без сетевых запросов и системного хранилища сертификатов.</summary>
+internal static class Program
+{
+    /// <summary>Создаёт скрытое окно и запускает проверки на UI-потоке Windows.</summary>
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        var app = new App();
+        app.InitializeComponent();
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
+        using var stub = new ApiStub();
+        using var api = new LocalApi(54321, "isolated-test", () => true, stub);
+        var window = new MainWindow(api)
+        {
+            ShowActivated = false, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -20000, Top = -20000, Width = 1220, Height = 790
+        };
+        window.Show();
+        try
+        {
+            TestScreens(window, stub, args.FirstOrDefault());
+            TestTransport(api);
+            if (stub.InvalidRequest) throw new InvalidOperationException("Unexpected IPC request");
+            Console.WriteLine("WPF and IPC checks passed.");
+            return 0;
+        }
+        finally { window.Close(); }
+    }
+
+    /// <summary>Имитирует ввод и переходы теми же кнопками, которые видит пользователь.</summary>
+    private static void TestScreens(MainWindow window, ApiStub stub, string? output)
+    {
+        Pump(window);
+        Capture(window, output, "login");
+        if (Descendants(window).OfType<TextBox>().Any(field => field.IsVisible && field.Text.Length > 0))
+            throw new InvalidOperationException("Unexpected sign-in defaults");
+        Click(window, "EN");
+        Click(window, "RU");
+        var password = Descendants(window).OfType<PasswordBox>().Single();
+        password.Password = "example";
+        Click(window, "Подключиться");
+        if (!stub.LoggedIn || !stub.Renewed) throw new InvalidOperationException("Login or renewal failed");
+        Expect(window, "Активные агенты");
+        Expect(window, "●  Подключено");
+        TestHealthLegend(window);
+        Capture(window, output, "home");
+        stub.Disconnected = true;
+        Click(window, "Обновить");
+        Expect(window, "●  Нет подключения");
+        stub.Disconnected = false;
+        Click(window, "Обновить");
+        Expect(window, "●  Подключено");
+        Click(window, "Свернуть меню");
+        Click(window, "Загрузка в RAG");
+        TestHealthLegend(window);
+        Capture(window, output, "compact");
+        Click(window, "Развернуть меню");
+        Click(window, "Назад");
+        Expect(window, "Активные агенты");
+        Click(window, "Загрузка в RAG");
+        Click(window, "Банковский агент");
+        Capture(window, output, "documents");
+        TestQueue(window, stub, output);
+        Click(window, "Заявки агентов");
+        TestRequestCountAlignment(window, "Выбрано 0");
+        Capture(window, output, "requests");
+        var original = window.Width;
+        window.Width = window.MinWidth;
+        stub.LongRequest = true;
+        Click(window, "Обновить");
+        var check = Descendants(window).OfType<CheckBox>().Single();
+        check.IsChecked = true;
+        check.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Pump(window);
+        TestRequestCountAlignment(window, "Выбрано 1");
+        Capture(window, output, "narrow");
+        window.Width = original;
+        stub.LongRequest = false;
+        Click(window, "Журнал аудита");
+        Expect(window, "Цепочка хешей подтверждена");
+        Expect(window, "admin   ·   LOGIN");
+        Capture(window, output, "audit");
+        Click(window, "Finance AI");
+        Expect(window, "Активные агенты");
+        Click(window, "Назад");
+        Click(window, "Домой");
+        Expect(window, "Активные агенты");
+        Click(window, "Выйти");
+        Expect(window, "Вход администратора");
+        if (stub.LoggedIn || Descendants(window).OfType<PasswordBox>().Single().Password.Length != 0)
+            throw new InvalidOperationException("Session data retained after sign-out");
+    }
+
+    /// <summary>Сравнивает вертикальные центры счётчика и кнопок после компоновки окна.</summary>
+    private static void TestRequestCountAlignment(MainWindow window, string countText)
+    {
+        var count = Descendants(window).OfType<TextBlock>().Single(label => label.IsVisible && label.Text == countText);
+        var toolbar = (DockPanel)((FrameworkElement)count.Parent).Parent;
+        double countCenter = count.TranslatePoint(new Point(0, count.ActualHeight / 2), window).Y;
+        foreach (var caption in new[] { "Одобрить", "Отклонить", "Обновить" })
+        {
+            var button = Descendants(toolbar).OfType<Button>().Single(control => control.IsVisible && Equals(control.Content, caption));
+            double buttonCenter = button.TranslatePoint(new Point(0, button.ActualHeight / 2), window).Y;
+            if (Math.Abs(countCenter - buttonCenter) > 1)
+                throw new InvalidOperationException("Счётчик не выровнен по центру кнопок.");
+        }
+    }
+
+    /// <summary>Проверяет доступность легенды и порядок пояснений к трём сегментам.</summary>
+    private static void TestHealthLegend(MainWindow window)
+    {
+        var info = Descendants(window).OfType<Button>()
+            .Single(button => AutomationProperties.GetName(button) == "Пояснение к индикаторам");
+        string[] expected =
+        [
+            "Индикаторы слева направо",
+            "1. Подключение к серверу",
+            "2. Проверка сертификата",
+            "3. Активные задачи и обработка документов"
+        ];
+        if (!info.IsVisible || !info.Focusable || info.ToolTip is not ToolTip { Content: StackPanel labels } tooltip
+            || !labels.Children.OfType<TextBlock>().Select(label => label.Text).SequenceEqual(expected))
+            throw new InvalidOperationException("Легенда отсутствует или нарушен порядок индикаторов.");
+        Click(window, "Пояснение к индикаторам");
+        if (!tooltip.IsOpen) throw new InvalidOperationException("Легенда не открылась по нажатию.");
+        Click(window, "Пояснение к индикаторам");
+        if (tooltip.IsOpen) throw new InvalidOperationException("Легенда не закрылась по повторному нажатию.");
+        Click(window, "Пояснение к индикаторам");
+        var outside = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+        {
+            RoutedEvent = UIElement.PreviewMouseDownEvent
+        };
+        window.RaiseEvent(outside);
+        Pump(window);
+        if (tooltip.IsOpen || outside.Handled)
+            throw new InvalidOperationException("Внешнее нажатие не закрыло легенду или было перехвачено.");
+    }
+
+    /// <summary>Проверяет состав multipart-запросов и ограничение трёх параллельных документов.</summary>
+    private static void TestQueue(MainWindow window, ApiStub stub, string? output)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var files = new[] { "Тарифы.pdf", "Условия.pdf", "Счета.pdf", "Вклады.pdf" }
+            .Select(name => Path.Combine(directory.FullName, name)).ToArray();
+        try
+        {
+            foreach (var path in files) File.WriteAllText(path, "sample");
+            window.QueueFiles(files.Select(path => (path, "bank")));
+            Pump(window);
+            if (stub.UploadCount != 3) throw new InvalidOperationException($"Parallel upload limit: {stub.UploadCount}");
+            Expect(window, "В ожидании");
+            stub.Complete.SetResult();
+            var timeout = System.Diagnostics.Stopwatch.StartNew();
+            while (timeout.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                Pump(window);
+                if (Descendants(window).OfType<TextBlock>().Count(t => t.Text == "Отправлено") == 4) break;
+            }
+            if (stub.UploadCount != 4 || Descendants(window).OfType<TextBlock>().Count(t => t.Text == "Отправлено") != 4)
+                throw new InvalidOperationException($"Queue did not finish: {stub.UploadCount}");
+            Capture(window, output, "queue");
+        }
+        finally
+        {
+            foreach (var file in files) File.Delete(file);
+            directory.Delete();
+        }
+    }
+
+    /// <summary>Проверяет ограничение адресов, защиту запросов и разбор нескольких событий SSE.</summary>
+    private static void TestTransport(LocalApi api)
+    {
+        foreach (var path in new[] { "https://example.invalid/api/local/auth/status", "/api/local/../other" })
+        {
+            try
+            {
+                api.GetAsync(path).GetAwaiter().GetResult();
+                throw new InvalidOperationException("Invalid URI accepted");
+            }
+            catch (ArgumentException) { }
+        }
+        Task.Run(async () =>
+        {
+            var states = new List<string?>();
+            await foreach (var data in api.ProgressAsync("demo", default)) states.Add(data.GetProperty("status").GetString());
+            if (!states.SequenceEqual(["processing", "completed"])) throw new InvalidOperationException("Invalid SSE");
+        }).GetAwaiter().GetResult();
+    }
+
+    /// <summary>Завершает отложенную компоновку после замены содержимого страницы.</summary>
+    private static void Pump(Window window)
+    {
+        window.UpdateLayout();
+        window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        window.UpdateLayout();
+    }
+
+    /// <summary>Перечисляет визуальные элементы страницы и шаблонов WPF.</summary>
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject parent)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            yield return child;
+            foreach (var descendant in Descendants(child)) yield return descendant;
+        }
+    }
+
+    /// <summary>Проверяет наличие текста на текущей странице.</summary>
+    private static void Expect(Window window, string text)
+    {
+        if (!Descendants(window).OfType<TextBlock>().Any(block => block.Text == text && block.IsVisible))
+            throw new InvalidOperationException($"Missing label: {text}");
+    }
+
+    /// <summary>Находит доступное действие по заголовку или имени автоматизации.</summary>
+    private static void Click(Window window, string name)
+    {
+        var button = Descendants(window).OfType<Button>().SingleOrDefault(button =>
+            button.IsVisible && button.IsEnabled && (button.Content as string == name || AutomationProperties.GetName(button) == name));
+        if (button is null) throw new InvalidOperationException($"Missing action: {name}");
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Pump(window);
+    }
+
+    /// <summary>При наличии каталога сохраняет только тестовые экраны, сформированные локальной заглушкой.</summary>
+    private static void Capture(Window window, string? output, string name)
+    {
+        if (output is null) return;
+        var content = (FrameworkElement)window.Content;
+        var bitmap = new RenderTargetBitmap((int)content.ActualWidth, (int)content.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        var rendered = new DrawingVisual();
+        using (var context = rendered.RenderOpen())
+        {
+            var bounds = new Rect(content.RenderSize);
+            context.DrawRectangle(window.Background, null, bounds);
+            context.DrawRectangle(new VisualBrush(content) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = bounds }, null, bounds);
+        }
+        bitmap.Render(rendered);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        Directory.CreateDirectory(output);
+        using var file = File.Create(Path.Combine(output, $"{name}.png"));
+        encoder.Save(file);
+    }
+
+    /// <summary>Имитирует только локальный HTTP-контракт штатного клиента.</summary>
+    private sealed class ApiStub : HttpMessageHandler
+    {
+        public bool LoggedIn { get; private set; }
+        public bool Renewed { get; private set; }
+        public bool InvalidRequest { get; private set; }
+        public bool Disconnected { get; set; }
+        public bool LongRequest { get; set; }
+        public int UploadCount { get; private set; }
+        public TaskCompletionSource Complete { get; } = new();
+
+        /// <summary>Проверяет адрес, метод, секрет и содержание формы входа.</summary>
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var uri = request.RequestUri!;
+            if (uri.GetLeftPart(UriPartial.Authority) != "http://127.0.0.1:54321"
+                || !request.Headers.TryGetValues("X-Local-Secret", out var values) || values.Single() != "isolated-test")
+                InvalidRequest = true;
+            string result;
+            switch ($"{request.Method} {uri.PathAndQuery}")
+            {
+                case "GET /api/local/auth/status":
+                    result = """{"is_authenticated":false}""";
+                    break;
+                case "POST /api/local/auth/login":
+                    var data = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
+                    LoggedIn = data.GetProperty("username").GetString() == "admin"
+                        && data.GetProperty("server_url").GetString() == "https://admin.finance-ai.site"
+                        && data.GetProperty("password").GetString() == "example";
+                    result = """{"status":"ok"}""";
+                    break;
+                case "POST /api/local/security/enrollment/renew":
+                    Renewed = LoggedIn;
+                    result = """{"status":"not_due"}""";
+                    break;
+                case "GET /api/local/auth/mtls/status?probe=true":
+                    result = Disconnected
+                        ? """{"authenticated":true,"connected":false,"certificate_verified":null}"""
+                        : """{"authenticated":true,"connected":true,"certificate_verified":true}""";
+                    break;
+                case "GET /api/local/agents":
+                    result = """[{"name":"bank","status":"active"}]""";
+                    break;
+                case "GET /api/local/agent-requests":
+                    result = """
+                        [{"id":5,"agent_name":"bank","status":"pending",
+                        "document_name_ru":"Тарифы на обслуживание счетов","document_name_en":"Account fees",
+                        "justification_ru":"Нужна актуальная версия документа для обработки обращений клиентов.",
+                        "justification_en":"Requested by the bank agent."}]
+                        """;
+                    if (LongRequest)
+                        result = result.Replace("Тарифы на обслуживание счетов",
+                            "Тарифы на обслуживание расчётных счетов и проведение переводов для юридических лиц и индивидуальных предпринимателей")
+                            .Replace("обращений клиентов.", "обращений клиентов. Проверь дату вступления документа в силу и все приложения к тарифам.");
+                    break;
+                case "GET /api/local/audit/verify":
+                    result = """{"is_valid":true,"total_records":1}""";
+                    break;
+                case "GET /api/local/audit/logs?limit=5":
+                case "GET /api/local/audit/logs?limit=50":
+                    result = """
+                        {"items":[{"timestamp":"2026-12-12T10:00:00Z","actor":"admin","action":"LOGIN",
+                        "status":"SUCCESS","resource":"Workspace","record_hash":"f56facbaad01813b7a"}]}
+                        """;
+                    break;
+                case "POST /api/local/auth/logout":
+                    LoggedIn = false;
+                    result = """{"status":"ok"}""";
+                    break;
+                case "GET /api/local/progress/demo":
+                    result = "data: {\"status\":\"processing\"}\n\ndata: {\"status\":\"completed\"}\n\n";
+                    break;
+                case "POST /api/local/process":
+                    UploadCount++;
+                    var multipart = (MultipartFormDataContent)request.Content!;
+                    var encoded = System.Text.Encoding.UTF8.GetString(await multipart.ReadAsByteArrayAsync(token));
+                    if (multipart.Count() != 2 || !encoded.Contains("\r\n\r\nbank\r\n")
+                        || !encoded.Contains(".pdf\"\r\n") || !encoded.Contains("\r\n\r\nsample\r\n")
+                        || encoded.Contains("=?") || !encoded.Any(c => c is >= 'А' and <= 'я')) InvalidRequest = true;
+                    result = """{"job_id":"test-upload"}""";
+                    break;
+                case "GET /api/local/progress/test-upload":
+                    await Complete.Task.WaitAsync(token);
+                    result = "data: {\"status\":\"completed\",\"message\":\"Документ отправлен в очередь на обработку.\"}\n\n";
+                    break;
+                default:
+                    InvalidRequest = true;
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result) };
+        }
+    }
+}

@@ -2,6 +2,8 @@
 Модуль тестирования функциональности локального бэкенда admin_client и защиты от SSRF.
 """
 
+import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -98,22 +100,58 @@ def test_validate_server_url_handles_unresolvable_hosts():
 
 
 def test_admin_client_ports_dynamic_configuration():
-    """Проверяет динамическое получение URL sidecar во фронтенде и поддержку диапазона портов в Tauri CSP."""
-    dashboard_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src", "admin_client", "frontend", "src", "Dashboard.tsx"))
-    with open(dashboard_path, "r", encoding="utf-8") as f:
-        content = f.read()
+    """Проверяет, что родитель получает выбранный ОС порт уже занятого loopback-сокета."""
+    script = """
+import runpy
+import sys
+import uvicorn
 
-    # Фронтенд должен использовать динамический базовый URL
-    assert "getLocalSidecarUrl" in content
-    assert "${sidecarBaseUrl}/api/local/process" in content
-    assert "${sidecarBaseUrl}/api/local/progress/" in content
-    assert "http://127.0.0.1:8005/api/local/process" not in content
+def start(self, sockets):
+    host, port = sockets[0].getsockname()
+    assert host == "127.0.0.1"
+    assert port > 0
+    print(f"BOUND={port}")
 
-    tauri_conf_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src", "admin_client", "frontend", "src-tauri", "tauri.conf.json"))
-    with open(tauri_conf_path, "r", encoding="utf-8") as f:
-        tauri_conf = f.read()
-    # CSP должен разрешать динамические порты на 127.0.0.1
-    assert "http://127.0.0.1:*" in tauri_conf
+uvicorn.Server.run = start
+sys.argv = ["main.py", "--port", "0"]
+runpy.run_path("main.py", run_name="__main__")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=backend_path,
+        input="",
+        env={**os.environ, "SIDECAR_IPC_SECRET": IPC_SECRET},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    announcement, actual = result.stdout.splitlines()[-2:]
+    assert announcement.startswith("SIDECAR_PORT=")
+    assert announcement.removeprefix("SIDECAR_PORT=") == actual.removeprefix("BOUND=")
+
+
+@pytest.mark.parametrize("terminal", ["completed", "done", "skipped", "error"])
+def test_progress_stream_with_header_only(terminal):
+    """Проверяет передачу событий и освобождение очереди на штатном маршруте SSE."""
+    import main
+    from fastapi.testclient import TestClient
+
+    events = [{"status": "processing", "message": "Файл"}, {"status": terminal, "message": "Result"}]
+    job = "test-local-progress"
+    queue = asyncio.Queue()
+    for event in events:
+        queue.put_nowait(event)
+    with patch.dict(main.job_queues, {job: queue}):
+        client = TestClient(main.app)
+        url = f"/api/local/progress/{job}"
+        assert client.get(url, params={"secret": IPC_SECRET}).status_code == 403
+        response = client.get(url, headers={"X-Local-Secret": IPC_SECRET})
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        assert [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")] == events
+        assert job not in main.job_queues
+        assert client.get(url, headers={"X-Local-Secret": IPC_SECRET}).status_code == 404
 
 
 def test_ipc_security_guard_enforces_secret():
@@ -159,7 +197,7 @@ def test_ipc_security_guard_rejects_unauthorized_origin():
 
 def test_pyinstaller_spec_hardening():
     """Проверяет настройки безопасности и обфускации в PyInstaller spec-файле."""
-    spec_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src", "admin_client", "backend", "admin-backend-x86_64-pc-windows-msvc.spec"))
+    spec_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src", "admin_client", "backend", "admin-backend.spec"))
     with open(spec_path, "r", encoding="utf-8") as f:
         content = f.read()
 

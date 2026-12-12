@@ -1,12 +1,12 @@
 ---
 name: desktop-client
-description: Работа с рабочей станцией Financial-AI-Agent. Применять при изменении React, Tauri, IPC, локального Python sidecar и границы между ними.
+description: Изменения клиента WPF, локального Python sidecar и IPC рабочей станции Financial-AI-Agent.
 ---
 
 # Рабочая станция администратора
 
-UI находится в src/admin_client/frontend, Rust-оболочка Tauri — в src/admin_client/frontend/src-tauri, локальный Python API — в src/admin_client/backend. В браузерном режиме Vite доступна только проверка интерфейса, не требующего API Tauri.
+Клиент Windows находится в src/admin_client/native, локальный Python API в src/admin_client/backend. Сборку и проверку описывает src/admin_client/README.md.
 
-Для вызовов sidecar используй существующий localFetch из frontend/src/api.ts. Адрес и секрет выдаёт Tauri через IPC, а запрос передаёт X-Local-Secret. Сохраняй loopback и проверку секрета на стороне Python. При ошибках запуска или недоступном IPC показывай пригодную для пользователя ошибку и не выводи секрет.
+Выполняй операции через существующий локальный транспорт. Сохраняй привязку к 127.0.0.1, передачу порта из дочернего процесса и проверку X-Local-Secret на стороне Python. Секрет действует только в пределах запуска. Токены и настройки OCR остаются в sidecar. Проверяй завершение процессов при закрытии окна, загрузку, успешный ответ и отказ. Не выводи секреты в сообщениях и журналах.
 
-Изменение команды IPC сверяй с её регистрацией в src-tauri/src/lib.rs и с областью разрешений в src-tauri/capabilities. Сохраняй работу пользователя при изменениях экранов и проверяй состояния ожидания, успеха и отказа. Из каталога frontend запускай npm run lint и npm run build. При изменениях Rust или sidecar проверь затронутый контракт отдельно от сборки Vite.
+Для клиента Windows запускай `dotnet build src/admin_client/native -c Release` и `dotnet run --project tests/native -c Release`. Изменения транспорта проверяй также с собранным Python sidecar.

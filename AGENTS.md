@@ -15,7 +15,7 @@
 | Область | Ответственность |
 | --- | --- |
 | `src/admin_server` | Административный API, аутентификация, RBAC, аудит и индексирование RAG |
-| `src/admin_client` | React/Tauri и локальный Python sidecar |
+| `src/admin_client` | WPF на .NET 10 и локальный Python sidecar |
 | `src/simulations` | Банк, инвестиции, цифровой рубль, воркеры закрытия дня и смарт-контракты |
 | `src/pki`, `src/caddy` | Выпуск сертификатов и периметр платформы |
 | `src/common` | Общие библиотеки без зависимости от внутренних модулей прикладных сервисов |
@@ -40,7 +40,7 @@
 | Ответы, объяснения, планы и отчёты пользователю | [response-style](.agents/skills/response-style/SKILL.md) |
 | Правка или ревью кода | [financial-ai-code-style](.agents/skills/financial-ai-code-style/SKILL.md) |
 | Правка тестов или поведения, которое они проверяют | [testing](.agents/skills/testing/SKILL.md) |
-| React, Tauri, Python sidecar и их границы | [desktop-client](.agents/skills/desktop-client/SKILL.md) |
+| WPF, C#, Python sidecar и их границы | [desktop-client](.agents/skills/desktop-client/SKILL.md) |
 | Размещение кода, новый межсервисный интерфейс или импорт | [service-boundaries](.agents/skills/service-boundaries/SKILL.md) |
 | Переводы, счета, инвестиции, цифровой рубль, закрытие дня, контракты | [ledger](.agents/skills/ledger/SKILL.md) |
 | Caddy, Compose, JWT, аутентификация и криптография | [security-baseline](.agents/skills/security-baseline/SKILL.md) |
@@ -70,7 +70,7 @@
 
 - Сценарии задают общий минимум. Если встроенный процесс среды принимает только слепой вызов, дополни его проверками критериев задачи и по возможности проведи независимое ревью diff через лида, который принимает контекст. Для аудита без записи используй режим только чтения, если роль по умолчанию может менять файлы. При недоступности нужной роли или режима выполни доступные проверки сам и укажи ограничение.
 - Полный прогон Python запускай из корня через `python -m pytest`, профильный через `python -m pytest tests/<путь>`. В CI используется Python 3.11.
-- Для фронтенда запускай `npm run lint` и `npm run build` из `src/admin_client/frontend`. Сборка выполняет проверку TypeScript и Vite. Запуск Tauri и Python sidecar проверяется отдельно, когда меняется их взаимодействие.
+- Для клиента Windows запускай `dotnet build src/admin_client/native -c Release` и `dotnet run --project tests/native -c Release`. Изменения транспорта проверяй также с собранным Python sidecar.
 - Для проверки CI перед готовностью PR сверяйся с [.github/workflows/ci.yml](.github/workflows/ci.yml). Отчёт отличает пройденные проверки, ошибки и ограничения среды. Успешный запуск отдельных проверок не означает успешный полный прогон.
 
 Подробнее о командах и примерах вызова см. [docs/agents.md](docs/agents.md).

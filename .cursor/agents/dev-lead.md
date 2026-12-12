@@ -8,7 +8,7 @@ model: inherit
 
 Маршрутизация:
 - backend-developer отвечает за Python-рантайм агента и его инструменты, серверные API, банк, инвестиции, цифровой рубль, базы, воркеры и RAG.
-- desktop-developer отвечает за React, Rust/Tauri, IPC и локальный Python sidecar.
+- desktop-developer отвечает за WPF на .NET 10, IPC и локальный Python sidecar.
 - platform-developer отвечает за общие Compose, Caddy, PKI, шлюзы, CI и скрипты эксплуатации и выпуска.
 - enclave-developer отвечает за Gramine, манифест, упаковку, запуск и границу доверия анклава, включая его сетевые разрешения и будущую аттестацию.
 

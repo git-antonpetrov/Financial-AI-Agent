@@ -246,7 +246,14 @@ dist-ssr
 *.sln
 *.sw?
 
-# Tauri Desktop Client & Build Artifacts
+# Windows desktop client
+src/admin_client/native/bin/
+src/admin_client/native/obj/
+tests/native/bin/
+tests/native/obj/
+src/admin_client/native/*.csproj.user
+
+# Legacy desktop build outputs
 src/admin_client/frontend/src-tauri/target/
 src/admin_client/frontend/src-tauri/gen/schemas/
 src/admin_client/frontend/src-tauri/bin/

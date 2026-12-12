@@ -50,7 +50,7 @@ flowchart LR
 | `src/admin_server/vectors` | Воркер нарезки документов, запись в MinIO и ChromaDB |
 | `src/admin_server/core` | Общий для сервера и воркера журнал |
 | `src/admin_client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
-| `src/admin_client/frontend` | Интерфейс на React и оболочка Tauri |
+| `src/admin_client/native` | [Клиент Windows](../src/admin_client/README.md) на WPF и .NET 10. Запускает локальный API и управляет его временем жизни |
 | `src/agent_runtime` | Контейнерное Python-приложение LangGraph (`Dockerfile`, без Gramine) с `supervisor.py` и CLI в корне. Работает в изолированной подсети `agent_runtime_net`, обращаясь к `admin_server` и `simulations` через Caddy по mTLS и напрямую к Vertex AI через LiteLLM и Google ADC. В `rag/`, `bank/`, `invest/`, `digital/` и `analytics/` лежат подграфы и предметные адаптеры, в `shared/` — инструменты PKI, вызов модели, блокировка потоков и SQLite-checkpointer. [Локальный запуск](runtime.md#локальный-запуск-supervisor) |
 | `src/simulations/api` | Единый шлюз банка, инвестиций и цифрового рубля |
 | `src/simulations/db` | Три базы и их модели: `bank`, `invest`, `digital_ruble`. Скрипты наполнения лежат в `scripts` каждой базы |
