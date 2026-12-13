@@ -30,7 +30,7 @@ from .digital.models import DigitalConfirmationError, DigitalResult, DigitalStat
 from .instructions import SUPERVISOR_INSTRUCTION
 from .invest.models import InvestConfirmationError, InvestResult, InvestStatus
 from .rag.graph import RagGraph, RagHit, RagSearch, RagStatus
-from .shared.models import ModelCallError, Route, validate_identifier
+from .shared.models import ModelCallError, Route, validate_approval, validate_identifier
 from .shared.sqlite_checkpointer import SqliteCheckpointSaver
 
 if TYPE_CHECKING:
@@ -141,6 +141,7 @@ class _GraphState(_GraphInput, _GraphOutput, total=False):
 
 
 _PENDING_OP_STATUSES = ("draft", "executing", "uncertain", "reconciling")
+_MODEL_ERROR_MESSAGE = "Не удалось обработать запрос с помощью модели."
 
 
 def _extract_interrupt_op_id(snapshot: Any) -> str | None:
@@ -385,6 +386,12 @@ class Supervisor:
             ):
                 return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
 
+            # Сбой маршрутизации не является новым поручением и не отменяет ранее выданное подтверждение.
+            if decision is None:
+                return SupervisorResult(
+                    status="model_error", route=None, message=_MODEL_ERROR_MESSAGE, thread_id=thread_id
+                )
+
             existing_op = self._operation_store.get_by_thread(thread_id)
             if existing_op is not None and existing_op.status == "draft":
                 self._operation_store.mark_rejected(
@@ -587,6 +594,7 @@ class Supervisor:
             ValueError: Поток не найден, реквизиты не совпадают или сервис не настроен.
             PermissionError: Поток или операция принадлежат другому клиенту.
         """
+        validate_approval(approved)
         clean_thread_id = validate_identifier(thread_id, field_name="thread_id")
         clean_client_id = validate_identifier(client_id, field_name="client_id")
         clean_op_id = validate_identifier(operation_id, field_name="operation_id") if operation_id is not None else None
@@ -615,7 +623,7 @@ class Supervisor:
                             self._resume_digital,
                             clean_thread_id,
                             clean_client_id,
-                            bool(approved),
+                            approved,
                             clean_op_id,
                             clean_hash,
                         )
@@ -629,7 +637,7 @@ class Supervisor:
                             self._resume_invest,
                             clean_thread_id,
                             clean_client_id,
-                            bool(approved),
+                            approved,
                             clean_op_id,
                             clean_hash,
                         )
@@ -638,7 +646,7 @@ class Supervisor:
                             self._resume_invest,
                             clean_thread_id,
                             clean_client_id,
-                            bool(approved),
+                            approved,
                             clean_op_id,
                             clean_hash,
                         )
@@ -647,13 +655,13 @@ class Supervisor:
                     clean_thread_id, client_id=clean_client_id, draft_hash=clean_hash
                 ):
                     return Context().run(
-                        self._resume_digital, clean_thread_id, clean_client_id, bool(approved), None, clean_hash
+                        self._resume_digital, clean_thread_id, clean_client_id, approved, None, clean_hash
                     )
                 if self._invest is not None and self._invest.has_operation(
                     clean_thread_id, client_id=clean_client_id, draft_hash=clean_hash
                 ):
                     return Context().run(
-                        self._resume_invest, clean_thread_id, clean_client_id, bool(approved), None, clean_hash
+                        self._resume_invest, clean_thread_id, clean_client_id, approved, None, clean_hash
                     )
                 if last_route == "digital":
                     raise DigitalConfirmationError(
@@ -702,7 +710,7 @@ class Supervisor:
                     self._invoke_resume,
                     clean_client_id,
                     clean_thread_id,
-                    bool(approved),
+                    approved,
                     pending_id,
                     clean_hash,
                 )
@@ -751,7 +759,7 @@ class Supervisor:
                         self._invoke_resume_draft,
                         self._bank,
                         existing_op.operation_id,
-                        bool(approved),
+                        approved,
                         clean_hash,
                         bank_context,
                     )
@@ -1482,7 +1490,7 @@ def _model_error(_: _GraphState) -> _GraphOutput:
         "result_payload": {
             "status": "model_error",
             "route": None,
-            "message": "Не удалось обработать запрос с помощью модели.",
+            "message": _MODEL_ERROR_MESSAGE,
             "model_text": None,
             "hits": [],
             "bank_data": None,

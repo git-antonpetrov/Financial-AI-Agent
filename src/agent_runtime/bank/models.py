@@ -22,6 +22,7 @@ BankToolMode = Literal["read", "write"]
 BankTransferType = Literal["account", "phone", "card"]
 BankCategoryFilter = Literal["income", "expense"]
 BankStatus = Literal[
+    "model_error",
     "bank_result",
     "bank_clarify",
     "bank_rejected",

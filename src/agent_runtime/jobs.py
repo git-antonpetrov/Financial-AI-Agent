@@ -1,0 +1,346 @@
+"""Хранит диалоги и ограниченную очередь запросов одного экземпляра внутреннего API."""
+
+from contextlib import contextmanager
+import hmac
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+from threading import Condition, Event, Thread
+from typing import Any, Iterator
+from uuid import uuid4
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from . import jobs_worker
+from .shared import sqlite_utils
+
+
+class JobError(Exception):
+    """Содержит безопасный для API код отказа и статус HTTP."""
+
+    def __init__(self, status_code: int, code: str) -> None:
+        """Сохраняет код без входных данных и внутреннего текста ошибки."""
+        super().__init__(code)
+        self.status_code = status_code
+        self.code = code
+
+
+def _load_key(path: Path, *, first_start: bool) -> bytes:
+    """Создаёт ключ только при первом запуске, отклоняет подмену обычного файла ссылкой."""
+    if first_start and not path.exists():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(os.urandom(32))
+            stream.flush()
+            os.fsync(stream.fileno())
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("Некорректный файл ключа очереди.")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size != 32:
+            raise ValueError("Некорректный файл ключа очереди.")
+        if os.name == "posix" and (info.st_mode & 0o077 or info.st_uid != os.geteuid()):
+            raise PermissionError("Ключ очереди должен быть доступен только владельцу процесса.")
+        key = stream.read(33)
+        if len(key) != 32:
+            raise ValueError("Изменился размер ключа очереди.")
+        return key
+
+
+def _json(value: Any) -> bytes:
+    """Кодирует входные параметры однозначно для сравнения повторов и шифрования."""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()
+
+
+class Jobs:
+    """Сериализует доступ к очереди, сохраняя параллелизм между диалогами."""
+
+    def __init__(
+        self,
+        path: str,
+        execute: jobs_worker.Execute,
+        *,
+        key_path: str | Path | None = None,
+        workers: int = 2,
+        capacity: int = 64,
+        timeout: float = 300,
+        enabled: bool = True,
+    ) -> None:
+        """Задаёт файл состояния, обработчик, лимиты активных задач и таймаут в секундах."""
+        target = sqlite_utils._resolve_file_db_path(path)
+        if not path or target is None or workers < 1 or capacity < 1 or not 0 < timeout < float("inf"):
+            raise ValueError("Очередь требует файл SQLite и положительные лимиты.")
+        self._path = target
+        self._key_path = Path(key_path) if key_path is not None else Path(f"{target}.jobs.key")
+        self._execute = execute
+        self._timeout = timeout
+        self._capacity = capacity
+        self._condition = Condition()
+        self._stop = Event()
+        self._failed = Event()
+        self._threads = [Thread(target=self._worker, name=f"jobs-{i}") for i in range(workers)] if enabled else []
+        self._started = False
+
+    def start(self) -> None:
+        """Захватывает блокировку экземпляра, восстанавливает очередь и запускает обработчики.
+
+        Вызывает:
+            sqlite3.Error: Состояние недоступно или другой процесс уже обслуживает очередь.
+            OSError, ValueError: Не удалось загрузить или проверить ключ.
+        """
+        with self._condition:
+            if self._started or self._stop.is_set():
+                raise RuntimeError("Экземпляр очереди допускает только один запуск.")
+            self._db = sqlite_utils._open_sqlite(self._path)
+            self._db.row_factory = sqlite3.Row
+            try:
+                # Отдельная БД держит блокировку до завершения процесса и не мешает checkpointer.
+                self._lease = sqlite_utils._open_sqlite(f"{self._path}.jobs-lock.db")
+                self._lease.execute("PRAGMA busy_timeout=0")
+                self._lease.execute("BEGIN IMMEDIATE")
+                self._setup()
+                self._started = True
+                for thread in self._threads:
+                    thread.start()
+            except BaseException:
+                self._stop.set()
+                self._started = False
+                self._db.close()
+                if hasattr(self, "_lease"):
+                    self._lease.close()
+                raise
+
+    def _setup(self) -> None:
+        """Восстанавливает только не начатые задачи, требуя сверки после обрыва в ходе исполнения."""
+        self._db.executescript("""
+            PRAGMA synchronous=FULL;
+            CREATE TABLE IF NOT EXISTS job_keys (id INTEGER PRIMARY KEY, verifier BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS job_threads (
+                thread_id TEXT PRIMARY KEY, owner BLOB NOT NULL, request_id BLOB UNIQUE NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS job_tasks (
+                task_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, owner BLOB NOT NULL,
+                request_id BLOB UNIQUE NOT NULL, fingerprint BLOB NOT NULL,
+                status TEXT NOT NULL, error TEXT, payload BLOB
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS job_active_thread ON job_tasks(thread_id)
+                WHERE status IN ('queued','running');
+            CREATE INDEX IF NOT EXISTS job_pending ON job_tasks(status) WHERE status='queued';
+        """)
+        saved = self._db.execute("SELECT verifier FROM job_keys WHERE id=1").fetchone()
+        key = _load_key(self._key_path, first_start=saved is None)
+        self._cipher = AESGCM(hmac.digest(key, b"jobs-encryption-v1", "sha256"))
+        self._mac = hmac.digest(key, b"jobs-index-v1", "sha256")
+        verifier = self._digest("verify")
+        if saved is None:
+            self._db.execute("INSERT INTO job_keys (id, verifier) VALUES (1, ?)", (verifier,))
+        elif not hmac.compare_digest(verifier, saved[0]):
+            raise ValueError("Ключ очереди не соответствует базе.")
+        self._db.execute(
+            "UPDATE job_tasks SET status='interrupted', error='reconciliation_required' WHERE status='running'"
+        )
+
+    def close(self) -> None:
+        """Прекращает приём запросов, прерывает процессы и оставляет очередь до следующего старта."""
+        with self._condition:
+            self._stop.set()
+            self._condition.notify_all()
+        for thread in self._threads:
+            if thread.ident is not None:
+                thread.join()
+        with self._condition:
+            if self._started:
+                self._started = False
+                self._db.close()
+                self._lease.close()
+
+    @property
+    def failed(self) -> bool:
+        """Сообщает серверу об аварийном завершении обработчика без блокировки HTTP-цикла."""
+        return self._failed.is_set()
+
+    def healthy(self) -> bool:
+        """Проверяет обработчики и доступность таблиц сервиса."""
+        with self._condition:
+            if not self._started or self._stop.is_set() or not all(t.is_alive() for t in self._threads):
+                return False
+            try:
+                self._db.execute("SELECT task_id FROM job_tasks LIMIT 1").fetchone()
+                return True
+            except sqlite3.Error:
+                return False
+
+    @contextmanager
+    def _access(self) -> Iterator[sqlite3.Connection]:
+        """Сериализует операции одного соединения и скрывает детали внутренних сбоев."""
+        with self._condition:
+            if not self._started or self._stop.is_set() or not self._threads:
+                raise JobError(503, "unavailable")
+            try:
+                yield self._db
+            except (sqlite3.Error, InvalidTag) as exc:
+                raise JobError(503, "unavailable") from exc
+
+    def _digest(self, *values: Any) -> bytes:
+        """Индексирует данные без сохранения идентификатора клиента или исходного сообщения."""
+        return hmac.digest(self._mac, _json(values), "sha256")
+
+    def _seal(self, data: bytes, aad: bytes) -> bytes:
+        """Привязывает шифротекст к владельцу, диалогу, задаче и направлению обработки."""
+        nonce = os.urandom(12)
+        return nonce + self._cipher.encrypt(nonce, data, aad)
+
+    def _open(self, row: sqlite3.Row, phase: bytes) -> bytes:
+        """Отклоняет подмену или перемещение шифротекста между запросами и ответами."""
+        encrypted = row["payload"]
+        if not isinstance(encrypted, bytes) or len(encrypted) < 12 + 16:
+            raise InvalidTag
+        aad = phase + row["owner"] + row["request_id"] + _json([row["thread_id"], row["task_id"]])
+        return self._cipher.decrypt(encrypted[:12], encrypted[12:], aad)
+
+    def create(self, client_id: str, request_id: str) -> dict[str, str]:
+        """Создаёт диалог или возвращает существующий по ключу повтора клиента."""
+        request = self._digest("request", client_id, request_id)
+        with self._access() as db:
+            if db.execute("SELECT 1 FROM job_tasks WHERE request_id=?", (request,)).fetchone():
+                raise JobError(409, "idempotency_conflict")
+            row = db.execute("SELECT thread_id FROM job_threads WHERE request_id=?", (request,)).fetchone()
+            if row:
+                return {"thread_id": row["thread_id"]}
+            thread_id = str(uuid4())
+            db.execute(
+                "INSERT INTO job_threads (thread_id, owner, request_id) VALUES (?, ?, ?)",
+                (thread_id, self._digest("owner", client_id), request),
+            )
+            return {"thread_id": thread_id}
+
+    def submit(
+        self,
+        client_id: str,
+        request_id: str,
+        thread_id: str,
+        *,
+        message: str | None = None,
+        approved: bool | None = None,
+        operation_id: str | None = None,
+        draft_hash: str | None = None,
+    ) -> dict[str, Any]:
+        """Ставит сообщение или решение в очередь после проверки владельца и ключа повтора.
+
+        Возвращает:
+            Идентификаторы и статус новой или ранее принятой задачи.
+
+        Вызывает:
+            JobError: Запрос конфликтует с повтором или активной задачей, диалог не принадлежит
+                клиенту, очередь переполнена либо недоступна.
+        """
+        if approved is None:
+            if not message or not message.strip() or operation_id is not None or draft_hash is not None:
+                raise JobError(422, "invalid_request")
+        elif not isinstance(approved, bool) or message is not None or not (operation_id or draft_hash):
+            raise JobError(422, "invalid_request")
+        owner = self._digest("owner", client_id)
+        request = self._digest("request", client_id, request_id)
+        params = dict(
+            client_id=client_id,
+            thread_id=thread_id,
+            message=message,
+            approved=approved,
+            operation_id=operation_id,
+            draft_hash=draft_hash,
+        )
+        fingerprint = self._digest("params", params)
+        with self._access() as db:
+            if not db.execute("SELECT 1 FROM job_threads WHERE thread_id=? AND owner=?", (thread_id, owner)).fetchone():
+                raise JobError(404, "not_found")
+            if db.execute("SELECT 1 FROM job_threads WHERE request_id=?", (request,)).fetchone():
+                raise JobError(409, "idempotency_conflict")
+            existing = db.execute("SELECT * FROM job_tasks WHERE request_id=?", (request,)).fetchone()
+            if existing:
+                if not hmac.compare_digest(fingerprint, existing["fingerprint"]):
+                    raise JobError(409, "idempotency_conflict")
+                return self._view(existing)
+            active = "FROM job_tasks WHERE status IN ('queued','running')"
+            if db.execute(f"SELECT 1 {active} AND thread_id=?", (thread_id,)).fetchone():
+                raise JobError(409, "thread_busy")
+            if db.execute(f"SELECT count(*) {active}").fetchone()[0] >= self._capacity:
+                raise JobError(429, "queue_full")
+            task_id = str(uuid4())
+            payload = self._seal(_json(params), b"in" + owner + request + _json([thread_id, task_id]))
+            db.execute(
+                """INSERT INTO job_tasks (task_id, thread_id, owner, request_id, fingerprint, status, payload)
+                   VALUES (?, ?, ?, ?, ?, 'queued', ?)""",
+                (task_id, thread_id, owner, request, fingerprint, payload),
+            )
+            self._condition.notify()
+            return self.get(client_id, task_id)
+
+    def _view(self, row: sqlite3.Row) -> dict[str, Any]:
+        """Возвращает статус и только выходные данные задачи."""
+        result = None
+        if row["status"] in ("succeeded", "failed") and row["payload"] is not None:
+            result = json.loads(self._open(row, b"out"))
+        return dict(
+            task_id=row["task_id"], thread_id=row["thread_id"], status=row["status"], error=row["error"], result=result
+        )
+
+    def get(self, client_id: str, task_id: str) -> dict[str, Any]:
+        """Ограничивает чтение задачи её владельцем, не раскрывая наличие чужих записей."""
+        with self._access() as db:
+            row = db.execute(
+                "SELECT * FROM job_tasks WHERE task_id=? AND owner=?", (task_id, self._digest("owner", client_id))
+            ).fetchone()
+            if not row:
+                raise JobError(404, "not_found")
+            return self._view(row)
+
+    def cancel(self, client_id: str, task_id: str) -> dict[str, Any]:
+        """Идемпотентно отменяет только задачу владельца, ещё не взятую в работу."""
+        with self._access() as db:
+            current = self.get(client_id, task_id)
+            if current["status"] == "cancelled":
+                return current
+            if current["status"] != "queued":
+                raise JobError(409, "not_cancellable")
+            db.execute("UPDATE job_tasks SET status='cancelled', payload=NULL WHERE task_id=?", (task_id,))
+            return self.get(client_id, task_id)
+
+    def _worker(self) -> None:
+        """Отделяет захват задания от выполнения, не удерживая БД при ожидании модели."""
+        try:
+            while not self._stop.is_set():
+                with self._condition:
+                    if self._stop.is_set():
+                        return
+                    row = self._db.execute(
+                        "SELECT * FROM job_tasks WHERE status='queued' ORDER BY rowid LIMIT 1"
+                    ).fetchone()
+                    if not row:
+                        self._condition.wait()
+                        continue
+                    self._db.execute(
+                        "UPDATE job_tasks SET status='running', payload=NULL WHERE task_id=?", (row["task_id"],)
+                    )
+                try:
+                    params = json.loads(self._open(row, b"in"))
+                    status, error, raw = jobs_worker.run(self._execute, params, self._timeout, self._stop)
+                except InvalidTag:
+                    status, error, raw = "failed", "invalid_payload", None
+                aad = b"out" + row["owner"] + row["request_id"] + _json([row["thread_id"], row["task_id"]])
+                result = self._seal(raw, aad) if raw is not None else None
+                with self._condition:
+                    self._db.execute(
+                        "UPDATE job_tasks SET status=?, error=?, payload=? WHERE task_id=?",
+                        (status, error, result, row["task_id"]),
+                    )
+        except Exception:
+            # Без записи окончательного статуса дальнейшее исполнение небезопасно.
+            with self._condition:
+                self._failed.set()
+                self._stop.set()
+                self._condition.notify_all()

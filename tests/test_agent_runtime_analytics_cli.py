@@ -18,7 +18,7 @@ import pytest
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from src.agent_runtime import __main__ as cli
+from src.agent_runtime import execution
 from src.agent_runtime.analytics.graph import AnalyticsRuntime
 from src.agent_runtime.shared.models import AnalyticsAccessDenied, ModelCallError
 from src.simulations.api.routers import bank, invest, ruble
@@ -211,7 +211,7 @@ def analytics_cli(
     monkeypatch.setenv("MAIN_MODEL_NAME", "vertex_ai/gemini-4-neon")
     monkeypatch.setenv("AGENT_RUNTIME_CLIENT_ID", _CLIENT)
     monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(tmp_path / "runtime.sqlite"))
-    monkeypatch.setattr(cli.HttpRagSearch, "from_env", lambda: None)
+    monkeypatch.setattr(execution.HttpRagSearch, "from_env", lambda: None)
     ticks = count()
 
     def analytics_with_clock(*args: Any, **options: Any) -> AnalyticsRuntime:
@@ -221,9 +221,9 @@ def analytics_cli(
             clock=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC) + timedelta(seconds=next(ticks)),
         )
 
-    monkeypatch.setattr(cli, "AnalyticsRuntime", analytics_with_clock)
+    monkeypatch.setattr(execution, "AnalyticsRuntime", analytics_with_clock)
     model = _AnalyticsModel()
-    monkeypatch.setattr(cli, "VertexModel", lambda _config: model)
+    monkeypatch.setattr(execution, "VertexModel", lambda _config: model)
     http_faults: dict[str, int | None] = {}
     seen_paths: list[str] = []
     http_client = httpx.Client
@@ -372,8 +372,8 @@ def test_analytics_read_routes_check_ledger_owners(
 ) -> None:
     """Отклоняет чтение чужих проводок через подписанный маршрут каждого домена."""
     _, _, paths = analytics_cli
-    bank_client = cli.HttpBankClient.from_env()
-    digital_client = cli.HttpDigitalClient.from_env()
+    bank_client = execution.HttpBankClient.from_env()
+    digital_client = execution.HttpDigitalClient.from_env()
     assert bank_client is not None and digital_client is not None
     with pytest.raises(AnalyticsAccessDenied):
         bank_client.get_client_transactions(_CLIENT, _FOREIGN_ACCOUNT)

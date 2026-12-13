@@ -3,32 +3,17 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack
 import json
 import os
 import sys
-from dataclasses import asdict
 
-from .analytics.graph import AnalyticsRuntime
-from .analytics.models import AnalyticsModel, wrap_bank_reader, wrap_digital_reader, wrap_invest_reader
-from .analytics.store import AnalyticsStore
-from .bank.http import HttpBankClient
-from .bank.store import SqliteBankOperationStore
-from .digital.graph import DigitalRuntime
-from .digital.http import HttpDigitalClient
-from .digital.store import DigitalStore
-from .invest.graph import InvestRuntime
-from .invest.http import HttpInvestClient
-from .invest.store import InvestStore
+from .execution import ERROR_STATUSES, execute
 from .rag.graph import RagSearchError
 from .rag.http import HttpRagSearch
-from .shared.sqlite_checkpointer import SqliteCheckpointSaver
-from .shared.vertex import VertexModel, VertexModelConfig
-from .supervisor import MAX_MESSAGE_LENGTH, Supervisor
+from .supervisor import MAX_MESSAGE_LENGTH
 
 _MAX_INPUT_BYTES = MAX_MESSAGE_LENGTH * 4
 _CLIENT_ID_ENV = "AGENT_RUNTIME_CLIENT_ID"
-_STATE_DB_ENV = "AGENT_RUNTIME_STATE_DB"
 
 
 def main() -> int:
@@ -57,7 +42,6 @@ def main() -> int:
     parser.add_argument("--draft-hash", help="Контрольный SHA-256 хэш проекта операции.")
     arguments = parser.parse_args()
 
-    stores = ExitStack()
     try:
         if arguments.rag_source is not None:
             if arguments.confirm or arguments.reject:
@@ -71,65 +55,17 @@ def main() -> int:
 
         client_id = _resolve_client_id(arguments.client_id)
 
-        is_decision = arguments.confirm or arguments.reject
-        if is_decision:
-            if not arguments.thread_id:
-                raise ValueError("Для --confirm и --reject необходимо указать --thread-id.")
-            if not client_id:
-                raise ValueError("Для --confirm и --reject необходимо указать --client-id или AGENT_RUNTIME_CLIENT_ID.")
-            if arguments.operation_id is None and arguments.draft_hash is None:
-                raise ValueError("Для --confirm и --reject необходимо указать --operation-id или --draft-hash.")
-            rag_search = None
-            model = None
-            message = None
-        else:
-            if arguments.operation_id is not None or arguments.draft_hash is not None:
-                raise ValueError(
-                    "Параметры --operation-id и --draft-hash используются только с --confirm или --reject."
-                )
-            message = _read_message()
-            rag_search = HttpRagSearch.from_env()
-            bank_service = HttpBankClient.from_env()
-            model = VertexModel(VertexModelConfig.from_env())
-
-        checkpointer, operation_store = _open_state_stores(stores)
-        if is_decision:
-            if checkpointer is None:
-                raise ValueError("Для --confirm и --reject необходимо задать AGENT_RUNTIME_STATE_DB.")
-            bank_service = HttpBankClient.from_env()
-        invest_service = HttpInvestClient.from_env()
-        digital_service = HttpDigitalClient.from_env()
-        invest_store = _open_invest_store(stores) if invest_service is not None else None
-        supervisor = Supervisor(
-            model,
-            rag_search=rag_search,
-            bank_service=bank_service,
-            invest_runtime=_open_invest_runtime(invest_service, invest_store, model),
-            digital_runtime=_open_digital_runtime(stores, digital_service, model),
-            analytics_runtime=(
-                _open_analytics_runtime(stores, model, bank_service, invest_service, digital_service, invest_store)
-                if not is_decision else None
-            ),
-            checkpointer=checkpointer,
-            operation_store=operation_store,
+        approved = arguments.confirm if arguments.confirm or arguments.reject else None
+        if approved is None and (arguments.operation_id is not None or arguments.draft_hash is not None):
+            raise ValueError("Параметры --operation-id и --draft-hash используются только с --confirm или --reject.")
+        payload = execute(
+            client_id=client_id,
+            thread_id=arguments.thread_id,
+            message=_read_message() if approved is None else None,
+            approved=approved,
+            operation_id=arguments.operation_id,
+            draft_hash=arguments.draft_hash,
         )
-        if message is None:
-            result = supervisor.resume(
-                thread_id=arguments.thread_id,
-                client_id=client_id,
-                approved=bool(arguments.confirm),
-                operation_id=arguments.operation_id,
-                draft_hash=arguments.draft_hash,
-            )
-        else:
-            result = supervisor.run(message, client_id=client_id, thread_id=arguments.thread_id)
-        payload = asdict(result)
-        if result.route != "invest":
-            payload.pop("invest_data")
-        if result.route != "digital":
-            payload.pop("digital_data")
-        if result.route != "analytics":
-            payload.pop("analytics_data")
         print(json.dumps(payload))
     except (ValueError, PermissionError) as error:
         print(str(error), file=sys.stderr)
@@ -139,11 +75,7 @@ def main() -> int:
         return 1
     except KeyboardInterrupt:
         return 130
-    finally:
-        stores.close()
-    return 1 if result.status in (
-        "model_error", "rag_error", "bank_error", "invest_error", "digital_error", "analytics_error"
-    ) else 0
+    return 1 if payload["status"] in ERROR_STATUSES else 0
 
 
 def _resolve_client_id(explicit: str | None) -> str | None:
@@ -155,71 +87,6 @@ def _resolve_client_id(explicit: str | None) -> str | None:
         return cleaned
     env_value = os.environ.get(_CLIENT_ID_ENV, "").strip()
     return env_value or None
-
-
-def _open_state_stores(stores: ExitStack) -> tuple[SqliteCheckpointSaver | None, SqliteBankOperationStore | None]:
-    """Открывает постоянные SQLite-хранилища, если задана переменная ``AGENT_RUNTIME_STATE_DB``."""
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    if not raw_path:
-        return None, None
-    checkpointer = SqliteCheckpointSaver(raw_path)
-    stores.callback(checkpointer.close)
-    operation_store = SqliteBankOperationStore(raw_path)
-    stores.callback(operation_store.close)
-    return checkpointer, operation_store
-
-
-def _open_invest_store(stores: ExitStack) -> InvestStore:
-    """Открывает хранилище учебных инвестиционных заявок для обеих веток."""
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    store = InvestStore(raw_path or ":memory:")
-    stores.callback(store.close)
-    return store
-
-
-def _open_invest_runtime(
-    service: HttpInvestClient | None, store: InvestStore | None, model: VertexModel | None
-) -> InvestRuntime | None:
-    """Подключает инвестиционную ветку и разрешает черновики при постоянном хранилище."""
-    if service is None or store is None:
-        return None
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    return InvestRuntime(service, store, model, allow_drafts=bool(raw_path and raw_path != ":memory:"))
-
-
-def _open_digital_runtime(
-    stores: ExitStack, service: HttpDigitalClient | None, model: VertexModel | None
-) -> DigitalRuntime | None:
-    """Открывает ветку цифрового рубля и разрешает черновики при постоянном хранилище."""
-    if service is None:
-        return None
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    store = DigitalStore(raw_path or ":memory:")
-    stores.callback(store.close)
-    return DigitalRuntime(service, store, model, allow_drafts=bool(raw_path and raw_path != ":memory:"))
-
-
-def _open_analytics_runtime(
-    stores: ExitStack,
-    model: VertexModel | None,
-    bank_service: HttpBankClient | None,
-    invest_service: HttpInvestClient | None,
-    digital_service: HttpDigitalClient | None,
-    invest_store: InvestStore | None,
-) -> AnalyticsRuntime | None:
-    """Открывает аналитическое чтение для настроенных подключений и общий файл снимков."""
-    if bank_service is None and invest_service is None and digital_service is None:
-        return None
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    store = AnalyticsStore(raw_path or ":memory:")
-    stores.callback(store.close)
-    return AnalyticsRuntime(
-        store,
-        model if isinstance(model, AnalyticsModel) else None,
-        bank_reader=wrap_bank_reader(bank_service),
-        invest_reader=wrap_invest_reader(invest_service, invest_store=invest_store),
-        digital_reader=wrap_digital_reader(digital_service),
-    )
 
 
 def _read_message() -> str:

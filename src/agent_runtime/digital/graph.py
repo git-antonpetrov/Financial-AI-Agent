@@ -17,7 +17,7 @@ from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 from pydantic import ValidationError
 
-from ..shared.models import ModelCallError, validate_identifier
+from ..shared.models import ModelCallError, validate_approval, validate_identifier
 from .author import ContractAuthor
 from .catalog import TemplateCatalog
 from .instructions import DIGITAL_INSTRUCTION
@@ -156,7 +156,7 @@ class DigitalRuntime:
         return self._invoke(
             {
                 "mode": "confirm",
-                "approved": approved,
+                "approved": validate_approval(approved),
                 "draft_hash": draft_hash,
                 "operation_id": validate_identifier(operation_id) if operation_id is not None else None,
                 "client_id": validate_identifier(client_id, field_name="client_id"),
@@ -252,7 +252,9 @@ class DigitalRuntime:
             if not isinstance(raw, str) or len(raw) > 16_384:
                 raise ModelCallError
             intent = DigitalIntent.model_validate_json(raw)
-        except (ModelCallError, ValidationError):
+        except ModelCallError:
+            return {"outcome": _result("model_error", "Модель ветки цифрового рубля недоступна.", thread_id)}
+        except ValidationError:
             return {"outcome": _result("digital_clarify", "Уточни запрос по цифровому рублю.", thread_id)}
 
         intent = _resolve_wallet_destination(intent, wallet_references, pending_context=pending_context)

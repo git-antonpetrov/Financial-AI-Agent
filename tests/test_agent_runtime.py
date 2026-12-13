@@ -16,6 +16,7 @@ from langsmith.utils import tracing_is_enabled
 
 from src.agent_runtime import InMemoryBankOperationStore, SqliteBankOperationStore, SqliteCheckpointSaver, Supervisor
 from src.agent_runtime import __main__ as cli
+from src.agent_runtime import execution
 from src.agent_runtime.instructions import SUPERVISOR_INSTRUCTION
 from src.agent_runtime.supervisor import MAX_MESSAGE_LENGTH, ModelCallError
 from src.agent_runtime.shared.vertex import VertexModel, VertexModelConfig, _load_litellm
@@ -340,6 +341,55 @@ def test_cli_rejects_rag_source_with_confirm_or_reject(
     monkeypatch.setattr(sys, "argv", ["agent_runtime", "--rag-source", "7", "a" * 64, decision_flag])
     assert cli.main() == 2
     assert "нельзя совмещать" in capsys.readouterr().err
+
+
+def test_runtime_startup_checks_durable_state_and_enabled_adapters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Проверяет запуск без обращения к модели и запрет неполной настройки адаптера."""
+    for name in list(os.environ):
+        if name.startswith("AGENT_RUNTIME_") or name in ("VERTEX_PROJECT", "MAIN_MODEL_NAME", "VERTEX_LOCATION"):
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(execution, "VertexModel", lambda _: pytest.fail("Проверка не должна создавать модель."))
+    for path in ("", ":memory:"):
+        monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", path)
+        with pytest.raises(ValueError, match="AGENT_RUNTIME_STATE_DB"):
+            execution.validate_configuration(require_model=False)
+    database = tmp_path / "runtime.db"
+    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(database))
+    execution.validate_configuration(require_model=False)
+    assert database.is_file()
+    with pytest.raises(ValueError, match="VERTEX_PROJECT"):
+        execution.validate_configuration()
+    monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
+    execution.validate_configuration()
+    monkeypatch.setenv("AGENT_RUNTIME_BANK_URL", "https://simulation.test")
+    with pytest.raises(ValueError):
+        execution.validate_configuration()
+
+
+def test_executor_uses_only_caller_identity_and_reloads_owned_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Не подменяет проверенного владельца настройками CLI и повторно проверяет его при чтении SQLite."""
+    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(tmp_path / "runtime.db"))
+    monkeypatch.setenv("AGENT_RUNTIME_CLIENT_ID", "local-cli")
+    monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
+    for adapter in (execution.HttpBankClient, execution.HttpInvestClient, execution.HttpDigitalClient,
+                    execution.HttpRagSearch):
+        monkeypatch.setattr(adapter, "from_env", lambda: None)
+    model = StubModel('{"route":"answer","text":"Ответ"}')
+    monkeypatch.setattr(execution, "VertexModel", lambda _: model)
+    request = dict(thread_id="dialog", message="Привет", approved=None, operation_id=None, draft_hash=None)
+    payload = execution.execute(client_id="server-client", **request)
+    assert payload["status"] == "answer"
+    assert payload["thread_id"] == "dialog"
+    assert json.loads(json.dumps(payload))["model_text"] == "Ответ"
+    for foreign in ("local-cli", None):
+        with pytest.raises(PermissionError):
+            execution.execute(client_id=foreign, **request)
+    assert len(model.calls) == 1
+    assert execution.execute(client_id="server-client", **request)["status"] == "answer"
 
 
 @pytest.mark.parametrize("backend", ["memory", "sqlite"])

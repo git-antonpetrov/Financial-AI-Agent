@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from src.agent_runtime import __main__ as cli
+from src.agent_runtime import execution
 from tests.test_agent_runtime_bank import _sign_bank_receipt, pki_material as pki_material
 
 _CLIENT_ID = "client-1"
@@ -196,9 +197,9 @@ def invest_cli(
     paths = {"CA": "ca_path", "CLIENT_CERT": "cert_path", "CLIENT_KEY": "key_path", "SERVER_CERT": "server_path"}
     for name, path in paths.items():
         monkeypatch.setenv(f"AGENT_RUNTIME_INVEST_{name}", str(pki_material[path]))
-    monkeypatch.setattr(cli.HttpBankClient, "from_env", lambda: None)
-    monkeypatch.setattr(cli.HttpRagSearch, "from_env", lambda: None)
-    monkeypatch.setattr(cli, "VertexModel", lambda config: model)
+    monkeypatch.setattr(execution.HttpBankClient, "from_env", lambda: None)
+    monkeypatch.setattr(execution.HttpRagSearch, "from_env", lambda: None)
+    monkeypatch.setattr(execution, "VertexModel", lambda config: model)
     monkeypatch.setattr("src.agent_runtime.invest.http.httpx.Client", connect)
     return model, simulation
 
