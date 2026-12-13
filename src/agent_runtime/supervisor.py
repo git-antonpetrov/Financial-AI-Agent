@@ -12,6 +12,7 @@ from string import hexdigits
 import threading
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict
 import uuid
+import weakref
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
@@ -23,14 +24,33 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from .analytics.models import AnalyticsResult, AnalyticsStatus, sanitize_analytics_text
 from .bank.graph import BankGraph, BankRuntimeContext, outcome_from_record
-from .bank.models import BankModel, BankService, BankStatus, sanitize_card_text
+from .bank.models import BankModel, BankService, BankStatus, mask_card_number, sanitize_card_text
 from .bank.store import BankOperationStore, InMemoryBankOperationStore
 from .bank.tools import draft_hash_matches
-from .digital.models import DigitalConfirmationError, DigitalResult, DigitalStatus
+from .digital.models import DigitalConfirmationError, DigitalResult, DigitalStatus, mask_wallet_number
 from .instructions import SUPERVISOR_INSTRUCTION
 from .invest.models import InvestConfirmationError, InvestResult, InvestStatus
+from .privacy import (
+    REDACTED_SECRET_PLACEHOLDER,
+    TOKEN_REGEX,
+    UNTRUSTED_REF_PLACEHOLDER,
+    PrivacyAuthSecretInputError,
+    PrivacyEgressViolationError,
+    PrivacyEngine,
+    PrivacyError,
+    PrivacyPrincipal,
+    PrivacyScope,
+    TrustZone,
+    get_active_privacy_context,
+)
 from .rag.graph import RagGraph, RagHit, RagSearch, RagStatus
-from .shared.models import ModelCallError, Route, validate_approval, validate_identifier
+from .shared.models import (
+    ModelCallError,
+    Route,
+    mask_account_number,
+    validate_approval,
+    validate_identifier,
+)
 from .shared.sqlite_checkpointer import SqliteCheckpointSaver
 
 if TYPE_CHECKING:
@@ -45,7 +65,7 @@ RECURSION_LIMIT = 24
 _TRANSIENT_DIGITAL_MESSAGE: ContextVar[str | None] = ContextVar("_TRANSIENT_DIGITAL_MESSAGE", default=None)
 
 Status = (
-    Literal["answer", "clarify", "branch_unavailable", "model_error"]
+    Literal["answer", "clarify", "branch_unavailable", "model_error", "privacy_rejected"]
     | RagStatus
     | BankStatus
     | InvestStatus
@@ -168,6 +188,7 @@ class Supervisor:
         analytics_runtime: AnalyticsRuntime | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         operation_store: BankOperationStore | None = None,
+        privacy_engine: PrivacyEngine | None = None,
     ) -> None:
         """Компилирует граф с заданной моделью, адаптерами, checkpointer и хранилищем операций.
 
@@ -181,9 +202,9 @@ class Supervisor:
             analytics_runtime: Настроенный аналитический подграф или ``None``.
             checkpointer: Постоянный или оперативный checkpointer LangGraph.
             operation_store: Постоянное или оперативное хранилище банковских операций.
+            privacy_engine: Общий движок защиты ПДн, секретов и привязок или ``None``.
         """
         self._model = model
-        self._rag = RagGraph(rag_search) if rag_search is not None else None
         self._bank_service = bank_service
         self._invest = invest_runtime
         self._digital = digital_runtime
@@ -194,7 +215,6 @@ class Supervisor:
             self._bank_model = model
         else:
             self._bank_model = None
-        self._bank = BankGraph() if bank_service is not None else None
         self._checkpointer: BaseCheckpointSaver[Any] = (
             checkpointer
             if checkpointer is not None
@@ -203,6 +223,33 @@ class Supervisor:
         self._operation_store: BankOperationStore = (
             operation_store if operation_store is not None else InMemoryBankOperationStore()
         )
+        self._privacy_finalizer: weakref.finalize | None = None
+        if privacy_engine is not None:
+            self._privacy_engine = privacy_engine
+            self._owns_privacy_engine = False
+        else:
+            inferred_db_path = (
+                getattr(self._operation_store, "db_path", None)
+                or getattr(self._checkpointer, "db_path", None)
+                or getattr(getattr(invest_runtime, "_store", None), "db_path", None)
+                or getattr(getattr(digital_runtime, "_store", None), "db_path", None)
+                or getattr(getattr(analytics_runtime, "_store", None), "db_path", None)
+            )
+            if inferred_db_path is not None and str(inferred_db_path).strip() not in ("", ":memory:"):
+                self._privacy_engine = PrivacyEngine.from_db_path(inferred_db_path)
+            else:
+                self._privacy_engine = PrivacyEngine.ephemeral()
+            self._owns_privacy_engine = True
+            self._privacy_finalizer = weakref.finalize(self, self._privacy_engine.close)
+
+        for runtime in (self._invest, self._digital, self._analytics):
+            if runtime is not None and getattr(runtime, "_privacy_engine", None) is None:
+                binder_fn = getattr(runtime, "bind_privacy_engine", None)
+                if callable(binder_fn):
+                    binder_fn(self._privacy_engine)
+
+        self._rag = RagGraph(rag_search, privacy_engine=self._privacy_engine) if rag_search is not None else None
+        self._bank = BankGraph(privacy_engine=self._privacy_engine) if bank_service is not None else None
         binder = getattr(bank_service, "bind_nonce_store", None)
         if callable(binder):
             binder(self._operation_store)
@@ -262,6 +309,44 @@ class Supervisor:
         graph.add_edge("digital_missing_client", END)
         graph.add_edge("model_error", END)
         self._graph = graph.compile(checkpointer=self._checkpointer)
+
+    def close(self) -> None:
+        """Закрывает внутренний движок защиты ПДн, если он был создан самим супервизором."""
+        if self._privacy_finalizer is not None:
+            self._privacy_finalizer.detach()
+            self._privacy_finalizer = None
+        if self._owns_privacy_engine:
+            self._privacy_engine.close()
+        self._owns_privacy_engine = False
+
+    @staticmethod
+    def _dialog_principal(client_id: str | None, thread_id: str) -> PrivacyPrincipal:
+        """Формирует область изоляции диалога с безопасным замещением анонимного владельца."""
+        owner = client_id if client_id is not None else f"__anon_{thread_id}"
+        return PrivacyPrincipal(owner, PrivacyScope.DIALOG, thread_id)
+
+    def _format_dialog_reply(self, text: str, *, client_id: str | None, thread_id: str) -> str:
+        """Показывает только маски платёжных реквизитов в свободном тексте модели."""
+        principal = self._dialog_principal(client_id, thread_id)
+
+        def _mask_payment_or_secret(match: Any) -> str:
+            """Преобразует платёжный токен в маску и необратимо скрывает токены секретов."""
+            token = match.group(0)
+            tag = match.group(1)
+            if tag == "AUTH_SECRET":
+                return REDACTED_SECRET_PLACEHOLDER
+            if tag not in ("CARD", "ACCOUNT", "WALLET"):
+                return UNTRUSTED_REF_PLACEHOLDER
+            raw = self._privacy_engine.resolve_token(token, principal=principal, strict=False)
+            if raw == UNTRUSTED_REF_PLACEHOLDER:
+                return UNTRUSTED_REF_PLACEHOLDER
+            if tag == "CARD":
+                return mask_card_number(raw)
+            if tag == "ACCOUNT":
+                return mask_account_number(raw)
+            return mask_wallet_number(raw)
+
+        return sanitize_analytics_text(TOKEN_REGEX.sub(_mask_payment_or_secret, text)) or ""
 
     @contextmanager
     def _acquire_thread_lock(self, thread_id: str) -> Iterator[None]:
@@ -354,54 +439,97 @@ class Supervisor:
             if not self._operation_store.claim_thread_owner(resolved_thread_id, clean_client_id):
                 raise PermissionError("Идентификатор потока принадлежит другому клиенту.")
 
-            safe_message = sanitize_analytics_text(message) or ""
             return Context().run(
-                self._dispatch_message, safe_message, message, clean_client_id, resolved_thread_id
+                self._dispatch_message, message, clean_client_id, resolved_thread_id
             )
 
     def _dispatch_message(
         self,
-        safe_message: str,
         raw_message: str,
         client_id: str | None,
         thread_id: str,
     ) -> SupervisorResult:
-        """Выбирает ветку до изменения черновиков и сохраняет их для аналитического чтения."""
-        with tracing_context(enabled=False, parent=False):
-            if self._analytics is not None and (
-                self._analytics.matches_multidomain_summary(safe_message)
-                or (client_id is not None and self._analytics.can_continue(
-                    safe_message, client_id=client_id, thread_id=thread_id,
-                ))
-            ):
-                return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
+        """Проверяет секреты и обезличивает ввод до записи в checkpointer и выбора ветки."""
+        dialog_principal = self._dialog_principal(client_id, thread_id)
+        try:
+            self._privacy_engine.scan_user_input_or_raise(
+                raw_message,
+                principal=dialog_principal,
+                field_path="supervisor.message",
+            )
+            depersonalized = self._privacy_engine.depersonalize_text(
+                raw_message,
+                principal=dialog_principal,
+                trust_zone=TrustZone.USER_INPUT,
+                allow_existing_tokens=False,
+                field_path="supervisor.message",
+            )
+        except PrivacyAuthSecretInputError as error:
+            return SupervisorResult(
+                status="privacy_rejected",
+                route=None,
+                message=error.safe_message,
+                thread_id=thread_id,
+            )
+        except PrivacyError as error:
+            return SupervisorResult(
+                status="privacy_rejected",
+                route=None,
+                message=error.safe_message,
+                thread_id=thread_id,
+            )
 
-            decision = self._get_decision(safe_message)
-            route = decision.route if decision is not None else None
-            if route == "analytics" or (
-                route is None
-                and self._analytics is not None
-                and client_id is not None
-                and self._analytics.matches_request(safe_message)
-            ):
-                return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
+        safe_message = depersonalized.text
+        try:
+            with tracing_context(enabled=False, parent=False):
+                with self._privacy_engine.use_principal(dialog_principal):
+                    if self._analytics is not None and (
+                        self._analytics.matches_multidomain_summary(safe_message)
+                        or (client_id is not None and self._analytics.can_continue(
+                            safe_message, client_id=client_id, thread_id=thread_id,
+                        ))
+                    ):
+                        return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
 
-            # Сбой маршрутизации не является новым поручением и не отменяет ранее выданное подтверждение.
-            if decision is None:
-                return SupervisorResult(
-                    status="model_error", route=None, message=_MODEL_ERROR_MESSAGE, thread_id=thread_id
-                )
+                    decision = self._get_decision(safe_message)
+                    route = decision.route if decision is not None else None
+                    if route == "analytics" or (
+                        route is None
+                        and self._analytics is not None
+                        and client_id is not None
+                        and self._analytics.matches_request(safe_message)
+                    ):
+                        return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
 
-            existing_op = self._operation_store.get_by_thread(thread_id)
-            if existing_op is not None and existing_op.status == "draft":
-                self._operation_store.mark_rejected(
-                    existing_op.operation_id,
-                    reason="Отменено новым запросом пользователя в потоке.",
-                    expected_statuses=("draft",),
-                )
+                    # Сбой маршрутизации не является новым поручением и не отменяет ранее выданное подтверждение.
+                    if decision is None:
+                        return SupervisorResult(
+                            status="model_error", route=None, message=_MODEL_ERROR_MESSAGE, thread_id=thread_id
+                        )
 
-            branch_message = sanitize_card_text(raw_message) or ""
-            return self._invoke_run(branch_message, raw_message, client_id, thread_id, decision)
+                    existing_op = self._operation_store.get_by_thread(thread_id)
+                    if existing_op is not None and existing_op.status == "draft":
+                        self._operation_store.mark_rejected(
+                            existing_op.operation_id,
+                            reason="Отменено новым запросом пользователя в потоке.",
+                            expected_statuses=("draft",),
+                        )
+
+                    return self._invoke_run(safe_message, safe_message, client_id, thread_id, decision)
+        except PrivacyEgressViolationError as error:
+            return SupervisorResult(
+                status="privacy_rejected",
+                route=None,
+                message=error.safe_message,
+                thread_id=thread_id,
+            )
+        except PrivacyError as error:
+            return SupervisorResult(
+                status="privacy_rejected",
+                route=None,
+                message=error.safe_message,
+                thread_id=thread_id,
+            )
 
     def _has_pending_confirmation(self, snapshot: Any, *, client_id: str | None, thread_id: str) -> bool:
         """Проверяет, есть ли в потоке незавершённый черновик, который нельзя затирать чтением."""
@@ -762,6 +890,7 @@ class Supervisor:
                         approved,
                         clean_hash,
                         bank_context,
+                        clean_thread_id,
                     )
                     result_payload = {
                         "status": outcome["status"],
@@ -810,7 +939,16 @@ class Supervisor:
                 raise ValueError("В указанном потоке нет операции с переданными реквизитами.")
 
             if isinstance(saved_payload, dict):
-                return _result_from_payload(saved_payload, thread_id=clean_thread_id)
+                formatted_payload = copy.deepcopy(saved_payload)
+                if formatted_payload.get("route") in ("answer", "clarify") and isinstance(
+                    formatted_payload.get("model_text"), str
+                ):
+                    formatted_payload["model_text"] = self._format_dialog_reply(
+                        formatted_payload["model_text"],
+                        client_id=clean_client_id,
+                        thread_id=clean_thread_id,
+                    )
+                return _result_from_payload(formatted_payload, thread_id=clean_thread_id)
             raise ValueError("Поток не содержит ожидающего подтверждения или сохранённого результата.")
 
     def reconcile_operation(self, *, operation_id: str, client_id: str) -> SupervisorResult:
@@ -843,7 +981,9 @@ class Supervisor:
                     if locked_op is None or locked_op.client_id != clean_client_id:
                         raise PermissionError("Доступ к чужой операции запрещён.")
                     with tracing_context(enabled=False, parent=False):
-                        outcome = self._digital.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                        principal = self._dialog_principal(clean_client_id, thread_id or clean_op_id)
+                        with self._privacy_engine.use_principal(principal):
+                            outcome = self._digital.reconcile_operation(clean_op_id, client_id=clean_client_id)
                     result_payload = _digital_payload(outcome)
                     resolved_thread = outcome.get("thread_id") or thread_id
                     self._sync_branch_checkpoint(
@@ -867,7 +1007,9 @@ class Supervisor:
                     if has_thread and self._digital.operation_owner(clean_op_id) != clean_client_id:
                         raise PermissionError("Доступ к чужой операции запрещён.")
                     with tracing_context(enabled=False, parent=False):
-                        outcome = self._digital.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                        principal = self._dialog_principal(clean_client_id, resolved_before or clean_op_id)
+                        with self._privacy_engine.use_principal(principal):
+                            outcome = self._digital.reconcile_operation(clean_op_id, client_id=clean_client_id)
                     result_payload = _digital_payload(outcome)
                     resolved_thread = outcome.get("thread_id") or resolved_before
                     if isinstance(resolved_thread, str) and resolved_thread:
@@ -905,7 +1047,9 @@ class Supervisor:
                     if locked_op is None or locked_op.client_id != clean_client_id:
                         raise PermissionError("Доступ к чужой операции запрещён.")
                     with tracing_context(enabled=False, parent=False):
-                        outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                        principal = self._dialog_principal(clean_client_id, thread_id or clean_op_id)
+                        with self._privacy_engine.use_principal(principal):
+                            outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
                     result_payload = _invest_payload(outcome)
                     resolved_thread = outcome.get("thread_id") or thread_id
                     self._sync_branch_checkpoint(
@@ -928,7 +1072,9 @@ class Supervisor:
                     ):
                         raise PermissionError("Доступ к чужой операции запрещён.")
                     with tracing_context(enabled=False, parent=False):
-                        outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
+                        principal = self._dialog_principal(clean_client_id, resolved_before or clean_op_id)
+                        with self._privacy_engine.use_principal(principal):
+                            outcome = self._invest.reconcile_operation(clean_op_id, client_id=clean_client_id)
                     result_payload = _invest_payload(outcome)
                     resolved_thread = outcome.get("thread_id") or resolved_before
                     if isinstance(resolved_thread, str) and resolved_thread:
@@ -970,14 +1116,17 @@ class Supervisor:
                     message=_BRANCH_NAMES["bank"],
                     thread_id=locked_record.thread_id,
                 )
-            bank_graph = self._bank or BankGraph()
+            bank_graph = self._bank or BankGraph(privacy_engine=self._privacy_engine)
             bank_context = BankRuntimeContext(
                 client_id=clean_client_id,
                 bank_service=self._bank_service,
                 bank_model=self._bank_model,
                 operation_store=self._operation_store,
+                privacy_engine=self._privacy_engine,
             )
-            outcome = Context().run(self._invoke_reconcile, bank_graph, clean_op_id, bank_context)
+            outcome = Context().run(
+                self._invoke_reconcile, bank_graph, clean_op_id, bank_context, locked_record.thread_id
+            )
             result_payload = {
                 "status": outcome["status"],
                 "route": "bank",
@@ -1016,14 +1165,16 @@ class Supervisor:
         """Передаёт явное решение подграфу цифрового рубля и обновляет checkpointer."""
         if self._digital is None:
             raise ValueError("Сервис цифрового рубля не настроен для возобновления операции.")
+        principal = self._dialog_principal(client_id, thread_id)
         with tracing_context(enabled=False, parent=False):
-            outcome = self._digital.resume(
-                client_id=client_id,
-                thread_id=thread_id,
-                operation_id=operation_id,
-                draft_hash=draft_hash,
-                approved=approved,
-            )
+            with self._privacy_engine.use_principal(principal):
+                outcome = self._digital.resume(
+                    client_id=client_id,
+                    thread_id=thread_id,
+                    operation_id=operation_id,
+                    draft_hash=draft_hash,
+                    approved=approved,
+                )
         result_payload = _digital_payload(outcome)
         resolved_op_id = operation_id or (outcome.get("digital_data") or {}).get("operation_id")
         self._sync_branch_checkpoint(
@@ -1047,14 +1198,16 @@ class Supervisor:
         """Передаёт явное решение инвестиционному графу и обновляет checkpointer."""
         if self._invest is None:
             raise ValueError("Инвестиционный сервис не настроен для возобновления операции.")
+        principal = self._dialog_principal(client_id, thread_id)
         with tracing_context(enabled=False, parent=False):
-            outcome = self._invest.resume(
-                client_id=client_id,
-                thread_id=thread_id,
-                operation_id=operation_id,
-                draft_hash=draft_hash,
-                approved=approved,
-            )
+            with self._privacy_engine.use_principal(principal):
+                outcome = self._invest.resume(
+                    client_id=client_id,
+                    thread_id=thread_id,
+                    operation_id=operation_id,
+                    draft_hash=draft_hash,
+                    approved=approved,
+                )
         result_payload = _invest_payload(outcome)
         resolved_op_id = operation_id or (outcome.get("invest_data") or {}).get("operation_id")
         self._sync_branch_checkpoint(
@@ -1075,7 +1228,7 @@ class Supervisor:
         thread_id: str,
         decision: _Decision | None,
     ) -> SupervisorResult:
-        """Запускает граф с маскированным сообщением и несериализуемым банковским текстом в контексте."""
+        """Запускает граф с обезличенным сообщением и несериализуемым контекстом ветки."""
         config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
         context = (
             self._build_bank_context(client_id, transient_message=raw_message)
@@ -1094,7 +1247,7 @@ class Supervisor:
         finally:
             _TRANSIENT_DIGITAL_MESSAGE.reset(token)
             _TRANSIENT_DECISION.reset(decision_token)
-        result = self._extract_output_result(output, thread_id=thread_id)
+        result = self._extract_output_result(output, thread_id=thread_id, client_id=client_id)
         if client_id is not None and result.route is not None and result.route != "digital" and self._digital:
             self._digital.cancel_pending(thread_id, client_id=client_id, clear_dialog=True)
         return result
@@ -1115,13 +1268,15 @@ class Supervisor:
             "operation_id": operation_id,
             "draft_hash": draft_hash,
         }
+        principal = self._dialog_principal(client_id, thread_id)
         with tracing_context(enabled=False, parent=False):
-            output = self._graph.invoke(
-                Command(resume=resume_payload),
-                config=config,
-                context=context,
-            )
-        return self._extract_output_result(output, thread_id=thread_id)
+            with self._privacy_engine.use_principal(principal):
+                output = self._graph.invoke(
+                    Command(resume=resume_payload),
+                    config=config,
+                    context=context,
+                )
+        return self._extract_output_result(output, thread_id=thread_id, client_id=client_id)
 
     def _invoke_resume_draft(
         self,
@@ -1130,25 +1285,31 @@ class Supervisor:
         approved: bool,
         draft_hash: str | None,
         context: BankRuntimeContext,
+        thread_id: str,
     ) -> dict[str, Any]:
         """Возобновляет сохранённый черновик с отключённой внешней трассировкой."""
+        principal = self._dialog_principal(context.client_id, thread_id)
         with tracing_context(enabled=False, parent=False):
-            return bank_graph.resume_draft(
-                operation_id,
-                approved=approved,
-                draft_hash=draft_hash,
-                context=context,
-            )
+            with self._privacy_engine.use_principal(principal):
+                return bank_graph.resume_draft(
+                    operation_id,
+                    approved=approved,
+                    draft_hash=draft_hash,
+                    context=context,
+                )
 
     def _invoke_reconcile(
         self,
         bank_graph: BankGraph,
         operation_id: str,
         context: BankRuntimeContext,
+        thread_id: str,
     ) -> dict[str, Any]:
         """Запускает сверку банковской операции с отключённой трассировкой."""
+        principal = self._dialog_principal(context.client_id, thread_id)
         with tracing_context(enabled=False, parent=False):
-            return bank_graph.reconcile_operation(operation_id, context=context)
+            with self._privacy_engine.use_principal(principal):
+                return bank_graph.reconcile_operation(operation_id, context=context)
 
     def _build_bank_context(
         self,
@@ -1165,9 +1326,16 @@ class Supervisor:
             bank_model=self._bank_model,
             operation_store=self._operation_store,
             transient_message=transient_message,
+            privacy_engine=self._privacy_engine,
         )
 
-    def _extract_output_result(self, output: dict[str, Any], *, thread_id: str) -> SupervisorResult:
+    def _extract_output_result(
+        self,
+        output: dict[str, Any],
+        *,
+        thread_id: str,
+        client_id: str | None = None,
+    ) -> SupervisorResult:
         """Преобразует выход графа либо событие ``__interrupt__`` в ``SupervisorResult``."""
         interrupts = output.get("__interrupt__")
         if interrupts:
@@ -1205,7 +1373,17 @@ class Supervisor:
                 message="Не удалось обработать запрос.",
                 thread_id=thread_id,
             )
-        return _result_from_payload(payload, thread_id=thread_id)
+        formatted_payload = copy.deepcopy(payload)
+        if formatted_payload.get("route") in ("answer", "clarify") and isinstance(
+            formatted_payload.get("model_text"), str
+        ):
+            resolved_client = client_id if client_id is not None else output.get("owner_client_id")
+            formatted_payload["model_text"] = self._format_dialog_reply(
+                formatted_payload["model_text"],
+                client_id=resolved_client if isinstance(resolved_client, str) else None,
+                thread_id=thread_id,
+            )
+        return _result_from_payload(formatted_payload, thread_id=thread_id)
 
     def _decide(self, state: _GraphState) -> dict[str, Any]:
         """Вносит проверенное решение в граф и сбрасывает данные прошлого шага."""
@@ -1221,7 +1399,18 @@ class Supervisor:
             return reset
         decision_dict = decision.model_dump(mode="json")
         if isinstance(decision_dict.get("text"), str):
-            decision_dict["text"] = sanitize_analytics_text(decision_dict["text"])
+            active_ctx = get_active_privacy_context()
+            if active_ctx is not None:
+                dep_text = active_ctx.engine.depersonalize_text(
+                    decision_dict["text"],
+                    principal=active_ctx.principal,
+                    trust_zone=TrustZone.USER_INPUT,
+                    allow_existing_tokens=True,
+                    field_path="supervisor.decision_text",
+                ).text
+            else:
+                dep_text = decision_dict["text"]
+            decision_dict["text"] = sanitize_analytics_text(dep_text)
         if (
             decision.route == "bank"
             and self._bank is not None

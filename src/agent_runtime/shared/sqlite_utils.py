@@ -8,6 +8,10 @@ from pathlib import Path
 import sqlite3
 import stat
 import tempfile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..privacy.store import StateCipher
 
 _PROTECTED_POSIX_DIRS: tuple[str, ...] = (
     "/",
@@ -93,6 +97,7 @@ def _open_sqlite(path: str | Path) -> sqlite3.Connection:
             os.chmod(target, 0o600)
     conn = sqlite3.connect(raw, check_same_thread=False, timeout=30.0, isolation_level=None)
     try:
+        conn.execute("PRAGMA mmap_size = 0;")
         conn.execute("PRAGMA busy_timeout=5000")
         if target is not None:
             conn.execute("PRAGMA journal_mode=WAL")
@@ -102,6 +107,33 @@ def _open_sqlite(path: str | Path) -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+def resolve_state_cipher(db_path: str | Path, *, key_file: str | Path | None = None) -> StateCipher:
+    """Возвращает ``StateCipher`` для файловой БД по общему ключу или эфемерный для ``:memory:``.
+
+    Аргументы:
+        db_path: Путь к файлу SQLite или ``:memory:``.
+        key_file: Необязательный явный путь к файлу ключа ПДн.
+
+    Возвращает:
+        Инициализированный экземпляр ``StateCipher``.
+
+    Вызывает:
+        ValueError: Передан неподдерживаемый ``file:`` URI.
+        PrivacyKeyError: Нарушена проверка целостности или прав доступа к ключу ПДн.
+        PrivacyStorageError: Не удалось открыть или проверить таблицу ключей SQLite.
+    """
+    from ..privacy.store import PrivacyKeyring, PrivacyStore, StateCipher
+
+    target = _resolve_file_db_path(db_path)
+    if target is None:
+        return StateCipher(PrivacyKeyring.ephemeral().state_enc_key)
+    store = PrivacyStore(target, key_file=key_file)
+    try:
+        return store.state_cipher
+    finally:
+        store.close()
 
 
 def _rollback_if_active(conn: sqlite3.Connection) -> None:

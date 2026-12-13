@@ -17,6 +17,8 @@ import httpx
 
 from src.common.rag_wire import receipt_payload, request_payload, response_receipt
 
+from ..privacy.engine import PrivacyEngine
+from ..privacy.validator import sanitize_exception_message
 from ..shared.http_pki import (
     certificate_is_current,
     extract_media_type,
@@ -28,7 +30,7 @@ from ..shared.http_pki import (
     validate_rsa_client_certificate,
     verify_certificate_issued_by_ca,
 )
-from .graph import MAX_RAG_HITS, RagHit, RagSearchError
+from .graph import MAX_RAG_HITS, RagHit, RagSearchError, redact_rag_text_safe
 
 _URL_ENV = "AGENT_RUNTIME_RAG_URL"
 _CA_ENV = "AGENT_RUNTIME_RAG_CA"
@@ -54,6 +56,7 @@ class HttpRagSearch:
         *,
         client_key: rsa.RSAPrivateKey,
         server_certificate: x509.Certificate,
+        privacy_engine: PrivacyEngine | None = None,
     ) -> None:
         """Принимает доверенный HTTPS origin и ключи проверки подписей.
 
@@ -62,6 +65,7 @@ class HttpRagSearch:
             tls: Настроенный клиентский контекст TLS 1.3 с проверкой хоста и сервера.
             client_key: Закрытый RSA-ключ для подписи исходящих запросов.
             server_certificate: Доверенный сертификат подписи сервера поиска.
+            privacy_engine: Необязательный движок ПДн для очистки заголовков и фрагментов.
 
         Вызывает:
             ValueError: Адрес, настройки TLS, срок сертификата или тип ключа некорректны.
@@ -80,6 +84,7 @@ class HttpRagSearch:
         self._client_key = client_key
         self._server_certificate = server_certificate
         self._server_key = server_key
+        self._privacy_engine = privacy_engine
 
     @classmethod
     def from_env(cls) -> "HttpRagSearch | None":
@@ -230,13 +235,42 @@ class HttpRagSearch:
         return tuple(self._parse_hit(hit) for hit in hits)
 
     def _parse_hit(self, hit: object) -> RagHit:
-        """Привязывает ссылку к идентификатору, версии и настроенному origin."""
+        """Привязывает ссылку к идентификатору, версии и origin и редактирует ПДн/секреты."""
         if not isinstance(hit, dict):
             raise ValueError
         path = _source_path(hit.get("document_id"), hit.get("version"))
         if hit.get("source_url") != path:
             raise ValueError
-        return RagHit(**(hit | {"source_url": f"{self._origin}{path}"}))
+        doc_id = str(hit["document_id"])
+        raw_title = hit.get("title")
+        raw_snippet = hit.get("snippet")
+        if not isinstance(raw_title, str) or not isinstance(raw_snippet, str):
+            raise ValueError
+        safe_title = redact_rag_text_safe(
+            raw_title,
+            privacy_engine=self._privacy_engine,
+            scope_id=doc_id,
+            max_length=160,
+        )
+        safe_snippet = redact_rag_text_safe(
+            raw_snippet,
+            privacy_engine=self._privacy_engine,
+            scope_id=doc_id,
+            max_length=600,
+        )
+        try:
+            return RagHit(
+                **(
+                    hit
+                    | {
+                        "title": safe_title,
+                        "snippet": safe_snippet,
+                        "source_url": f"{self._origin}{path}",
+                    }
+                )
+            )
+        except ValueError as exc:
+            raise ValueError(sanitize_exception_message(exc)) from None
 
 
 def _source_path(document_id: object, version: object) -> str:

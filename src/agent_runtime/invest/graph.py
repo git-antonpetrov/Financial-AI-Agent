@@ -7,13 +7,27 @@ from datetime import UTC, datetime, timedelta
 import hmac
 import secrets
 import sqlite3
+import threading
 from typing import Any, Literal, TypedDict
 from uuid import uuid4
+import weakref
 
 from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 from pydantic import ValidationError
 
+from ..privacy.engine import PrivacyEngine, get_active_privacy_context
+from ..privacy.errors import PrivacyAuthSecretInputError, PrivacyBindingError, PrivacyEgressViolationError
+from ..privacy.models import (
+    SAFE_PLACEHOLDERS,
+    TOKEN_REGEX,
+    PrivacyDraftBinding,
+    PrivacyPrincipal,
+    PrivacyScope,
+    TrustZone,
+)
+from ..privacy.policies import REDACTED_TAG_REGEX
+from ..privacy.validator import sanitize_exception_message
 from ..shared.models import ModelCallError, validate_approval, validate_identifier
 from .instructions import INVEST_INSTRUCTION
 from .models import (
@@ -75,6 +89,7 @@ class InvestRuntime:
         *,
         allow_drafts: bool = True,
         trading: TradingAdapter | None = None,
+        privacy_engine: PrivacyEngine | None = None,
     ) -> None:
         """Компилирует подграф для новых запросов, отдельных согласий и сверки."""
         self._service = service
@@ -83,6 +98,10 @@ class InvestRuntime:
         self._allow_drafts = allow_drafts
         self._paper = trading if trading is not None else PaperTradingAdapter(store)
         self._tools = InvestTools(service, store, self._paper)
+        self._privacy_engine = privacy_engine
+        self._privacy_lock = threading.Lock()
+        self._owned_privacy_engine: PrivacyEngine | None = None
+        self._finalizer = weakref.finalize(self, _close_optional_engine, self)
         graph = StateGraph(_State)
         graph.add_node("prepare", self._request)
         graph.add_node("admit", self._confirm)
@@ -91,6 +110,35 @@ class InvestRuntime:
         for node in ("prepare", "admit", "reconcile"):
             graph.add_edge(node, END)
         self._graph = graph.compile()
+
+    def bind_privacy_engine(self, privacy_engine: PrivacyEngine) -> None:
+        """Подключает общий ``PrivacyEngine`` от ``Supervisor``, если свой ещё не задан."""
+        with self._privacy_lock:
+            if self._privacy_engine is None and self._owned_privacy_engine is None:
+                self._privacy_engine = privacy_engine
+
+    def close(self) -> None:
+        """Закрывает внутренний ``PrivacyEngine``, если он создавался подграфом."""
+        with self._privacy_lock:
+            owned = self._owned_privacy_engine
+            self._owned_privacy_engine = None
+        if owned is not None:
+            owned.close()
+
+    def _get_privacy_engine(self) -> PrivacyEngine:
+        """Возвращает переданный, активный или лениво созданный ``PrivacyEngine``."""
+        if self._privacy_engine is not None:
+            return self._privacy_engine
+        active = get_active_privacy_context()
+        if active is not None:
+            return active.engine
+        with self._privacy_lock:
+            if self._owned_privacy_engine is None:
+                db_path = getattr(self._store, "db_path", None)
+                self._owned_privacy_engine = (
+                    PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.ephemeral()
+                )
+            return self._owned_privacy_engine
 
     def run(self, message: str, *, client_id: str, thread_id: str) -> InvestResult:
         """Классифицирует новый запрос, читает данные и при необходимости готовит черновик."""
@@ -147,21 +195,53 @@ class InvestRuntime:
             return _result("invest_error", "Локальное хранилище инвестиций недоступно.", state["thread_id"])
 
     def _request(self, state: _State) -> _State:
-        """Классифицирует недоверенный текст и исполняет только зарегистрированное действие."""
+        """Обезличивает ввод, классифицирует намерение и исполняет только зарегистрированное действие."""
         thread_id = state["thread_id"]
         client_id = state["client_id"]
         if self._model is None:
             return {"outcome": _result("invest_error", "Модель инвестиционной ветки недоступна.", thread_id)}
+
+        privacy_engine = self._get_privacy_engine()
+        dialog_principal = PrivacyPrincipal(client_id, PrivacyScope.DIALOG, thread_id)
+        active = get_active_privacy_context()
+        from_supervisor = (
+            active is not None
+            and active.engine is privacy_engine
+            and active.principal == dialog_principal
+        )
         try:
-            raw = self._model.generate_structured(INVEST_INSTRUCTION, state["message"], response_schema=_INTENT_SCHEMA)
+            if not from_supervisor:
+                privacy_engine.scan_user_input_or_raise(state["message"], principal=dialog_principal)
+            dep_res = privacy_engine.depersonalize_text(
+                state["message"],
+                principal=dialog_principal,
+                trust_zone=TrustZone.USER_INPUT,
+                allow_existing_tokens=from_supervisor,
+            )
+        except PrivacyAuthSecretInputError as error:
+            return {"outcome": _result("invest_rejected", error.safe_message, thread_id)}
+
+        try:
+            with privacy_engine.use_principal(dialog_principal):
+                raw = self._model.generate_structured(
+                    INVEST_INSTRUCTION,
+                    dep_res.text,
+                    response_schema=_INTENT_SCHEMA,
+                )
             if not isinstance(raw, str) or len(raw) > 16_384:
                 raise ModelCallError
             intent = InvestIntent.model_validate_json(raw)
+        except PrivacyEgressViolationError as error:
+            if from_supervisor:
+                raise
+            return {"outcome": _result("invest_rejected", error.safe_message, thread_id)}
         except ModelCallError:
             return {"outcome": _result("model_error", "Модель инвестиционной ветки недоступна.", thread_id)}
         except ValidationError:
             return {"outcome": _result("invest_clarify", "Уточни инвестиционный запрос.", thread_id)}
+
         try:
+            intent = _validate_invest_intent_tokens(intent)
             outcome = self._dispatch(intent, client_id=client_id, thread_id=thread_id)
         except (InvestClarification, InvestReadError, InvestRejectedError, ValueError) as error:
             outcome = _preflight_failure(error, thread_id)
@@ -254,6 +334,20 @@ class InvestRuntime:
             details=details,
         )
         operation = replace(operation, draft_hash=draft_digest(operation))
+        privacy_engine = self._get_privacy_engine()
+        try:
+            privacy_engine.create_draft_binding(
+                operation_id=operation.operation_id,
+                client_id=client_id,
+                thread_id=thread_id,
+                domain="invest",
+                draft_hash=operation.draft_hash,
+                resolved_details=operation.details,
+                tokens=(),
+                ttl_seconds=max(1.0, (operation.expires_at - operation.prepared_at).total_seconds()),
+            )
+        except PrivacyBindingError as error:
+            raise InvestRejectedError(error.safe_message) from None
         self._store.save_draft(operation, replace=previous)
         return _draft_result(operation)
 
@@ -288,6 +382,21 @@ class InvestRuntime:
             self._store.finish(operation.operation_id, ("draft",), "rejected", {"reason": "Срок согласия истёк."})
             return {"outcome": self._latest(operation)}
 
+        privacy_engine = self._get_privacy_engine()
+        try:
+            privacy_engine.verify_draft_binding(
+                operation_id=operation.operation_id,
+                client_id=client_id,
+                thread_id=thread_id,
+                domain="invest",
+                draft_hash=operation.draft_hash,
+                resolved_details=operation.details,
+                consume=False,
+            )
+        except PrivacyBindingError as error:
+            self._store.finish(operation.operation_id, ("draft",), "rejected", {"reason": error.safe_message})
+            return {"outcome": self._latest(operation)}
+
         try:
             replacement = self._recheck(operation, now)
             if replacement is not None:
@@ -295,11 +404,22 @@ class InvestRuntime:
                     operation.action, replacement, client_id, thread_id, now, previous=operation,
                 )}
             if operation.action in _STRATEGY_ACTIONS:
-                self._store.activate_strategy(operation)
+                if self._store.activate_strategy(operation):
+                    privacy_engine.consume_draft_binding(
+                        operation_id=operation.operation_id,
+                        client_id=client_id,
+                        thread_id=thread_id,
+                        domain="invest",
+                        draft_hash=operation.draft_hash,
+                        resolved_details=operation.details,
+                    )
             elif self._store.begin_send(operation, sent_at=datetime.now(UTC), nonce=secrets.token_urlsafe(32)):
                 current = self._store.get(operation.operation_id)
                 if current is not None:
                     return {"outcome": self._send(current)}
+            return {"outcome": self._latest(operation)}
+        except PrivacyBindingError as error:
+            self._store.finish(operation.operation_id, ("draft",), "rejected", {"reason": error.safe_message})
             return {"outcome": self._latest(operation)}
         except (InvestClarification, InvestReadError, InvestRejectedError, ValueError) as error:
             if isinstance(error, (InvestRejectedError, ValueError)):
@@ -342,21 +462,62 @@ class InvestRuntime:
         return latest if details != latest else None
 
     def _send(self, operation: InvestOperation) -> InvestResult:
-        """Вызывает исполнителя только после долговечной фиксации согласия и реквизитов отправки."""
+        """Вызывает исполнителя только после долговечной фиксации согласия и проверки §13."""
+        privacy_engine = self._get_privacy_engine()
         try:
+            privacy_engine.verify_draft_binding(
+                operation_id=operation.operation_id,
+                client_id=operation.client_id,
+                thread_id=operation.thread_id,
+                domain="invest",
+                draft_hash=operation.draft_hash,
+                resolved_details=operation.details,
+                consume=False,
+            )
             if datetime.now(UTC) >= operation.expires_at:
                 raise InvestRejectedError("Срок согласия истёк до отправки операции.")
             if operation.action in REMOTE_ACTIONS:
                 outcome = self._service.execute(operation)
-                self._store.finish(operation.operation_id, ("sending", "uncertain"), "completed", outcome)
+                if self._store.finish(operation.operation_id, ("sending", "uncertain"), "completed", outcome):
+                    privacy_engine.consume_draft_binding(
+                        operation_id=operation.operation_id,
+                        client_id=operation.client_id,
+                        thread_id=operation.thread_id,
+                        domain="invest",
+                        draft_hash=operation.draft_hash,
+                        resolved_details=operation.details,
+                    )
             elif operation.action == "create_order":
                 result = self._paper.place_order(operation)
                 if not self._store.settle_paper_order(operation, result):
                     raise InvestUncertainError
+                if result.status != "rejected":
+                    privacy_engine.consume_draft_binding(
+                        operation_id=operation.operation_id,
+                        client_id=operation.client_id,
+                        thread_id=operation.thread_id,
+                        domain="invest",
+                        draft_hash=operation.draft_hash,
+                        resolved_details=operation.details,
+                    )
             else:
                 result = self._paper.cancel(operation)
                 if not self._store.settle_paper_order(operation, result):
                     raise InvestUncertainError
+                if result.status != "rejected":
+                    privacy_engine.consume_draft_binding(
+                        operation_id=operation.operation_id,
+                        client_id=operation.client_id,
+                        thread_id=operation.thread_id,
+                        domain="invest",
+                        draft_hash=operation.draft_hash,
+                        resolved_details=operation.details,
+                    )
+        except PrivacyBindingError as error:
+            if operation.action == "create_order":
+                self._store.reject_paper_send(operation, reason=error.safe_message)
+            else:
+                self._store.finish(operation.operation_id, ("sending",), "rejected", {"reason": error.safe_message})
         except InvestProvenRejectionError as error:
             self._record_proven_rejection(operation, error)
         except InvestTermsChangedError as error:
@@ -406,18 +567,64 @@ class InvestRuntime:
         ):
             return _result("operation_uncertain", "Сверка возможна только по исходному подключению и черновику.",
                            operation.thread_id, _operation_data(operation))
+        privacy_engine = self._get_privacy_engine()
+        was_pending = operation.status in ("sending", "uncertain")
+        verified_binding: PrivacyDraftBinding | None = None
         try:
+            if was_pending:
+                verified_binding = privacy_engine.verify_draft_binding(
+                    operation_id=operation.operation_id,
+                    client_id=operation.client_id,
+                    thread_id=operation.thread_id,
+                    domain="invest",
+                    draft_hash=operation.draft_hash,
+                    resolved_details=operation.details,
+                    consume=False,
+                    allow_consumed=True,
+                )
+            read_only = verified_binding is not None and verified_binding.read_only
             if is_paper:
                 order_id = operation.details.get("order_id", operation.operation_id)
                 result = self._paper.reconcile(order_id, client_id=operation.client_id)
                 if result is not None:
-                    self._store.settle_paper_order(operation, result)
+                    settled = self._store.settle_paper_order(operation, result)
+                    if settled and was_pending and result.status != "rejected":
+                        if verified_binding is not None and not read_only:
+                            privacy_engine.consume_draft_binding(
+                                operation_id=operation.operation_id,
+                                client_id=operation.client_id,
+                                thread_id=operation.thread_id,
+                                domain="invest",
+                                draft_hash=operation.draft_hash,
+                                resolved_details=operation.details,
+                            )
                 elif type(self._paper) is PaperTradingAdapter:
                     self._paper.reject_expired_unplaced_order(operation, journal=self._store)
             else:
-                outcome = self._service.reconcile(operation)
+                if read_only:
+                    read_receipt = getattr(self._service, "read_receipt", None)
+                    outcome = read_receipt(operation) if callable(read_receipt) else None
+                else:
+                    outcome = self._service.reconcile(operation)
                 if outcome is not None:
-                    self._store.finish(operation.operation_id, ("sending", "uncertain"), "completed", outcome)
+                    if self._store.finish(operation.operation_id, ("sending", "uncertain"), "completed", outcome):
+                        if verified_binding is not None and not read_only:
+                            privacy_engine.consume_draft_binding(
+                                operation_id=operation.operation_id,
+                                client_id=operation.client_id,
+                                thread_id=operation.thread_id,
+                                domain="invest",
+                                draft_hash=operation.draft_hash,
+                                resolved_details=operation.details,
+                            )
+        except PrivacyBindingError as error:
+            if was_pending:
+                if operation.action == "create_order":
+                    self._store.reject_paper_send(operation, reason=error.safe_message)
+                else:
+                    self._store.finish(
+                        operation.operation_id, ("sending", "uncertain"), "rejected", {"reason": error.safe_message}
+                    )
         except InvestProvenRejectionError as error:
             self._record_proven_rejection(operation, error)
         except (InvestReadError, InvestRejectedError, InvestUncertainError, OSError):
@@ -504,12 +711,57 @@ def _operation_result(operation: InvestOperation) -> InvestResult:
     return _result(status, message, operation.thread_id, _operation_data(operation))
 
 
+def _close_optional_engine(runtime: InvestRuntime) -> None:
+    """Закрывает внутренний ``PrivacyEngine`` при освобождении ``InvestRuntime``."""
+    owned = getattr(runtime, "_owned_privacy_engine", None)
+    if owned is not None:
+        owned.close()
+
+
+def _has_forbidden_placeholder(value: str) -> bool:
+    """Проверяет наличие защитных плейсхолдеров или маскировки в техническом поле."""
+    if any(placeholder in value for placeholder in SAFE_PLACEHOLDERS):
+        return True
+    return REDACTED_TAG_REGEX.search(value) is not None
+
+
+def _validate_invest_intent_tokens(intent: InvestIntent) -> InvestIntent:
+    """Отклоняет токены в идентификаторах и свободном тексте инвестиционной стратегии."""
+    for field_name in (
+        "amount",
+        "bank_account_id",
+        "product_id",
+        "broker_account_id",
+        "catalog_strategy_id",
+        "strategy_id",
+        "instrument",
+        "order_id",
+    ):
+        raw_val = getattr(intent, field_name)
+        if isinstance(raw_val, str) and (
+            TOKEN_REGEX.search(raw_val) is not None or _has_forbidden_placeholder(raw_val)
+        ):
+            raise InvestClarification("Уточни параметры инвестиционной операции.")
+
+    if intent.strategy is not None:
+        strategy = intent.strategy
+        if _has_forbidden_placeholder(strategy.budget) or TOKEN_REGEX.search(strategy.budget) is not None:
+            raise InvestClarification("Уточни бюджет инвестиционной стратегии.")
+        for item in strategy.instruments:
+            if _has_forbidden_placeholder(item) or TOKEN_REGEX.search(item) is not None:
+                raise InvestClarification("Уточни перечень инструментов инвестиционной стратегии.")
+        if TOKEN_REGEX.search(strategy.goal) or _has_forbidden_placeholder(strategy.goal):
+            raise InvestClarification("Уточни цель стратегии без персональных данных.")
+    return intent
+
+
 def _preflight_failure(error: Exception, thread_id: str) -> InvestResult:
     """Возвращает только проверенные сообщения подготовки, не раскрывая внутренние ошибки."""
+    safe_msg = sanitize_exception_message(error)
     if isinstance(error, InvestClarification):
-        return _result("invest_clarify", str(error), thread_id, error.data)
+        return _result("invest_clarify", safe_msg, thread_id, error.data)
     if isinstance(error, InvestRejectedError):
-        return _result("invest_rejected", str(error), thread_id)
+        return _result("invest_rejected", safe_msg, thread_id)
     if isinstance(error, InvestReadError):
         return _result("invest_error", "Инвестиционный сервис не вернул проверяемые данные.", thread_id)
     return _result("invest_clarify", "Проверь сумму или идентификаторы инвестиционной операции.", thread_id)

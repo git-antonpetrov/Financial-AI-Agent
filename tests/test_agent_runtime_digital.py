@@ -10,6 +10,7 @@ from decimal import Decimal
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import ssl
 import stat
@@ -224,7 +225,12 @@ class _DigitalScenarioModel:
             return json.dumps(self.author_reply)
         self.intent_calls.append((instruction, message))
         payload = self.intents.pop(0) if len(self.intents) > 1 else self.intents[0]
-        return json.dumps(payload)
+        raw_payload = json.dumps(payload)
+        if "{PROMPT_WALLET_TOKEN}" in raw_payload:
+            match = re.search(r"\[(?:WALLET|CARD)_\d+_[0-9a-f]{8}\]", message)
+            if match is not None:
+                raw_payload = raw_payload.replace("{PROMPT_WALLET_TOKEN}", match.group(0))
+        return raw_payload
 
 
 class _DummyBankService:
@@ -1709,19 +1715,23 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
             operation_store=bank_store,
         )
 
-        # 1. Перевод через Supervisor.run: LLM получает только маску и возвращает маску
+        # 1. Перевод через Supervisor.run: LLM получает только токен и возвращает токен
         model.route = "digital"
-        model.intents = [{"action": "transfer", "receiver_identifier": masked_wallet_num, "amount": "150.00"}]
+        model.intents = [{"action": "transfer", "receiver_identifier": "{PROMPT_WALLET_TOKEN}", "amount": "150.00"}]
         tr_draft = sup.run(
             f"Переведи 150 ЦР на кошелёк {raw_wallet_num}",
             client_id="alice",
             thread_id="t-pan-tr",
         )
         assert tr_draft.status == "awaiting_confirmation"
-        assert masked_wallet_num in decide_inputs[-1]
+        assert "[WALLET_" in decide_inputs[-1]
         assert raw_wallet_num not in decide_inputs[-1]
-        assert masked_wallet_num in model.intent_calls[-1][1]
+        assert masked_wallet_num not in decide_inputs[-1]
+        assert "*" not in decide_inputs[-1]
+        assert "[WALLET_" in model.intent_calls[-1][1]
         assert raw_wallet_num not in model.intent_calls[-1][1]
+        assert masked_wallet_num not in model.intent_calls[-1][1]
+        assert "*" not in model.intent_calls[-1][1]
         assert tr_draft.confirmation is not None
         assert tr_draft.confirmation["details"]["to_wallet"] == masked_wallet_num
         assert raw_wallet_num not in canonical_json(tr_draft.confirmation)
@@ -1738,19 +1748,23 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
         assert tr_done.status == "operation_completed"
         assert _find_sqlite_text(sup_db, raw_wallet_num) is None
 
-        # 1b. Перевод с разделителями --, "  ", \u2014 и буквами вокруг (и при возврате разделителей моком)
-        model.intents = [{"action": "transfer", "receiver_identifier": obfuscated_num, "amount": "25.00"}]
+        # 1b. Перевод с разделителями --, "  ", \u2014 и буквами вокруг
+        model.intents = [{"action": "transfer", "receiver_identifier": "{PROMPT_WALLET_TOKEN}", "amount": "25.00"}]
         obf_draft = sup.run(
             f"Переведи 25 ЦР на {embedded_obfuscated} срочно",
             client_id="alice",
             thread_id="t-pan-obf",
         )
         assert obf_draft.status == "awaiting_confirmation"
-        assert f"w{masked_wallet_num}z" in decide_inputs[-1]
-        assert masked_wallet_num in model.intent_calls[-1][1]
+        assert "w[WALLET_" in decide_inputs[-1]
+        assert "[WALLET_" in model.intent_calls[-1][1]
         assert obfuscated_num not in decide_inputs[-1]
+        assert masked_wallet_num not in decide_inputs[-1]
+        assert "*" not in decide_inputs[-1]
         assert obfuscated_num not in model.intent_calls[-1][1]
+        assert masked_wallet_num not in model.intent_calls[-1][1]
         assert raw_wallet_num not in model.intent_calls[-1][1]
+        assert "*" not in model.intent_calls[-1][1]
         assert obf_draft.confirmation is not None
         assert obf_draft.confirmation["details"]["to_wallet"] == masked_wallet_num
         assert _find_sqlite_text(sup_db, obfuscated_num) is None
@@ -1769,14 +1783,14 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
         model.intents = [
             {
                 "action": "clarify",
-                "receiver_identifier": masked_wallet_num,
+                "receiver_identifier": "{PROMPT_WALLET_TOKEN}",
                 "timezone": "Europe/Moscow",
-                "clarification_question": f"Укажи сумму контракта для {raw_wallet_num}.",
+                "clarification_question": "Укажи сумму контракта для {PROMPT_WALLET_TOKEN}.",
             },
             {
                 "action": "create_smart_contract",
                 "amount": "250.00",
-                "receiver_identifier": masked_wallet_num,
+                "receiver_identifier": "{PROMPT_WALLET_TOKEN}",
                 "scheduled_at": future_sched,
             },
         ]
@@ -1789,6 +1803,7 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
         assert raw_wallet_num not in clarify_res.message
         assert masked_wallet_num in clarify_res.message
         assert raw_wallet_num not in model.intent_calls[-1][1]
+        assert masked_wallet_num not in model.intent_calls[-1][1]
         assert _find_sqlite_text(sup_db, raw_wallet_num) is None
         saved_ctx = digital_store.get_dialog_context("t-pan-sc", "alice")
         assert saved_ctx is not None
@@ -1798,7 +1813,9 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
         sc_draft = sup.run("Сумма 250 на послезавтра", client_id="alice", thread_id="t-pan-sc")
         assert sc_draft.status == "awaiting_confirmation"
         assert raw_wallet_num not in model.intent_calls[-1][1]
-        assert masked_wallet_num in model.intent_calls[-1][1]
+        assert masked_wallet_num not in model.intent_calls[-1][1]
+        assert "*" not in model.intent_calls[-1][1]
+        assert "[WALLET_" in model.intent_calls[-1][1]
         assert sc_draft.confirmation is not None
         assert sc_draft.confirmation["details"]["to_wallet"] == masked_wallet_num
         assert raw_wallet_num not in canonical_json(sc_draft.confirmation)
@@ -1810,11 +1827,11 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
             {
                 "action": "create_smart_contract",
                 "amount": "200.00",
-                "receiver_identifier": masked_wallet_num,
+                "receiver_identifier": "{PROMPT_WALLET_TOKEN}",
             }
         ]
         missing_res = sup.run(
-            f"Контракт на {obfuscated_num} на 200 рублей",
+            f"Контракт на кошелёк {obfuscated_num} на 200 рублей",
             client_id="alice",
             thread_id="t-pan-missing",
         )
@@ -1833,7 +1850,7 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
             {
                 "action": "create_smart_contract",
                 "amount": "300.00",
-                "receiver_identifier": masked_wallet_num,
+                "receiver_identifier": "{PROMPT_WALLET_TOKEN}",
                 "timezone": "Europe/Moscow",
                 "expires_at": future_exp,
                 "required_events": ["delivery_confirmed"],
@@ -1858,13 +1875,13 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
         model.intents = [
             {
                 "action": "clarify",
-                "receiver_identifier": "5555********8888",
+                "receiver_identifier": "{PROMPT_WALLET_TOKEN}",
                 "timezone": "Europe/Moscow",
                 "clarification_question": "Укажи сумму.",
             }
         ]
         blocked_clarify = sup.run(
-            f"Контракт на {blocked_raw_num}",
+            f"Контракт на кошелёк {blocked_raw_num}",
             client_id="alice",
             thread_id="t-pan-blocked",
         )
@@ -1875,13 +1892,13 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
         model.intents = [
             {
                 "action": "clarify",
-                "receiver_identifier": alice_masked_num,
+                "receiver_identifier": "{PROMPT_WALLET_TOKEN}",
                 "timezone": "Europe/Moscow",
                 "clarification_question": "Укажи сумму.",
             }
         ]
         self_clarify = sup.run(
-            f"Контракт на свой {alice_raw_num}",
+            f"Контракт на свой кошелёк {alice_raw_num}",
             client_id="alice",
             thread_id="t-pan-self",
         )
@@ -1960,7 +1977,7 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
     # 3. Сквозная проверка через штатный CLI python -m src.agent_runtime с разделителями и буквами
     cli_state_db: Path = live_digital_stack["state_db"]
     model.route = "digital"
-    model.intents = [{"action": "transfer", "receiver_identifier": masked_wallet_num, "amount": "50.00"}]
+    model.intents = [{"action": "transfer", "receiver_identifier": "{PROMPT_WALLET_TOKEN}", "amount": "50.00"}]
     _, cli_draft, _ = _run_cli(
         monkeypatch,
         capsys,
@@ -1969,7 +1986,9 @@ def test_wallet_number_16_digits_masked_in_checkpoints_via_supervisor_and_cli(
     )
     assert cli_draft is not None
     assert cli_draft["status"] == "awaiting_confirmation"
-    assert masked_wallet_num in model.intent_calls[-1][1]
+    assert "[WALLET_" in model.intent_calls[-1][1]
+    assert masked_wallet_num not in model.intent_calls[-1][1]
+    assert "*" not in model.intent_calls[-1][1]
     assert raw_wallet_num not in model.intent_calls[-1][1]
     assert obfuscated_num not in model.intent_calls[-1][1]
     assert cli_draft["confirmation"]["details"]["to_wallet"] == masked_wallet_num

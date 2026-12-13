@@ -5,16 +5,18 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-import json
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..digital.models import mask_wallet_number
 from ..shared import sqlite_utils
 from ..shared.models import mask_account_number, validate_identifier
 from .models import ALL_ANALYTICS_DOMAINS, AnalyticsDomain, canonical_json, sanitize_analytics_text
+
+if TYPE_CHECKING:
+    from ..privacy.store import StateCipher
 
 _FORBIDDEN_SNAPSHOT_KEYS = frozenset(
     {
@@ -135,14 +137,21 @@ def _sanitize_snapshot_value(value: Any, *, field_key: str | None = None) -> Any
     return value
 
 
-def _decode_snapshot_row(row: sqlite3.Row) -> dict[str, Any]:
-    """Преобразует строку таблицы ``analytics_snapshots`` в словарь снимка."""
-    payload = json.loads(row["payload"])
+def _decode_snapshot_row(row: sqlite3.Row, *, state_cipher: StateCipher) -> dict[str, Any]:
+    """Расшифровывает и преобразует строку таблицы ``analytics_snapshots`` в словарь снимка."""
+    row_id = int(row["id"])
+    client_id = str(row["client_id"])
+    payload = state_cipher.decrypt_json(
+        row["payload"],
+        table="analytics_snapshots",
+        row_key=str(row_id),
+        client_id=client_id,
+    )
     if not isinstance(payload, dict):
         raise ValueError("Повреждённый JSON снимка аналитики.")
     return {
-        "id": int(row["id"]),
-        "client_id": row["client_id"],
+        "id": row_id,
+        "client_id": client_id,
         "source": row["source"],
         "connection_id": row["connection_id"],
         "captured_at": row["captured_at"],
@@ -161,10 +170,18 @@ def _snapshot_sort_key(item: dict[str, Any]) -> tuple[datetime, int]:
 class AnalyticsStore:
     """Управляет таблицами снимков и диалогового контекста аналитики в SQLite."""
 
-    def __init__(self, path: str | Path) -> None:
-        """Открывает локальный SQLite-файл или базу в памяти и создаёт таблицы аналитики."""
+    def __init__(self, path: str | Path, *, state_cipher: StateCipher | None = None) -> None:
+        """Открывает локальный SQLite-файл или базу в памяти, настраивает шифрование и таблицы.
+
+        Аргументы:
+            path: Путь к файлу SQLite или ``:memory:``.
+            state_cipher: Необязательный шифратор ``StateCipher`` для защиты колонок ``payload``.
+        """
         self._lock = threading.RLock()
         self._db_path = sqlite_utils._resolve_file_db_path(path)
+        self._state_cipher = (
+            state_cipher if state_cipher is not None else sqlite_utils.resolve_state_cipher(path)
+        )
         self._db = sqlite_utils._open_sqlite(path)
         self._closed = False
         self._db.row_factory = sqlite3.Row
@@ -176,6 +193,11 @@ class AnalyticsStore:
             self._db.close()
             self._closed = True
             raise
+
+    @property
+    def db_path(self) -> Path | None:
+        """Возвращает канонический путь к файлу SQLite либо ``None`` для БД в памяти."""
+        return self._db_path
 
     def close(self) -> None:
         """Закрывает соединение с SQLite."""
@@ -225,13 +247,24 @@ class AnalyticsStore:
         encoded = canonical_json(safe_payload)
 
         with self.transaction() as db:
-            db.execute(
+            cursor = db.execute(
                 """
                 INSERT INTO analytics_snapshots (
                     client_id, source, connection_id, captured_at, history_from, history_to, payload
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (clean_client, clean_source, clean_conn, norm_captured, norm_from, norm_to, encoded),
+                (clean_client, clean_source, clean_conn, norm_captured, norm_from, norm_to, ""),
+            )
+            snapshot_id = str(int(cursor.lastrowid))
+            encrypted_payload = self._state_cipher.encrypt_text(
+                encoded,
+                table="analytics_snapshots",
+                row_key=snapshot_id,
+                client_id=clean_client,
+            )
+            db.execute(
+                "UPDATE analytics_snapshots SET payload = ? WHERE id = ?",
+                (encrypted_payload, int(snapshot_id)),
             )
 
     def get_latest_snapshot(
@@ -277,7 +310,7 @@ class AnalyticsStore:
                     """,
                     (clean_client, clean_source),
                 ).fetchall()
-        decoded = [_decode_snapshot_row(row) for row in rows]
+        decoded = [_decode_snapshot_row(row, state_cipher=self._state_cipher) for row in rows]
         decoded.sort(key=_snapshot_sort_key)
         return decoded
 
@@ -300,7 +333,12 @@ class AnalyticsStore:
             return None
         if row["client_id"] != clean_client:
             raise PermissionError("Доступ к состоянию аналитического диалога другого клиента запрещён.")
-        parsed = json.loads(row["payload"])
+        parsed = self._state_cipher.decrypt_json(
+            row["payload"],
+            table="analytics_dialog_state",
+            row_key=clean_thread,
+            client_id=clean_client,
+        )
         if not isinstance(parsed, dict):
             return None
         parsed["updated_at"] = row["updated_at"]
@@ -331,7 +369,12 @@ class AnalyticsStore:
             "clarification_question": safe_question,
             "updated_at": ts,
         }
-        encoded = canonical_json(context_payload)
+        encoded = self._state_cipher.encrypt_text(
+            canonical_json(context_payload),
+            table="analytics_dialog_state",
+            row_key=clean_thread,
+            client_id=clean_client,
+        )
 
         with self.transaction() as db:
             existing = db.execute(

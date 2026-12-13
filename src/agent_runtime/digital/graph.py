@@ -3,21 +3,28 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import hmac
 import secrets
 import sqlite3
+import threading
 from typing import Any, Literal, TypedDict
 from uuid import uuid4
+import weakref
 
 from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 from pydantic import ValidationError
 
-from ..shared.models import ModelCallError, validate_approval, validate_identifier
+from ..bank.models import mask_card_number
+from ..privacy.engine import PrivacyEngine, get_active_privacy_context
+from ..privacy.errors import PrivacyAuthSecretInputError, PrivacyBindingError, PrivacyEgressViolationError
+from ..privacy.models import SAFE_PLACEHOLDERS, TOKEN_REGEX, EntityCategory, PrivacyPrincipal, PrivacyScope, TrustZone
+from ..privacy.policies import REDACTED_TAG_REGEX, TAG_TO_CATEGORY, UNTRUSTED_REF_PLACEHOLDER, permits_tool_token
+from ..privacy.validator import sanitize_exception_message, sanitize_log_text
+from ..shared.models import ModelCallError, mask_account_number, validate_approval, validate_identifier
 from .author import ContractAuthor
 from .catalog import TemplateCatalog
 from .instructions import DIGITAL_INSTRUCTION
@@ -41,14 +48,12 @@ from .models import (
     canonical_json,
     draft_digest,
     mask_wallet_number,
-    mask_wallet_references,
     normalize_wallet_identifier,
     sanitize_wallet_text,
 )
 from .store import DigitalStore
 from .tools import DigitalTools, _CatalogFailureBridge, _merge_contract_context
 
-_TRANSIENT_DIGITAL_INPUT: ContextVar[str | None] = ContextVar("_TRANSIENT_DIGITAL_INPUT", default=None)
 _DRAFT_TTL = timedelta(minutes=5)
 _INTENT_SCHEMA = DigitalIntent.model_json_schema()
 _READ_CONTEXT_CLEARING_ACTIONS = frozenset(
@@ -96,15 +101,24 @@ class DigitalRuntime:
         author: ContractAuthor | None = None,
         allow_drafts: bool = True,
         clock: Callable[[], datetime] | None = None,
+        privacy_engine: PrivacyEngine | None = None,
     ) -> None:
         """Компилирует подграф цифрового рубля для запросов, подтверждений и сверки."""
         self._service = service
         self._store = store
         self._model = model
         self._catalog = catalog if catalog is not None else TemplateCatalog()
-        self._author = author if author is not None else ContractAuthor(model)
+        self._author = author if author is not None else ContractAuthor(model, privacy_engine=privacy_engine)
+        if privacy_engine is not None:
+            binder = getattr(self._author, "bind_privacy_engine", None)
+            if callable(binder):
+                binder(privacy_engine)
         self._allow_drafts = allow_drafts
         self._clock = clock or (lambda: datetime.now(UTC))
+        self._privacy_engine = privacy_engine
+        self._privacy_lock = threading.Lock()
+        self._owned_privacy_engine: PrivacyEngine | None = None
+        self._finalizer = weakref.finalize(self, _close_optional_engine, self)
         self._tools = DigitalTools(
             service,
             store,
@@ -127,21 +141,71 @@ class DigitalRuntime:
             graph.add_edge(node, END)
         self._graph = graph.compile(checkpointer=False)
 
+    def bind_privacy_engine(self, privacy_engine: PrivacyEngine) -> None:
+        """Подключает общий ``PrivacyEngine`` от ``Supervisor``, если свой ещё не задан."""
+        with self._privacy_lock:
+            if self._privacy_engine is None and self._owned_privacy_engine is None:
+                self._privacy_engine = privacy_engine
+                binder = getattr(self._author, "bind_privacy_engine", None)
+                if callable(binder):
+                    binder(privacy_engine)
+
+    def close(self) -> None:
+        """Закрывает внутренний ``PrivacyEngine``, если он создавался подграфом."""
+        with self._privacy_lock:
+            owned = self._owned_privacy_engine
+            self._owned_privacy_engine = None
+        if owned is not None:
+            owned.close()
+
+    def _get_privacy_engine(self) -> PrivacyEngine:
+        """Возвращает переданный, активный или лениво созданный ``PrivacyEngine``."""
+        if self._privacy_engine is not None:
+            return self._privacy_engine
+        active = get_active_privacy_context()
+        if active is not None:
+            return active.engine
+        with self._privacy_lock:
+            if self._owned_privacy_engine is None:
+                db_path = getattr(self._store, "db_path", None)
+                self._owned_privacy_engine = (
+                    PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.ephemeral()
+                )
+            return self._owned_privacy_engine
+
     def run(self, message: str, *, client_id: str, thread_id: str) -> DigitalResult:
-        """Обрабатывает новый запрос цифрового рубля и при необходимости готовит черновик."""
-        safe_message = sanitize_wallet_text(message) or ""
-        token = _TRANSIENT_DIGITAL_INPUT.set(message)
+        """Обезличивает ввод, обрабатывает новый запрос и при необходимости готовит черновик."""
+        clean_client = validate_identifier(client_id, field_name="client_id")
+        clean_thread = validate_identifier(thread_id, field_name="thread_id")
+        privacy_engine = self._get_privacy_engine()
+        dialog_principal = PrivacyPrincipal(clean_client, PrivacyScope.DIALOG, clean_thread)
+        active = get_active_privacy_context()
+        from_supervisor = (
+            active is not None
+            and active.engine is privacy_engine
+            and active.principal == dialog_principal
+        )
         try:
+            if not from_supervisor:
+                privacy_engine.scan_user_input_or_raise(message, principal=dialog_principal)
+            dep_res = privacy_engine.depersonalize_text(
+                message,
+                principal=dialog_principal,
+                trust_zone=TrustZone.USER_INPUT,
+                allow_existing_tokens=from_supervisor,
+            )
+        except PrivacyAuthSecretInputError as error:
+            return _result("digital_rejected", error.safe_message, clean_thread)
+
+        with privacy_engine.use_principal(dialog_principal):
             return self._invoke(
                 {
                     "mode": "request",
-                    "message": safe_message,
-                    "client_id": validate_identifier(client_id, field_name="client_id"),
-                    "thread_id": validate_identifier(thread_id, field_name="thread_id"),
+                    "message": dep_res.text,
+                    "client_id": clean_client,
+                    "thread_id": clean_thread,
                 }
             )
-        finally:
-            _TRANSIENT_DIGITAL_INPUT.reset(token)
 
     def resume(
         self,
@@ -227,37 +291,70 @@ class DigitalRuntime:
             return _result("digital_error", "Локальное хранилище цифрового рубля недоступно.", state["thread_id"])
 
     def _request(self, state: _State) -> _State:
-        """Разбирает намерение и выполняет чтение, уточнение или подготовку черновика."""
+        """Обезличивает сообщение и контекст, разбирает намерение и исполняет допустимое действие."""
         thread_id = state["thread_id"]
         client_id = state["client_id"]
         if self._model is None:
             return {"outcome": _result("digital_error", "Модель ветки цифрового рубля недоступна.", thread_id)}
 
-        pending_context = self._store.get_dialog_context(thread_id, client_id)
-        transient_raw = _TRANSIENT_DIGITAL_INPUT.get()
-        user_message = (
-            transient_raw if isinstance(transient_raw, str) and transient_raw.strip() else state["message"]
+        privacy_engine = self._get_privacy_engine()
+        dialog_principal = PrivacyPrincipal(client_id, PrivacyScope.DIALOG, thread_id)
+        active = get_active_privacy_context()
+        from_supervisor = (
+            active is not None
+            and active.engine is privacy_engine
+            and active.principal == dialog_principal
         )
-        safe_user_message, wallet_references = mask_wallet_references(user_message)
+
+        pending_context = self._store.get_dialog_context(thread_id, client_id)
+        try:
+            safe_user_message = privacy_engine.depersonalize_text(
+                state["message"],
+                principal=dialog_principal,
+                trust_zone=TrustZone.USER_INPUT,
+                allow_existing_tokens=from_supervisor,
+            ).text
+        except PrivacyAuthSecretInputError as error:
+            return {"outcome": _result("digital_rejected", error.safe_message, thread_id)}
+
         model_input = safe_user_message
         if pending_context:
+            sanitized_context = _sanitize_context_for_model(
+                pending_context,
+                privacy_engine=privacy_engine,
+                principal=dialog_principal,
+            )
             model_input = canonical_json(
                 {
                     "user_message": safe_user_message,
-                    "pending_context": _sanitize_context_for_model(pending_context),
+                    "pending_context": sanitized_context,
                 }
             )
         try:
-            raw = self._model.generate_structured(DIGITAL_INSTRUCTION, model_input, response_schema=_INTENT_SCHEMA)
+            with privacy_engine.use_principal(dialog_principal):
+                raw = self._model.generate_structured(
+                    DIGITAL_INSTRUCTION,
+                    model_input,
+                    response_schema=_INTENT_SCHEMA,
+                )
             if not isinstance(raw, str) or len(raw) > 16_384:
                 raise ModelCallError
             intent = DigitalIntent.model_validate_json(raw)
+        except PrivacyEgressViolationError as error:
+            if from_supervisor:
+                raise
+            return {"outcome": _result("digital_rejected", error.safe_message, thread_id)}
         except ModelCallError:
             return {"outcome": _result("model_error", "Модель ветки цифрового рубля недоступна.", thread_id)}
         except ValidationError:
             return {"outcome": _result("digital_clarify", "Уточни запрос по цифровому рублю.", thread_id)}
 
-        intent = _resolve_wallet_destination(intent, wallet_references, pending_context=pending_context)
+        intent, used_tokens = _resolve_wallet_destination(
+            intent,
+            privacy_engine=privacy_engine,
+            principal=dialog_principal,
+            pending_context=pending_context,
+        )
 
         if intent.action == "clarify":
             try:
@@ -283,20 +380,29 @@ class DigitalRuntime:
                 )
             ):
                 self._store.save_dialog_context(thread_id, client_id, merged)
+            resolved_question = (
+                _resolve_display_text_tokens(
+                    intent.clarification_question,
+                    privacy_engine=privacy_engine,
+                    principal=dialog_principal,
+                )
+                if intent.clarification_question is not None
+                else None
+            )
             question = (
-                sanitize_wallet_text(intent.clarification_question)
+                sanitize_wallet_text(resolved_question)
                 or "Уточни параметры операции с цифровым рублём."
             )
             return {"outcome": _result("digital_clarify", question, thread_id)}
 
         try:
-            outcome = self._dispatch(intent, client_id=client_id, thread_id=thread_id)
+            outcome = self._dispatch(intent, client_id=client_id, thread_id=thread_id, tokens=used_tokens)
         except _CatalogFailureBridge as error:
             outcome = _result(
                 "digital_error",
                 "Поиск шаблона контракта недоступен из-за ошибки каталога.",
                 thread_id,
-                {"catalog_outcome": "catalog_error", "error": str(error)},
+                {"catalog_outcome": "catalog_error", "error": sanitize_log_text(str(error))},
             )
         except (
             DigitalClarification,
@@ -309,7 +415,14 @@ class DigitalRuntime:
             outcome = _preflight_failure(error, thread_id)
         return {"outcome": outcome}
 
-    def _dispatch(self, intent: DigitalIntent, *, client_id: str, thread_id: str) -> DigitalResult:
+    def _dispatch(
+        self,
+        intent: DigitalIntent,
+        *,
+        client_id: str,
+        thread_id: str,
+        tokens: tuple[str, ...] = (),
+    ) -> DigitalResult:
         """Маршрутизирует проверенное намерение в чтение, сверку контракта или подготовку черновика."""
         action = intent.action
         now = self._clock()
@@ -324,6 +437,7 @@ class DigitalRuntime:
                 thread_id=thread_id,
                 now=now,
                 contract_hash=contract_hash,
+                tokens=tokens,
             )
 
         if action == "reconcile_contract":
@@ -608,8 +722,9 @@ class DigitalRuntime:
         contract_hash: str | None = None,
         previous: DigitalOperation | None = None,
         replace_pending: bool = True,
+        tokens: tuple[str, ...] = (),
     ) -> DigitalResult:
-        """Сохраняет черновик в SQLite и возвращает данные согласования пользователю."""
+        """Сохраняет черновик с привязкой §13 в SQLite и возвращает данные согласования."""
         if previous is None and replace_pending:
             previous = self._store.find(thread_id, client_id)
         operation = DigitalOperation(
@@ -625,6 +740,20 @@ class DigitalRuntime:
             contract_hash=contract_hash,
         )
         operation = replace(operation, draft_hash=draft_digest(operation))
+        privacy_engine = self._get_privacy_engine()
+        try:
+            privacy_engine.create_draft_binding(
+                operation_id=operation.operation_id,
+                client_id=client_id,
+                thread_id=thread_id,
+                domain="digital",
+                draft_hash=operation.draft_hash,
+                resolved_details=operation.details,
+                tokens=tokens,
+                ttl_seconds=max(1.0, (operation.expires_at - operation.prepared_at).total_seconds()),
+            )
+        except PrivacyBindingError as error:
+            raise DigitalRejectedError(error.safe_message) from None
         self._store.save_draft(operation, replace_op=previous)
         return _draft_result(operation)
 
@@ -665,6 +794,21 @@ class DigitalRuntime:
             self._store.finish(operation.operation_id, ("draft",), "rejected", {"reason": "Срок согласия истёк."})
             return {"outcome": self._latest(operation)}
 
+        privacy_engine = self._get_privacy_engine()
+        try:
+            privacy_engine.verify_draft_binding(
+                operation_id=operation.operation_id,
+                client_id=client_id,
+                thread_id=thread_id,
+                domain="digital",
+                draft_hash=operation.draft_hash,
+                resolved_details=operation.details,
+                consume=False,
+            )
+        except PrivacyBindingError as error:
+            self._store.finish(operation.operation_id, ("draft",), "rejected", {"reason": error.safe_message})
+            return {"outcome": self._latest(operation)}
+
         try:
             self._tools.recheck_before_send(operation.action, operation.details, client_id)
             if self._store.begin_send(operation, sent_at=now, nonce=secrets.token_urlsafe(32)):
@@ -684,12 +828,24 @@ class DigitalRuntime:
             return {"outcome": _preflight_failure(error, thread_id)}
 
     def _send(self, operation: DigitalOperation) -> DigitalResult:
-        """Выполняет один сетевой запрос и сохраняет итоговую квитанцию или неопределённость."""
+        """Выполняет один сетевой запрос после проверки §13 и погашает привязку при завершении."""
+        privacy_engine = self._get_privacy_engine()
         try:
+            privacy_engine.verify_draft_binding(
+                operation_id=operation.operation_id,
+                client_id=operation.client_id,
+                thread_id=operation.thread_id,
+                domain="digital",
+                draft_hash=operation.draft_hash,
+                resolved_details=operation.details,
+                consume=False,
+            )
             if self._clock() >= operation.expires_at:
                 raise DigitalRejectedError("Срок согласия истёк до отправки операции.")
             outcome = self._service.execute(operation)
-            self._record_success(operation, outcome)
+            self._record_success(operation, outcome, consume_binding=True)
+        except PrivacyBindingError as error:
+            self._store.finish(operation.operation_id, ("sending",), "rejected", {"reason": error.safe_message})
         except DigitalProvenRejectionError as error:
             self._store.finish(
                 operation.operation_id,
@@ -750,8 +906,14 @@ class DigitalRuntime:
             pass
         return self._latest(operation)
 
-    def _record_success(self, operation: DigitalOperation, outcome: dict[str, Any]) -> None:
-        """Фиксирует завершение операции и обновляет локальный журнал смарт-контрактов."""
+    def _record_success(
+        self,
+        operation: DigitalOperation,
+        outcome: dict[str, Any],
+        *,
+        consume_binding: bool = False,
+    ) -> None:
+        """Фиксирует завершение операции, обновляет журнал контрактов и погашает привязку §13."""
         enriched = dict(outcome)
         if operation.action == "create_smart_contract":
             req = operation.details["request"]
@@ -772,6 +934,15 @@ class DigitalRuntime:
             self._store.finish_contract_cancellation(operation, enriched)
         else:
             self._store.finish(operation.operation_id, ("sending", "uncertain"), "completed", enriched)
+        if consume_binding:
+            self._get_privacy_engine().consume_draft_binding(
+                operation_id=operation.operation_id,
+                client_id=operation.client_id,
+                thread_id=operation.thread_id,
+                domain="digital",
+                draft_hash=operation.draft_hash,
+                resolved_details=operation.details,
+            )
 
     def _latest(self, operation: DigitalOperation) -> DigitalResult:
         """Возвращает актуальный результат операции после записи или истечения срока."""
@@ -885,9 +1056,16 @@ def _operation_result(operation: DigitalOperation) -> DigitalResult:
     return _result(status, message, operation.thread_id, _operation_data(operation))
 
 
+def _close_optional_engine(runtime: DigitalRuntime) -> None:
+    """Закрывает внутренний ``PrivacyEngine`` при уничтожении ``DigitalRuntime``."""
+    owned = getattr(runtime, "_owned_privacy_engine", None)
+    if owned is not None:
+        owned.close()
+
+
 def _preflight_failure(error: Exception, thread_id: str) -> DigitalResult:
     """Преобразует проверенные исключения подготовки в безопасный статус подграфа."""
-    safe_message = sanitize_wallet_text(str(error)) or ""
+    safe_message = sanitize_wallet_text(sanitize_exception_message(error)) or ""
     if isinstance(error, DigitalClarification):
         safe_data = _sanitize_error_data(error.data) if error.data is not None else None
         return _result("digital_clarify", safe_message, thread_id, safe_data)
@@ -908,14 +1086,36 @@ def _same_amount(left: object, right: object) -> bool:
     return left_dec.is_finite() and right_dec.is_finite() and left_dec == right_dec
 
 
-def _sanitize_context_for_model(context: dict[str, Any]) -> dict[str, Any]:
-    """Удаляет внутренние идентификаторы и маскирует строки контекста перед вызовом модели."""
-    sanitized: dict[str, Any] = {}
+def _sanitize_context_for_model(
+    context: dict[str, Any],
+    *,
+    privacy_engine: PrivacyEngine,
+    principal: PrivacyPrincipal,
+) -> dict[str, Any]:
+    """Удаляет внутренние идентификаторы, заменяет маски на токены ``[WALLET_...]`` и очищает контекст."""
+    wallet_hint = context.get("resolved_receiver_wallet_id")
+    hint_str = str(wallet_hint) if isinstance(wallet_hint, str) and wallet_hint.strip() else None
+    prepared: dict[str, Any] = {}
     for key, value in context.items():
         if key == "resolved_receiver_wallet_id":
             continue
-        sanitized[key] = _sanitize_error_data(value)
-    return sanitized
+        if key in ("receiver_wallet_masked", "receiver_identifier") and isinstance(value, str) and value.strip():
+            prepared[key] = privacy_engine.tokenize_value(
+                value,
+                category=EntityCategory.WALLET,
+                principal=principal,
+                field_path="pending_context.wallet_number",
+                canonical_hint=hint_str,
+            )
+            continue
+        prepared[key] = value
+    return privacy_engine.depersonalize_structured(
+        prepared,
+        principal=principal,
+        trust_zone=TrustZone.TRUSTED_TOOL,
+        allow_existing_tokens=True,
+        field_path="pending_context",
+    )
 
 
 def _sanitize_error_data(value: Any, *, field_key: str | None = None) -> Any:
@@ -931,38 +1131,153 @@ def _sanitize_error_data(value: Any, *, field_key: str | None = None) -> Any:
     return value
 
 
+def _contains_forbidden_placeholder(text: str) -> bool:
+    """Проверяет наличие защитных плейсхолдеров или символов маски в поле получателя."""
+    if any(placeholder in text for placeholder in SAFE_PLACEHOLDERS):
+        return True
+    return REDACTED_TAG_REGEX.search(text) is not None
+
+
+def _resolve_display_text_tokens(
+    text: str,
+    *,
+    privacy_engine: PrivacyEngine,
+    principal: PrivacyPrincipal,
+) -> str:
+    """В произвольном вопросе модели допускает лишь маски платёжных реквизитов."""
+    def _replace(match: Any) -> str:
+        tok = match.group(0)
+        cat = TAG_TO_CATEGORY.get(match.group(1))
+        if cat not in (EntityCategory.CARD, EntityCategory.ACCOUNT, EntityCategory.WALLET):
+            return UNTRUSTED_REF_PLACEHOLDER
+        resolved = privacy_engine.resolve_token(tok, principal=principal, strict=False)
+        if resolved == UNTRUSTED_REF_PLACEHOLDER:
+            return UNTRUSTED_REF_PLACEHOLDER
+        if cat == EntityCategory.CARD:
+            return mask_card_number(resolved)
+        if cat == EntityCategory.ACCOUNT:
+            return mask_account_number(resolved)
+        return mask_wallet_number(resolved)
+
+    replaced = TOKEN_REGEX.sub(_replace, text)
+    return sanitize_wallet_text(replaced) or replaced
+
+
 def _resolve_wallet_destination(
     intent: DigitalIntent,
-    references: dict[str, str | None],
     *,
+    privacy_engine: PrivacyEngine,
+    principal: PrivacyPrincipal,
     pending_context: dict[str, Any] | None = None,
-) -> DigitalIntent:
-    """Восстанавливает однозначный номер кошелька из маски и санитизирует текстовые поля."""
+) -> tuple[DigitalIntent, tuple[str, ...]]:
+    """Восстанавливает подтверждённые токены получателя и санитизирует текстовые поля."""
     updates: dict[str, Any] = {}
-    safe_question = sanitize_wallet_text(intent.clarification_question)
-    if safe_question != intent.clarification_question:
-        updates["clarification_question"] = safe_question
-    safe_reason = sanitize_wallet_text(intent.reason)
-    if safe_reason != intent.reason:
-        updates["reason"] = safe_reason
+    used_tokens: list[str] = []
+
+    if intent.clarification_question is not None:
+        safe_question = _resolve_display_text_tokens(
+            intent.clarification_question,
+            privacy_engine=privacy_engine,
+            principal=principal,
+        )
+        if safe_question != intent.clarification_question:
+            updates["clarification_question"] = safe_question
+
+    if intent.reason is not None:
+        if TOKEN_REGEX.search(intent.reason) or _contains_forbidden_placeholder(intent.reason):
+            return DigitalIntent(action="clarify", clarification_question="Уточни причину без персональных данных."), ()
+        safe_reason = sanitize_wallet_text(intent.reason)
+        if safe_reason != intent.reason:
+            updates["reason"] = safe_reason
 
     for field in ("amount", "condition_type", "timezone", "scheduled_at", "expires_at"):
         val = getattr(intent, field)
         if isinstance(val, str):
+            if TOKEN_REGEX.search(val) is not None or _contains_forbidden_placeholder(val):
+                return (
+                    DigitalIntent(
+                        action="clarify",
+                        clarification_question="Уточни параметры операции с цифровым рублём.",
+                    ),
+                    (),
+                )
             sanitized_val = sanitize_wallet_text(val)
             if sanitized_val != val:
                 updates[field] = sanitized_val
 
+    for id_field in ("contract_id", "operation_id", "bank_account_id"):
+        id_val = getattr(intent, id_field)
+        if isinstance(id_val, str) and (
+            TOKEN_REGEX.search(id_val) is not None or _contains_forbidden_placeholder(id_val)
+        ):
+            return (
+                DigitalIntent(
+                    action="clarify",
+                    clarification_question="Уточни идентификатор операции или счёта.",
+                ),
+                (),
+            )
+
     dest = intent.receiver_identifier
     if dest is not None:
-        if dest in references:
-            raw_digits = references[dest]
-            if raw_digits is None:
-                return DigitalIntent(
+        if _contains_forbidden_placeholder(dest):
+            return (
+                DigitalIntent(
                     action="clarify",
                     clarification_question="Укажи один однозначный номер или идентификатор кошелька получателя.",
+                ),
+                (),
+            )
+        if TOKEN_REGEX.search(dest):
+            stripped = dest.strip()
+            if not permits_tool_token(stripped, EntityCategory.WALLET):
+                return DigitalIntent(action="clarify", clarification_question="Уточни кошелёк получателя."), ()
+            try:
+                resolved = privacy_engine.resolve_token(stripped, principal=principal, strict=True)
+            except PrivacyBindingError:
+                return (
+                    DigitalIntent(
+                        action="clarify",
+                        clarification_question="Укажи один однозначный номер или идентификатор кошелька получателя.",
+                    ),
+                    (),
                 )
-            updates["receiver_identifier"] = raw_digits
+            if "*" in resolved or "•" in resolved:
+                is_context_echo = (
+                    intent.action in ("create_smart_contract", "clarify")
+                    and isinstance(pending_context, dict)
+                    and bool(pending_context.get("resolved_receiver_wallet_id"))
+                    and resolved
+                    in (
+                        pending_context.get("receiver_wallet_masked"),
+                        pending_context.get("receiver_identifier"),
+                    )
+                )
+                if not is_context_echo:
+                    return (
+                        DigitalIntent(
+                            action="clarify",
+                            clarification_question=(
+                                "Укажи полный номер или идентификатор кошелька получателя без маскировки."
+                            ),
+                        ),
+                        (),
+                    )
+                used_tokens.append(stripped)
+                updates["receiver_identifier"] = resolved
+            else:
+                normalized = normalize_wallet_identifier(resolved)
+                is_compact_digits = normalized.isascii() and normalized.isdigit() and 13 <= len(normalized) <= 19
+                if not is_compact_digits and sanitize_wallet_text(resolved) != resolved:
+                    return (
+                        DigitalIntent(
+                            action="clarify",
+                            clarification_question="Укажи один номер или идентификатор кошелька получателя.",
+                        ),
+                        (),
+                    )
+                used_tokens.append(stripped)
+                updates["receiver_identifier"] = normalized
         elif "*" in dest:
             is_context_echo = (
                 intent.action in ("create_smart_contract", "clarify")
@@ -975,19 +1290,28 @@ def _resolve_wallet_destination(
                 )
             )
             if not is_context_echo:
-                return DigitalIntent(
-                    action="clarify",
-                    clarification_question="Укажи полный номер или идентификатор кошелька получателя без маскировки.",
+                return (
+                    DigitalIntent(
+                        action="clarify",
+                        clarification_question=(
+                            "Укажи полный номер или идентификатор кошелька получателя без маскировки."
+                        ),
+                    ),
+                    (),
                 )
         else:
             normalized = normalize_wallet_identifier(dest)
             is_compact_digits = normalized.isascii() and normalized.isdigit() and 13 <= len(normalized) <= 19
             if not is_compact_digits and sanitize_wallet_text(dest) != dest:
-                return DigitalIntent(
-                    action="clarify",
-                    clarification_question="Укажи один номер или идентификатор кошелька получателя.",
+                return (
+                    DigitalIntent(
+                        action="clarify",
+                        clarification_question="Укажи один номер или идентификатор кошелька получателя.",
+                    ),
+                    (),
                 )
             if normalized != dest:
                 updates["receiver_identifier"] = normalized
 
-    return intent.model_copy(update=updates) if updates else intent
+    resolved_intent = intent.model_copy(update=updates) if updates else intent
+    return resolved_intent, tuple(dict.fromkeys(used_tokens))

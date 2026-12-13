@@ -10,6 +10,8 @@ from typing import Any, get_args
 
 import httpx
 
+from ..privacy.engine import get_active_privacy_context, validate_active_llm_egress
+from ..privacy.validator import EgressValidator
 from .models import ModelCallError, Route
 
 _TIMEOUT_SECONDS = 150.0
@@ -72,13 +74,20 @@ class VertexModelConfig:
 class VertexModel:
     """Выполняет одно обращение к Gemini в выделенном процессе рантайма."""
 
-    def __init__(self, config: VertexModelConfig) -> None:
-        """Настраивает прямой вызов через LiteLLM.
+    def __init__(
+        self,
+        config: VertexModelConfig,
+        *,
+        egress_validator: EgressValidator | None = None,
+    ) -> None:
+        """Настраивает прямой вызов через LiteLLM и необязательный валидатор исходящих данных.
 
         Аргументы:
             config: Проверенная конфигурация проекта, модели и региона Vertex AI.
+            egress_validator: Необязательный явный валидатор ПДн; при ``None`` берётся активный контекст.
         """
         self._config = config
+        self._egress_validator = egress_validator
         self._sdk = _load_litellm()
 
     def generate(self, instruction: str, message: str) -> str:
@@ -93,6 +102,7 @@ class VertexModel:
 
         Вызывает:
             ModelCallError: Вызов SDK прерван, переопределён или вернул некорректный ответ.
+            PrivacyEgressViolationError: Исходящий запрос содержит незащищённые ПДн, секреты или чужие токены.
         """
         return self.generate_structured(instruction, message, response_schema=_default_route_schema())
 
@@ -115,6 +125,7 @@ class VertexModel:
 
         Вызывает:
             ModelCallError: Обнаружено переопределение маршрута/обработчиков или отказ модели.
+            PrivacyEgressViolationError: Исходящий запрос содержит незащищённые ПДн, секреты или чужие токены.
         """
         if any(os.environ.get(name) for name in _VERTEX_OVERRIDES):
             raise ModelCallError(_REQUEST_ERROR)
@@ -129,6 +140,24 @@ class VertexModel:
             or self._sdk.global_disable_no_log_param
         ):
             raise ModelCallError(_REQUEST_ERROR)
+
+        if self._egress_validator is not None:
+            active_ctx = get_active_privacy_context()
+            self._egress_validator.validate_llm_egress(
+                instruction=instruction,
+                message=message,
+                response_schema=response_schema,
+                principal=active_ctx.principal if active_ctx is not None else None,
+                extra_allowed_principals=(
+                    active_ctx.extra_allowed_principals if active_ctx is not None else ()
+                ),
+            )
+        else:
+            validate_active_llm_egress(
+                instruction=instruction,
+                message=message,
+                response_schema=response_schema,
+            )
 
         try:
             with httpx.Client(timeout=_TIMEOUT_SECONDS, verify=True, follow_redirects=False, trust_env=False) as http:

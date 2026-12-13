@@ -9,6 +9,7 @@ from decimal import InvalidOperation
 import re
 import sqlite3
 from typing import Any, TypedDict
+import weakref
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langgraph.graph import END, START, StateGraph
@@ -18,6 +19,15 @@ from pydantic import ValidationError
 from ..bank.models import BankServiceReadError
 from ..digital.models import DigitalReadError
 from ..invest.models import InvestReadError
+from ..privacy import (
+    PrivacyAuthSecretInputError,
+    PrivacyEngine,
+    PrivacyError,
+    PrivacyPrincipal,
+    PrivacyScope,
+    TrustZone,
+    get_active_privacy_context,
+)
 from ..shared.models import AnalyticsAccessDenied, ModelCallError, validate_identifier
 from .engine import (
     DomainDataset,
@@ -112,11 +122,15 @@ class AnalyticsRuntime:
         invest_reader: AnalyticsInvestReader | None = None,
         digital_reader: AnalyticsDigitalReader | None = None,
         clock: Callable[[], datetime] | None = None,
+        privacy_engine: PrivacyEngine | None = None,
     ) -> None:
         """Компилирует граф без передачи модели доступа к HTTP-клиентам или хранилищу."""
         self._store = store
         self._model = model
         self._clock = clock or _utc_now
+        self._privacy_engine = privacy_engine
+        self._owns_privacy_engine = False
+        self._privacy_finalizer: weakref.finalize | None = None
         self._connections: dict[AnalyticsDomain, str] = {}
         self._readers: dict[AnalyticsDomain, Callable[[str, bool, datetime], SourceSnapshot]] = {}
         bank_reader = wrap_bank_reader(bank_reader)
@@ -140,6 +154,44 @@ class AnalyticsRuntime:
         graph.add_edge(START, "report")
         graph.add_edge("report", END)
         self._graph = graph.compile()
+
+    def bind_privacy_engine(self, privacy_engine: PrivacyEngine) -> None:
+        """Подключает общий движок защиты ПДн и освобождает собственный при наличии."""
+        if (
+            self._owns_privacy_engine
+            and self._privacy_engine is not None
+            and self._privacy_engine is not privacy_engine
+        ):
+            if self._privacy_finalizer is not None:
+                self._privacy_finalizer.detach()
+                self._privacy_finalizer = None
+            self._privacy_engine.close()
+        self._privacy_engine = privacy_engine
+        self._owns_privacy_engine = False
+
+    def close(self) -> None:
+        """Закрывает внутренний движок защиты ПДн, если он был создан локально."""
+        if self._privacy_finalizer is not None:
+            self._privacy_finalizer.detach()
+            self._privacy_finalizer = None
+        if self._owns_privacy_engine and self._privacy_engine is not None:
+            self._privacy_engine.close()
+        self._owns_privacy_engine = False
+        self._privacy_engine = None
+
+    def _get_privacy_engine(self) -> PrivacyEngine:
+        """Возвращает привязанный движок защиты ПДн либо лениво открывает его для хранилища."""
+        if self._privacy_engine is not None:
+            return self._privacy_engine
+        raw_db_path = getattr(self._store, "db_path", None)
+        if raw_db_path is not None and str(raw_db_path).strip() not in ("", ":memory:"):
+            engine = PrivacyEngine.from_db_path(raw_db_path)
+        else:
+            engine = PrivacyEngine.ephemeral()
+        self._privacy_engine = engine
+        self._owns_privacy_engine = True
+        self._privacy_finalizer = weakref.finalize(self, engine.close)
+        return engine
 
     def can_continue(self, message: str, *, client_id: str, thread_id: str) -> bool:
         """Распознаёт самостоятельный ответ с периодом для открытого уточнения владельца."""
@@ -177,14 +229,42 @@ class AnalyticsRuntime:
         """Возвращает результат аналитики, не затрагивая журналы и черновики денежных операций."""
         clean_client = validate_identifier(client_id, field_name="client_id")
         clean_thread = validate_identifier(thread_id, field_name="thread_id")
-        with tracing_context(enabled=False, parent=False):
-            result = self._graph.invoke(
-                {
-                    "message": sanitize_analytics_text(message) or "",
-                    "client_id": clean_client,
-                    "thread_id": clean_thread,
-                }
+        dialog_principal = PrivacyPrincipal(clean_client, PrivacyScope.DIALOG, clean_thread)
+        active_ctx = get_active_privacy_context()
+        from_supervisor = (
+            active_ctx is not None
+            and active_ctx.principal.owner_client_id == clean_client
+            and active_ctx.principal.scope == PrivacyScope.DIALOG
+            and active_ctx.principal.scope_id == clean_thread
+        )
+        engine = active_ctx.engine if active_ctx is not None else self._get_privacy_engine()
+        try:
+            if not from_supervisor:
+                engine.scan_user_input_or_raise(
+                    message, principal=dialog_principal, field_path="analytics.message"
+                )
+            depersonalized = engine.depersonalize_text(
+                message,
+                principal=dialog_principal,
+                trust_zone=TrustZone.USER_INPUT,
+                allow_existing_tokens=from_supervisor,
+                field_path="analytics.message",
             )
+        except PrivacyAuthSecretInputError as error:
+            return {"status": "analytics_rejected", "message": error.safe_message}
+        except PrivacyError as error:
+            return {"status": "analytics_rejected", "message": error.safe_message}
+
+        safe_message = sanitize_analytics_text(depersonalized.text) or ""
+        with tracing_context(enabled=False, parent=False):
+            with engine.use_principal(dialog_principal):
+                result = self._graph.invoke(
+                    {
+                        "message": safe_message,
+                        "client_id": clean_client,
+                        "thread_id": clean_thread,
+                    }
+                )
         return result["outcome"]
 
     def _build_report(self, state: _State) -> _State:
@@ -193,7 +273,16 @@ class AnalyticsRuntime:
         thread_id = state["thread_id"]
         now = self._clock().astimezone(UTC)
         pending = self._store.get_dialog_state(thread_id=thread_id, client_id=client_id)
-        intent = self._resolve_intent(state["message"], pending, now)
+        try:
+            intent = self._resolve_intent(
+                state["message"],
+                pending,
+                now,
+                client_id=client_id,
+                thread_id=thread_id,
+            )
+        except PrivacyError as error:
+            return {"outcome": {"status": "analytics_rejected", "message": error.safe_message}}
         try:
             period = resolve_period_bounds(intent, now_utc=now)
         except PeriodClarificationError as error:
@@ -247,7 +336,13 @@ class AnalyticsRuntime:
         return {"outcome": {"status": status, "message": _format_report(report), "analytics_data": report}}
 
     def _resolve_intent(
-        self, message: str, pending: dict[str, Any] | None, now: datetime
+        self,
+        message: str,
+        pending: dict[str, Any] | None,
+        now: datetime,
+        *,
+        client_id: str = "",
+        thread_id: str = "",
     ) -> AnalyticsIntent:
         """Использует только проверенное намерение, с локальным разбором при отказе модели."""
         mode = _data_mode(message, pending)
@@ -265,13 +360,27 @@ class AnalyticsRuntime:
                 }
                 if pending is not None else None
             )
-            payload = canonical_json(
-                {"request": message, "now_utc": now.isoformat(), "pending_dialog_context": safe_context}
+            active_ctx = get_active_privacy_context()
+            engine = active_ctx.engine if active_ctx is not None else self._get_privacy_engine()
+            principal = (
+                active_ctx.principal
+                if active_ctx is not None
+                else PrivacyPrincipal(client_id or "__analytics", PrivacyScope.DIALOG, thread_id or "analytics")
             )
+            raw_payload = {"request": message, "now_utc": now.isoformat(), "pending_dialog_context": safe_context}
+            safe_payload = engine.depersonalize_structured(
+                raw_payload,
+                principal=principal,
+                trust_zone=TrustZone.TRUSTED_TOOL,
+                allow_existing_tokens=True,
+                field_path="analytics.intent_payload",
+            )
+            payload = canonical_json(safe_payload)
             try:
-                response = self._model.generate_structured(
-                    ANALYTICS_INTENT_INSTRUCTION, payload, response_schema=ANALYTICS_INTENT_JSON_SCHEMA
-                )
+                with engine.use_principal(principal):
+                    response = self._model.generate_structured(
+                        ANALYTICS_INTENT_INSTRUCTION, payload, response_schema=ANALYTICS_INTENT_JSON_SCHEMA
+                    )
                 if isinstance(response, str) and len(response) <= _INTENT_LIMIT:
                     parsed = AnalyticsIntent.model_validate_json(response)
                     has_model_bounds = (

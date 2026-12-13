@@ -462,7 +462,10 @@ def test_supervisor_reply_masks_pan_and_root_checkpoint_hides_pan_in_message(tmp
         assert res.model_text is not None
         assert "4276123456789012" not in res.model_text
         assert "4276********9012" in res.model_text
-        assert model.inputs == ["Статус карты 4276********1111"]
+        assert len(model.inputs) == 1
+        assert "[CARD_" in model.inputs[0]
+        assert "4276999900001111" not in model.inputs[0]
+        assert "4276********1111" not in model.inputs[0]
 
         with sqlite3.connect(db_file) as conn:
             blobs = b"".join(r[0] for r in conn.execute("SELECT blob FROM checkpoint_blobs WHERE blob IS NOT NULL"))
@@ -471,5 +474,7 @@ def test_supervisor_reply_masks_pan_and_root_checkpoint_hides_pan_in_message(tmp
             assert b"4276999900001111" not in writes
             assert b"4276123456789012" not in blobs
             assert b"4276123456789012" not in writes
+            assert b"4276********1111" not in blobs
+            assert b"4276********9012" not in writes
     finally:
         cp.close()

@@ -15,8 +15,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 import uvicorn
 
-from .execution import execute, validate_configuration
+from .execution import execute, install_privacy_log_filter, validate_configuration
 from .jobs import JobError, Jobs
+from .privacy import PrivacyError, PrivacyKeyError, PrivacyStorageError
 from .service_auth import Principal, RequestVerifier
 from .shared.models import validate_identifier
 from .supervisor import MAX_MESSAGE_LENGTH
@@ -97,6 +98,7 @@ async def _authorize(request: Request, scope: str, *, payload: bool = False) -> 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Проверяет конфигурацию и открывает единую очередь. При остановке завершает её работников."""
+    install_privacy_log_filter()
     path = os.environ["AGENT_RUNTIME_STATE_DB"].strip()
     if not path or path == ":memory:":
         raise ValueError("Для API нужен файл AGENT_RUNTIME_STATE_DB.")
@@ -115,12 +117,19 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 def _create_app() -> FastAPI:
     """Собирает API без схемы, отладочных страниц и перенаправлений."""
+    install_privacy_log_filter()
     app = FastAPI(openapi_url=None, redirect_slashes=False, lifespan=_lifespan)
 
     @app.exception_handler(JobError)
     async def job_error(request: Request, error: JobError) -> JSONResponse:
         """Возвращает согласованный код без внутренних деталей."""
         return JSONResponse({"detail": error.code}, status_code=error.status_code)
+
+    @app.exception_handler(PrivacyError)
+    async def privacy_error(request: Request, error: PrivacyError) -> JSONResponse:
+        """Возвращает согласованный код ошибки защиты данных без ПДн и секретов."""
+        status_code = 503 if isinstance(error, (PrivacyKeyError, PrivacyStorageError)) else 422
+        return JSONResponse({"detail": error.code}, status_code=status_code)
 
     @app.exception_handler(sqlite3.Error)
     @app.exception_handler(OSError)

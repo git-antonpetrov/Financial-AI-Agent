@@ -170,7 +170,7 @@ def _bank_execution(**kwargs: object) -> dict:
 
     intent = json.dumps({
         "action": "transfer", "account_id": "acc-1", "transfer_type": "card",
-        "destination": "4276********1111", "amount": "250.50",
+        "destination": "{PROMPT_CARD_TOKEN}", "amount": "250.50",
     })
     with (
         patch.object(execution, "VertexModel", return_value=StubBankModel(intent)),
@@ -203,6 +203,7 @@ def test_service_bank_approval_and_retry_after_restart(issuer: Ed25519PrivateKey
         sent = client.post(path, headers=_signed(issuer, path, "messages:send", body), content=body)
         draft = _result(client, issuer, sent.json()["task_id"])
         assert draft["status"] == "awaiting_confirmation"
+        assert draft["confirmation"]["recipient"] == "4276********1111"
         assert not calls.exists()
 
     path = f"{_DIALOGS}/{thread}/decisions"

@@ -4,17 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from decimal import Decimal
-import json
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from ..privacy.errors import PrivacyStorageError
 from ..shared import sqlite_utils
 from .models import InvestOperation, InvestRejectedError, OperationState, PaperOrderResult, canonical_json
+
+if TYPE_CHECKING:
+    from ..privacy.store import StateCipher
+
+_ACTIVE_STATE_CIPHER: ContextVar[StateCipher | None] = ContextVar("_INVEST_ACTIVE_STATE_CIPHER", default=None)
+_DB_CIPHERS_GUARD = threading.Lock()
+_DB_CIPHERS: dict[int, StateCipher] = {}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS invest_operations (
@@ -63,10 +71,18 @@ CREATE TABLE IF NOT EXISTS invest_paper_orders (
 class InvestStore:
     """Записывает согласия, факты отправки, стратегии и резервы в SQLite."""
 
-    def __init__(self, path: str | Path) -> None:
-        """Открывает локальный SQLite-журнал и создаёт инвестиционные таблицы."""
+    def __init__(self, path: str | Path, *, state_cipher: StateCipher | None = None) -> None:
+        """Открывает локальный SQLite-журнал, настраивает шифрование и создаёт инвестиционные таблицы.
+
+        Аргументы:
+            path: Путь к файлу SQLite или ``:memory:``.
+            state_cipher: Необязательный шифратор ``StateCipher`` для защиты столбцов ``payload``.
+        """
         self._lock = threading.RLock()
         self._db_path = sqlite_utils._resolve_file_db_path(path)
+        self._state_cipher = (
+            state_cipher if state_cipher is not None else sqlite_utils.resolve_state_cipher(path)
+        )
         self._db = sqlite_utils._open_sqlite(path)
         self._closed = False
         self._db.row_factory = sqlite3.Row
@@ -74,15 +90,24 @@ class InvestStore:
         try:
             self._db.executescript(_SCHEMA)
             sqlite_utils._restrict_sqlite_files(self._db_path)
+            with _DB_CIPHERS_GUARD:
+                _DB_CIPHERS[id(self._db)] = self._state_cipher
         except BaseException:
             self._db.close()
             self._closed = True
             raise
 
+    @property
+    def db_path(self) -> Path | None:
+        """Возвращает канонический путь к файлу SQLite либо ``None`` для БД в памяти."""
+        return self._db_path
+
     def close(self) -> None:
         """Закрывает соединение после завершения вызовов подграфа."""
         with self._lock:
             if not self._closed:
+                with _DB_CIPHERS_GUARD:
+                    _DB_CIPHERS.pop(id(self._db), None)
                 try:
                     sqlite_utils._restrict_sqlite_files(self._db_path)
                 finally:
@@ -92,6 +117,7 @@ class InvestStore:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Предоставляет одной записи исключительный доступ к изменяемым данным SQLite."""
+        token = _ACTIVE_STATE_CIPHER.set(self._state_cipher)
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
@@ -103,18 +129,27 @@ class InvestStore:
                 sqlite_utils._rollback_if_active(self._db)
                 sqlite_utils._restrict_sqlite_files(self._db_path)
                 raise
+            finally:
+                _ACTIVE_STATE_CIPHER.reset(token)
 
     def save_draft(self, operation: InvestOperation, *, replace: InvestOperation | None = None) -> None:
         """Сохраняет черновик или атомарно заменяет прежнее согласие новой версией."""
         with self.transaction() as db:
             if replace is not None:
-                if not _transition(db, replace.operation_id, ("draft",), "cancelled", None):
+                if not _transition(
+                    db, replace.operation_id, ("draft",), "cancelled", None, state_cipher=self._state_cipher
+                ):
                     raise InvestRejectedError("Исходный черновик уже обработан.")
             try:
                 db.execute(
                     "INSERT INTO invest_operations VALUES (?, ?, ?, ?, 'draft', ?)",
-                    (operation.operation_id, operation.client_id, operation.thread_id, operation.draft_hash,
-                     _encode_operation(operation)),
+                    (
+                        operation.operation_id,
+                        operation.client_id,
+                        operation.thread_id,
+                        operation.draft_hash,
+                        _encode_operation(operation, state_cipher=self._state_cipher),
+                    ),
                 )
             except sqlite3.IntegrityError:
                 raise InvestRejectedError("В этом потоке уже ожидается подтверждение.") from None
@@ -122,22 +157,33 @@ class InvestStore:
     def get(self, operation_id: str) -> InvestOperation | None:
         """Возвращает сохранённые реквизиты операции."""
         with self._lock:
-            return _get_operation(self._db, operation_id)
+            return _get_operation(self._db, operation_id, state_cipher=self._state_cipher)
 
     def find(self, thread_id: str, client_id: str, draft_hash: str | None = None) -> InvestOperation | None:
         """Находит запись по точному хешу либо черновик, ожидающий подтверждения."""
         with self._lock:
             if draft_hash is None:
                 row = self._db.execute(
-                    "SELECT payload FROM invest_operations WHERE thread_id=? AND client_id=? AND status='draft'",
+                    "SELECT operation_id, client_id, payload FROM invest_operations "
+                    "WHERE thread_id=? AND client_id=? AND status='draft'",
                     (thread_id, client_id),
                 ).fetchone()
             else:
                 row = self._db.execute(
-                    "SELECT payload FROM invest_operations WHERE thread_id=? AND client_id=? AND draft_hash=?",
+                    "SELECT operation_id, client_id, payload FROM invest_operations "
+                    "WHERE thread_id=? AND client_id=? AND draft_hash=?",
                     (thread_id, client_id, draft_hash),
                 ).fetchone()
-        return _decode_operation(row["payload"]) if row else None
+        return (
+            _decode_operation(
+                row["payload"],
+                operation_id=row["operation_id"],
+                client_id=row["client_id"],
+                state_cipher=self._state_cipher,
+            )
+            if row
+            else None
+        )
 
     def finish(
         self,
@@ -148,18 +194,25 @@ class InvestStore:
     ) -> bool:
         """Фиксирует исход операции, если другой вызов ещё не обработал исходное состояние."""
         with self.transaction() as db:
-            return _transition(db, operation_id, expected, status, result)
+            return _transition(db, operation_id, expected, status, result, state_cipher=self._state_cipher)
 
     def begin_send(self, operation: InvestOperation, *, sent_at: datetime, nonce: str) -> bool:
         """Записывает nonce до отправки и для покупки атомарно резервирует её цену."""
         with self.transaction() as db:
-            current = _get_operation(db, operation.operation_id)
+            current = _get_operation(db, operation.operation_id, state_cipher=self._state_cipher)
             if current is None or current.status != "draft" or sent_at >= current.expires_at:
                 return False
             if current.action == "create_order":
                 self._reserve(db, current)
             return _transition(
-                db, current.operation_id, ("draft",), "sending", None, nonce=nonce, sent_at=sent_at,
+                db,
+                current.operation_id,
+                ("draft",),
+                "sending",
+                None,
+                state_cipher=self._state_cipher,
+                nonce=nonce,
+                sent_at=sent_at,
             )
 
     @staticmethod
@@ -180,21 +233,33 @@ class InvestStore:
     def strategy(self, client_id: str, strategy_id: str) -> dict[str, Any] | None:
         """Возвращает последнюю подтверждённую версию стратегии владельца."""
         with self._lock:
-            return _get_strategy(self._db, client_id, strategy_id)
+            return _get_strategy(self._db, client_id, strategy_id, state_cipher=self._state_cipher)
 
     def list_strategies(self, client_id: str) -> list[dict[str, Any]]:
         """Перечисляет сохранённые версии стратегий владельца."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT payload, status FROM invest_strategy_versions WHERE client_id=? ORDER BY strategy_id, version",
+                "SELECT strategy_id, version, payload, status FROM invest_strategy_versions "
+                "WHERE client_id=? ORDER BY strategy_id, version",
                 (client_id,),
             ).fetchall()
-        return [dict(json.loads(row["payload"]), status=row["status"]) for row in rows]
+        return [
+            dict(
+                self._state_cipher.decrypt_json(
+                    row["payload"],
+                    table="invest_strategy_versions",
+                    row_key=f"{row['strategy_id']}:{row['version']}",
+                    client_id=client_id,
+                ),
+                status=row["status"],
+            )
+            for row in rows
+        ]
 
     def pause_strategy(self, client_id: str, strategy_id: str) -> dict[str, Any] | None:
         """Приостанавливает текущую версию в одной транзакции с проверкой её владельца."""
         with self.transaction() as db:
-            strategy = _get_strategy(db, client_id, strategy_id)
+            strategy = _get_strategy(db, client_id, strategy_id, state_cipher=self._state_cipher)
             if strategy is None:
                 return None
             if strategy["status"] not in ("active", "paused"):
@@ -209,10 +274,10 @@ class InvestStore:
         """Активирует подтверждённую версию и записывает её исход в той же транзакции."""
         details = operation.details
         with self.transaction() as db:
-            current = _get_operation(db, operation.operation_id)
+            current = _get_operation(db, operation.operation_id, state_cipher=self._state_cipher)
             if current is None or current.status != "draft" or datetime.now(UTC) >= current.expires_at:
                 return False
-            previous = _get_strategy(db, operation.client_id, details["strategy_id"])
+            previous = _get_strategy(db, operation.client_id, details["strategy_id"], state_cipher=self._state_cipher)
             previous_version = previous["version"] if previous else 0
             next_status = "active"
             if operation.action == "resume_strategy":
@@ -243,26 +308,38 @@ class InvestStore:
                         "AND version=?",
                         (operation.client_id, details["strategy_id"], previous_version),
                     )
+                encrypted_strategy = self._state_cipher.encrypt_text(
+                    canonical_json(details),
+                    table="invest_strategy_versions",
+                    row_key=f"{details['strategy_id']}:{details['version']}",
+                    client_id=operation.client_id,
+                )
                 db.execute(
                     "INSERT INTO invest_strategy_versions VALUES (?, ?, ?, 'active', ?)",
-                    (operation.client_id, details["strategy_id"], details["version"], canonical_json(details)),
+                    (operation.client_id, details["strategy_id"], details["version"], encrypted_strategy),
                 )
             result = dict(details, status=next_status)
             result.pop("broker_connection_id")
-            return _transition(db, operation.operation_id, ("draft",), "completed", result)
+            return _transition(
+                db, operation.operation_id, ("draft",), "completed", result, state_cipher=self._state_cipher
+            )
 
     def settle_paper_order(self, operation: InvestOperation, result: PaperOrderResult) -> bool:
         """Сохраняет фактический итог заявки и меняет резерв только по подтверждённому состоянию."""
         order_id = operation.operation_id if operation.action == "create_order" else operation.details["order_id"]
         with self.transaction() as db:
-            source = _get_operation(db, order_id)
+            source = _get_operation(db, order_id, state_cipher=self._state_cipher)
             previous = db.execute(
                 "SELECT operation_status, filled_quantity, executed FROM invest_trade_reservations "
-                "WHERE order_id=? AND client_id=?", (order_id, operation.client_id),
+                "WHERE order_id=? AND client_id=?",
+                (order_id, operation.client_id),
             ).fetchone()
             if (
-                source is None or source.action != "create_order" or source.client_id != operation.client_id
-                or source.connection_id != operation.connection_id or previous is None
+                source is None
+                or source.action != "create_order"
+                or source.client_id != operation.client_id
+                or source.connection_id != operation.connection_id
+                or previous is None
             ):
                 return False
             if (
@@ -293,33 +370,60 @@ class InvestStore:
             if db.execute(
                 "UPDATE invest_trade_reservations SET operation_status=?, reserved=?, executed=?, filled_quantity=? "
                 "WHERE order_id=? AND filled_quantity<=?",
-                (result.status, str(reserved), str(result.executed_amount), result.filled_quantity,
-                 order_id, result.filled_quantity),
+                (
+                    result.status,
+                    str(reserved),
+                    str(result.executed_amount),
+                    result.filled_quantity,
+                    order_id,
+                    result.filled_quantity,
+                ),
             ).rowcount != 1:
                 return False
             value = {
-                "order_id": order_id, "status": result.status, "filled_quantity": result.filled_quantity,
-                "executed_amount": str(result.executed_amount), "reserved_amount": str(reserved),
+                "order_id": order_id,
+                "status": result.status,
+                "filled_quantity": result.filled_quantity,
+                "executed_amount": str(result.executed_amount),
+                "reserved_amount": str(reserved),
             }
             state: OperationState = "rejected" if result.status == "rejected" else "completed"
-            _transition(db, source.operation_id, ("sending", "uncertain", "completed"), state, value)
+            _transition(
+                db,
+                source.operation_id,
+                ("sending", "uncertain", "completed"),
+                state,
+                value,
+                state_cipher=self._state_cipher,
+            )
             if operation.action == "cancel_order" and result.status == "cancelled":
-                _transition(db, operation.operation_id, ("sending", "uncertain"), "completed", value)
+                _transition(
+                    db,
+                    operation.operation_id,
+                    ("sending", "uncertain"),
+                    "completed",
+                    value,
+                    state_cipher=self._state_cipher,
+                )
             return True
 
     def reject_paper_send(self, operation: InvestOperation, *, reason: str) -> bool:
         """Освобождает резерв, когда учебный адаптер подтвердил отказ до создания поручения."""
         with self.transaction() as db:
-            return _reject_unplaced_order(db, operation, ("sending",), reason)
+            return _reject_unplaced_order(db, operation, ("sending",), reason, state_cipher=self._state_cipher)
 
     def reject_expired_unplaced_order(self, operation: InvestOperation, *, clock: Callable[[], datetime]) -> bool:
         """Под той же блокировкой, что и отправка, доказывает отсутствие просроченной заявки и снимает резерв."""
         with self.transaction() as db:
-            current = _get_operation(db, operation.operation_id)
+            current = _get_operation(db, operation.operation_id, state_cipher=self._state_cipher)
             if current is None or current.draft_hash != operation.draft_hash or clock() < current.expires_at:
                 return False
             return _reject_unplaced_order(
-                db, operation, ("sending", "uncertain"), "Согласие истекло, заявка в учебный журнал не поступила.",
+                db,
+                operation,
+                ("sending", "uncertain"),
+                "Согласие истекло, заявка в учебный журнал не поступила.",
+                state_cipher=self._state_cipher,
             )
 
     def list_orders(self, client_id: str) -> list[dict[str, Any]]:
@@ -339,28 +443,76 @@ class InvestStore:
         } for row in rows]
 
 
-def _encode_operation(operation: InvestOperation) -> str:
-    """Сохраняет запись в JSON без Python pickle."""
+def _resolve_conn_cipher(db: sqlite3.Connection, state_cipher: StateCipher | None) -> StateCipher:
+    """Возвращает явный либо привязанный к транзакции/соединению ``StateCipher``."""
+    if state_cipher is not None:
+        return state_cipher
+    active = _ACTIVE_STATE_CIPHER.get()
+    if active is not None:
+        return active
+    with _DB_CIPHERS_GUARD:
+        bound = _DB_CIPHERS.get(id(db))
+    if bound is not None:
+        return bound
+    raise PrivacyStorageError("Отсутствует шифратор состояния для соединения SQLite инвестиций.")
+
+
+def _encode_operation(operation: InvestOperation, *, state_cipher: StateCipher) -> str:
+    """Кодирует и шифрует запись операции в формате ``PENC1:`` без Python pickle."""
     data = asdict(operation)
     for field in ("prepared_at", "expires_at", "sent_at"):
         if isinstance(data[field], datetime):
             data[field] = data[field].isoformat()
-    return canonical_json(data)
+    return state_cipher.encrypt_text(
+        canonical_json(data),
+        table="invest_operations",
+        row_key=operation.operation_id,
+        client_id=operation.client_id,
+    )
 
 
-def _decode_operation(data: str) -> InvestOperation:
-    """Читает сохранённую запись с исходными часовыми поясами."""
-    fields = json.loads(data)
+def _decode_operation(
+    data: str,
+    *,
+    operation_id: str,
+    client_id: str,
+    state_cipher: StateCipher,
+) -> InvestOperation:
+    """Расшифровывает и читает сохранённую запись с исходными часовыми поясами."""
+    fields = state_cipher.decrypt_json(
+        data,
+        table="invest_operations",
+        row_key=operation_id,
+        client_id=client_id,
+    )
     for field in ("prepared_at", "expires_at", "sent_at"):
         if fields[field] is not None:
             fields[field] = datetime.fromisoformat(fields[field])
     return InvestOperation(**fields)
 
 
-def _get_operation(db: sqlite3.Connection, operation_id: str) -> InvestOperation | None:
-    """Находит инвестиционную операцию внутри текущей транзакции."""
-    row = db.execute("SELECT payload FROM invest_operations WHERE operation_id=?", (operation_id,)).fetchone()
-    return _decode_operation(row["payload"]) if row else None
+def _get_operation(
+    db: sqlite3.Connection,
+    operation_id: str,
+    *,
+    state_cipher: StateCipher | None = None,
+) -> InvestOperation | None:
+    """Находит и расшифровывает инвестиционную операцию внутри текущей транзакции."""
+    cipher = _resolve_conn_cipher(db, state_cipher)
+    row = db.execute(
+        "SELECT operation_id, client_id, payload FROM invest_operations WHERE operation_id=?",
+        (operation_id,),
+    ).fetchone()
+    return (
+        _decode_operation(
+            row["payload"],
+            operation_id=row["operation_id"],
+            client_id=row["client_id"],
+            state_cipher=cipher,
+        )
+        if row
+        else None
+    )
 
 
 def _transition(
@@ -369,26 +521,40 @@ def _transition(
     expected: tuple[OperationState, ...],
     status: OperationState,
     result: dict[str, Any] | None,
+    *,
+    state_cipher: StateCipher | None = None,
     **changes: Any,
 ) -> bool:
     """Применяет один допустимый переход к записи под блокировкой SQLite."""
-    operation = _get_operation(db, operation_id)
+    cipher = _resolve_conn_cipher(db, state_cipher)
+    operation = _get_operation(db, operation_id, state_cipher=cipher)
     if operation is None or operation.status not in expected:
         return False
     updated = replace(operation, status=status, result=result, **changes)
-    db.execute("UPDATE invest_operations SET status=?, payload=? WHERE operation_id=?",
-               (status, _encode_operation(updated), operation_id))
+    db.execute(
+        "UPDATE invest_operations SET status=?, payload=? WHERE operation_id=?",
+        (status, _encode_operation(updated, state_cipher=cipher), operation_id),
+    )
     return True
 
 
 def _reject_unplaced_order(
-    db: sqlite3.Connection, operation: InvestOperation, states: tuple[OperationState, ...], reason: str,
+    db: sqlite3.Connection,
+    operation: InvestOperation,
+    states: tuple[OperationState, ...],
+    reason: str,
+    *,
+    state_cipher: StateCipher | None = None,
 ) -> bool:
     """Отклоняет незаписанное поручение и снимает его резерв в одной транзакции."""
-    current = _get_operation(db, operation.operation_id)
+    cipher = _resolve_conn_cipher(db, state_cipher)
+    current = _get_operation(db, operation.operation_id, state_cipher=cipher)
     if (
-        current is None or current.action != "create_order" or current.status not in states
-        or current.client_id != operation.client_id or current.connection_id != operation.connection_id
+        current is None
+        or current.action != "create_order"
+        or current.status not in states
+        or current.client_id != operation.client_id
+        or current.connection_id != operation.connection_id
         or current.draft_hash != operation.draft_hash
     ):
         return False
@@ -401,17 +567,32 @@ def _reject_unplaced_order(
     )
     if released.rowcount != 1:
         return False
-    return _transition(db, current.operation_id, states, "rejected", {"reason": reason})
+    return _transition(db, current.operation_id, states, "rejected", {"reason": reason}, state_cipher=cipher)
 
 
-def _get_strategy(db: sqlite3.Connection, client_id: str, strategy_id: str) -> dict[str, Any] | None:
-    """Находит текущую версию стратегии только у указанного владельца."""
+def _get_strategy(
+    db: sqlite3.Connection,
+    client_id: str,
+    strategy_id: str,
+    *,
+    state_cipher: StateCipher | None = None,
+) -> dict[str, Any] | None:
+    """Находит и расшифровывает текущую версию стратегии только у указанного владельца."""
+    cipher = _resolve_conn_cipher(db, state_cipher)
     row = db.execute(
-        "SELECT payload, status FROM invest_strategy_versions WHERE client_id=? AND strategy_id=? "
-        "ORDER BY version DESC LIMIT 1",
+        "SELECT strategy_id, version, payload, status FROM invest_strategy_versions "
+        "WHERE client_id=? AND strategy_id=? ORDER BY version DESC LIMIT 1",
         (client_id, strategy_id),
     ).fetchone()
-    return dict(json.loads(row["payload"]), status=row["status"]) if row else None
+    if row is None:
+        return None
+    decrypted = cipher.decrypt_json(
+        row["payload"],
+        table="invest_strategy_versions",
+        row_key=f"{row['strategy_id']}:{row['version']}",
+        client_id=client_id,
+    )
+    return dict(decrypted, status=row["status"])
 
 
 def _consumed_budget(db: sqlite3.Connection, client_id: str, strategy_id: str) -> Decimal:

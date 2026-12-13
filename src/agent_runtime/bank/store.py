@@ -11,10 +11,13 @@ import secrets
 import threading
 import time
 from types import TracebackType
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from ..shared import sqlite_utils
 from .models import BankEnvironment, BankOperationRecord, BankOperationStatus, sanitize_card_text
+
+if TYPE_CHECKING:
+    from ..privacy.store import StateCipher
 
 _PENDING_REQUEST_WINDOW = timedelta(seconds=305)
 
@@ -560,11 +563,17 @@ class InMemoryBankOperationStore:
 class SqliteBankOperationStore:
     """Хранит журнал банковских операций и владельцев потоков в SQLite с транзакциями ``BEGIN IMMEDIATE``."""
 
-    def __init__(self, path: str | Path = ":memory:") -> None:
-        """Открывает соединение SQLite и создаёт таблицы операций и владельцев потоков.
+    def __init__(
+        self,
+        path: str | Path = ":memory:",
+        *,
+        state_cipher: StateCipher | None = None,
+    ) -> None:
+        """Открывает соединение SQLite, инициализирует шифрование состояния и создаёт таблицы.
 
         Аргументы:
             path: Путь к файлу SQLite или ``:memory:`` для базы в памяти.
+            state_cipher: Необязательный шифратор ``StateCipher`` для колонок ``bank_operations``.
 
         Побочные эффекты:
             Создаёт файл и каталог БД (с ограничением прав ``0o700``/``0o600``) и таблицы SQLite.
@@ -572,6 +581,9 @@ class SqliteBankOperationStore:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._db_path = sqlite_utils._resolve_file_db_path(path)
+        self._state_cipher = (
+            state_cipher if state_cipher is not None else sqlite_utils.resolve_state_cipher(path)
+        )
         self._conn = sqlite_utils._open_sqlite(path)
         self._closed = False
         try:
@@ -640,6 +652,11 @@ class SqliteBankOperationStore:
         except BaseException:
             self._conn.close()
             raise
+
+    @property
+    def db_path(self) -> Path | None:
+        """Возвращает канонический путь к файлу SQLite либо ``None`` для БД в памяти."""
+        return self._db_path
 
     def __enter__(self) -> "SqliteBankOperationStore":
         """Поддерживает контекстный менеджер для гарантированного закрытия соединения.
@@ -781,6 +798,34 @@ class SqliteBankOperationStore:
                 ).fetchone()
                 if existing is not None:
                     raise ValueError("Операция с таким идентификатором уже существует.")
+                enc_params = self._state_cipher.encrypt_json(
+                    record.execution_params,
+                    table="bank_operations.execution_params_json",
+                    row_key=record.operation_id,
+                    client_id=record.client_id,
+                )
+                enc_display = self._state_cipher.encrypt_json(
+                    record.display,
+                    table="bank_operations.display_json",
+                    row_key=record.operation_id,
+                    client_id=record.client_id,
+                )
+                enc_confirmation = self._state_cipher.encrypt_json(
+                    record.confirmation,
+                    table="bank_operations.confirmation_json",
+                    row_key=record.operation_id,
+                    client_id=record.client_id,
+                )
+                enc_result = (
+                    self._state_cipher.encrypt_json(
+                        record.result_payload,
+                        table="bank_operations.result_payload_json",
+                        row_key=record.operation_id,
+                        client_id=record.client_id,
+                    )
+                    if record.result_payload is not None
+                    else None
+                )
                 self._conn.execute(
                     """
                     INSERT INTO bank_operations (
@@ -800,9 +845,9 @@ class SqliteBankOperationStore:
                         record.environment,
                         record.idempotency_key,
                         record.draft_hash,
-                        json.dumps(record.execution_params, ensure_ascii=False),
-                        json.dumps(record.display, ensure_ascii=False),
-                        json.dumps(record.confirmation, ensure_ascii=False),
+                        enc_params,
+                        enc_display,
+                        enc_confirmation,
                         1 if record.supports_idempotency else 0,
                         1 if record.supports_reconcile else 0,
                         record.status,
@@ -811,9 +856,7 @@ class SqliteBankOperationStore:
                         record.expires_at,
                         record.updated_at,
                         record.external_id,
-                        json.dumps(record.result_payload, ensure_ascii=False)
-                        if record.result_payload is not None
-                        else None,
+                        enc_result,
                         record.error_message,
                     ),
                 )
@@ -837,7 +880,7 @@ class SqliteBankOperationStore:
                 f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = ?",
                 (operation_id,),
             ).fetchone()
-            return _row_to_record(row) if row is not None else None
+            return _row_to_record(row, state_cipher=self._state_cipher) if row is not None else None
 
     def get_by_thread(self, thread_id: str) -> BankOperationRecord | None:
         """Возвращает последнюю операцию указанного потока.
@@ -853,7 +896,7 @@ class SqliteBankOperationStore:
                 f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE thread_id = ? ORDER BY seq DESC LIMIT 1",
                 (thread_id,),
             ).fetchone()
-            return _row_to_record(row) if row is not None else None
+            return _row_to_record(row, state_cipher=self._state_cipher) if row is not None else None
 
     def try_begin_execution(
         self,
@@ -884,7 +927,7 @@ class SqliteBankOperationStore:
                 if row is None:
                     self._conn.execute("COMMIT")
                     return False, None
-                rec = _row_to_record(row)
+                rec = _row_to_record(row, state_cipher=self._state_cipher)
                 if (
                     rec.status != "draft"
                     or rec.client_id != client_id
@@ -939,7 +982,7 @@ class SqliteBankOperationStore:
                 if row is None:
                     self._conn.execute("COMMIT")
                     return False, None
-                rec = _row_to_record(row)
+                rec = _row_to_record(row, state_cipher=self._state_cipher)
                 now = datetime.now(UTC)
                 if not _can_capture_reconcile(
                     rec,
@@ -989,7 +1032,7 @@ class SqliteBankOperationStore:
                     return False
                 self._conn.execute(
                     "UPDATE bank_operations SET pending_request_until = ? WHERE operation_id = ?",
-                    (_new_post_deadline(_row_to_record(row)), operation_id),
+                    (_new_post_deadline(_row_to_record(row, state_cipher=self._state_cipher)), operation_id),
                 )
                 sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
@@ -1027,7 +1070,7 @@ class SqliteBankOperationStore:
                 if row is None:
                     self._conn.execute("COMMIT")
                     return None
-                rec = _row_to_record(row)
+                rec = _row_to_record(row, state_cipher=self._state_cipher)
                 if rec.status not in ("executing", "reconciling", "uncertain"):
                     self._conn.execute("COMMIT")
                     return rec
@@ -1036,8 +1079,22 @@ class SqliteBankOperationStore:
                     return rec
                 now_iso = sqlite_utils._now_iso()
                 sanitized_params = _sanitize_execution_params_pans(rec.execution_params)
-                params_json = json.dumps(sanitized_params, ensure_ascii=False)
-                payload_json = json.dumps(result_payload, ensure_ascii=False) if result_payload is not None else None
+                params_json = self._state_cipher.encrypt_json(
+                    sanitized_params,
+                    table="bank_operations.execution_params_json",
+                    row_key=operation_id,
+                    client_id=rec.client_id,
+                )
+                payload_json = (
+                    self._state_cipher.encrypt_json(
+                        result_payload,
+                        table="bank_operations.result_payload_json",
+                        row_key=operation_id,
+                        client_id=rec.client_id,
+                    )
+                    if result_payload is not None
+                    else None
+                )
                 self._conn.execute(
                     """
                     UPDATE bank_operations
@@ -1097,7 +1154,7 @@ class SqliteBankOperationStore:
                 if row is None:
                     self._conn.execute("COMMIT")
                     return None
-                rec = _row_to_record(row)
+                rec = _row_to_record(row, state_cipher=self._state_cipher)
                 if rec.status in ("completed", "rejected") or rec.status not in allowed:
                     self._conn.execute("COMMIT")
                     return rec
@@ -1106,7 +1163,12 @@ class SqliteBankOperationStore:
                     return rec
                 now_iso = sqlite_utils._now_iso()
                 sanitized_params = _sanitize_execution_params_pans(rec.execution_params)
-                params_json = json.dumps(sanitized_params, ensure_ascii=False)
+                params_json = self._state_cipher.encrypt_json(
+                    sanitized_params,
+                    table="bank_operations.execution_params_json",
+                    row_key=operation_id,
+                    client_id=rec.client_id,
+                )
                 self._conn.execute(
                     """
                     UPDATE bank_operations
@@ -1158,7 +1220,7 @@ class SqliteBankOperationStore:
                 if row is None:
                     self._conn.execute("COMMIT")
                     return None
-                rec = _row_to_record(row)
+                rec = _row_to_record(row, state_cipher=self._state_cipher)
                 if rec.status not in ("executing", "reconciling"):
                     self._conn.execute("COMMIT")
                     return rec
@@ -1276,23 +1338,52 @@ def _clone_record(record: BankOperationRecord) -> BankOperationRecord:
     )
 
 
-def _row_to_record(row: tuple[Any, ...]) -> BankOperationRecord:
-    """Преобразует строку таблицы ``bank_operations`` в ``BankOperationRecord``."""
+def _row_to_record(row: tuple[Any, ...], *, state_cipher: StateCipher) -> BankOperationRecord:
+    """Преобразует и расшифровывает строку таблицы ``bank_operations`` в ``BankOperationRecord``."""
+    operation_id = row[0]
+    client_id = row[2]
     env: BankEnvironment = "real" if row[5] == "real" else "simulation"
     status: BankOperationStatus = row[13]
-    result_payload = json.loads(row[19]) if row[19] is not None else None
+    execution_params = state_cipher.decrypt_json(
+        row[8],
+        table="bank_operations.execution_params_json",
+        row_key=operation_id,
+        client_id=client_id,
+    )
+    display = state_cipher.decrypt_json(
+        row[9],
+        table="bank_operations.display_json",
+        row_key=operation_id,
+        client_id=client_id,
+    )
+    confirmation = state_cipher.decrypt_json(
+        row[10],
+        table="bank_operations.confirmation_json",
+        row_key=operation_id,
+        client_id=client_id,
+    )
+    result_payload = (
+        state_cipher.decrypt_json(
+            row[19],
+            table="bank_operations.result_payload_json",
+            row_key=operation_id,
+            client_id=client_id,
+        )
+        if row[19] is not None
+        else None
+    )
     return BankOperationRecord(
-        operation_id=row[0],
+        operation_id=operation_id,
         thread_id=row[1],
-        client_id=row[2],
+        client_id=client_id,
         action=row[3],
         connection_id=row[4],
         environment=env,
         idempotency_key=row[6],
         draft_hash=row[7],
-        execution_params=json.loads(row[8]),
-        display=json.loads(row[9]),
-        confirmation=json.loads(row[10]),
+        execution_params=execution_params,
+        display=display,
+        confirmation=confirmation,
         supports_idempotency=bool(row[11]),
         supports_reconcile=bool(row[12]),
         status=status,
