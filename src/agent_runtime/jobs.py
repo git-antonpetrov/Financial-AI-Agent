@@ -15,6 +15,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import jobs_worker
+from .privacy import sanitize_log_text
 from .shared import sqlite_utils
 
 
@@ -281,12 +282,18 @@ class Jobs:
             return self.get(client_id, task_id)
 
     def _view(self, row: sqlite3.Row) -> dict[str, Any]:
-        """Возвращает статус и только выходные данные задачи."""
+        """Возвращает статус и безопасные выходные данные задачи без ПДн и секретов в ошибке."""
         result = None
         if row["status"] in ("succeeded", "failed") and row["payload"] is not None:
             result = json.loads(self._open(row, b"out"))
+        raw_error = row["error"]
+        safe_error = sanitize_log_text(raw_error) if isinstance(raw_error, str) else raw_error
         return dict(
-            task_id=row["task_id"], thread_id=row["thread_id"], status=row["status"], error=row["error"], result=result
+            task_id=row["task_id"],
+            thread_id=row["thread_id"],
+            status=row["status"],
+            error=safe_error,
+            result=result,
         )
 
     def get(self, client_id: str, task_id: str) -> dict[str, Any]:
@@ -331,12 +338,13 @@ class Jobs:
                     status, error, raw = jobs_worker.run(self._execute, params, self._timeout, self._stop)
                 except InvalidTag:
                     status, error, raw = "failed", "invalid_payload", None
+                safe_error = sanitize_log_text(error) if isinstance(error, str) else error
                 aad = b"out" + row["owner"] + row["request_id"] + _json([row["thread_id"], row["task_id"]])
                 result = self._seal(raw, aad) if raw is not None else None
                 with self._condition:
                     self._db.execute(
                         "UPDATE job_tasks SET status=?, error=?, payload=? WHERE task_id=?",
-                        (status, error, result, row["task_id"]),
+                        (status, safe_error, result, row["task_id"]),
                     )
         except Exception:
             # Без записи окончательного статуса дальнейшее исполнение небезопасно.

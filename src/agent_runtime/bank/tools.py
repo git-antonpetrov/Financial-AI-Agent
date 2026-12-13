@@ -14,6 +14,7 @@ import secrets
 from typing import Any
 import uuid
 
+from ..privacy.validator import sanitize_exception_message
 from .models import (
     BANK_TOOL_REGISTRY,
     BankAccount,
@@ -322,7 +323,7 @@ def prepare_bank_action(
         clean_client_id = validate_identifier(client_id, field_name="client_id")
         clean_thread_id = validate_identifier(thread_id, field_name="thread_id")
     except ValueError as error:
-        return PreparedBankAction(outcome="rejected", status="bank_rejected", message=str(error))
+        return PreparedBankAction(outcome="rejected", status="bank_rejected", message=sanitize_exception_message(error))
 
     if intent.action == "clarify":
         raw_question = intent.clarification_question or "Уточни параметры банковского запроса."
@@ -569,7 +570,7 @@ def admit_bank_operation(
             message="Не удалось перепроверить состояние карты в банковском сервисе.",
         )
     except (KeyError, ValueError) as error:
-        return AdmissionResult(allowed=False, status="bank_rejected", message=str(error))
+        return AdmissionResult(allowed=False, status="bank_rejected", message=sanitize_exception_message(error))
 
     return AdmissionResult(allowed=False, status="bank_rejected", message="Неизвестный тип операции.")
 
@@ -595,7 +596,7 @@ def _validate_intent_syntax(intent: BankIntent) -> str | None:
             _parse_optional_date(intent.next_payment_date, field_name="next_payment_date")
             _parse_optional_date(intent.end_date, field_name="end_date")
     except ValueError as error:
-        return str(error)
+        return sanitize_exception_message(error)
     return None
 
 
@@ -979,7 +980,11 @@ def _prepare_autopayment(
         try:
             account = verify_account_ownership(accounts, intent.account_id)
         except ValueError as error:
-            return PreparedBankAction(outcome="rejected", status="bank_rejected", message=str(error))
+            return PreparedBankAction(
+                outcome="rejected",
+                status="bank_rejected",
+                message=sanitize_exception_message(error),
+            )
         if account.status != "active":
             return PreparedBankAction(
                 outcome="rejected",
@@ -1063,7 +1068,7 @@ def _prepare_autopayment(
             validate_money(intent.limit_amount, require_positive=True, allow_more_decimals=False)
         _parse_optional_date(intent.end_date, field_name="end_date")
     except ValueError as error:
-        return PreparedBankAction(outcome="rejected", status="bank_rejected", message=str(error))
+        return PreparedBankAction(outcome="rejected", status="bank_rejected", message=sanitize_exception_message(error))
 
     if account is None:
         return clarify_fallback or PreparedBankAction(
@@ -1232,7 +1237,7 @@ def _prepare_card_mutation(
             message="Не удалось получить список карт из банковского сервиса.",
         )
     except ValueError as error:
-        return PreparedBankAction(outcome="rejected", status="bank_rejected", message=str(error))
+        return PreparedBankAction(outcome="rejected", status="bank_rejected", message=sanitize_exception_message(error))
 
     if account.status != "active":
         return PreparedBankAction(
@@ -1447,7 +1452,11 @@ def _select_account(
         try:
             return verify_account_ownership(accounts, account_id), None
         except ValueError as error:
-            return None, PreparedBankAction(outcome="rejected", status="bank_rejected", message=str(error))
+            return None, PreparedBankAction(
+                outcome="rejected",
+                status="bank_rejected",
+                message=sanitize_exception_message(error),
+            )
 
     if not accounts:
         return None, PreparedBankAction(

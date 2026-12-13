@@ -1,86 +1,93 @@
 """Предоставляет внутрипроцессную точку входа рантайма финансового агента."""
 
-from .analytics.graph import AnalyticsRuntime
-from .analytics.models import (
-    AnalyticsBankReader,
-    AnalyticsDataMode,
-    AnalyticsDigitalReader,
-    AnalyticsDomain,
-    AnalyticsInvestReader,
-    AnalyticsModel,
-    AnalyticsPeriodPreset,
-    AnalyticsResult,
-    AnalyticsScenario,
-    AnalyticsStatus,
-    CoverageStatus,
-    HttpAnalyticsBankAdapter,
-    HttpAnalyticsDigitalAdapter,
-    HttpAnalyticsInvestAdapter,
-)
-from .analytics.store import AnalyticsStore
-from .bank import (
-    BANK_INTENT_JSON_SCHEMA,
-    BANK_TOOL_REGISTRY,
-    BankAccount,
-    BankAction,
-    BankAdapterCapabilities,
-    BankAutoPayment,
-    BankCard,
-    BankCardActionResult,
-    BankCloseAccountResult,
-    BankGraph,
-    BankIntent,
-    BankModel,
-    BankOperationRecord,
-    BankOperationStatus,
-    BankOperationStore,
-    BankRuntimeContext,
-    BankService,
-    BankServiceAmbiguousError,
-    BankServiceError,
-    BankServiceReadError,
-    BankServiceRejectionError,
-    BankStatus,
-    BankTariff,
-    BankTransaction,
-    BankTransferResult,
-    HttpBankClient,
-    InMemoryBankOperationStore,
-    SqliteBankOperationStore,
-)
-from .digital import (
-    ContractAuthor,
-    DeclarativeContractSpec,
-    DigitalAdapterCapabilities,
-    DigitalAuthorError,
-    DigitalCatalogError,
-    DigitalClarification,
-    DigitalConfirmationError,
-    DigitalModel,
-    DigitalOperation,
-    DigitalProvenRejectionError,
-    DigitalReadError,
-    DigitalRejectedError,
-    DigitalResult,
-    DigitalRuntime,
-    DigitalService,
-    DigitalStatus,
-    DigitalStore,
-    DigitalUncertainError,
-    DigitalValidationError,
-    HttpDigitalClient,
-    StructuredDealConditions,
-    TemplateCatalog,
-)
-from .invest.graph import InvestRuntime
-from .invest.http import HttpInvestClient
-from .invest.models import InvestModel, InvestService, TradingAdapter
-from .invest.store import InvestStore
-from .invest.trading import PaperTradingAdapter
-from .rag import RagHit, RagSearch, RagSearchError
-from .shared import ModelCallError, SqliteCheckpointSaver
-from .shared.models import AnalyticsAccessDenied
-from .supervisor import Supervisor, SupervisorResult
+from __future__ import annotations
+
+from importlib import import_module
+from typing import Any
+
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "AnalyticsAccessDenied": (".shared.models", "AnalyticsAccessDenied"),
+    "AnalyticsBankReader": (".analytics.models", "AnalyticsBankReader"),
+    "AnalyticsDataMode": (".analytics.models", "AnalyticsDataMode"),
+    "AnalyticsDigitalReader": (".analytics.models", "AnalyticsDigitalReader"),
+    "AnalyticsDomain": (".analytics.models", "AnalyticsDomain"),
+    "AnalyticsInvestReader": (".analytics.models", "AnalyticsInvestReader"),
+    "AnalyticsModel": (".analytics.models", "AnalyticsModel"),
+    "AnalyticsPeriodPreset": (".analytics.models", "AnalyticsPeriodPreset"),
+    "AnalyticsResult": (".analytics.models", "AnalyticsResult"),
+    "AnalyticsRuntime": (".analytics.graph", "AnalyticsRuntime"),
+    "AnalyticsScenario": (".analytics.models", "AnalyticsScenario"),
+    "AnalyticsStatus": (".analytics.models", "AnalyticsStatus"),
+    "AnalyticsStore": (".analytics.store", "AnalyticsStore"),
+    "BANK_INTENT_JSON_SCHEMA": (".bank", "BANK_INTENT_JSON_SCHEMA"),
+    "BANK_TOOL_REGISTRY": (".bank", "BANK_TOOL_REGISTRY"),
+    "BankAccount": (".bank", "BankAccount"),
+    "BankAction": (".bank", "BankAction"),
+    "BankAdapterCapabilities": (".bank", "BankAdapterCapabilities"),
+    "BankAutoPayment": (".bank", "BankAutoPayment"),
+    "BankCard": (".bank", "BankCard"),
+    "BankCardActionResult": (".bank", "BankCardActionResult"),
+    "BankCloseAccountResult": (".bank", "BankCloseAccountResult"),
+    "BankGraph": (".bank", "BankGraph"),
+    "BankIntent": (".bank", "BankIntent"),
+    "BankModel": (".bank", "BankModel"),
+    "BankOperationRecord": (".bank", "BankOperationRecord"),
+    "BankOperationStatus": (".bank", "BankOperationStatus"),
+    "BankOperationStore": (".bank", "BankOperationStore"),
+    "BankRuntimeContext": (".bank", "BankRuntimeContext"),
+    "BankService": (".bank", "BankService"),
+    "BankServiceAmbiguousError": (".bank", "BankServiceAmbiguousError"),
+    "BankServiceError": (".bank", "BankServiceError"),
+    "BankServiceReadError": (".bank", "BankServiceReadError"),
+    "BankServiceRejectionError": (".bank", "BankServiceRejectionError"),
+    "BankStatus": (".bank", "BankStatus"),
+    "BankTariff": (".bank", "BankTariff"),
+    "BankTransaction": (".bank", "BankTransaction"),
+    "BankTransferResult": (".bank", "BankTransferResult"),
+    "ContractAuthor": (".digital", "ContractAuthor"),
+    "CoverageStatus": (".analytics.models", "CoverageStatus"),
+    "DeclarativeContractSpec": (".digital", "DeclarativeContractSpec"),
+    "DigitalAdapterCapabilities": (".digital", "DigitalAdapterCapabilities"),
+    "DigitalAuthorError": (".digital", "DigitalAuthorError"),
+    "DigitalCatalogError": (".digital", "DigitalCatalogError"),
+    "DigitalClarification": (".digital", "DigitalClarification"),
+    "DigitalConfirmationError": (".digital", "DigitalConfirmationError"),
+    "DigitalModel": (".digital", "DigitalModel"),
+    "DigitalOperation": (".digital", "DigitalOperation"),
+    "DigitalProvenRejectionError": (".digital", "DigitalProvenRejectionError"),
+    "DigitalReadError": (".digital", "DigitalReadError"),
+    "DigitalRejectedError": (".digital", "DigitalRejectedError"),
+    "DigitalResult": (".digital", "DigitalResult"),
+    "DigitalRuntime": (".digital", "DigitalRuntime"),
+    "DigitalService": (".digital", "DigitalService"),
+    "DigitalStatus": (".digital", "DigitalStatus"),
+    "DigitalStore": (".digital", "DigitalStore"),
+    "DigitalUncertainError": (".digital", "DigitalUncertainError"),
+    "DigitalValidationError": (".digital", "DigitalValidationError"),
+    "HttpAnalyticsBankAdapter": (".analytics.models", "HttpAnalyticsBankAdapter"),
+    "HttpAnalyticsDigitalAdapter": (".analytics.models", "HttpAnalyticsDigitalAdapter"),
+    "HttpAnalyticsInvestAdapter": (".analytics.models", "HttpAnalyticsInvestAdapter"),
+    "HttpBankClient": (".bank", "HttpBankClient"),
+    "HttpDigitalClient": (".digital", "HttpDigitalClient"),
+    "HttpInvestClient": (".invest.http", "HttpInvestClient"),
+    "InMemoryBankOperationStore": (".bank", "InMemoryBankOperationStore"),
+    "InvestModel": (".invest.models", "InvestModel"),
+    "InvestRuntime": (".invest.graph", "InvestRuntime"),
+    "InvestService": (".invest.models", "InvestService"),
+    "InvestStore": (".invest.store", "InvestStore"),
+    "ModelCallError": (".shared", "ModelCallError"),
+    "PaperTradingAdapter": (".invest.trading", "PaperTradingAdapter"),
+    "RagHit": (".rag", "RagHit"),
+    "RagSearch": (".rag", "RagSearch"),
+    "RagSearchError": (".rag", "RagSearchError"),
+    "SqliteBankOperationStore": (".bank", "SqliteBankOperationStore"),
+    "SqliteCheckpointSaver": (".shared", "SqliteCheckpointSaver"),
+    "StructuredDealConditions": (".digital", "StructuredDealConditions"),
+    "Supervisor": (".supervisor", "Supervisor"),
+    "SupervisorResult": (".supervisor", "SupervisorResult"),
+    "TemplateCatalog": (".digital", "TemplateCatalog"),
+    "TradingAdapter": (".invest.models", "TradingAdapter"),
+}
 
 __all__ = [
     "AnalyticsAccessDenied",
@@ -165,3 +172,19 @@ __all__ = [
     "TemplateCatalog",
     "TradingAdapter",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Лениво импортирует публичные символы рантайма только при первом обращении."""
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(import_module(module_name, __name__), attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """Возвращает список доступных публичных атрибутов модуля."""
+    return sorted(set(globals()) | set(__all__))

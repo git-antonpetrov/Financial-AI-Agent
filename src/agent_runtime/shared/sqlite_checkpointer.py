@@ -25,11 +25,22 @@ from langgraph.checkpoint.base import (
 from langgraph.checkpoint.serde.base import SerializerProtocol
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+from ..privacy.errors import PrivacyStorageError
 from . import sqlite_utils
 from .thread_lock import lock_sqlite_thread
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
+
+    from ..privacy.store import StateCipher
+
+_ENC_TYPE_PREFIX = "enc:v1:"
+
+
+def _reject_pickle_type(type_name: Any) -> None:
+    """Отклоняет любые типы сериализации формата ``pickle`` до чтения и расшифровки."""
+    if type_name == "pickle" or (isinstance(type_name, str) and type_name.endswith(":pickle")):
+        raise ValueError("Десериализация формата pickle запрещена.")
 
 
 class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
@@ -40,20 +51,25 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         path: str | Path = ":memory:",
         *,
         serde: SerializerProtocol | None = None,
+        state_cipher: StateCipher | None = None,
     ) -> None:
-        """Инициализирует таблицы контрольных точек и безопасный JSON/msgpack-сериализатор.
+        """Инициализирует таблицы контрольных точек, шифратор состояния и безопасный сериализатор.
 
         Аргументы:
             path: Путь к файлу SQLite или ``:memory:``.
             serde: Необязательный сериализатор; по умолчанию ``JsonPlusSerializer(pickle_fallback=False)``.
+            state_cipher: Необязательный шифратор ``StateCipher`` для защиты колонок SQLite.
 
         Побочные эффекты:
-            Создаёт таблицы контрольных точек и ограничивает права доступа к файлам БД.
+            Создаёт таблицы контрольных точек, инициализирует ключ шифрования и ограничивает права доступа.
         """
         effective_serde = serde or JsonPlusSerializer(pickle_fallback=False, allowed_msgpack_modules=None)
         super().__init__(serde=effective_serde)
         self._lock = threading.RLock()
         self._db_path = sqlite_utils._resolve_file_db_path(path)
+        self._state_cipher = (
+            state_cipher if state_cipher is not None else sqlite_utils.resolve_state_cipher(path)
+        )
         self._conn = sqlite_utils._open_sqlite(path)
         self._closed = False
         try:
@@ -105,6 +121,11 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         except BaseException:
             self._conn.close()
             raise
+
+    @property
+    def db_path(self) -> Path | None:
+        """Возвращает канонический путь к файлу SQLite либо ``None`` для БД в памяти."""
+        return self._db_path
 
     def lock_thread(self, thread_id: str) -> AbstractContextManager[None]:
         """Сериализует чтение и запись графа одного потока файловой БД между процессами.
@@ -192,8 +213,21 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
                 return None
 
             resolved_id, parent_id, ckpt_type, ckpt_blob, meta_type, meta_blob = row
-            checkpoint_: Checkpoint = self._loads_safe(ckpt_type, ckpt_blob)
-            metadata: CheckpointMetadata = self._loads_safe(meta_type, meta_blob)
+            row_key = f"{thread_id}|{checkpoint_ns}|{resolved_id}"
+            checkpoint_: Checkpoint = self._loads_safe(
+                ckpt_type,
+                ckpt_blob,
+                table="checkpoints.checkpoint",
+                row_key=row_key,
+                client_id=thread_id,
+            )
+            metadata: CheckpointMetadata = self._loads_safe(
+                meta_type,
+                meta_blob,
+                table="checkpoints.metadata",
+                row_key=row_key,
+                client_id=thread_id,
+            )
             channel_values = self._load_blobs(thread_id, checkpoint_ns, checkpoint_["channel_versions"])
             pending_writes = self._load_ordered_writes(thread_id, checkpoint_ns, resolved_id)
             resolved_config: RunnableConfig = (
@@ -280,14 +314,29 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
             remaining = limit
             for row in rows:
                 thread_id, checkpoint_ns, checkpoint_id, parent_id, ckpt_type, ckpt_blob, meta_type, meta_blob = row
-                metadata = self._loads_safe(meta_type, meta_blob)
+                _reject_pickle_type(ckpt_type)
+                _reject_pickle_type(meta_type)
+                row_key = f"{thread_id}|{checkpoint_ns}|{checkpoint_id}"
+                metadata = self._loads_safe(
+                    meta_type,
+                    meta_blob,
+                    table="checkpoints.metadata",
+                    row_key=row_key,
+                    client_id=thread_id,
+                )
                 if filter and not all(metadata.get(key) == value for key, value in filter.items()):
                     continue
                 if remaining is not None:
                     if remaining <= 0:
                         break
                     remaining -= 1
-                checkpoint_: Checkpoint = self._loads_safe(ckpt_type, ckpt_blob)
+                checkpoint_: Checkpoint = self._loads_safe(
+                    ckpt_type,
+                    ckpt_blob,
+                    table="checkpoints.checkpoint",
+                    row_key=row_key,
+                    client_id=thread_id,
+                )
                 channel_values = self._load_blobs(thread_id, checkpoint_ns, checkpoint_["channel_versions"])
                 pending_writes = self._load_ordered_writes(thread_id, checkpoint_ns, checkpoint_id)
                 results.append(
@@ -342,23 +391,50 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         raw_values = copied.pop("channel_values", {})
         values: dict[str, Any] = dict(raw_values) if isinstance(raw_values, dict) else {}
 
-        ckpt_type, ckpt_blob = self.serde.dumps_typed(copied)
-        meta_type, meta_blob = self.serde.dumps_typed(get_checkpoint_metadata(config, metadata))
+        checkpoint_id = str(copied["id"])
+        row_key = f"{thread_id}|{checkpoint_ns}|{checkpoint_id}"
+        raw_ckpt_type, raw_ckpt_blob = self.serde.dumps_typed(copied)
+        ckpt_type, ckpt_blob = self._encrypt_typed(
+            raw_ckpt_type,
+            raw_ckpt_blob,
+            table="checkpoints.checkpoint",
+            row_key=row_key,
+            client_id=thread_id,
+        )
+        raw_meta_type, raw_meta_blob = self.serde.dumps_typed(get_checkpoint_metadata(config, metadata))
+        meta_type, meta_blob = self._encrypt_typed(
+            raw_meta_type,
+            raw_meta_blob,
+            table="checkpoints.metadata",
+            row_key=row_key,
+            client_id=thread_id,
+        )
+        encoded_blobs: list[tuple[str, str, str, bytes]] = []
+        for channel, version in new_versions.items():
+            version_str = str(version)
+            if channel in values:
+                raw_blob_type, raw_blob_bytes = self.serde.dumps_typed(values[channel])
+                blob_type, blob_bytes = self._encrypt_typed(
+                    raw_blob_type,
+                    raw_blob_bytes,
+                    table="checkpoint_blobs.blob",
+                    row_key=f"{thread_id}|{checkpoint_ns}|{channel}|{version_str}",
+                    client_id=thread_id,
+                )
+            else:
+                blob_type, blob_bytes = ("empty", b"")
+            encoded_blobs.append((channel, version_str, blob_type, blob_bytes))
 
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                for channel, version in new_versions.items():
-                    if channel in values:
-                        blob_type, blob_bytes = self.serde.dumps_typed(values[channel])
-                    else:
-                        blob_type, blob_bytes = ("empty", b"")
+                for channel, version_str, blob_type, blob_bytes in encoded_blobs:
                     self._conn.execute(
                         """
                         INSERT OR REPLACE INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type, blob)
                         VALUES (?, ?, ?, ?, ?, ?)
                         """,
-                        (thread_id, checkpoint_ns, channel, str(version), blob_type, blob_bytes),
+                        (thread_id, checkpoint_ns, channel, version_str, blob_type, blob_bytes),
                     )
                 self._conn.execute(
                     """
@@ -370,7 +446,7 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
                     (
                         thread_id,
                         checkpoint_ns,
-                        copied["id"],
+                        checkpoint_id,
                         parent_checkpoint_id,
                         ckpt_type,
                         ckpt_blob,
@@ -411,12 +487,23 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         checkpoint_ns = str(config["configurable"].get("checkpoint_ns", ""))
         checkpoint_id = str(config["configurable"]["checkpoint_id"])
 
+        encoded_writes: list[tuple[int, str, str, bytes]] = []
+        for idx, (channel, value) in enumerate(writes):
+            mapped_idx = WRITES_IDX_MAP.get(channel, idx)
+            raw_write_type, raw_write_blob = self.serde.dumps_typed(value)
+            write_type, write_blob = self._encrypt_typed(
+                raw_write_type,
+                raw_write_blob,
+                table="checkpoint_writes.value",
+                row_key=f"{thread_id}|{checkpoint_ns}|{checkpoint_id}|{task_id}|{mapped_idx}",
+                client_id=thread_id,
+            )
+            encoded_writes.append((mapped_idx, channel, write_type, write_blob))
+
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                for idx, (channel, value) in enumerate(writes):
-                    mapped_idx = WRITES_IDX_MAP.get(channel, idx)
-                    write_type, write_blob = self.serde.dumps_typed(value)
+                for mapped_idx, channel, write_type, write_blob in encoded_writes:
                     sql = (
                         """
                         INSERT OR IGNORE INTO checkpoint_writes (
@@ -529,27 +616,77 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         """Асинхронно удаляет все данные потока из SQLite."""
         await asyncio.to_thread(self.delete_thread, thread_id)
 
-    def _loads_safe(self, type_name: str, payload: bytes) -> Any:
-        """Десериализует данные контрольной точки с явным отклонением формата ``pickle``."""
-        if type_name == "pickle":
-            raise ValueError("Десериализация формата pickle запрещена.")
-        return self.serde.loads_typed((type_name, payload))
+    def _encrypt_typed(
+        self,
+        type_name: str,
+        payload: bytes,
+        *,
+        table: str,
+        row_key: str,
+        client_id: str,
+    ) -> tuple[str, bytes]:
+        """Шифрует сериализованные байты контрольной точки с привязкой к таблице и потоку."""
+        if type_name == "pickle" or "pickle" in str(type_name).lower():
+            raise ValueError("Сериализация формата pickle запрещена.")
+        encrypted = self._state_cipher.encrypt_bytes(
+            payload,
+            table=table,
+            row_key=row_key,
+            client_id=client_id,
+        )
+        return f"{_ENC_TYPE_PREFIX}{type_name}", encrypted
+
+    def _loads_safe(
+        self,
+        type_name: str,
+        payload: bytes,
+        *,
+        table: str,
+        row_key: str,
+        client_id: str,
+    ) -> Any:
+        """Отклоняет ``pickle``, расшифровывает состояние с проверкой AAD и десериализует данные."""
+        _reject_pickle_type(type_name)
+        if not isinstance(type_name, str):
+            raise PrivacyStorageError("Некорректный тип сохранённой контрольной точки.")
+        if not type_name.startswith(_ENC_TYPE_PREFIX):
+            if self._state_cipher.legacy_compat and type_name in ("json", "msgpack"):
+                return self.serde.loads_typed((type_name, payload))
+            raise PrivacyStorageError("Обнаружено незашифрованное состояние контрольной точки.")
+        inner_type = type_name[len(_ENC_TYPE_PREFIX) :]
+        if not inner_type:
+            raise PrivacyStorageError("Некорректный формат типа зашифрованной контрольной точки.")
+        _reject_pickle_type(inner_type)
+        decrypted = self._state_cipher.decrypt_bytes(
+            payload,
+            table=table,
+            row_key=row_key,
+            client_id=client_id,
+        )
+        return self.serde.loads_typed((inner_type, decrypted))
 
     def _load_blobs(self, thread_id: str, checkpoint_ns: str, versions: ChannelVersions) -> dict[str, Any]:
-        """Загружает непустые значения каналов для версий указанной контрольной точки."""
+        """Загружает и расшифровывает непустые значения каналов для версий контрольной точки."""
         result: dict[str, Any] = {}
         for channel, version in versions.items():
+            version_str = str(version)
             row = self._conn.execute(
                 """
                 SELECT type, blob
                 FROM checkpoint_blobs
                 WHERE thread_id = ? AND checkpoint_ns = ? AND channel = ? AND version = ?
                 """,
-                (thread_id, checkpoint_ns, channel, str(version)),
+                (thread_id, checkpoint_ns, channel, version_str),
             ).fetchone()
             if row is None or row[0] == "empty":
                 continue
-            result[channel] = self._loads_safe(row[0], row[1])
+            result[channel] = self._loads_safe(
+                row[0],
+                row[1],
+                table="checkpoint_blobs.blob",
+                row_key=f"{thread_id}|{checkpoint_ns}|{channel}|{version_str}",
+                client_id=thread_id,
+            )
         return result
 
     def _load_ordered_writes(
@@ -558,7 +695,7 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         checkpoint_ns: str,
         checkpoint_id: str,
     ) -> list[tuple[str, str, Any]]:
-        """Загружает и сортирует отложенные записи узлов в каноническом порядке ``writes_sort_key``."""
+        """Загружает, расшифровывает и сортирует отложенные записи узлов в порядке ``writes_sort_key``."""
         rows = self._conn.execute(
             """
             SELECT task_id, idx, channel, type, blob, task_path
@@ -569,6 +706,16 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         ).fetchall()
         ordered = sorted(rows, key=lambda item: writes_sort_key(item[5], item[0], item[1]))
         return [
-            (task_id, channel, self._loads_safe(write_type, write_blob))
-            for task_id, _, channel, write_type, write_blob, _ in ordered
+            (
+                task_id,
+                channel,
+                self._loads_safe(
+                    write_type,
+                    write_blob,
+                    table="checkpoint_writes.value",
+                    row_key=f"{thread_id}|{checkpoint_ns}|{checkpoint_id}|{task_id}|{idx}",
+                    client_id=thread_id,
+                ),
+            )
+            for task_id, idx, channel, write_type, write_blob, _ in ordered
         ]

@@ -8,6 +8,7 @@ import concurrent.futures
 import datetime as dt
 import json
 import os
+import re
 import sqlite3
 import ssl
 import stat
@@ -164,6 +165,10 @@ class StubBankModel:
         item = self._intents.pop(0) if len(self._intents) > 1 else self._intents[0]
         if isinstance(item, ModelCallError):
             raise item
+        if "{PROMPT_CARD_TOKEN}" in item:
+            match = re.search(r"\[CARD_\d+_[0-9a-f]{8}\]", message)
+            if match is not None:
+                item = item.replace("{PROMPT_CARD_TOKEN}", match.group(0))
         return item
 
 
@@ -725,8 +730,10 @@ def test_intent_loads_masked_context_and_stops_on_read_error() -> None:
     assert "client-1" not in prompt_json
     assert "4276123456789012" not in prompt_json
     assert "40817810000000000001" not in prompt_json
-    assert payload["accounts"][0]["account_number"] == "****0001"
-    assert payload["cards"][0]["card_number"] == "4276********9012"
+    assert payload["accounts"][0]["account_number"].startswith("[ACCOUNT_")
+    assert payload["cards"][0]["card_number"].startswith("[CARD_")
+    for forbidden in ("4081", "0001", "4276", "9012", "****"):
+        assert forbidden not in prompt_json
 
     broken_bank = FakeBankService()
     broken_bank.read_error = BankServiceReadError("сбой")
@@ -878,7 +885,7 @@ def test_bank_transfer_interrupt_payload_and_completion() -> None:
             "action": "transfer",
             "account_id": "acc-1",
             "transfer_type": "card",
-            "destination": "4276********1111",
+            "destination": "{PROMPT_CARD_TOKEN}",
             "amount": "250.50",
             "description": "Подарок на карту 4276999900001111",
         }
@@ -2196,7 +2203,7 @@ def test_to_account_id_validation_display_and_admit_rechecks() -> None:
     for bad_intent in (
         '{"action":"transfer","account_id":"acc-1","to_account_id":"foreign-acc","amount":"50.00"}',
         '{"action":"transfer","account_id":"acc-1","to_account_id":"acc-2","transfer_type":"phone","amount":"50.00"}',
-        '{"action":"transfer","account_id":"acc-1","to_account_id":"acc-2","transfer_type":"card","destination":"4276********9012","amount":"50.00"}',
+        '{"action":"transfer","account_id":"acc-1","to_account_id":"acc-2","transfer_type":"card","destination":"{PROMPT_CARD_TOKEN}","amount":"50.00"}',
         '{"action":"transfer","account_id":"acc-1","to_account_id":"acc-2","destination":"40817810000000009999","amount":"50.00"}',
         '{"action":"transfer","account_id":"acc-1","to_account_id":"acc-usd","amount":"50.00"}',
     ):
@@ -2697,7 +2704,7 @@ def test_pan_masking_checkpoint_sanitization_clarify_and_http_client(
         sup_tr = Supervisor(
             StubBankModel(
                 '{"action":"transfer","account_id":"acc-1","transfer_type":"card",'
-                '"destination":"4276********1111","amount":"100.00","description":"На карту 4276999900001111"}'
+                '"destination":"{PROMPT_CARD_TOKEN}","amount":"100.00","description":"На карту 4276999900001111"}'
             ),
             bank_service=bank,
             checkpointer=cp,
@@ -3093,7 +3100,7 @@ def test_real_simulation_app_all_bank_operations_and_to_account_id_e2e(
     sup_card_tr = Supervisor(
         StubBankModel(
             '{"action":"transfer","account_id":"acc-src","transfer_type":"card",'
-            '"destination":"4276********6666","amount":"150.00"}'
+            '"destination":"{PROMPT_CARD_TOKEN}","amount":"150.00"}'
         ),
         bank_service=bank_client,
         operation_store=store,
@@ -4372,7 +4379,10 @@ def test_uncertain_card_reference_stays_out_of_bank_execution(message: str, dest
     assert result.status == "bank_clarify"
     assert result.confirmation is None
     assert not any(call[0] == "transfer" for call in bank.calls)
-    assert all(card not in model.structured_calls[0][1] for card in ("4276999900001111", "4276 9999 0000 1111"))
+    assert all(
+        card not in model.structured_calls[0][1]
+        for card in ("4276999900001111", "4276 9999 0000 1111", "4276********1111")
+    )
     assert "без пробелов и дефисов" in result.message
 
 
@@ -4402,7 +4412,7 @@ def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tm
                     "action": "transfer",
                     "account_id": "acc-1",
                     "transfer_type": "card",
-                    "destination": mask,
+                    "destination": "{PROMPT_CARD_TOKEN}",
                     "amount": "50.00",
                     "description": f"На {copied_card}",
                 },
@@ -4415,7 +4425,8 @@ def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tm
         for prompt in (model.supervisor_calls[0][1], model.structured_calls[0][1]):
             assert raw_card not in prompt
             assert copied_card not in prompt
-            assert mask in prompt
+            assert mask not in prompt
+            assert "[CARD_" in prompt
         op_id = paused.confirmation["operation_id"]
         draft = store.get(op_id)
         assert draft is not None
@@ -4424,28 +4435,43 @@ def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tm
         assert draft.confirmation["recipient"] == mask
 
         with closing(sqlite3.connect(db_file)) as conn:
-            blobs = b"".join(r[0] for r in conn.execute("SELECT blob FROM checkpoint_blobs WHERE blob IS NOT NULL"))
-            writes = b"".join(r[0] for r in conn.execute("SELECT blob FROM checkpoint_writes WHERE blob IS NOT NULL"))
+            blob_rows = conn.execute(
+                "SELECT blob FROM checkpoint_blobs WHERE blob IS NOT NULL AND type != 'empty'"
+            ).fetchall()
+            write_rows = conn.execute("SELECT blob FROM checkpoint_writes WHERE blob IS NOT NULL").fetchall()
+            assert blob_rows and all(row[0].startswith(b"PENC1\x00") for row in blob_rows)
+            assert write_rows and all(row[0].startswith(b"PENC1\x00") for row in write_rows)
+            blobs = b"".join(row[0] for row in blob_rows)
+            writes = b"".join(row[0] for row in write_rows)
             assert raw_card.encode("utf-8") not in blobs
             assert raw_card.encode("utf-8") not in writes
             assert copied_card.encode("utf-8") not in blobs
             assert copied_card.encode("utf-8") not in writes
+            assert mask.encode("utf-8") not in blobs
+            draft_row = conn.execute(
+                "SELECT execution_params_json FROM bank_operations WHERE operation_id = ?",
+                (op_id,),
+            ).fetchone()
+            assert draft_row is not None and str(draft_row[0]).startswith("PENC1:")
+            assert raw_card not in draft_row[0] and copied_card not in draft_row[0] and mask not in draft_row[0]
 
         completed = sup.resume(
             thread_id="t-pan-msg", client_id="client-1", approved=True, operation_id=paused.confirmation["operation_id"]
         )
         assert completed.status == "operation_completed"
         assert [call[1]["destination"] for call in bank.calls if call[0] == "transfer"] == [raw_card]
+        completed_rec = store.get(op_id)
+        assert completed_rec is not None and completed_rec.execution_params["destination"] == mask
 
         with closing(sqlite3.connect(db_file)) as conn:
             params_row = conn.execute(
                 "SELECT execution_params_json FROM bank_operations WHERE operation_id = ?",
                 (op_id,),
             ).fetchone()
-            assert params_row is not None
+            assert params_row is not None and str(params_row[0]).startswith("PENC1:")
             assert raw_card not in params_row[0]
             assert copied_card not in params_row[0]
-            assert mask in params_row[0]
+            assert mask not in params_row[0]
 
         # При отмене (rejected) execution_params_json также очищается от PAN
         paused_rej = sup.run(f"Ещё перевод {copied_card}", client_id="client-1", thread_id="t-pan-rej")
@@ -4459,12 +4485,15 @@ def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tm
             ).status
             == "bank_rejected"
         )
+        rejected_rec = store.get(rej_op_id)
+        assert rejected_rec is not None and rejected_rec.execution_params["destination"] == mask
         with closing(sqlite3.connect(db_file)) as conn:
             rej_row = conn.execute(
                 "SELECT execution_params_json FROM bank_operations WHERE operation_id = ?",
                 (rej_op_id,),
             ).fetchone()
-            assert rej_row is not None and raw_card not in rej_row[0] and copied_card not in rej_row[0]
+            assert rej_row is not None and str(rej_row[0]).startswith("PENC1:")
+            assert raw_card not in rej_row[0] and copied_card not in rej_row[0] and mask not in rej_row[0]
     finally:
         store.close()
         cp.close()
@@ -4927,7 +4956,7 @@ def test_bank_graph_reconcile_autopayment_uses_receipt_not_before(
     store._sent_nonces.clear()
     reconcile_client = HttpBankClient.from_env()
     assert reconcile_client is not None
-    graph = BankGraph()
+    graph = BankGraph(privacy_engine=sup._privacy_engine)
     ctx = BankRuntimeContext(
         client_id="client-1",
         bank_service=reconcile_client,

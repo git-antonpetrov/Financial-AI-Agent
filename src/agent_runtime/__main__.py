@@ -7,7 +7,8 @@ import json
 import os
 import sys
 
-from .execution import ERROR_STATUSES, execute
+from .execution import ERROR_STATUSES, execute, install_privacy_log_filter
+from .privacy import PrivacyError, PrivacyStorageError, sanitize_exception_message
 from .rag.graph import RagSearchError
 from .rag.http import HttpRagSearch
 from .supervisor import MAX_MESSAGE_LENGTH
@@ -41,6 +42,7 @@ def main() -> int:
     parser.add_argument("--operation-id", help="Идентификатор подтверждаемой или отклоняемой операции.")
     parser.add_argument("--draft-hash", help="Контрольный SHA-256 хэш проекта операции.")
     arguments = parser.parse_args()
+    install_privacy_log_filter()
 
     try:
         if arguments.rag_source is not None:
@@ -68,7 +70,13 @@ def main() -> int:
         )
         print(json.dumps(payload))
     except (ValueError, PermissionError) as error:
-        print(str(error), file=sys.stderr)
+        print(sanitize_exception_message(error), file=sys.stderr)
+        return 2
+    except PrivacyStorageError as error:
+        print(sanitize_exception_message(error), file=sys.stderr)
+        return 1
+    except PrivacyError as error:
+        print(sanitize_exception_message(error), file=sys.stderr)
         return 2
     except RagSearchError:
         print("Не удалось прочитать источник базы знаний.", file=sys.stderr)

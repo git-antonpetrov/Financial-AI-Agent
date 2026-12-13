@@ -704,6 +704,7 @@ services:
       - AGENT_RUNTIME_CLIENT_ID=${AGENT_RUNTIME_CLIENT_ID:-}
       - AGENT_RUNTIME_ISSUER_KEY=${AGENT_RUNTIME_ISSUER_KEY:-}
       - AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key
+      - AGENT_RUNTIME_PRIVACY_KEY_FILE=/app/jobs-key/privacy.key
       - AGENT_RUNTIME_SOCKET=/app/run/runtime.sock
       - AGENT_RUNTIME_STATE_DB=${AGENT_RUNTIME_STATE_DB:-/app/var/agent_runtime.db}
       - AGENT_RUNTIME_RAG_URL=${AGENT_RUNTIME_RAG_URL:-https://admin-server.internal}

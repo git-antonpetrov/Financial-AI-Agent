@@ -301,6 +301,10 @@ def test_supervisor_syncs_invest_digital_analytics_checkpoints_and_reconcile_loc
             return {"deposit_id": "dep-1", "status": "active", "returned_amount": "0.00", "receipt_id": "r-1"}
 
         def reconcile(self, operation: Any) -> dict[str, Any] | None:
+            """Запрещает потенциальный повтор операции с погашенной привязкой."""
+            raise AssertionError("Ожидалось только чтение исходной квитанции")
+
+        def read_receipt(self, operation: Any) -> dict[str, Any] | None:
             """Возвращает подтверждённый результат при сверке."""
             return {"deposit_id": "dep-1", "status": "active", "receipt_id": "r-1"}
 

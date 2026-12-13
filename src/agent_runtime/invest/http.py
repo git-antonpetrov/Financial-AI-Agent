@@ -229,6 +229,14 @@ class HttpInvestClient:
 
     def reconcile(self, operation: InvestOperation) -> dict[str, Any] | None:
         """Читает квитанцию и при отсутствии завершает подтверждённый сервером частичный отказ."""
+        return self._lookup_receipt(operation, recover=True)
+
+    def read_receipt(self, operation: InvestOperation) -> dict[str, Any] | None:
+        """Только читает квитанцию, даже если сервер не нашёл результат."""
+        return self._lookup_receipt(operation, recover=False)
+
+    def _lookup_receipt(self, operation: InvestOperation, *, recover: bool) -> dict[str, Any] | None:
+        """Обращается к исходному подключению и проверяет подпись квитанции."""
         if operation.connection_id != self.connection_id or not operation.nonce:
             return None
         client_id = validate_identifier(operation.client_id, field_name="client_id")
@@ -237,7 +245,7 @@ class HttpInvestClient:
         path = f"/invest/clients/{client_id}/operations/{action}/{key}"
         try:
             status, headers, data = self._request("GET", path)
-            if status == 404 and not action.startswith("invest_strategy_") and _recovery_is_due(operation):
+            if recover and status == 404 and not action.startswith("invest_strategy_") and _recovery_is_due(operation):
                 status, headers, data = self._request("POST", path + "/recover")
             return self._receipt(operation, headers, data) if status == 200 else None
         except _TRANSPORT_ERRORS:

@@ -8,6 +8,9 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..privacy.models import SAFE_PLACEHOLDERS, TOKEN_REGEX
+from ..privacy.policies import REDACTED_TAG_REGEX
+from ..privacy.validator import sanitize_log_text
 from ..shared.models import format_money, validate_identifier, validate_money
 from .author import ContractAuthor
 from .catalog import TemplateCatalog
@@ -107,7 +110,12 @@ class DigitalTools:
                 {"missing_fields": ["receiver_identifier"]},
             )
         clean_identifier = normalize_wallet_identifier(receiver_identifier)
-        if "*" in clean_identifier:
+        if (
+            "*" in clean_identifier
+            or TOKEN_REGEX.search(clean_identifier) is not None
+            or any(ph in clean_identifier for ph in SAFE_PLACEHOLDERS)
+            or REDACTED_TAG_REGEX.search(clean_identifier) is not None
+        ):
             raise DigitalClarification(
                 "Укажи полный номер или идентификатор кошелька получателя без маскировки.",
                 {"missing_fields": ["receiver_identifier"]},
@@ -354,7 +362,9 @@ class DigitalTools:
             try:
                 ZoneInfo(tz_name)
             except (ZoneInfoNotFoundError, ValueError):
-                raise DigitalValidationError(f"Неизвестный часовой пояс: {tz_name}.") from None
+                raise DigitalValidationError(
+                    f"Неизвестный часовой пояс: {sanitize_log_text(tz_name)}."
+                ) from None
         else:
             tz_name = None
 

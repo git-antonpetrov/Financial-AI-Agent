@@ -9,16 +9,25 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import json
 import secrets
+import threading
 from typing import Any, Literal, TypedDict
+import weakref
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
-from ..shared.models import ModelCallError, validate_approval, validate_identifier
+from ..digital.models import mask_wallet_number
+from ..privacy.engine import PrivacyEngine, get_active_privacy_context
+from ..privacy.errors import PrivacyAuthSecretInputError, PrivacyBindingError, PrivacyError
+from ..privacy.models import SAFE_PLACEHOLDERS, TOKEN_REGEX, EntityCategory, PrivacyPrincipal, PrivacyScope, TrustZone
+from ..privacy.policies import REDACTED_TAG_REGEX, TAG_TO_CATEGORY, UNTRUSTED_REF_PLACEHOLDER, permits_tool_token
+from ..privacy.validator import sanitize_exception_message
+from ..shared.models import ModelCallError, mask_account_number, validate_approval, validate_identifier
 from .instructions import BANK_AGENT_INSTRUCTION
 from .models import (
+    _CARD_SEPARATOR_PATTERN,
     BANK_INTENT_JSON_SCHEMA,
     BANK_TOOL_REGISTRY,
     BankIntent,
@@ -30,7 +39,7 @@ from .models import (
     BankServiceRejectionError,
     BankStatus,
     format_money,
-    mask_card_references,
+    mask_card_number,
     sanitize_card_text,
     sanitize_signed_receipt,
 )
@@ -59,6 +68,7 @@ class BankRuntimeContext:
     concurrent_wait_seconds: float = 5.0
     execution_lease_seconds: float = 310.0
     transient_message: str | None = None
+    privacy_engine: PrivacyEngine | None = None
 
 
 class _BankInput(TypedDict):
@@ -90,12 +100,23 @@ class _BankState(_BankInput, _BankOutput, total=False):
 class BankGraph:
     """Исполняет банковские чтения, подтверждаемые мутации и сверку незавершённых операций."""
 
-    def __init__(self, *, context_schema: type[Any] = BankRuntimeContext) -> None:
+    def __init__(
+        self,
+        *,
+        context_schema: type[Any] = BankRuntimeContext,
+        privacy_engine: PrivacyEngine | None = None,
+    ) -> None:
         """Компилирует подграф с узлами prepare, pause, admit, send, reconcile и reply.
 
         Аргументы:
             context_schema: Необязательная схема runtime-контекста для встраивания в Supervisor.
+            privacy_engine: Необязательный движок ПДн и привязок §13.
         """
+        self._privacy_engine = privacy_engine
+        self._store_engines_lock = threading.Lock()
+        self._store_engines: dict[int, PrivacyEngine] = {}
+        self._finalizer = weakref.finalize(self, _close_cached_engines, self._store_engines)
+
         graph = StateGraph(
             _BankState,
             context_schema=context_schema,
@@ -118,6 +139,29 @@ class BankGraph:
         graph.add_edge("reply", END)
         self._compiled = graph.compile()
 
+    def close(self) -> None:
+        """Закрывает внутренние движки ПДн, созданные для автономных запусков."""
+        self._finalizer()
+
+    def _resolve_privacy_engine(self, context: BankRuntimeContext) -> PrivacyEngine:
+        """Возвращает общий либо привязанный к хранилищу ``PrivacyEngine`` для операций и §13."""
+        if context.privacy_engine is not None:
+            return context.privacy_engine
+        if self._privacy_engine is not None:
+            return self._privacy_engine
+        active = get_active_privacy_context()
+        if active is not None:
+            return active.engine
+        store_key = id(context.operation_store)
+        with self._store_engines_lock:
+            cached = self._store_engines.get(store_key)
+            if cached is not None:
+                return cached
+            db_path = getattr(context.operation_store, "db_path", None)
+            engine = PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.ephemeral()
+            self._store_engines[store_key] = engine
+            return engine
+
     @property
     def compiled(self) -> Any:
         """Возвращает скомпилированный подграф для включения в корневой граф Supervisor."""
@@ -137,7 +181,7 @@ class BankGraph:
             clean_op_id = validate_identifier(operation_id, field_name="operation_id")
             clean_client_id = validate_identifier(context.client_id, field_name="client_id")
         except ValueError as error:
-            return {"status": "bank_rejected", "message": str(error), "bank_data": None}
+            return {"status": "bank_rejected", "message": sanitize_exception_message(error), "bank_data": None}
 
         record = context.operation_store.get(clean_op_id)
         if record is None:
@@ -262,14 +306,34 @@ class BankGraph:
                         stale_after_seconds=context.execution_lease_seconds,
                     )
                     if acquired_retry and current_retry is not None:
-                        updated = _run_reconcile_for_record(current_retry, context=context)
+                        detached_memory = (
+                            context.privacy_engine is None
+                            and self._privacy_engine is None
+                            and get_active_privacy_context() is None
+                            and getattr(context.operation_store, "db_path", None) is None
+                        )
+                        updated = _run_reconcile_for_record(
+                            current_retry,
+                            context=context,
+                            privacy_engine=None if detached_memory else self._resolve_privacy_engine(context),
+                        )
                         status, message, data = outcome_from_record(updated)
                         return {"status": status, "message": message, "bank_data": data}
                     target = current_retry or target
             status, message, data = outcome_from_record(target)
             return {"status": status, "message": message, "bank_data": data}
 
-        updated = _run_reconcile_for_record(current, context=context)
+        detached_memory = (
+            context.privacy_engine is None
+            and self._privacy_engine is None
+            and get_active_privacy_context() is None
+            and getattr(context.operation_store, "db_path", None) is None
+        )
+        updated = _run_reconcile_for_record(
+            current,
+            context=context,
+            privacy_engine=None if detached_memory else self._resolve_privacy_engine(context),
+        )
         status, message, data = outcome_from_record(updated)
         return {"status": status, "message": message, "bank_data": data}
 
@@ -296,7 +360,7 @@ class BankGraph:
             clean_op_id = validate_identifier(operation_id, field_name="operation_id")
             validate_identifier(context.client_id, field_name="client_id")
         except ValueError as error:
-            return {"status": "bank_rejected", "message": str(error), "bank_data": None}
+            return {"status": "bank_rejected", "message": sanitize_exception_message(error), "bank_data": None}
 
         admit_result = self._admit_operation(
             operation_id=clean_op_id,
@@ -348,20 +412,22 @@ class BankGraph:
         runtime: Runtime[BankRuntimeContext],
         *,
         reset: dict[str, Any],
-    ) -> tuple[BankIntent | None, dict[str, Any] | None]:
-        """Загружает маскированный контекст счетов и карт и разбирает ``BankIntent`` без записи в checkpoint."""
+    ) -> tuple[BankIntent | None, dict[str, Any] | None, tuple[str, ...]]:
+        """Обезличивает сообщение, счета и карты, запрашивает LLM и разрешает токены намерения."""
         bank_model = runtime.context.bank_model
         if bank_model is None:
             return None, {
                 **reset,
                 "bank_status": "bank_error",
                 "bank_message": "Модель банковского подграфа не настроена.",
-            }
+            }, ()
 
         client_id = runtime.context.client_id
         bank_service = runtime.context.bank_service
+        raw_thread_id = str(state["bank_input"]["thread_id"])
         try:
             clean_client_id = validate_identifier(client_id, field_name="client_id")
+            clean_thread_id = validate_identifier(raw_thread_id, field_name="thread_id")
             accounts = bank_service.get_accounts(clean_client_id)
             if any(account.client_id != clean_client_id for account in accounts):
                 raise BankServiceReadError("Несоответствие владельца счетов.")
@@ -374,7 +440,16 @@ class BankGraph:
                 **reset,
                 "bank_status": "bank_error",
                 "bank_message": "Не удалось получить данные счетов из банковского сервиса.",
-            }
+            }, ()
+
+        privacy_engine = self._resolve_privacy_engine(runtime.context)
+        dialog_principal = PrivacyPrincipal(clean_client_id, PrivacyScope.DIALOG, clean_thread_id)
+        active = get_active_privacy_context()
+        from_supervisor = (
+            active is not None
+            and active.engine is privacy_engine
+            and active.principal == dialog_principal
+        )
 
         raw_transient = runtime.context.transient_message
         message = (
@@ -382,21 +457,55 @@ class BankGraph:
             if isinstance(raw_transient, str) and raw_transient.strip()
             else str(state["bank_input"]["message"])
         )
-        safe_message, card_references = mask_card_references(message)
+        try:
+            if not from_supervisor:
+                privacy_engine.scan_user_input_or_raise(message, principal=dialog_principal)
+            dep_res = privacy_engine.depersonalize_text(
+                message,
+                principal=dialog_principal,
+                trust_zone=TrustZone.USER_INPUT,
+                allow_existing_tokens=from_supervisor,
+            )
+        except PrivacyAuthSecretInputError as error:
+            return None, {
+                **reset,
+                "bank_status": "bank_rejected",
+                "bank_message": error.safe_message,
+            }, ()
+
+        model_accounts = [
+            _tokenize_account_for_model(
+                serialize_account(account),
+                account_id=account.id,
+                privacy_engine=privacy_engine,
+                principal=dialog_principal,
+            )
+            for account in accounts
+        ]
+        model_cards = [
+            _tokenize_card_for_model(
+                serialize_card(card),
+                card_id=card.id,
+                privacy_engine=privacy_engine,
+                principal=dialog_principal,
+            )
+            for card in cards
+        ]
         prompt_payload = json.dumps(
             {
-                "user_message": safe_message,
-                "accounts": [_mask_model_record(serialize_account(account)) for account in accounts],
-                "cards": [_mask_model_record(serialize_card(card)) for card in cards],
+                "user_message": dep_res.text,
+                "accounts": model_accounts,
+                "cards": model_cards,
             },
             ensure_ascii=False,
         )
         try:
-            raw = bank_model.generate_structured(
-                BANK_AGENT_INSTRUCTION,
-                prompt_payload,
-                response_schema=BANK_INTENT_JSON_SCHEMA,
-            )
+            with privacy_engine.use_principal(dialog_principal):
+                raw = bank_model.generate_structured(
+                    BANK_AGENT_INSTRUCTION,
+                    prompt_payload,
+                    response_schema=BANK_INTENT_JSON_SCHEMA,
+                )
             if not isinstance(raw, str) or len(raw) > _MAX_INTENT_LENGTH:
                 raise ValueError("Недопустимый размер ответа модели.")
             intent = BankIntent.model_validate_json(raw)
@@ -405,17 +514,22 @@ class BankGraph:
                 **reset,
                 "bank_status": "model_error",
                 "bank_message": "Модель банковского подграфа недоступна.",
-            }
+            }, ()
         except (ValidationError, TypeError, ValueError):
             return None, {
                 **reset,
                 "bank_status": "bank_error",
                 "bank_message": "Не удалось распознать банковский запрос с помощью модели.",
-            }
-        return _resolve_card_destination(intent, card_references), None
+            }, ()
+        resolved_intent, used_tokens = _resolve_intent_tokens(
+            intent,
+            privacy_engine=privacy_engine,
+            principal=dialog_principal,
+        )
+        return resolved_intent, None, used_tokens
 
     def _prepare(self, state: _BankState, runtime: Runtime[BankRuntimeContext]) -> dict[str, Any]:
-        """Разбирает намерение, проверяет правила и сохраняет проект операции без PAN в checkpoint."""
+        """Разбирает намерение, проверяет правила и сохраняет проект с привязкой §13 без PAN в checkpoint."""
         reset: dict[str, Any] = {
             "intent_data": None,
             "operation_id": None,
@@ -427,7 +541,7 @@ class BankGraph:
             "bank_message": None,
             "bank_data": None,
         }
-        intent, error_update = self._resolve_intent(state, runtime, reset=reset)
+        intent, error_update, used_tokens = self._resolve_intent(state, runtime, reset=reset)
         if error_update is not None or intent is None:
             return error_update or {
                 **reset,
@@ -443,6 +557,24 @@ class BankGraph:
             draft_ttl_seconds=runtime.context.draft_ttl_seconds,
         )
         if prepared.outcome == "confirm" and prepared.record is not None:
+            privacy_engine = self._resolve_privacy_engine(runtime.context)
+            try:
+                privacy_engine.create_draft_binding(
+                    operation_id=prepared.record.operation_id,
+                    client_id=prepared.record.client_id,
+                    thread_id=prepared.record.thread_id,
+                    domain="bank",
+                    draft_hash=prepared.record.draft_hash,
+                    resolved_details=prepared.record.execution_params,
+                    tokens=used_tokens,
+                    expires_at=prepared.record.expires_at,
+                )
+            except PrivacyBindingError as error:
+                return {
+                    **reset,
+                    "bank_status": "bank_rejected",
+                    "bank_message": error.safe_message,
+                }
             runtime.context.operation_store.save_draft(prepared.record)
             return {
                 **reset,
@@ -611,6 +743,47 @@ class BankGraph:
                 "bank_data": record_to_bank_data(target, extra=admission.bank_data),
             }
 
+        privacy_engine = self._resolve_privacy_engine(context)
+        try:
+            privacy_engine.verify_draft_binding(
+                operation_id=record.operation_id,
+                client_id=context.client_id,
+                thread_id=record.thread_id,
+                domain="bank",
+                draft_hash=record.draft_hash,
+                resolved_details=record.execution_params,
+                consume=False,
+            )
+        except PrivacyBindingError as error:
+            updated = store.mark_rejected(
+                operation_id,
+                reason=error.safe_message,
+                expected_statuses=("draft",),
+            )
+            target = updated or store.get(operation_id) or record
+            if target.status in ("executing", "reconciling"):
+                target = (
+                    store.wait_until_settled(
+                        operation_id,
+                        timeout=context.concurrent_wait_seconds,
+                    )
+                    or target
+                )
+            if target.status != "rejected":
+                status, message, data = outcome_from_record(target)
+                return {
+                    "admit_action": "reply",
+                    "bank_status": status,
+                    "bank_message": message,
+                    "bank_data": data,
+                }
+            return {
+                "admit_action": "reply",
+                "bank_status": "bank_rejected",
+                "bank_message": error.safe_message,
+                "bank_data": record_to_bank_data(target),
+            }
+
         acquired, current = store.try_begin_execution(
             operation_id,
             client_id=context.client_id,
@@ -676,12 +849,37 @@ class BankGraph:
         }
 
     def _send_operation(self, operation_id: str, *, context: BankRuntimeContext) -> BankOperationRecord | None:
-        """Выполняет захваченную отправку с fencing-проверкой ``expected_attempt``."""
+        """Выполняет захваченную отправку с проверкой §13 и fencing-токена ``expected_attempt``."""
         store = context.operation_store
         record = store.get(operation_id)
         if record is None or record.status != "executing":
             return record
         attempt = record.attempt_count
+        privacy_engine = self._resolve_privacy_engine(context)
+        try:
+            privacy_engine.verify_draft_binding(
+                operation_id=record.operation_id,
+                client_id=record.client_id,
+                thread_id=record.thread_id,
+                domain="bank",
+                draft_hash=record.draft_hash,
+                resolved_details=record.execution_params,
+                consume=False,
+            )
+        except PrivacyBindingError as error:
+            updated = store.mark_rejected(
+                operation_id,
+                reason=error.safe_message,
+                expected_statuses=("executing",),
+                expected_attempt=attempt,
+            )
+            return _finalize_fenced_outcome(
+                store,
+                updated,
+                fallback=record,
+                expected_attempt=attempt,
+                wait_timeout=context.concurrent_wait_seconds,
+            )
         if not store.try_record_post(operation_id, expected_attempt=attempt):
             return _finalize_fenced_outcome(
                 store,
@@ -704,6 +902,8 @@ class BankGraph:
                 result_payload=result_payload,
                 expected_attempt=attempt,
             )
+            if updated is not None and updated.status == "completed" and updated.attempt_count == attempt:
+                _consume_binding_on_completion(privacy_engine, record)
         except BankServiceRejectionError as error:
             updated = store.mark_rejected(
                 operation_id,
@@ -779,28 +979,243 @@ class BankGraph:
         }
 
 
-def _mask_model_record(record: dict[str, Any]) -> dict[str, Any]:
-    """Маскирует текстовые значения, включая метаданные банковского адаптера."""
-    return {key: sanitize_card_text(value) if isinstance(value, str) else value for key, value in record.items()}
+def _close_cached_engines(engines: dict[int, PrivacyEngine]) -> None:
+    """Закрывает все кэшированные экземпляры ``PrivacyEngine`` при уничтожении графа."""
+    for engine in list(engines.values()):
+        engine.close()
+    engines.clear()
 
 
-def _resolve_card_destination(intent: BankIntent, references: dict[str, str | None]) -> BankIntent:
-    """Восстанавливает только однозначный номер карты по маске, скопированной из сообщения."""
+def _consume_binding_on_completion(privacy_engine: PrivacyEngine, record: BankOperationRecord) -> None:
+    """Однократно погашает криптографическую привязку §13 при терминальном завершении операции."""
+    privacy_engine.consume_draft_binding(
+        operation_id=record.operation_id,
+        client_id=record.client_id,
+        thread_id=record.thread_id,
+        domain="bank",
+        draft_hash=record.draft_hash,
+        resolved_details=record.execution_params,
+    )
+
+
+def _tokenize_account_for_model(
+    account_data: dict[str, Any],
+    *,
+    account_id: str,
+    privacy_engine: PrivacyEngine,
+    principal: PrivacyPrincipal,
+) -> dict[str, Any]:
+    """Заменяет номер счёта на токен ``[ACCOUNT_...]`` и очищает прочие текстовые поля для LLM."""
+    tokenized = dict(account_data)
+    if "account_number" in tokenized and isinstance(tokenized["account_number"], str):
+        tokenized["account_number"] = privacy_engine.tokenize_value(
+            tokenized["account_number"],
+            category=EntityCategory.ACCOUNT,
+            principal=principal,
+            field_path="accounts.account_number",
+            canonical_hint=account_id,
+        )
+    return privacy_engine.depersonalize_structured(
+        tokenized,
+        principal=principal,
+        trust_zone=TrustZone.TRUSTED_TOOL,
+        allow_existing_tokens=True,
+        field_path="accounts",
+    )
+
+
+def _tokenize_card_for_model(
+    card_data: dict[str, Any],
+    *,
+    card_id: str,
+    privacy_engine: PrivacyEngine,
+    principal: PrivacyPrincipal,
+) -> dict[str, Any]:
+    """Заменяет номер карты на токен ``[CARD_...]`` и очищает прочие текстовые поля для LLM."""
+    tokenized = dict(card_data)
+    if "card_number" in tokenized and isinstance(tokenized["card_number"], str):
+        tokenized["card_number"] = privacy_engine.tokenize_value(
+            tokenized["card_number"],
+            category=EntityCategory.CARD,
+            principal=principal,
+            field_path="cards.card_number",
+            canonical_hint=card_id,
+        )
+    return privacy_engine.depersonalize_structured(
+        tokenized,
+        principal=principal,
+        trust_zone=TrustZone.TRUSTED_TOOL,
+        allow_existing_tokens=True,
+        field_path="cards",
+    )
+
+
+def _contains_untrusted_placeholder(text: str) -> bool:
+    """Проверяет наличие защитных плейсхолдеров или символов маски в параметре реквизита."""
+    if "*" in text or "•" in text:
+        return True
+    if any(placeholder in text for placeholder in SAFE_PLACEHOLDERS):
+        return True
+    return REDACTED_TAG_REGEX.search(text) is not None
+
+
+def _resolve_display_text_tokens(
+    text: str,
+    *,
+    privacy_engine: PrivacyEngine,
+    principal: PrivacyPrincipal,
+) -> str:
+    """В произвольном вопросе модели допускает лишь маски платёжных реквизитов."""
+    def _replace(match: Any) -> str:
+        tok = match.group(0)
+        cat = TAG_TO_CATEGORY.get(match.group(1))
+        if cat not in (EntityCategory.CARD, EntityCategory.ACCOUNT, EntityCategory.WALLET):
+            return UNTRUSTED_REF_PLACEHOLDER
+        resolved = privacy_engine.resolve_token(tok, principal=principal, strict=False)
+        if resolved == UNTRUSTED_REF_PLACEHOLDER:
+            return UNTRUSTED_REF_PLACEHOLDER
+        if cat == EntityCategory.CARD:
+            return mask_card_number(resolved)
+        if cat == EntityCategory.ACCOUNT:
+            return mask_account_number(resolved)
+        return mask_wallet_number(resolved)
+
+    replaced = TOKEN_REGEX.sub(_replace, text)
+    return sanitize_card_text(replaced) or replaced
+
+
+def _resolve_intent_tokens(
+    intent: BankIntent,
+    *,
+    privacy_engine: PrivacyEngine,
+    principal: PrivacyPrincipal,
+) -> tuple[BankIntent, tuple[str, ...]]:
+    """Восстанавливает подтверждённые токены в ``BankIntent`` или требует уточнение при подмене/маске."""
+    updates: dict[str, Any] = {}
+    used_tokens: list[str] = []
+
+    if intent.clarification_question is not None:
+        updates["clarification_question"] = _resolve_display_text_tokens(
+            intent.clarification_question,
+            privacy_engine=privacy_engine,
+            principal=principal,
+        )
+
+    if intent.description and (
+        TOKEN_REGEX.search(intent.description) or REDACTED_TAG_REGEX.search(intent.description)
+        or any(marker in intent.description for marker in SAFE_PLACEHOLDERS)
+    ):
+        return BankIntent(action="clarify", clarification_question="Уточни назначение без персональных данных."), ()
+
     destination = intent.destination
     if intent.action == "transfer" and intent.transfer_type == "card":
-        number = references.get(destination) if destination is not None else None
-        if number is not None:
-            return intent.model_copy(update={"destination": number})
-        return BankIntent(
-            action="clarify",
-            clarification_question="Укажи один номер карты получателя подряд, без пробелов и дефисов.",
-        )
-    if not any(
-        value is not None and (sanitize_card_text(value) != value or "****" in value)
-        for value in (intent.destination, intent.recipient)
-    ):
-        return intent
-    return BankIntent(action="clarify", clarification_question="Уточни однозначный реквизит получателя.")
+        if destination is None or _contains_untrusted_placeholder(destination):
+            return BankIntent(
+                action="clarify",
+                clarification_question="Укажи один номер карты получателя подряд, без пробелов и дефисов.",
+            ), ()
+        stripped_dest = destination.strip()
+        if not permits_tool_token(stripped_dest, EntityCategory.CARD):
+            return BankIntent(
+                action="clarify",
+                clarification_question="Укажи один номер карты получателя подряд, без пробелов и дефисов.",
+            ), ()
+        try:
+            resolved_raw = privacy_engine.resolve_token(stripped_dest, principal=principal, strict=True)
+        except PrivacyBindingError:
+            return BankIntent(
+                action="clarify",
+                clarification_question="Укажи один номер карты получателя подряд, без пробелов и дефисов.",
+            ), ()
+        if "*" in resolved_raw or "•" in resolved_raw:
+            return BankIntent(
+                action="clarify",
+                clarification_question="Укажи один номер карты получателя подряд, без пробелов и дефисов.",
+            ), ()
+        digits = _CARD_SEPARATOR_PATTERN.sub("", resolved_raw).strip()
+        if not (digits.isascii() and digits.isdigit() and 13 <= len(digits) <= 19):
+            return BankIntent(
+                action="clarify",
+                clarification_question="Укажи один номер карты получателя подряд, без пробелов и дефисов.",
+            ), ()
+        used_tokens.append(stripped_dest)
+        updates["destination"] = digits
+    elif destination is not None:
+        if _contains_untrusted_placeholder(destination):
+            return BankIntent(
+                action="clarify",
+                clarification_question="Уточни однозначный реквизит получателя.",
+            ), ()
+        if TOKEN_REGEX.search(destination):
+            stripped_dest = destination.strip()
+            expected = {"phone": EntityCategory.PHONE, "account": EntityCategory.ACCOUNT}.get(intent.transfer_type)
+            if intent.action != "transfer" or expected is None or not permits_tool_token(stripped_dest, expected):
+                return BankIntent(action="clarify", clarification_question="Уточни реквизит получателя."), ()
+            try:
+                resolved_dest = privacy_engine.resolve_token(stripped_dest, principal=principal, strict=True)
+            except PrivacyBindingError:
+                return BankIntent(
+                    action="clarify",
+                    clarification_question="Уточни однозначный реквизит получателя.",
+                ), ()
+            if "*" in resolved_dest or "•" in resolved_dest:
+                return BankIntent(
+                    action="clarify",
+                    clarification_question="Уточни полный реквизит получателя без маскировки.",
+                ), ()
+            used_tokens.append(stripped_dest)
+            updates["destination"] = resolved_dest.strip()
+        elif sanitize_card_text(destination) != destination:
+            return BankIntent(
+                action="clarify",
+                clarification_question="Уточни однозначный реквизит получателя.",
+            ), ()
+
+    recipient = intent.recipient
+    if recipient is not None:
+        if _contains_untrusted_placeholder(recipient):
+            return BankIntent(
+                action="clarify",
+                clarification_question="Уточни однозначного получателя автоплатежа.",
+            ), ()
+        if TOKEN_REGEX.search(recipient):
+            if intent.action != "create_autopayment" or not permits_tool_token(
+                recipient, EntityCategory.ORG, EntityCategory.PERSON
+            ):
+                return BankIntent(action="clarify", clarification_question="Уточни получателя автоплатежа."), ()
+            try:
+                resolved_rec = privacy_engine.resolve_token(recipient.strip(), principal=principal, strict=True)
+            except PrivacyBindingError:
+                return BankIntent(
+                    action="clarify",
+                    clarification_question="Уточни однозначного получателя автоплатежа.",
+                ), ()
+            if "*" in resolved_rec or "•" in resolved_rec:
+                return BankIntent(
+                    action="clarify",
+                    clarification_question="Уточни получателя автоплатежа без маскировки.",
+                ), ()
+            used_tokens.append(recipient.strip())
+            updates["recipient"] = resolved_rec
+        elif sanitize_card_text(recipient) != recipient:
+            return BankIntent(
+                action="clarify",
+                clarification_question="Уточни однозначного получателя автоплатежа.",
+            ), ()
+
+    for field_name in ("account_id", "card_id", "to_account_id", "amount", "currency", "schedule"):
+        raw_val = getattr(intent, field_name)
+        if isinstance(raw_val, str) and (
+            TOKEN_REGEX.search(raw_val) is not None or _contains_untrusted_placeholder(raw_val)
+        ):
+            return BankIntent(
+                action="clarify",
+                clarification_question="Уточни параметры банковской операции.",
+            ), ()
+
+    resolved_intent = intent.model_copy(update=updates) if updates else intent
+    deduped_tokens = tuple(dict.fromkeys(used_tokens))
+    return resolved_intent, deduped_tokens
 
 
 def outcome_from_record(record: BankOperationRecord) -> tuple[BankStatus, str, dict[str, Any]]:
@@ -935,7 +1350,12 @@ def _finalize_fenced_outcome(
     return current
 
 
-def _run_reconcile_for_record(record: BankOperationRecord, *, context: BankRuntimeContext) -> BankOperationRecord:
+def _run_reconcile_for_record(
+    record: BankOperationRecord,
+    *,
+    context: BankRuntimeContext,
+    privacy_engine: PrivacyEngine | None = None,
+) -> BankOperationRecord:
     """Выполняет идемпотентный повтор или чтение фактического состояния для сверяемых операций."""
     store = context.operation_store
     bank_service = context.bank_service
@@ -944,6 +1364,27 @@ def _run_reconcile_for_record(record: BankOperationRecord, *, context: BankRunti
     wait_timeout = context.concurrent_wait_seconds
 
     if record.action in ("transfer", "create_autopayment"):
+        # Сверка повторяет изменяющий POST. Первая попытка уже могла пройти у провайдера.
+        try:
+            if privacy_engine is None:
+                raise PrivacyBindingError()
+            privacy_engine.verify_draft_binding(
+                operation_id=op_id,
+                client_id=record.client_id,
+                thread_id=record.thread_id,
+                domain="bank",
+                draft_hash=record.draft_hash,
+                resolved_details=record.execution_params,
+            )
+        except PrivacyError:
+            updated = store.mark_uncertain(
+                op_id,
+                reason="Статус уточняется: реквизиты для повтора не подтверждены. Проверь выписку.",
+                expected_attempt=attempt,
+            )
+            return _finalize_fenced_outcome(
+                store, updated, fallback=record, expected_attempt=attempt, wait_timeout=wait_timeout,
+            )
         if not store.try_record_post(op_id, expected_attempt=attempt):
             return _finalize_fenced_outcome(
                 store,
@@ -966,6 +1407,13 @@ def _run_reconcile_for_record(record: BankOperationRecord, *, context: BankRunti
                 result_payload=result_payload,
                 expected_attempt=attempt,
             )
+            if (
+                privacy_engine is not None
+                and updated is not None
+                and updated.status == "completed"
+                and updated.attempt_count == attempt
+            ):
+                _consume_binding_on_completion(privacy_engine, record)
         except BankServiceRejectionError as error:
             if error.status_code in _NON_RETRYABLE_UNCERTAIN_STATUS_CODES:
                 reason = (
@@ -1064,6 +1512,13 @@ def _run_reconcile_for_record(record: BankOperationRecord, *, context: BankRunti
                 result_payload=result_payload,
                 expected_attempt=attempt,
             )
+            if (
+                privacy_engine is not None
+                and updated is not None
+                and updated.status == "completed"
+                and updated.attempt_count == attempt
+            ):
+                _consume_binding_on_completion(privacy_engine, record)
         else:
             reason = (
                 "Статус уточняется. Банк ещё может обрабатывать операцию с картой."
@@ -1140,6 +1595,13 @@ def _run_reconcile_for_record(record: BankOperationRecord, *, context: BankRunti
                 result_payload=result_payload,
                 expected_attempt=attempt,
             )
+            if (
+                privacy_engine is not None
+                and updated is not None
+                and updated.status == "completed"
+                and updated.attempt_count == attempt
+            ):
+                _consume_binding_on_completion(privacy_engine, record)
         else:
             reason = (
                 "Статус уточняется. Банк ещё может обрабатывать закрытие счёта."

@@ -9,7 +9,14 @@ from threading import Event, Thread
 import time
 from typing import Any
 
-from .execution import ERROR_STATUSES
+from .execution import ERROR_STATUSES, install_privacy_log_filter
+from .privacy import (
+    PrivacyAuthSecretInputError,
+    PrivacyBindingError,
+    PrivacyEgressViolationError,
+    PrivacyKeyError,
+    PrivacyStorageError,
+)
 
 Execute = Callable[..., dict[str, Any]]
 Outcome = tuple[str, str | None, bytes | None]
@@ -26,6 +33,7 @@ def _watch_parent() -> None:
 
 def _invoke(send: Connection, execute: Execute, params: dict[str, Any]) -> None:
     """Передаёт родителю JSON или фиксированный код ошибки без текста исключения."""
+    install_privacy_log_filter()
     Thread(target=_watch_parent, daemon=True).start()
     with send:
         if not multiprocessing.parent_process().is_alive():
@@ -38,8 +46,10 @@ def _invoke(send: Connection, execute: Execute, params: dict[str, Any]) -> None:
             send.send_bytes(raw if len(raw) <= _MAX_RESULT else b"result_too_large")
         except PermissionError:
             send.send_bytes(b"access_denied")
-        except ValueError:
+        except (ValueError, PrivacyAuthSecretInputError, PrivacyBindingError, PrivacyEgressViolationError):
             send.send_bytes(b"invalid_request")
+        except (PrivacyKeyError, PrivacyStorageError):
+            send.send_bytes(b"reconciliation_required")
         except Exception:
             # Неизвестное исключение может возникнуть уже после отправки поручения.
             send.send_bytes(b"reconciliation_required")

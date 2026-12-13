@@ -415,6 +415,14 @@ def test_recovery_requires_signed_terminal_close_rejection(
         assert _confirm(runtime, draft)["status"] == "operation_uncertain"
         confirmation = draft["confirmation"]
         assert confirmation is not None
+        # Истёкшее согласие допускает только чтение. Ответ 404 не разрешает новый POST.
+        with monkeypatch.context() as expired:
+            from src.agent_runtime.privacy.store import PrivacyStore
+            expired.setattr(PrivacyStore, "_is_expired", staticmethod(lambda *args, **kw: True))
+            before = len(attempted)
+            unknown = runtime.reconcile_operation(confirmation["operation_id"], client_id=_CLIENT)
+            assert unknown["status"] == "operation_uncertain"
+            assert [method for method, _ in attempted[before:]] == ["GET"]
         reconciled = runtime.reconcile_operation(confirmation["operation_id"], client_id=_CLIENT)
         assert len([entry for entry in attempted if entry == ("POST", "/invest/deposits/deposit-1/close")]) == 1
         assert attempted[-1][0] == "POST" and attempted[-1][1].endswith("/recover")
