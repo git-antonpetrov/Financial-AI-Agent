@@ -12,6 +12,7 @@ from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field
 
 InvestStatus = Literal[
+    "model_error",
     "invest_read",
     "invest_clarify",
     "invest_error",

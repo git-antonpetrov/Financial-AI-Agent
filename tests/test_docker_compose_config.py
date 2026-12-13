@@ -404,6 +404,8 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     assert "env_file" not in runtime
     assert runtime["volumes"] == [
         "agent_runtime_data:/app/var",
+        "agent_runtime_socket:/app/run",
+        "agent_runtime_jobs_key:/app/jobs-key",
         "agent_runtime_certs:/app/certs:ro",
         "./data:/app/data:ro",
     ]
@@ -411,10 +413,16 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     assert runtime["depends_on"]["admin-server"]["condition"] == "service_healthy"
     assert runtime["depends_on"]["simulation-api"]["condition"] == "service_healthy"
 
+    assert not runtime.get("ports")
+    assert runtime["healthcheck"]["test"] == ["CMD", "python", "/app/src/agent_runtime/probe.py"]
+    assert runtime["stop_grace_period"] == "30s"
     runtime_env = runtime["environment"]
     assert not any("PROXY_INTERNAL_SECRET" in item for item in runtime_env)
     expected_prefixes = (
         "AGENT_RUNTIME_CLIENT_ID=",
+        "AGENT_RUNTIME_ISSUER_KEY=",
+        "AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key",
+        "AGENT_RUNTIME_SOCKET=/app/run/runtime.sock",
         "AGENT_RUNTIME_STATE_DB=",
         "AGENT_RUNTIME_RAG_URL=",
         "AGENT_RUNTIME_RAG_CA=",

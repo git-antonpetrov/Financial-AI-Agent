@@ -47,6 +47,7 @@ from src.agent_runtime import (
     TemplateCatalog,
 )
 from src.agent_runtime import __main__ as cli
+from src.agent_runtime import execution
 from src.agent_runtime.bank.models import (
     BankAccount,
     BankAdapterCapabilities,
@@ -433,10 +434,10 @@ def live_digital_stack(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[
         monkeypatch.setenv("AGENT_RUNTIME_DIGITAL_CLIENT_CERT", str(pki["client_cert"]))
         monkeypatch.setenv("AGENT_RUNTIME_DIGITAL_CLIENT_KEY", str(pki["client_key"]))
         monkeypatch.setenv("AGENT_RUNTIME_DIGITAL_SERVER_CERT", str(pki["server_cert"]))
-        monkeypatch.setattr(cli.HttpBankClient, "from_env", lambda: None)
-        monkeypatch.setattr(cli.HttpInvestClient, "from_env", lambda: None)
-        monkeypatch.setattr(cli.HttpRagSearch, "from_env", lambda: None)
-        monkeypatch.setattr(cli, "VertexModel", lambda _cfg: model)
+        monkeypatch.setattr(execution.HttpBankClient, "from_env", lambda: None)
+        monkeypatch.setattr(execution.HttpInvestClient, "from_env", lambda: None)
+        monkeypatch.setattr(execution.HttpRagSearch, "from_env", lambda: None)
+        monkeypatch.setattr(execution, "VertexModel", lambda _cfg: model)
         monkeypatch.setattr("src.agent_runtime.digital.http.httpx.Client", build_httpx_client)
 
         yield {
@@ -505,7 +506,7 @@ def test_e2e_scenario1_scheduled_template_via_cli_ruble_router_and_eod(
         """Передаёт CLI контролируемые часы расчётного сценария."""
         return DigitalRuntime(*args, **kwargs, clock=lambda: draft_time)
 
-    monkeypatch.setattr(cli, "DigitalRuntime", open_runtime)
+    monkeypatch.setattr(execution, "DigitalRuntime", open_runtime)
 
     # 1. Запрос без даты/таймзоны/получателя -> digital_clarify
     model.intents = [

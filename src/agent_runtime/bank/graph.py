@@ -16,7 +16,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 from pydantic import ValidationError
 
-from ..shared.models import ModelCallError, validate_identifier
+from ..shared.models import ModelCallError, validate_approval, validate_identifier
 from .instructions import BANK_AGENT_INSTRUCTION
 from .models import (
     BANK_INTENT_JSON_SCHEMA,
@@ -303,7 +303,7 @@ class BankGraph:
             reference_hash=None,
             expected_op_id=None,
             expected_hash=draft_hash,
-            approved=approved,
+            approved=validate_approval(approved),
             context=context,
         )
         action = admit_result.get("admit_action")
@@ -400,7 +400,13 @@ class BankGraph:
             if not isinstance(raw, str) or len(raw) > _MAX_INTENT_LENGTH:
                 raise ValueError("Недопустимый размер ответа модели.")
             intent = BankIntent.model_validate_json(raw)
-        except (ModelCallError, ValidationError, TypeError, ValueError):
+        except ModelCallError:
+            return None, {
+                **reset,
+                "bank_status": "model_error",
+                "bank_message": "Модель банковского подграфа недоступна.",
+            }
+        except (ValidationError, TypeError, ValueError):
             return None, {
                 **reset,
                 "bank_status": "bank_error",
@@ -459,7 +465,7 @@ class BankGraph:
         decision = interrupt(state["confirmation_payload"])
         if isinstance(decision, dict):
             return {"resume_payload": decision}
-        return {"resume_payload": {"approved": bool(decision)}}
+        return {"resume_payload": {"approved": validate_approval(decision)}}
 
     def _admit(self, state: _BankState, runtime: Runtime[BankRuntimeContext]) -> dict[str, Any]:
         """Повторно проверяет согласие, владельца, допуск и захватывает отправку."""
@@ -478,7 +484,7 @@ class BankGraph:
             reference_hash=reference_hash,
             expected_op_id=resume_payload.get("operation_id"),
             expected_hash=resume_payload.get("draft_hash"),
-            approved=bool(resume_payload.get("approved", False)),
+            approved=validate_approval(resume_payload.get("approved")),
             context=runtime.context,
         )
 

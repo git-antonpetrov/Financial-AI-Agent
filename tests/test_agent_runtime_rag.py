@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from src.agent_runtime import RagHit, RagSearchError, Supervisor
 from src.agent_runtime import __main__ as cli
+from src.agent_runtime import execution
 from src.agent_runtime.rag.graph import MAX_RAG_HITS
 from src.agent_runtime.rag.http import HttpRagSearch
 from src.common.rag_wire import receipt_payload, request_payload, response_receipt
@@ -295,7 +296,7 @@ def test_cli_routes_query_to_https_search_and_returns_same_origin_source(
     monkeypatch.setenv("MAIN_MODEL_NAME", "vertex_ai/gemini-4-neon")
     monkeypatch.setattr(sys, "argv", ["agent_runtime"])
     monkeypatch.setattr(cli, "_read_message", lambda: query)
-    monkeypatch.setattr(cli, "VertexModel", lambda config: model)
+    monkeypatch.setattr(execution, "VertexModel", lambda config: model)
 
     def handle(request: httpx.Request) -> httpx.Response:
         """Сверяет единственный запрос поиска и возвращает привязанный к версии источник."""

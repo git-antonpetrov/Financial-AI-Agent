@@ -50,7 +50,7 @@ flowchart TB
 
     %% ПОДСЕТЬ 6: agent_runtime_net
     subgraph RuntimeNet [" ПОДСЕТЬ 6: agent_runtime_net (ИЗОЛИРОВАННАЯ СЕТЬ РАНТАЙМА 10.90.40.0/24) "]
-        AgentRuntime["agent-runtime<br/>(UID 10001, read-only rootfs, CLI/Supervisor)<br/>• SQLite в /app/var (agent_runtime_data)"]
+        AgentRuntime["agent-runtime<br/>(UID 10001, read-only rootfs, API через Unix-сокет)<br/>• SQLite в /app/var (agent_runtime_data)"]
     end
 
     %% Тома PKI

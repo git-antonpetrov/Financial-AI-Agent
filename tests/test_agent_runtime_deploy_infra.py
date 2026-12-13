@@ -31,9 +31,8 @@ def test_agent_runtime_dockerfile_uses_plain_python_non_root_and_lf():
     assert "COPY --chown=10001:10001 src/agent_runtime /app/src/agent_runtime" in text
     assert "PYTHONPATH=/app" in text
     assert "USER 10001:10001" in text
-    assert "src.agent_runtime.__main__" in text
-    assert "/tmp/agent-runtime.ready" in text
-    assert "SIGTERM" in text and "SIGINT" in text
+    assert 'CMD ["python", "-m", "src.agent_runtime.service"]' in text
+    assert "chmod 700 /app/run /app/jobs-key" in text
 
 
 def test_postgres_wrapper_and_init_roles_manage_sentinel_and_lf():

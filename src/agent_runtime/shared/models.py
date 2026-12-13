@@ -19,6 +19,13 @@ class AnalyticsAccessDenied(Exception):
     """Обозначает явный отказ источника в доступе к аналитическим данным."""
 
 
+def validate_approval(value: object) -> bool:
+    """Принимает только явное логическое решение, исключая неявное согласие по непустой строке."""
+    if not isinstance(value, bool):
+        raise ValueError("Требуется явное согласие или отказ.")
+    return value
+
+
 def validate_identifier(value: object, *, field_name: str = "id") -> str:
     """Проверяет идентификатор пути и потока на отсутствие инъекций и опасных символов.
 

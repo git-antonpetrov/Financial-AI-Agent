@@ -20,6 +20,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -56,6 +57,7 @@ from src.agent_runtime import (
     Supervisor,
 )
 from src.agent_runtime import __main__ as cli
+from src.agent_runtime import execution
 from src.agent_runtime.bank.models import (
     BankIntent,
     BankOperationRecord,
@@ -1099,6 +1101,54 @@ def test_bank_rejects_inactive_account_and_unsupported_autopayment_capabilities(
 # ----------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("route", ["bank", "invest", "digital"])
+def test_executor_separates_model_failure_from_tool_failure(
+    route: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Возвращает общий статус отказа модели без внутренних подробностей и согласия."""
+    model = StubBankModel(ModelCallError("fixture-error-detail"), route=route)
+    monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
+    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(tmp_path / "runtime.db"))
+    monkeypatch.setattr(execution, "VertexModel", lambda _: model)
+    monkeypatch.setattr(execution.HttpBankClient, "from_env", FakeBankService)
+    monkeypatch.setattr(execution.HttpRagSearch, "from_env", lambda: None)
+    monkeypatch.setattr(execution.HttpInvestClient, "from_env", lambda: SimpleNamespace(connection_id="test-invest"))
+    monkeypatch.setattr(execution.HttpDigitalClient, "from_env", lambda: SimpleNamespace(connection_id="test-digital"))
+    result = execution.execute(
+        client_id="client-1", thread_id="dialog", message="Проверь", approved=None,
+        operation_id=None, draft_hash=None,
+    )
+    assert result["route"] == route
+    assert result["status"] == "model_error"
+    assert result["requires_confirmation"] is False
+    assert "fixture-error-detail" not in json.dumps(result)
+
+
+def test_failed_routing_preserves_consent_and_rejects_implicit_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сохраняет проект при отказе модели и не принимает строку или число за согласие."""
+    model = StubBankModel(
+        '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"100.00"}'
+    )
+    bank = FakeBankService()
+    supervisor = Supervisor(model, bank_service=bank)
+    draft = supervisor.run("Перевод", client_id="client-1", thread_id="pending")
+    assert draft.confirmation is not None
+    decision = {
+        "thread_id": "pending",
+        "client_id": "client-1",
+        "operation_id": draft.confirmation["operation_id"],
+        "draft_hash": draft.confirmation["draft_hash"],
+    }
+    monkeypatch.setattr(model, "generate", lambda *_: "invalid")
+    assert supervisor.run("Повтори", client_id="client-1", thread_id="pending").status == "model_error"
+    for invalid in ("false", 1, None):
+        with pytest.raises(ValueError, match="согласие"):
+            supervisor.resume(**decision, approved=invalid)
+    assert bank.accounts[0].balance == Decimal("1000.00")
+    assert supervisor.resume(**decision, approved=True).status == "operation_completed"
+    assert bank.accounts[0].balance == Decimal("900.00")
+
+
 def test_tampering_draft_hash_params_or_connection_blocks_execution() -> None:
     """Блокирует отправку при подмене draft_hash, execution_params в store или смене connection_id."""
     intent = '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"100.00"}'
@@ -1995,9 +2045,9 @@ def test_cli_bank_restart_confirm_reject_and_flag_validation(
     monkeypatch.setenv("AGENT_RUNTIME_CLIENT_ID", "client-1")
     monkeypatch.setenv("VERTEX_PROJECT", "demo-project")
     monkeypatch.setenv("MAIN_MODEL_NAME", "vertex_ai/gemini-4-neon")
-    monkeypatch.setattr(cli, "VertexModel", lambda cfg: model)
-    monkeypatch.setattr(cli.HttpBankClient, "from_env", staticmethod(lambda: bank))
-    monkeypatch.setattr(cli.HttpRagSearch, "from_env", staticmethod(lambda: None))
+    monkeypatch.setattr(execution, "VertexModel", lambda cfg: model)
+    monkeypatch.setattr(execution.HttpBankClient, "from_env", staticmethod(lambda: bank))
+    monkeypatch.setattr(execution.HttpRagSearch, "from_env", staticmethod(lambda: None))
     monkeypatch.setattr(cli, "_read_message", lambda: "Переведи 120")
 
     # Шаг 1: run -> awaiting_confirmation
@@ -3505,7 +3555,7 @@ def test_cli_edge_errors_pickle_rejection_and_sqlite_permissions(
     monkeypatch.setenv("AGENT_RUNTIME_BANK_URL", _BANK_ORIGIN)
     monkeypatch.setenv("VERTEX_PROJECT", "demo-project")
     monkeypatch.setenv("MAIN_MODEL_NAME", "vertex_ai/gemini-4-neon")
-    monkeypatch.setattr(cli, "VertexModel", lambda cfg: StubBankModel('{"action":"get_accounts"}'))
+    monkeypatch.setattr(execution, "VertexModel", lambda cfg: StubBankModel('{"action":"get_accounts"}'))
     monkeypatch.setattr(cli, "_read_message", lambda: "Счета")
     monkeypatch.setattr(sys, "argv", ["agent_runtime"])
     assert cli.main() == 2
@@ -3515,8 +3565,8 @@ def test_cli_edge_errors_pickle_rejection_and_sqlite_permissions(
     # 4. bank_error -> код 1
     broken_bank = FakeBankService()
     broken_bank.read_error = BankServiceReadError("сбой")
-    monkeypatch.setattr(cli.HttpBankClient, "from_env", staticmethod(lambda: broken_bank))
-    monkeypatch.setattr(cli.HttpRagSearch, "from_env", staticmethod(lambda: None))
+    monkeypatch.setattr(execution.HttpBankClient, "from_env", staticmethod(lambda: broken_bank))
+    monkeypatch.setattr(execution.HttpRagSearch, "from_env", staticmethod(lambda: None))
     assert cli.main() == 1
     assert json.loads(capsys.readouterr().out)["status"] == "bank_error"
 
@@ -3525,9 +3575,9 @@ def test_cli_edge_errors_pickle_rejection_and_sqlite_permissions(
     db_file = db_dir / "state.sqlite3"
     monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(db_file))
     ok_bank = FakeBankService()
-    monkeypatch.setattr(cli.HttpBankClient, "from_env", staticmethod(lambda: ok_bank))
+    monkeypatch.setattr(execution.HttpBankClient, "from_env", staticmethod(lambda: ok_bank))
     monkeypatch.setattr(
-        cli,
+        execution,
         "VertexModel",
         lambda cfg: StubBankModel(
             '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"10.00"}'

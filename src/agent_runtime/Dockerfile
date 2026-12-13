@@ -5,7 +5,8 @@ WORKDIR /app
 # Создаёт непривилегированного пользователя appuser и каталоги томов для режима read-only rootfs.
 RUN groupadd -g 10001 appuser && \
     useradd -u 10001 -g 10001 -s /sbin/nologin -M -d /app appuser && \
-    mkdir -p /app/src /app/var /app/certs /app/data && \
+    mkdir -p /app/src /app/var /app/certs /app/data /app/run /app/jobs-key && \
+    chmod 700 /app/run /app/jobs-key && \
     chown -R 10001:10001 /app
 
 # Устанавливает зависимости отдельным слоем для сохранности кэша при правках кода.
@@ -21,5 +22,4 @@ ENV PYTHONPATH=/app \
 
 USER 10001:10001
 
-# Держит контейнер без веб-сервера и не перехватывает CMD при docker compose run/exec.
-CMD ["python", "-c", "import pathlib, signal, threading, src.agent_runtime.__main__; stop = threading.Event(); [signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGTERM, signal.SIGINT)]; ready = pathlib.Path('/tmp/agent-runtime.ready'); ready.write_text('ok', encoding='utf-8'); stop.wait(); ready.unlink(missing_ok=True)"]
+CMD ["python", "-m", "src.agent_runtime.service"]

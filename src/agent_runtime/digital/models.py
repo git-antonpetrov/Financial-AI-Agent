@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ..shared.models import validate_money
 
 DigitalStatus = Literal[
+    "model_error",
     "digital_read",
     "digital_clarify",
     "digital_error",

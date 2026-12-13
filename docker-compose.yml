@@ -681,6 +681,7 @@ services:
       context: .
       dockerfile: src/agent_runtime/Dockerfile
     container_name: agent-runtime
+    stop_grace_period: 30s
     user: "10001:10001"
     cap_drop:
       - ALL
@@ -701,6 +702,9 @@ services:
         condition: service_healthy
     environment:
       - AGENT_RUNTIME_CLIENT_ID=${AGENT_RUNTIME_CLIENT_ID:-}
+      - AGENT_RUNTIME_ISSUER_KEY=${AGENT_RUNTIME_ISSUER_KEY:-}
+      - AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key
+      - AGENT_RUNTIME_SOCKET=/app/run/runtime.sock
       - AGENT_RUNTIME_STATE_DB=${AGENT_RUNTIME_STATE_DB:-/app/var/agent_runtime.db}
       - AGENT_RUNTIME_RAG_URL=${AGENT_RUNTIME_RAG_URL:-https://admin-server.internal}
       - AGENT_RUNTIME_RAG_CA=${AGENT_RUNTIME_RAG_CA:-/app/certs/ca.crt}
@@ -728,10 +732,12 @@ services:
       - MAIN_MODEL_NAME=${MAIN_MODEL_NAME:-vertex_ai/gemini-4-neon}
     volumes:
       - agent_runtime_data:/app/var
+      - agent_runtime_socket:/app/run
+      - agent_runtime_jobs_key:/app/jobs-key
       - agent_runtime_certs:/app/certs:ro
       - ./data:/app/data:ro
     healthcheck:
-      test: ["CMD-SHELL", "test -f /tmp/agent-runtime.ready && test -w /app/var && test -r /app/certs/ca.crt && test -r /app/certs/runtime_sim.key && test -r /app/certs/rag_runtime.key"]
+      test: ["CMD", "python", "/app/src/agent_runtime/probe.py"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -822,3 +828,5 @@ volumes:
   chroma_data:
   enclave_certs:
   agent_runtime_data:
+  agent_runtime_socket:
+  agent_runtime_jobs_key:

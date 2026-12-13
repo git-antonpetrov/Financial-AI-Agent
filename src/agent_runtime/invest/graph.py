@@ -14,7 +14,7 @@ from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 from pydantic import ValidationError
 
-from ..shared.models import ModelCallError, validate_identifier
+from ..shared.models import ModelCallError, validate_approval, validate_identifier
 from .instructions import INVEST_INSTRUCTION
 from .models import (
     REMOTE_ACTIONS,
@@ -111,7 +111,7 @@ class InvestRuntime:
     ) -> InvestResult:
         """Проверяет явное решение по указанному черновику, его владельца и поток."""
         return self._invoke({
-            "mode": "confirm", "approved": approved, "draft_hash": draft_hash,
+            "mode": "confirm", "approved": validate_approval(approved), "draft_hash": draft_hash,
             "operation_id": validate_identifier(operation_id) if operation_id is not None else None,
             "client_id": validate_identifier(client_id, field_name="client_id"),
             "thread_id": validate_identifier(thread_id, field_name="thread_id"),
@@ -157,7 +157,9 @@ class InvestRuntime:
             if not isinstance(raw, str) or len(raw) > 16_384:
                 raise ModelCallError
             intent = InvestIntent.model_validate_json(raw)
-        except (ModelCallError, ValidationError):
+        except ModelCallError:
+            return {"outcome": _result("model_error", "Модель инвестиционной ветки недоступна.", thread_id)}
+        except ValidationError:
             return {"outcome": _result("invest_clarify", "Уточни инвестиционный запрос.", thread_id)}
         try:
             outcome = self._dispatch(intent, client_id=client_id, thread_id=thread_id)
