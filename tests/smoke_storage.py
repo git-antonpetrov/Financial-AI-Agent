@@ -238,7 +238,10 @@ def main() -> None:
     if not __debug__:
         raise RuntimeError("Для проверки требуется Python без -O")
     with TemporaryDirectory() as temporary, ExitStack() as stack:
-        certs = Path(temporary)
+        # PostgreSQL читает сертификаты под своим UID. Родительский каталог хоста остаётся приватным.
+        certs = Path(temporary) / "certs"
+        certs.mkdir()
+        certs.chmod(0o755)
         certificates(certs)
         sys.path.insert(0, str(ROOT))
         with patch.dict(os.environ, {"POSTGRES_USER": "admin_app", "SSL_CERT_FILE": str(certs / "ca.crt")}, clear=True):

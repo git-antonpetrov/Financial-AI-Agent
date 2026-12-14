@@ -57,6 +57,14 @@ jobs:
           python tests/smoke_vertex_egress.py
           python tests/smoke_dynamic.py
 
+      - name: Verify isolated PostgreSQL migration and restart
+        timeout-minutes: 10
+        run: python tests/smoke_storage.py
+
+      - name: Verify signed dialogs through Gramine, LiteLLM and RAG in Compose
+        timeout-minutes: 35
+        run: python tests/smoke_core.py
+
   build-desktop:
     name: Windows desktop client
     runs-on: windows-latest
