@@ -31,7 +31,7 @@ if "fastapi" in sys.modules and getattr(sys.modules["fastapi"], "__file__", "") 
 from fastapi.testclient import TestClient
 
 # Моки внешних сервисов при автономном тестировании
-for mod in ["redis", "minio", "litellm", "asyncpg", "chromadb", "psycopg2", "psycopg2.pool"]:
+for mod in ["minio", "litellm", "asyncpg", "chromadb", "psycopg2", "psycopg2.pool"]:
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 
@@ -780,19 +780,23 @@ def test_encrypted_text_corrupted_payload_raises_value_error():
     assert enc_type.process_result_value("Обычный незашифрованный текст", None) == "Обычный незашифрованный текст"
 
 
-def test_pipeline_zero_trust_fail_fast_without_fallback():
-    """Проверяет выброс RuntimeError в DocumentPipeline при отсутствии signer (Zero-Trust fail-fast)."""
-    from pipeline import DocumentPipeline
+def test_pipeline_zero_trust_fail_fast_without_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет отказ без подписи независимо от профиля Windows, хранилища и TPM."""
+    import pipeline as module
 
-    pipeline = DocumentPipeline(
+    monkeypatch.setattr(module, "get_active_windows_identity", lambda: None)
+    monkeypatch.setattr(module, "find_root_ca_in_windows_store", None)
+    monkeypatch.setattr(module, "find_client_cert_in_windows_store", None)
+    monkeypatch.setattr(module, "HardwareSigningBridge", None)
+    monkeypatch.setattr(module, "ZeroTrustClientSigner", None)
+    pipeline = module.DocumentPipeline(
         server_url="https://admin.fin-ai-agent.local",
         admin_token="token123",
         signer=None,
         use_zero_trust=True
     )
 
-    # Принудительно убеждаемся что signer = None
-    pipeline.signer = None
+    assert pipeline.signer is None
 
     with pytest.raises(RuntimeError, match="ZeroTrustClientSigner не инициализирован"):
         pipeline.submit_zero_trust_document(

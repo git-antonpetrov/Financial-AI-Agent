@@ -7,6 +7,7 @@ import secrets
 import time
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
+from unittest.mock import AsyncMock
 
 import pytest
 from cryptography import x509
@@ -79,6 +80,7 @@ def _authorized_headers(certificate: x509.Certificate, key: rsa.RSAPrivateKey, m
 def rag_system(monkeypatch):
     """Подключает реальное приложение к учебной базе и тестовым сертификатам."""
     server = import_module("server")
+    monkeypatch.setattr(server.app.state, "rag_verified_at", None, raising=False)
     security = import_module("security")
     models = import_module("db.models")
     ca_pem, client_pem, client_key = create_test_ca_and_client_cert(cn="rag-runtime")
@@ -90,6 +92,10 @@ def rag_system(monkeypatch):
     monkeypatch.setattr(security, "_trusted_root_ca_cache", x509.load_pem_x509_certificate(ca_pem.encode()))
     monkeypatch.setattr(security, "redis_blacklist", MemoryRedis())
     monkeypatch.setattr(security.settings, "PRIVATE_KEY", signer_pem)
+    public_pem = signer.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode()
+    monkeypatch.setattr(security.settings, "PUBLIC_KEY", public_pem)
     monkeypatch.setenv("PROXY_INTERNAL_SECRET", "synthetic-test-proxy")
     monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", certificate.fingerprint(hashes.SHA256()).hex())
     monkeypatch.setattr("src.common.crl.client_serial_is_revoked", lambda serial: False)
@@ -156,6 +162,42 @@ def test_signed_search_and_source_select_latest_approved_version(rag_system):
         conn.execute(models.Document.__table__.update().where(models.Document.id == 2).values(status="repealed"))
     headers, _ = _authorized_headers(cert, key, "GET", source, b"")
     assert client.get(source, headers=headers).status_code == 404
+
+
+def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkeypatch) -> None:
+    """Проверяет время входящего запроса на реальном маршруте и исключает утечку данных."""
+    from routers import dashboard
+
+    client, _, _, cert, key, _, security = rag_system
+    reports = ([], [])
+    monkeypatch.setattr(dashboard, "diagnostics", AsyncMock(return_value=reports))
+    monkeypatch.setattr(dashboard, "read_snapshot", lambda: ("unavailable", None))
+    token = security.create_access_token({"sub": "auditor"}, role="auditor")
+
+    def observe() -> dict:
+        """Читает единственный независимый от активных проб индикатор."""
+        response = client.get("/api/monitoring", headers={"Authorization": "Bearer " + token})
+        assert response.status_code == 200
+        check, = response.json()["checks"]
+        return check
+
+    absent = {"name": "RAG · mTLS + signature", "checked_at": None, "latency_ms": None, "status": "unavailable"}
+    headers, _ = _authorized_headers(cert, key, "POST", _SEARCH, _BODY)
+    assert client.post(_SEARCH, content=b'{"query":"changed"}', headers=headers).status_code == 403
+    assert observe() == absent
+    before = datetime.now(UTC)
+    assert client.post(_SEARCH, content=_BODY, headers=headers).status_code == 200
+    accepted = observe()
+    stamp = datetime.fromisoformat(accepted["checked_at"])
+    assert before <= stamp <= datetime.now(UTC)
+    assert accepted == absent | {"status": "ok", "checked_at": accepted["checked_at"]}
+    assert client.post(_SEARCH, content=_BODY, headers=headers).status_code == 409
+    assert observe() == accepted
+    assert reports == ([], [])
+    client.app.state.rag_verified_at = (stamp, time.monotonic() - 121)
+    assert observe() == absent
+    client.app.state.rag_verified_at = (stamp - timedelta(seconds=121), time.monotonic())
+    assert observe() == absent
 
 
 def test_search_checks_signature_before_consuming_nonce_and_scopes_certificate(rag_system):

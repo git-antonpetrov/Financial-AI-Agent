@@ -108,6 +108,13 @@ router = APIRouter(prefix="/api/v1/rag", tags=["RAG Documents Zero-Trust"])
 # --- Pydantic Схемы ---
 
 
+def _audit_reason(value: object) -> str | None:
+    """Ограничивает обоснование из подписанного запроса одной строкой в журнале."""
+    if not isinstance(value, str):
+        return None
+    return " ".join(value[:500].split()) or None
+
+
 class RAGDocumentRequest(BaseModel):
     document_title: str = Field(..., description="Название документа")
     collection_name: str = Field(default="financial_kb", description="Имя коллекции или целевой базы знаний")
@@ -500,12 +507,12 @@ async def submit_rag_document(
             raw_content=doc_req.content,
             new_file_hash=file_hash,
         )
-    except Exception as e:
-        log_error("RAG Database", f"Ошибка сохранения/обновления документа в БД: {e}")
+    except Exception:
+        log_error("RAG Database", "Ошибка сохранения/обновления документа в БД")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Database error while saving document state: {e}",
-        )
+            detail="Database error while saving document state",
+        ) from None
 
     # 5. Загрузка в MinIO (с SSE при включении)
     bucket_name = f"knowledge-{agent_name}"
@@ -542,10 +549,10 @@ async def submit_rag_document(
                 try:
                     await db.delete(doc_record)
                     await db.commit()
-                except Exception as rollback_err:
+                except Exception:
                     log_error(
                         "RAG Database",
-                        f"Не удалось очистить осиротевшую запись в БД: {rollback_err}",
+                        "Не удалось очистить осиротевшую запись в БД",
                     )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -564,7 +571,8 @@ async def submit_rag_document(
             "system_name": doc_req.document_title,
             "short_name": safe_title,
             "filename": filename,
-            "metadata": doc_req.metadata,
+            # Обоснование относится к журналу администратора, а не к метаданным векторов.
+            "metadata": {key: value for key, value in doc_req.metadata.items() if key != "reason"},
         }
         await anyio.to_thread.run_sync(redis_client.lpush, "document_tasks", json.dumps(queue_payload))
         log_success("Redis", f"Задача векторизации для {filename} поставлена в очередь")
@@ -579,8 +587,8 @@ async def submit_rag_document(
             try:
                 await db.delete(doc_record)
                 await db.commit()
-            except Exception as rollback_err:
-                log_error("RAG Database", f"Не удалось отменить документ без очереди: {rollback_err}")
+            except Exception:
+                log_error("RAG Database", "Не удалось отменить документ без очереди")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Очередь векторизации недоступна, документ не принят",
@@ -597,14 +605,15 @@ async def submit_rag_document(
             resource=f"rag:{file_hash}",
             details={
                 "document_title": doc_req.document_title,
+                "reason": _audit_reason(doc_req.metadata.get("reason")),
                 "receipt_id": receipt_id,
                 "agent": agent_name,
                 "collection": collection_name,
                 "nonce": x_nonce,
             },
         )
-    except Exception as e:
-        log_warning("Audit", f"Не удалось записать событие аудита: {e}")
+    except Exception:
+        log_warning("Audit", "Не удалось записать событие аудита")
 
     # Заголовки взаимной верификации сервера
     response.headers["X-Admin-Signature"] = server_sig
@@ -797,6 +806,18 @@ async def submit_rag_documents_delete(
     }
     server_sig, server_fp = _sign_receipt_strict(receipt_data)
 
+    audit_details = {
+        "short_names": del_req.short_names,
+        "reason": _audit_reason(del_req.reason) if "reason" in del_req.model_fields_set else None,
+        "receipt_id": receipt_id,
+        "agent": agent_name,
+        "collection": collection_name,
+        "nonce": x_nonce,
+    }
+    # Поиск блокирует корпус, если не может прочитать историю отмен.
+    if len(json.dumps(audit_details, ensure_ascii=False)) > models.MAX_RAG_EVENT_CHARS:
+        raise HTTPException(status_code=413, detail="Запись об отмене слишком велика. Раздели запрос на части.")
+
     # Снимаем исходные статусы затрагиваемых документов для компенсационного отката при сбое MinIO/Redis.
     doc_snapshots: list[tuple[models.Document, str, str | None]] = []
     if del_req.short_names and callable(getattr(db, "get_bind", None)) and db.get_bind() is not None:
@@ -829,8 +850,8 @@ async def submit_rag_documents_delete(
                 row.status = prev_status
                 row.message = prev_message
             await db.commit()
-        except Exception as rollback_err:
-            log_error("RAG Database", f"Не удалось восстановить статус документов при откате: {rollback_err}")
+        except Exception:
+            log_error("RAG Database", "Не удалось восстановить статус документов при откате")
 
     for sn in del_req.short_names:
         try:
@@ -840,13 +861,13 @@ async def submit_rag_documents_delete(
                 agent_name=agent_name,
                 message=f"Документ отменен через Zero-Trust API (причина: {del_req.reason})",
             )
-        except Exception as e:
+        except Exception:
             log_warning(
                 "RAG Database",
-                f"Не удалось обновить статус отмененного документа {sn} в БД: {e}",
+                "Не удалось обновить статус отмененного документа в БД",
             )
             await _restore_repealed_snapshot()
-            raise HTTPException(status_code=503, detail="Не удалось зафиксировать отзыв документа") from e
+            raise HTTPException(status_code=503, detail="Не удалось зафиксировать отзыв документа") from None
 
     # Сохранение файла удаления в MinIO (для vector-worker)
     uploaded_delete_to_minio = False
@@ -899,8 +920,8 @@ async def submit_rag_documents_delete(
             "Redis",
             f"Задача удаления для {len(del_req.short_names)} актов поставлена в очередь",
         )
-    except Exception as exc:
-        log_error("Redis", f"Отправка задачи удаления в Redis не выполнена: {exc}")
+    except Exception:
+        log_error("Redis", "Отправка задачи удаления в Redis не выполнена")
         if uploaded_delete_to_minio and minio_client is not None:
             try:
                 await anyio.to_thread.run_sync(minio_client.remove_object, bucket_name, object_name)
@@ -910,7 +931,7 @@ async def submit_rag_documents_delete(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Очередь векторизации недоступна, удаление не принято",
-        ) from exc
+        ) from None
 
     # 7. Фиксация в аудите
     try:
@@ -921,16 +942,10 @@ async def submit_rag_documents_delete(
             action="RAG_DOCUMENTS_DELETE_SUBMITTED",
             status="SUCCESS",
             resource=f"rag:delete:{del_hash}",
-            details={
-                "short_names": del_req.short_names,
-                "receipt_id": receipt_id,
-                "agent": agent_name,
-                "collection": collection_name,
-                "nonce": x_nonce,
-            },
+            details=audit_details,
         )
-    except Exception as e:
-        log_warning("Audit", f"Не удалось записать событие аудита удаления: {e}")
+    except Exception:
+        log_warning("Audit", "Не удалось записать событие аудита удаления")
 
     response.headers["X-Admin-Signature"] = server_sig
     response.headers["X-Server-Signature"] = server_sig

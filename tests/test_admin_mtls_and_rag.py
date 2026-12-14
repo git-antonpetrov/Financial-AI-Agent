@@ -338,7 +338,7 @@ def test_submit_rag_document_success(client_keypair, client_x509_cert, mock_db_s
             "document_title": "Анализ ликвидности банка Q3 2026",
             "collection_name": "knowledge-main",
             "content": "# Отчет\nНорматив краткосрочной ликвидности Н26 соблюден в объеме 145%.",
-            "metadata": {"source": "admin_workstation", "classification": "restricted"}
+            "metadata": {"source": "admin_workstation", "classification": "restricted", "reason": "Новая редакция"}
         }
         body_bytes = json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
 
@@ -390,6 +390,7 @@ def test_submit_rag_document_success(client_keypair, client_x509_cert, mock_db_s
         assert saved_doc.system_name == "Анализ ликвидности банка Q3 2026"
         assert saved_doc.agent_name == "main"
         assert saved_doc.raw_content is not None
+        assert json.loads(mock_db_session.logs[-1].details)["reason"] == "Новая редакция"
 
     finally:
         app.dependency_overrides.pop(get_db, None)
@@ -908,6 +909,20 @@ def test_rag_documents_size_limit_unavailable_stores_and_serial_matching(
 
         # 3. ReplayStoreUnavailable -> 503 на загрузке и удалении
         monkeypatch.setattr(rag_docs, "sign_server_receipt", orig_signer)
+        large_delete = json.dumps({"short_names": ["a" * models.MAX_RAG_EVENT_CHARS]}).encode()
+        response = client.post(
+            "/api/v1/rag/documents/delete", content=large_delete, headers=_signed_headers(large_delete)
+        )
+        assert response.status_code == 413
+        assert mock_db_session.logs == []
+        accepted = json.dumps({"short_names": ["law_a"], "reason": "Замена редакции"}).encode()
+        response = client.post(
+            "/api/v1/rag/documents/delete", content=accepted, headers=_signed_headers(accepted)
+        )
+        assert response.status_code == 200
+        details = json.loads(mock_db_session.logs[-1].details)
+        assert details["reason"] == "Замена редакции"
+        assert details["receipt_id"] == response.json()["receipt_id"]
         monkeypatch.setattr("src.common.crl.client_serial_is_revoked", lambda _s: False)
         if hasattr(server, "client_serial_is_revoked"):
             monkeypatch.setattr(server, "client_serial_is_revoked", lambda _s: False)

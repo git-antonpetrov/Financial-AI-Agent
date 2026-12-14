@@ -54,10 +54,12 @@ internal static class Program
         password.Password = "example";
         Click(window, "Подключиться");
         if (!stub.LoggedIn || !stub.Renewed) throw new InvalidOperationException("Login or renewal failed");
-        Expect(window, "Активные агенты");
+        Expect(window, "Активные агенты в реестре");
         Expect(window, "●  Подключено");
         TestHealthLegend(window);
         Capture(window, output, "home");
+        TestMonitoring(window, stub, output);
+        Click(window, "Домой");
         stub.Disconnected = true;
         Click(window, "Обновить");
         Expect(window, "●  Нет подключения");
@@ -70,7 +72,7 @@ internal static class Program
         Capture(window, output, "compact");
         Click(window, "Развернуть меню");
         Click(window, "Назад");
-        Expect(window, "Активные агенты");
+        Expect(window, "Активные агенты в реестре");
         Click(window, "Загрузка в RAG");
         Click(window, "Банковский агент");
         Capture(window, output, "documents");
@@ -95,14 +97,102 @@ internal static class Program
         Expect(window, "admin   ·   LOGIN");
         Capture(window, output, "audit");
         Click(window, "Finance AI");
-        Expect(window, "Активные агенты");
+        Expect(window, "Активные агенты в реестре");
         Click(window, "Назад");
         Click(window, "Домой");
-        Expect(window, "Активные агенты");
+        Expect(window, "Активные агенты в реестре");
         Click(window, "Выйти");
         Expect(window, "Вход администратора");
         if (stub.LoggedIn || Descendants(window).OfType<PasswordBox>().Single().Password.Length != 0)
             throw new InvalidOperationException("Session data retained after sign-out");
+    }
+
+    /// <summary>Проверяет отображение снимка, отказов API, фильтров и истории RAG.</summary>
+    private static void TestMonitoring(MainWindow window, ApiStub stub, string? output)
+    {
+        Expect(window, "Запущено контейнеров   2 / 3");
+        Expect(window, "Соединений TCP вне схемы   2");
+        Expect(window, "Сбои   0");
+        Expect(window, "Замечания проверок   2");
+        Click(window, "Ресурсы");
+        Expect(window, "Сетевой трафик");
+        Expect(window, "6 GiB / 8 GiB");
+        Capture(window, output, "resources");
+        var original = window.Width;
+        window.Width = window.MinWidth;
+        Click(window, "Контейнеры");
+        Expect(window, "exited (0)");
+        Expect(window, "running  ·  healthy");
+        Capture(window, output, "containers");
+        Click(window, "Сети и связи");
+        Expect(window, "172.18.0.0/16");
+        Expect(window, "TCP  443");
+        Expect(window, "Соединений   2");
+        Expect(window, "Вне схемы");
+        Expect(window, "Во всём проекте TCP-сокетов с неопознанной стороной   3");
+        Expect(window, "Нарушение");
+        Expect(window, "Подтверждено");
+        Expect(window, "Нет наблюдений");
+        Capture(window, output, "network");
+        foreach (var (state, message) in new[]
+        {
+            ("partial", "Получены неполные данные TCP"),
+            ("empty", "В этом замере внутренних связей не обнаружено"),
+            ("unknown", "Наблюдение TCP недоступно"),
+            ("legacy", "Нет данных мониторинга"),
+            ("stopped", "Нет данных мониторинга")
+        })
+        {
+            stub.ReportState = state;
+            Click(window, "Обновить");
+            Expect(window, message);
+            if (state != "partial" && Descendants(window).OfType<TextBlock>().Any(x => x.Text == "TCP  443"))
+                throw new InvalidOperationException("Unobserved connection retained");
+        }
+        stub.ReportState = "ok";
+        Click(window, "Логи контейнеров");
+        Expect(window, "startup");
+        Capture(window, output, "logs");
+        Click(window, "error");
+        Expect(window, "Нет записей");
+        Click(window, "Анклав");
+        Expect(window, "Gramine Direct");
+        Capture(window, output, "enclave");
+        stub.ReportState = "stale";
+        Click(window, "Обновить");
+        if (!Descendants(window).OfType<TextBlock>().Any(x => x.Text.StartsWith("Данные устарели")))
+            throw new InvalidOperationException("Stale snapshot presented as current");
+        if (Descendants(window).OfType<TextBlock>().Any(x => x.Text == "Gramine Direct"))
+            throw new InvalidOperationException("Stale process status retained");
+        Expect(window, "Запрос проверен");
+        stub.ReportState = "unavailable";
+        Click(window, "Проверки");
+        Expect(window, "Снимок хоста недоступен");
+        Expect(window, "Скоро истекает");
+        Capture(window, output, "checks");
+        stub.ReportState = "forbidden";
+        Click(window, "Обновить");
+        Expect(window, "Недостаточно прав для просмотра раздела");
+        if (Descendants(window).OfType<TextBlock>().Any(x => x.Text == "Скоро истекает"))
+            throw new InvalidOperationException("Previous measurements visible after denial");
+        stub.ReportState = "ok";
+        Click(window, "База знаний");
+        Expect(window, "Нормативный акт");
+        Expect(window, "#3   ·   Главный агент   ·   Акт");
+        var search = Descendants(window).OfType<TextBox>().Single(x => x.IsVisible);
+        search.Text = string.Concat(Enumerable.Repeat("Тарифы", 15));
+        Capture(window, output, "catalog");
+        Click(window, "Найти");
+        Expect(window, "Нет записей");
+        search.Text = "";
+        Click(window, "Архив");
+        Expect(window, "Нет записей");
+        Click(window, "Ошибка");
+        Expect(window, "Нет записей");
+        Click(window, "История RAG");
+        Expect(window, "Основание   Изменение регламента");
+        Capture(window, output, "history");
+        window.Width = original;
     }
 
     /// <summary>Сравнивает вертикальные центры счётчика и кнопок после компоновки окна.</summary>
@@ -266,6 +356,7 @@ internal static class Program
         public bool InvalidRequest { get; private set; }
         public bool Disconnected { get; set; }
         public bool LongRequest { get; set; }
+        public string ReportState { get; set; } = "ok";
         public int UploadCount { get; private set; }
         public TaskCompletionSource Complete { get; } = new();
 
@@ -297,6 +388,33 @@ internal static class Program
                     result = Disconnected
                         ? """{"authenticated":true,"connected":false,"certificate_verified":null}"""
                         : """{"authenticated":true,"connected":true,"certificate_verified":true}""";
+                    break;
+                case "GET /api/local/monitoring":
+                    if (ReportState == "forbidden") return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                    result = ReportJson(ReportState);
+                    break;
+                case "GET /api/local/documents?limit=20&offset=0":
+                    result = """
+                        {"total":1,"items":[{"id":3,"filename":"test.pdf","file_hash":"abc","short_name":"Акт",
+                        "system_name":"Нормативный акт","agent_name":"main","status":"completed","created_at":null}]}
+                        """;
+                    break;
+                case "GET /api/local/documents?limit=20&offset=0&status=old_version":
+                case "GET /api/local/documents?limit=20&offset=0&status=error":
+                    result = """{"total":0,"items":[]}""";
+                    break;
+                case "POST /api/local/documents/search?limit=20&offset=0":
+                    var search = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
+                    if (search.GetProperty("q").GetString() != string.Concat(Enumerable.Repeat("Тарифы", 15)))
+                        InvalidRequest = true;
+                    result = """{"total":0,"items":[]}""";
+                    break;
+                case "GET /api/local/documents/history?limit=20&offset=0":
+                    result = """
+                        {"total":1,"items":[{"id":1,"created_at":"2026-12-12T10:00:00Z","actor":"admin","action":"delete",
+                        "agent_name":"main","collection":"knowledge-main","targets":["Акт"],"target_count":1,
+                        "reason":"Изменение регламента","receipt_id":"sample"}]}
+                        """;
                     break;
                 case "GET /api/local/agents":
                     result = """[{"name":"bank","status":"active"}]""";
@@ -348,6 +466,42 @@ internal static class Program
                     return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result) };
+        }
+
+        /// <summary>Формирует тестовые наблюдения v2 и случаи, в которых показ связей запрещён.</summary>
+        private static string ReportJson(string status)
+        {
+            string tcp = status switch { "unknown" => "unavailable", "partial" => "partial", _ => "ok" };
+            string links = status is "empty" or "unknown" ? "[]" :
+                """[{"source":"agent-runtime","target":"gateway","port":443,"connections":2,"expected":false}]""";
+            var sample = $$"""
+                {"version":{{(status == "legacy" ? 1 : 2)}},"captured_at":"2026-12-12T10:00:00Z",
+                "host":{"cpu_percent":12,"cpu_count":4,"memory_used":6442450944,"memory_total":8589934592,
+                "disk_used":10737418240,"disk_total":42949672960,"rx_bytes":987654,"tx_bytes":123456,
+                "rx_bps":12345,"tx_bps":6123,"uptime_seconds":3600},
+                "services":[{"service":"agent-runtime","container":"agent-runtime","state":"running","health":"healthy",
+                "restarts":0,"networks":["agent_runtime_net"],"logs_available":true},
+                {"service":"gateway","container":"gateway-1","state":"{{(status == "stopped" ? "exited" : "running")}}",
+                "health":"none","restarts":0,"networks":["agent_runtime_net"],"logs_available":true},
+                {"service":"root-ca","container":"root-ca-service","state":"exited","exit_code":0,"health":"none",
+                "restarts":0,"networks":[],"logs_available":false}],
+                "networks":[{"name":"agent_runtime_net","internal":true,"subnets":["172.18.0.0/16"]}],
+                "tcp_status":"{{tcp}}","unattributed_tcp":{{(status == "unknown" ? "null" : "3")}},"links":{{links}},
+                "events":[{"service":"agent-runtime","at":"2026-12-12T10:00:00Z","level":"info","category":"startup"}],
+                "enclave":{"mode":"gramine-direct","read_only":true,"privileged":false,"no_new_privileges":true,
+                "cap_drop_all":true,"seccomp":true},
+                "history":[{"at":"2026-12-12T10:00:00Z","rx_bps":12345,"tx_bps":6123,"cpu_percent":12,"memory_used":6442450944}]}
+                """;
+            string outcome = status is "stale" or "unavailable" ? status : "ok";
+            string rag = status == "stale"
+                ? """{"name":"RAG · mTLS + signature","status":"ok","latency_ms":null,"checked_at":"2026-12-12T10:01:50Z"}"""
+                : """{"name":"RAG · mTLS + signature","status":"unavailable","latency_ms":null,"checked_at":null}""";
+            return $$"""
+                {"status":"{{outcome}}","snapshot":{{(outcome == "ok" ? sample : "null")}},
+                "certificates":[{"name":"Root CA","status":"expiring","expires_at":"2026-12-26T00:00:00Z"}],
+                "checks":[{"name":"PostgreSQL · TLS (pg_stat_ssl)","status":"ok","latency_ms":2,"checked_at":"2026-12-12T10:00:02Z"},
+                {"name":"Redis · TLS","status":"violation","latency_ms":null,"checked_at":"2026-12-12T10:00:03Z"},{{rag}}]}
+                """;
         }
     }
 }

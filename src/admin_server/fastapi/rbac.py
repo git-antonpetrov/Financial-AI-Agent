@@ -37,6 +37,7 @@ class Permission(str, Enum):
     # Неизменяемый журнал аудита
     AUDIT_READ = "audit:read"
     AUDIT_VERIFY = "audit:verify"
+    MONITORING_READ = "monitoring:read"
 
     # Безопасность и конфигурация сервера
     SECURITY_MANAGE = "security:manage"
@@ -56,6 +57,7 @@ ROLE_PERMISSIONS: dict[Role, set[Permission]] = {
         Permission.KEYS_REVOKE,
         Permission.AUDIT_READ,
         Permission.AUDIT_VERIFY,
+        Permission.MONITORING_READ,
         Permission.SECURITY_MANAGE,
     },
     Role.OPERATOR: {
@@ -75,6 +77,7 @@ ROLE_PERMISSIONS: dict[Role, set[Permission]] = {
         Permission.AGENTS_READ,
         Permission.AUDIT_READ,
         Permission.AUDIT_VERIFY,
+        Permission.MONITORING_READ,
     },
 }
 

@@ -95,6 +95,107 @@ def test_mtls_probe(status: int, body: dict, error: Exception | None, expected: 
         assert 0 < send.call_args.kwargs["timeout"] <= 5
 
 
+@pytest.mark.parametrize(
+    ("route", "expected"),
+    [
+        ("monitoring", "monitoring"),
+        ("documents?status=completed", "documents?limit=50&offset=0&status=completed"),
+        ("documents/history?offset=10", "documents/history?limit=50&offset=10"),
+    ],
+)
+def test_dashboard_requires_bound_session(route: str, expected: str) -> None:
+    """Проверяет защиту IPC и привязку адреса отчёта к успешному входу."""
+    client = TestClient(main.app)
+    url = "/api/local/" + route
+    response = requests.Response()
+    response.status_code = 200
+    response._content = b'{"items":[]}'
+    remote = main.remote_client
+    with (
+        patch.object(remote, "access_token", None),
+        patch.object(remote, "_authenticated_server_url", "http://insecure.example"),
+        patch.object(remote, "server_url", "https://other.example"),
+        patch.object(remote.session, "send", return_value=response) as send,
+    ):
+        assert client.get(url).status_code == 403
+        client.headers["X-Local-Secret"] = IPC_SECRET
+        assert client.get(url).status_code == 401
+        remote.access_token = "sample"
+        assert client.get(url).status_code == 401
+        send.assert_not_called()
+        remote._authenticated_server_url = "https://login.example"
+        assert client.get(url).json() == {"items": []}
+        send.assert_called_once()
+        request = send.call_args.args[0]
+        assert request.method == "GET" and request.url == "https://login.example/api/" + expected
+        assert request.headers["Authorization"] == "Bearer sample" and "X-Local-Secret" not in request.headers
+        assert send.call_args.kwargs["allow_redirects"] is False
+        response.status_code = 403
+        response._content = b"private detail"
+        result = client.get(url)
+        assert result.status_code == 403 and "private detail" not in result.text
+
+
+def test_audit_status_filter_preserves_session_denial() -> None:
+    """Различает отсутствие сеанса и фильтр статуса события при запросе с обзора."""
+    client = TestClient(main.app, headers={"X-Local-Secret": IPC_SECRET})
+    remote = main.remote_client
+    route = "/api/local/audit/logs?limit=5"
+    with (
+        patch.object(remote, "is_authenticated", return_value=False) as authenticated,
+        patch.object(remote, "get_audit_logs", return_value={"items": []}) as read,
+    ):
+        assert client.get(route).status_code == 401
+        assert client.get(route + "&status=SUCCESS").status_code == 401
+        read.assert_not_called()
+        authenticated.return_value = True
+        assert client.get(route + "&status=SUCCESS").status_code == 200
+        read.assert_called_once_with(limit=5, offset=0, actor=None, action=None, status="SUCCESS")
+
+
+def test_dashboard_discards_result_after_signout() -> None:
+    """Исключает показ данных старого сеанса после выхода."""
+    client = TestClient(main.app, headers={"X-Local-Secret": IPC_SECRET})
+    remote = main.remote_client
+
+    def sign_out(*args, **kwargs):
+        """Имитирует выход во время чтения отчёта."""
+        remote.access_token = None
+        return MagicMock(status_code=200, json=lambda: {"items": ["private"]})
+
+    with (
+        patch.object(remote, "access_token", "sample"),
+        patch.object(remote, "_authenticated_server_url", "https://login.example"),
+        patch.object(remote.session, "request", side_effect=sign_out),
+    ):
+        result = client.get("/api/local/monitoring")
+        assert result.status_code == 502 and "private" not in result.text
+        assert client.get("/api/local/documents?limit=200").status_code == 422
+
+
+@pytest.mark.parametrize("status", ["checking", "old_version"])
+def test_catalog_search_excludes_query_from_url(status: str) -> None:
+    """Проверяет отправку поискового текста только внутри JSON."""
+    client = TestClient(main.app, headers={"X-Local-Secret": IPC_SECRET})
+    remote = main.remote_client
+    response = requests.Response()
+    response.status_code = 200
+    response._content = b'{"items":[]}'
+    with (
+        patch.object(remote, "access_token", "sample"),
+        patch.object(remote, "_authenticated_server_url", "https://login.example"),
+        patch.object(remote.session, "send", return_value=response) as send,
+    ):
+        body = {"q": "Тарифы"}
+        result = client.post(f"/api/local/documents/search?status={status}", json=body)
+        assert result.status_code == 200 and result.headers["Cache-Control"] == "no-store"
+        request = send.call_args.args[0]
+        assert request.method == "POST" and json.loads(request.body) == body
+        assert request.url == f"https://login.example/api/documents/search?limit=50&offset=0&status={status}"
+        assert client.get(f"/api/local/documents?status={status}").status_code == 200
+        assert send.call_args.args[0].url == f"https://login.example/api/documents?limit=50&offset=0&status={status}"
+
+
 def test_mtls_probe_requires_authenticated_https() -> None:
     """Исключает обращение к серверу до входа, без секрета IPC и при открытом протоколе."""
     remote = main.remote_client
@@ -329,6 +430,7 @@ def test_bff_process_endpoint_injects_credentials(filename: str, saved_name: str
             "/api/local/process",
             data={
                 "agent_name": "digital",
+                "reason": "  Новая редакция  ",
                 "use_zero_trust": "false"
             },
             files={"file": (filename, dummy_file, "application/pdf")}
@@ -345,6 +447,7 @@ def test_bff_process_endpoint_injects_credentials(filename: str, saved_name: str
         assert Path(args[1]) == tmp_path / f"{res.json()['job_id']}_{saved_name}"
         # args: (job_id, file_path, agent_name, server_url, admin_token, contentai_username, contentai_password, ...)
         assert args[2] == "digital"
+        assert args[-1] == "Новая редакция"
         assert args[3] == "https://localhost:8000"
         assert args[4] == "header.admin_token.sig"
         assert args[5] == "ocr_sys"

@@ -38,7 +38,9 @@ public sealed partial class MainWindow
         actions.Children.Add(Btn(T("Отклонить", "Reject"), () => RejectAsync(Selected())));
         var refresh = Btn(T("Обновить", "Refresh"), RefreshAsync);
         refresh.VerticalAlignment = VerticalAlignment.Top;
-        page.Child = Stack(DashboardRow(Row(actions, count), refresh), notice, content);
+        page.Child = Stack(DashboardRow(Row(actions, count), refresh),
+            LabelText(T("На рассмотрении среди последних 50 заявок.", "Pending among the 50 latest requests."), 13, "Muted"),
+            notice, content);
         UpdateActions();
         page.Loaded += async (_, _) => await RefreshAsync();
         return page;
@@ -73,7 +75,7 @@ public sealed partial class MainWindow
                 selectedRequests.IntersectWith(pending.Select(request => request.Id));
                 UpdateActions();
                 content.Child = pending.Length == 0
-                    ? Card(LabelText(T("Нет активных заявок агентов", "No pending agent requests"), 14, "Muted"))
+                    ? Card(LabelText(T("В этой выборке нет ожидающих заявок", "No pending requests in this selection"), 14, "Muted"))
                     : RequestList(pending, RejectAsync, UpdateActions);
             });
             page.IsEnabled = true;
@@ -188,7 +190,7 @@ public sealed partial class MainWindow
         body.Child = Stack(Stack(cards.ToArray()), notice, confirm);
         dialog.Closing += (_, e) => e.Cancel = !body.IsEnabled && Authenticated;
         if (dialog.ShowDialog() == true)
-            QueueFiles(requests.Select(item => (files[item.Id], item.AgentName)));
+            QueueFiles(requests.Select(item => (files[item.Id], item.AgentName)), "Одобрение заявки агента");
         return Task.CompletedTask;
 
         // Не допускает повторного POST или смены файла, пока сервер принимает решение.

@@ -6,7 +6,7 @@ namespace FinancialAdmin;
 /// <summary>Управляет сеансом, жизненным циклом локального сервиса и переходами между разделами.</summary>
 public sealed partial class MainWindow : Window
 {
-    private enum Section { Home, Documents, Requests, Audit }
+    private enum Section { Home, Resources, Services, Network, Logs, Checks, Enclave, Catalog, Documents, Requests, Audit }
 
     private Section section;
     private bool English { get; set; }
@@ -79,7 +79,7 @@ public sealed partial class MainWindow : Window
     {
         if (closed || Authenticated) return;
         history.Clear();
-        connected = true;
+        connected = null;
         certificateOk = null;
         nextCheck = DateTime.MinValue;
         healthTimer.Start();
@@ -263,8 +263,11 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(warning);
         var (title, subtitle, page) = section switch
         {
-            Section.Home => (T("Обзор", "Overview"), T("Состояние рабочей станции и последние события.", "Workspace status and recent events."), HomePage()),
-            Section.Documents => (SectionTitle(section), T("Выбери агента и добавь документы в его базу знаний.", "Choose an agent and add files to its knowledge base."), DocumentsPage()),
+            Section.Home => (T("Обзор", "Overview"), T("Состояние системы и последние события.", "System status and recent events."), HomePage()),
+            Section.Resources or Section.Services or Section.Network or Section.Logs or Section.Checks or Section.Enclave
+                => (SectionTitle(section), MonitoringHint(section), MonitoringPanel(section)),
+            Section.Catalog => (SectionTitle(section), T("Документы в базе и история поступления заявок на индексацию и удаление.", "Documents and the history of indexing and deletion requests."), CatalogPage()),
+            Section.Documents => (SectionTitle(section), T("Выбери коллекцию агента и добавь документы в базу знаний.", "Choose an agent collection and add files to the knowledge base."), DocumentsPage()),
             Section.Requests => (SectionTitle(section), T("Проверь обоснования и прикрепи документы перед одобрением.", "Review the requests and attach documents to approve them."), RequestsPage()),
             _ => (SectionTitle(section), T("Последние действия и проверка целостности журнала.", "Recent actions and verification of the audit chain."), AuditPage())
         };
@@ -281,6 +284,13 @@ public sealed partial class MainWindow : Window
     private string SectionTitle(Section item) => item switch
     {
         Section.Home => T("Обзор", "Overview"),
+        Section.Resources => T("Ресурсы", "Resources"),
+        Section.Services => T("Контейнеры", "Containers"),
+        Section.Network => T("Сети и связи", "Network map"),
+        Section.Logs => T("Логи контейнеров", "Container logs"),
+        Section.Checks => T("Проверки", "Checks"),
+        Section.Enclave => T("Анклав", "Enclave"),
+        Section.Catalog => T("База знаний", "Knowledge base"),
         Section.Documents => T("Загрузка в RAG", "Load to RAG"),
         Section.Requests => T("Заявки агентов", "Agent requests"),
         _ => T("Журнал аудита", "Audit trail")
@@ -301,7 +311,15 @@ public sealed partial class MainWindow : Window
         logo.Margin = new Thickness(0, 0, 0, 23);
         var menu = new StackPanel { Children = { logo } };
         AddItem("M1 1H8V8H1ZM12 1H19V8H12ZM1 12H8V19H1ZM12 12H19V19H12Z", Section.Home);
+        Group(T("Наблюдение", "Monitoring"));
+        AddItem("M1 10H5L8 2L12 18L15 10H19", Section.Resources);
+        AddItem("M1 5L10 1L19 5V15L10 19L1 15ZM1 5L10 9L19 5M10 9V19", Section.Services);
+        AddItem("M7 1H13V7H7ZM10 7V10M4 14V10H16V14M1 14H7V20H1ZM13 14H19V20H13Z", Section.Network);
+        AddItem("M1 2H19V18H1ZM5 7L8 10L5 13M11 13H15", Section.Logs);
+        AddItem("M1 5L4 8L8 2M11 6H19M1 14L4 17L8 11M11 15H19", Section.Checks);
+        AddItem("M4 9H16V19H4ZM6 9V6A4 4 0 0 1 14 6V9M10 13V15", Section.Enclave);
         Group(T("Документы", "Documents"));
+        AddItem("M2 2H8V18H2ZM12 3L16 2L19 17L15 18Z", Section.Catalog);
         AddItem("M10 13V1M4 7L10 1L16 7M1 12V18H19V12", Section.Documents);
         AddItem("M10 1V5M5 5H15Q18 5 18 8V15Q18 18 15 18H5Q2 18 2 15V8Q2 5 5 5M0 10V13M20 10V13M7 10V12M13 10V12M8 15H12", Section.Requests);
         Group(T("Управление", "Administration"));
@@ -320,7 +338,7 @@ public sealed partial class MainWindow : Window
             if (!compact)
             {
                 var text = LabelText(caption, 12, "Muted");
-                text.Margin = new Thickness(10, 24, 0, 7);
+                text.Margin = new Thickness(10, 14, 0, 5);
                 menu.Children.Add(text);
             }
             else menu.Children.Add(new Border { Height = 14 });

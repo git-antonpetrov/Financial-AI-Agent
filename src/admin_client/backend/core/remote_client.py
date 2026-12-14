@@ -84,6 +84,7 @@ class RemoteAdminClient:
         self._lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._authenticated_server_url: str | None = None
+        self._session_generation = 0
         self._contentai_cache: dict[str, Any] | None = None
 
         self.session = WindowsMtlsSession()
@@ -241,6 +242,7 @@ class RemoteAdminClient:
             with self._lock:
                 self.server_url = login_url
                 self._authenticated_server_url = login_url
+                self._session_generation += 1
                 self.access_token = data.get("access_token")
                 self.refresh_token = data.get("refresh_token")
                 self.username = username
@@ -273,7 +275,9 @@ class RemoteAdminClient:
     @staticmethod
     def _post_refresh(session: requests.Session, server_url: str, token: str) -> dict[str, Any] | None:
         """Обновляет токены через переданное удостоверение и сервер."""
-        resp = session.post(f"{server_url}/api/auth/refresh", json={"refresh_token": token}, timeout=10.0)
+        resp = session.post(
+            f"{server_url}/api/auth/refresh", json={"refresh_token": token}, timeout=10.0, allow_redirects=False
+        )
         if resp.status_code != 200:
             return None
         data = resp.json()
@@ -302,13 +306,16 @@ class RemoteAdminClient:
         self.logout()
         return False
 
-    def _refresh_renewal_session(
+    def _refresh_bound_session(
         self, session: requests.Session, server_url: str, previous_access_token: str,
+        generation: int | None = None,
     ) -> str:
         """Обновляет токен на том же защищённом соединении, не переключая активную сессию."""
-        error = "Войди снова с паролем и кодом 2FA, чтобы продлить сертификат."
+        error = "Войди снова с паролем и кодом 2FA."
         with self._refresh_lock:
             with self._lock:
+                if generation is not None and self._session_generation != generation:
+                    raise SessionExpiredError(error)
                 if self._authenticated_server_url != server_url or not self.access_token or not self.refresh_token:
                     raise SessionExpiredError(error)
                 if self.access_token != previous_access_token:
@@ -338,7 +345,7 @@ class RemoteAdminClient:
             with WindowsMtlsSession(lambda: identity) as session:
                 response = session.post(endpoint, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=15.0)
                 if response.status_code == 401:
-                    token = self._refresh_renewal_session(session, server_url, token)
+                    token = self._refresh_bound_session(session, server_url, token)
                     response = session.post(
                         endpoint, json=body, headers={"Authorization": f"Bearer {token}"}, timeout=15.0,
                     )
@@ -371,6 +378,7 @@ class RemoteAdminClient:
             r_token = self.refresh_token
             url = self._authenticated_server_url or self.server_url
             self._authenticated_server_url = None
+            self._session_generation += 1
             self.access_token = None
             self.refresh_token = None
             self.username = None
@@ -435,6 +443,40 @@ class RemoteAdminClient:
                 raise SessionExpiredError("Срок действия сессии администратора истек")
 
         return resp
+
+    def read_dashboard(
+        self, path: str, params: dict[str, int | str] | None = None, search: str | None = None,
+    ) -> dict:
+        """Читает фиксированный отчёт по адресу входа и отбрасывает ответ после смены сеанса."""
+        if search is not None and path == "/api/documents":
+            path += "/search"
+        elif search is not None or path not in {"/api/monitoring", "/api/documents", "/api/documents/history"}:
+            raise ValueError("Неизвестный отчёт")
+        with self._lock:
+            url, token = self._authenticated_server_url, self.access_token
+            generation = self._session_generation
+        if not token or not url or not url.startswith("https://"):
+            raise SessionExpiredError("Требуется вход по HTTPS")
+        for attempt in range(2):
+            response = self.session.request(
+                "GET" if search is None else "POST", url + path,
+                params=params, json=None if search is None else {"q": search},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=12.0, allow_redirects=False,
+            )
+            with self._lock:
+                if self._session_generation != generation or not self.access_token:
+                    raise RemoteClientError("Сеанс изменился")
+            if response.status_code == 401 and not attempt:
+                token = self._refresh_bound_session(self.session, url, token, generation)
+                continue
+            response.raise_for_status()
+            if response.status_code == 200:
+                report = response.json()
+                if isinstance(report, dict):
+                    return report
+            break
+        raise RemoteClientError("Сервер не вернул отчёт")
 
     # --- МЕТОДЫ УПРАВЛЕНИЯ АГЕНТАМИ ---
 

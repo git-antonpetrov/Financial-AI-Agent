@@ -9,6 +9,8 @@ from sqlalchemy.sql import func
 from .custom_types import EncryptedText
 from .database import Base
 
+MAX_RAG_EVENT_CHARS = 128 * 1024
+
 
 class Document(Base):
     """Представляет документ в хранилище, отслеживает его статус обработки и метаданные."""

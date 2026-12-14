@@ -51,8 +51,15 @@ internal sealed class LocalApi : IDisposable
         return uri;
     }
 
-    /// <summary>Читает JSON-ответ локального сервиса.</summary>
-    internal Task<JsonElement> GetAsync(string path) => SendAsync(HttpMethod.Get, path, null, default);
+    /// <summary>Ограничивает время опроса состояния интервалом между соседними замерами.</summary>
+    internal async Task<JsonElement> GetAsync(string path)
+    {
+        if (path is not (HealthRoute or "/api/local/monitoring" or "/api/local/agents"
+            or "/api/local/agent-requests" or "/api/local/audit/logs?limit=5"))
+            return await SendAsync(HttpMethod.Get, path, null, default);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(path == HealthRoute ? 10 : 25));
+        return await SendAsync(HttpMethod.Get, path, null, deadline.Token);
+    }
 
     /// <summary>Передаёт JSON или multipart без ручного формирования границ частей.</summary>
     internal Task<JsonElement> PostAsync(string path, object? body = null, CancellationToken token = default)
@@ -72,6 +79,7 @@ internal sealed class LocalApi : IDisposable
         };
         bool probe = path == HealthRoute;
         bool remote = path.StartsWith("/api/local/agent", StringComparison.Ordinal)
+            || path.StartsWith("/api/local/documents", StringComparison.Ordinal) || path == "/api/local/monitoring"
             || path.StartsWith("/api/local/audit", StringComparison.Ordinal) || path == "/api/local/auth/login";
         if (!probe) pending++;
         try
