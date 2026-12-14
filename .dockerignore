@@ -8,3 +8,4 @@
 **/__pycache__/
 **/*.key
 **/*.pem
+!docs/security/docker-links.json
