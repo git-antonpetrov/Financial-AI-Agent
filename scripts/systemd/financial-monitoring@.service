@@ -1,13 +1,14 @@
 [Unit]
 Description=Financial AI host snapshot for Compose project %i
 After=docker.service
-ConditionPathIsSocket=/run/docker.sock
+ConditionPathExists=/run/docker.sock
 ConditionPathIsDirectory=/opt/financial-ai-agent/.monitoring
 
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/financial-ai-agent
 Environment=DOCKER_HOST=unix:///run/docker.sock
+ExecCondition=/usr/bin/test -S /run/docker.sock
 ExecStart=/usr/bin/python3 -I -B /opt/financial-ai-agent/scripts/collect_monitoring.py --project %i
 TimeoutStartSec=25
 UMask=0027

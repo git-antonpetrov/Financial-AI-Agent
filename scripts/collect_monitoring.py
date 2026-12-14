@@ -267,22 +267,23 @@ def _direct_loader(row: dict) -> bool:
     if not row["bridge"] or row["state"] != "running":
         return False
     try:
-        table = _docker("top", row["id"], "-eo", "pid,ppid,comm")
+        table = _docker("top", row["id"], "-eo", "pid,ppid,comm,exe")
     except (OSError, TimeoutError, ValueError, subprocess.TimeoutExpired):
         return False
     # Gramine запускает libpal.so через /proc/self/exe. Одного имени процесса недостаточно.
     processes = {}
     for line in table.splitlines()[1:]:
-        fields = line.split()
-        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
-            processes[fields[0]] = (fields[1], fields[2])
+        fields = line.split(maxsplit=3)
+        if len(fields) == 4 and fields[0].isdigit() and fields[1].isdigit():
+            processes[fields[0]] = (fields[1], fields[2], fields[3])
     init = str(row["pid"]).encode("ascii")
-    if processes.get(init, (None, None))[1] != b"docker-init":
+    if init not in processes or processes[init][1] != b"docker-init":
         return False
-    parents = {init}
-    for name in (b"python", b"exe", b"libpal.so"):
-        parents = {pid for pid, (parent, command) in processes.items() if parent in parents and command == name}
-    return bool(parents)
+    bridges = {pid for pid, (parent, name, _) in processes.items() if parent == init and name == b"python"}
+    return any(
+        parent in bridges and name == b"exe" and executable == b"/usr/lib/x86_64-linux-gnu/gramine/direct/libpal.so"
+        for parent, name, executable in processes.values()
+    )
 
 
 def _enclave(row: dict) -> dict:
