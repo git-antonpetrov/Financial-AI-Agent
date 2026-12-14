@@ -352,8 +352,8 @@ def compute_summary(
             resolved_ds = replace(ds, status=eff_status)
             sources_out[dom] = _serialize_source_meta(resolved_ds)
 
-            paper_reserved = sum((_d(o.get("reserved_amount", "0.00")) for o in orders), _ZERO)
-            paper_executed = sum((_d(o.get("executed_amount", "0.00")) for o in orders), _ZERO)
+            reserved = sum((_d(o.get("reserved_amount", "0.00")) for o in orders), _ZERO)
+            executed = sum((_d(o.get("executed_amount", "0.00")) for o in orders), _ZERO)
             domains_out[dom] = {
                 "products_count": total_products,
                 "deposits": safe_products["deposits"],
@@ -363,12 +363,13 @@ def compute_summary(
                     cur: {"available": "0.00", "reserved": "0.00", "investment": _fmt(val), "total": _fmt(val)}
                     for cur, val in sorted(invest_by_currency.items())
                 },
+                # Сохраняет ключ ранее опубликованного формата аналитической сводки.
                 "paper_trading": None if "local_state" not in ds.payload else {
-                    "note": "Учебные заявки и стратегии показаны справочно и не меняют баланс брокерских счетов.",
+                    "note": "Заявки и стратегии показаны справочно, отдельно от баланса брокерских счетов.",
                     "strategies_count": len(strategies),
                     "orders_count": len(orders),
-                    "reserved_amount": _fmt(paper_reserved),
-                    "executed_amount": _fmt(paper_executed),
+                    "reserved_amount": _fmt(reserved),
+                    "executed_amount": _fmt(executed),
                 },
             }
 

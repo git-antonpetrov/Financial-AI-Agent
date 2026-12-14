@@ -1,4 +1,4 @@
-"""Проверяет данные симуляции и строит снимки условий для инвестиционных черновиков."""
+"""Проверяет данные провайдера и строит снимки условий для инвестиционных черновиков."""
 
 from __future__ import annotations
 
@@ -38,13 +38,14 @@ from .models import (
     InvestTermsChangedError,
     InvestUncertainError,
     OrderStatus,
-    PaperOrderResult,
+    TradingOrderResult,
     Quote,
     TradingAdapter,
 )
 from .store import InvestStore
-from .trading import _quote_is_acceptable
 
+
+_MAX_FAVORABLE_QUOTE_CHANGE = Decimal("0.02")
 _SHARED_INVEST_TOOL_REGISTRY = build_default_tool_registry()
 _INVEST_CAP_FIELDS = frozenset(item.name for item in fields(InvestAdapterCapabilities))
 _REJECTION_INVEST_CODES = frozenset(
@@ -140,7 +141,7 @@ def _resolve_environment(service: InvestService | None) -> ConnectionEnvironment
             return ConnectionEnvironment(raw.strip())
         except ValueError:
             return ConnectionEnvironment.CUSTOM
-    return ConnectionEnvironment.SIMULATION if service is not None else ConnectionEnvironment.LOCAL
+    return ConnectionEnvironment.CUSTOM if service is not None else ConnectionEnvironment.LOCAL
 
 
 class InvestToolSession:
@@ -184,7 +185,7 @@ class InvestToolSession:
             )
             return
 
-        from ..adapters.invest import InvestProviderAdapter, PaperInvestTradingAdapter
+        from ..adapters.invest import InvestProviderAdapter, TradingProviderAdapter
 
         env = _resolve_environment(service)
         self._service_adapter = InvestProviderAdapter(
@@ -197,9 +198,9 @@ class InvestToolSession:
             capabilities=capabilities,
         )
         self._service_connection_id = self._service_adapter.connection_id
-        self._trading_adapter: PaperInvestTradingAdapter | None = None
+        self._trading_adapter: TradingProviderAdapter | None = None
         if trading is not None and trading.connection_id != self._service_adapter.connection_id:
-            self._trading_adapter = PaperInvestTradingAdapter(
+            self._trading_adapter = TradingProviderAdapter(
                 trading,
                 store=store,
                 connection_id=trading.connection_id,
@@ -614,7 +615,7 @@ class InvestToolSession:
         *,
         privacy_binding: PrivacyDraftBinding | None = None,
         now: datetime | None = None,
-    ) -> PaperOrderResult:
+    ) -> TradingOrderResult:
         """Размещает торговую заявку через ``invest.create_order``."""
         details = operation.details
         args = {
@@ -659,7 +660,7 @@ class InvestToolSession:
         data = res.data
         assert data is not None
         status = data.order_status or _LIFECYCLE_TO_ORDER_STATUS[data.status]
-        return PaperOrderResult(
+        return TradingOrderResult(
             order_id=data.order_id,
             status=status,
             filled_quantity=data.filled_quantity,
@@ -672,7 +673,7 @@ class InvestToolSession:
         *,
         privacy_binding: PrivacyDraftBinding | None = None,
         now: datetime | None = None,
-    ) -> PaperOrderResult:
+    ) -> TradingOrderResult:
         """Отменяет остаток торговой заявки через ``invest.cancel_order``."""
         details = operation.details
         args = {
@@ -707,7 +708,7 @@ class InvestToolSession:
         data = res.data
         assert data is not None
         status = data.order_status or _LIFECYCLE_TO_ORDER_STATUS[data.status]
-        return PaperOrderResult(
+        return TradingOrderResult(
             order_id=data.order_id,
             status=status,
             filled_quantity=data.filled_quantity,
@@ -721,7 +722,7 @@ class InvestToolSession:
         *,
         connection_id: str | None = None,
         now: datetime | None = None,
-    ) -> PaperOrderResult | None:
+    ) -> TradingOrderResult | None:
         """Сверяет подтверждённое состояние торгового поручения через ``invest.reconcile_order``."""
         res = self._call(
             "reconcile_order",
@@ -739,7 +740,7 @@ class InvestToolSession:
         if not data.found or data.status is None or data.filled_quantity is None or data.executed_amount is None:
             return None
         status = data.order_status or _LIFECYCLE_TO_ORDER_STATUS[data.status]
-        return PaperOrderResult(
+        return TradingOrderResult(
             order_id=data.order_id,
             status=status,
             filled_quantity=data.filled_quantity,
@@ -763,7 +764,6 @@ class InvestTools:
         self.service = service
         self.store = store
         self.trading = trading
-        self.paper = trading
         self._tool_session = tool_session or InvestToolSession(
             service=service,
             store=store,
@@ -926,7 +926,7 @@ class InvestTools:
         """Готовит цену и количество поручения по разрешённому инструменту и лимиту стратегии."""
         strategy = self.strategy(client_id, intent.strategy_id)
         self._assert_trade_strategy(strategy, client_id, now)
-        instrument = _required_id(intent.instrument, "учебного инструмента").upper()
+        instrument = _required_id(intent.instrument, "инструмента").upper()
         if instrument not in strategy["instruments"]:
             raise InvestRejectedError("Инструмент отсутствует в подтверждённой версии стратегии.")
         if intent.quantity is None:
@@ -1020,3 +1020,17 @@ def _select(rows: list[dict[str, Any]], row_id: str | None, label: str) -> dict[
 def _summary(row: dict[str, Any]) -> dict[str, Any]:
     """Возвращает идентификатор и уже замаскированный номер для подтверждения."""
     return {"id": row["id"], "account_number": row.get("account_number", "****")}
+
+
+def _quote_is_acceptable(quote: Quote, draft: dict[str, Any], now: datetime) -> bool:
+    """Отклоняет просроченную цену, изменение лота или выход цены за лимит."""
+    price_limit = Decimal(draft["limit_price"])
+    return (
+        datetime.fromisoformat(draft["quoted_at"]) <= now < datetime.fromisoformat(draft["quote_expires_at"])
+        and quote.quoted_at <= now < quote.expires_at
+        and quote.instrument == draft["instrument"]
+        and price_limit * (1 - _MAX_FAVORABLE_QUOTE_CHANGE) <= quote.price <= price_limit
+        and quote.lot_size == draft["lot_size"]
+        and draft["quantity"] % quote.lot_size == 0
+        and price_limit * draft["quantity"] == Decimal(draft["cost"])
+    )

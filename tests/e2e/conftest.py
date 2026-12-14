@@ -7,7 +7,6 @@ Implements Zero-Trust cryptography, in-memory databases, and strict test timeout
 import datetime
 import hashlib
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -25,7 +24,6 @@ sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 sys.path.insert(0, str(PROJECT_ROOT / "src" / "admin_server"))
 sys.path.insert(0, str(PROJECT_ROOT / "src" / "admin_server" / "fastapi"))
-sys.path.insert(0, str(PROJECT_ROOT / "src" / "simulations"))
 
 
 def pytest_addoption(parser):
@@ -291,12 +289,12 @@ def mock_redis():
 
 
 @pytest.fixture(autouse=True)
-def configure_e2e_environment(pki_ca_authority, cert_factory, monkeypatch):
+def configure_e2e_environment(pki_ca_authority, cert_factory, monkeypatch, tmp_path):
     """
     Configures environment variables, certificates on disk, and security state
     to satisfy Zero-Trust fail-closed invariants for E2E tests.
     """
-    certs_dir = Path(tempfile.gettempdir()) / "fin_ai_e2e_certs"
+    certs_dir = tmp_path / "certs"
     certs_dir.mkdir(parents=True, exist_ok=True)
 
     ca_pem = pki_ca_authority["cert_pem"]
@@ -308,20 +306,9 @@ def configure_e2e_environment(pki_ca_authority, cert_factory, monkeypatch):
     (certs_dir / "admin_server.crt").write_text(server_leaf["cert_pem"], encoding="utf-8")
     (certs_dir / "admin_server.key").write_text(server_leaf["key_pem"], encoding="utf-8")
 
-    bank_leaf = cert_factory("bank.simulation", is_server=True, is_client=True)
-    (certs_dir / "bank.crt").write_text(bank_leaf["cert_pem"], encoding="utf-8")
-    (certs_dir / "bank.key").write_text(bank_leaf["key_pem"], encoding="utf-8")
-
-    enclave_leaf = cert_factory("enclave.security", is_server=False, is_client=True)
-    (certs_dir / "enclave.crt").write_text(enclave_leaf["cert_pem"], encoding="utf-8")
-    (certs_dir / "enclave.key").write_text(enclave_leaf["key_pem"], encoding="utf-8")
-
     env_overrides = {
         "ROOT_CA_CERT_PATH": str(certs_dir / "ca.crt"),
         "CA_CERT_PATH": str(certs_dir / "ca.crt"),
-        "BANK_CERT_PATH": str(certs_dir / "bank.crt"),
-        "BANK_KEY_PATH": str(certs_dir / "bank.key"),
-        "BANK_CERTS_DIR": str(certs_dir),
         "SERVER_CERT_PATH": str(certs_dir / "admin_server.crt"),
         "SERVER_KEY_PATH": str(certs_dir / "admin_server.key"),
         "JWT_PRIVATE_KEY_PATH": str(certs_dir / "admin_server.key"),
@@ -351,18 +338,6 @@ def configure_e2e_environment(pki_ca_authority, cert_factory, monkeypatch):
         set_trusted_root_ca(ca_pem)
         clear_admin_nonces_cache()
         _revoked_certs_memory.clear()
-    except Exception:
-        pass
-
-    try:
-        from src.simulations.core.crypto.bank_ca import reset_bank_ca_for_tests
-        reset_bank_ca_for_tests()
-    except Exception:
-        pass
-
-    try:
-        from src.simulations.core.crypto.receipt_signer import reset_receipt_signer_for_tests
-        reset_receipt_signer_for_tests()
     except Exception:
         pass
 

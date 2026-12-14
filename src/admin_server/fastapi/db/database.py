@@ -1,7 +1,9 @@
+"""Открывает соединения с БД администратора и ограничивает полномочия индексатора."""
+
 import os
 from urllib.parse import quote_plus
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 
 try:
@@ -9,7 +11,7 @@ try:
 except ImportError:
     from common.db.asyncpg_ssl import build_asyncpg_ssl, database_url_without_ssl_query
 
-POSTGRES_USER = os.getenv("POSTGRES_USER", "financial_ai_agent")
+POSTGRES_USER = os.getenv("POSTGRES_USER", "admin_app")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
 POSTGRES_DB = os.getenv("POSTGRES_DB", "financial_agent")
 DB_HOST = os.getenv("DB_HOST", "postgres-db")
@@ -44,6 +46,19 @@ engine = create_async_engine(
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 Base = declarative_base()
+
+
+async def grant_vector_access(conn: AsyncConnection) -> None:
+    """Даёт индексатору доступ к полям статуса в той же транзакции, что и создание таблиц.
+
+    Ограничивает выдачу стандартной ролью развёртывания. Для собственной пары ролей
+    вне Compose права настраивает владелец БД. Ошибка выдачи отменяет транзакцию.
+    """
+    if POSTGRES_USER == "admin_app":
+        await conn.exec_driver_sql(
+            "GRANT SELECT (file_hash, agent_name, status, short_name), UPDATE (status, message) "
+            "ON TABLE public.documents TO vector_app"
+        )
 
 
 async def get_db():

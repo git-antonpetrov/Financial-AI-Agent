@@ -53,11 +53,9 @@ from .store import DigitalStore
 
 if TYPE_CHECKING:
     from .graph import DigitalRuntime
-    from .http import HttpDigitalClient
 
 _LAZY_EXPORTS: dict[str, str] = {
     "DigitalRuntime": ".graph",
-    "HttpDigitalClient": ".http",
 }
 
 
@@ -109,7 +107,6 @@ __all__ = [
     "DigitalStore",
     "DigitalUncertainError",
     "DigitalValidationError",
-    "HttpDigitalClient",
     "SimulationScenarioResult",
     "StructuredDealConditions",
     "TemplateCatalog",

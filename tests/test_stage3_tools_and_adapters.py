@@ -2,50 +2,33 @@
 
 from __future__ import annotations
 
-import base64
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
-import ssl
 from typing import Any
 import uuid
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from cryptography.x509.oid import NameOID
-import httpx
 from pydantic import BaseModel, ValidationError
 import pytest
 
 from src.agent_runtime.adapters import (
-    AnalyticsBankSourceAdapter,
-    AnalyticsDigitalSourceAdapter,
-    AnalyticsInvestSourceAdapter,
     AnalyticsSnapshotStoreAdapter,
-    SimulationBankAdapter,
-    SimulationDigitalAdapter,
-    SimulationInvestAdapter,
 )
 from src.agent_runtime.analytics.models import ALL_ANALYTICS_DOMAINS
 from src.agent_runtime.analytics.store import AnalyticsStore
-from src.agent_runtime.bank.http import HttpBankClient
 from src.agent_runtime.bank.models import (
     BankAdapterCapabilities,
     mask_account_number,
 )
 from src.agent_runtime.digital.catalog import TemplateCatalog
-from src.agent_runtime.digital.http import HttpDigitalClient
 from src.agent_runtime.digital.models import (
     DigitalAdapterCapabilities,
     mask_wallet_number,
 )
 from src.agent_runtime.digital.store import DigitalStore
-from src.agent_runtime.invest.http import HttpInvestClient
 from src.agent_runtime.invest.models import InvestAdapterCapabilities
 from src.agent_runtime.invest.store import InvestStore
 from src.agent_runtime.tools import (
@@ -87,209 +70,6 @@ from src.agent_runtime.tools import (
     build_default_tool_registry,
     resolve_connection,
 )
-
-
-# ---------------------------------------------------------------------------
-# Общие PKI- и HTTP-помощники для адаптеров симуляции (httpx.MockTransport)
-# ---------------------------------------------------------------------------
-
-
-def _issue_cert(
-    key: rsa.RSAPrivateKey,
-    common_name: str,
-    *,
-    authority: tuple[x509.Certificate, rsa.RSAPrivateKey] | None = None,
-    is_ca: bool = False,
-    ou: str | None = None,
-) -> x509.Certificate:
-    """Выпускает тестовый X.509 сертификат заданного субъекта."""
-    attrs = [x509.NameAttribute(NameOID.COMMON_NAME, common_name)]
-    if ou is not None:
-        attrs.append(x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, ou))
-    subject = x509.Name(attrs)
-    issuer, issuer_key = (authority[0].subject, authority[1]) if authority else (subject, key)
-    now = datetime.now(UTC)
-    return (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(issuer)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=2))
-        .not_valid_after(now + timedelta(days=30))
-        .add_extension(x509.BasicConstraints(ca=is_ca, path_length=1 if is_ca else None), critical=True)
-        .add_extension(
-            x509.KeyUsage(
-                digital_signature=True,
-                content_commitment=not is_ca,
-                key_encipherment=not is_ca,
-                data_encipherment=False,
-                key_agreement=False,
-                key_cert_sign=is_ca,
-                crl_sign=is_ca,
-                encipher_only=False,
-                decipher_only=False,
-            ),
-            critical=True,
-        )
-        .sign(issuer_key, hashes.SHA256())
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class _PkiMaterial:
-    """Хранит эфемерные ключи, сертификаты и TLS 1.3 контекст для тестов адаптеров."""
-
-    ca_cert: x509.Certificate
-    client_cert: x509.Certificate
-    client_key: rsa.RSAPrivateKey
-    server_cert: x509.Certificate
-    server_key: rsa.RSAPrivateKey
-    tls: ssl.SSLContext
-
-
-def _build_pki_material(tmp_path: Path) -> _PkiMaterial:
-    """Создаёт изолированный набор сертификатов PKI и строгий TLS 1.3 mTLS-контекст."""
-    ca_key = rsa.generate_private_key(65537, 2048)
-    ca_cert = _issue_cert(ca_key, "Stage3 Test Root CA", is_ca=True)
-    client_key = rsa.generate_private_key(65537, 2048)
-    client_cert = _issue_cert(
-        client_key,
-        "agent-runtime-test",
-        authority=(ca_cert, ca_key),
-        ou="AI Autonomous Financial Agent",
-    )
-    server_key = rsa.generate_private_key(65537, 2048)
-    server_cert = _issue_cert(
-        server_key,
-        "simulation-api.internal",
-        authority=(ca_cert, ca_key),
-        ou="bank_service",
-    )
-    ca_path = tmp_path / "ca.pem"
-    cert_path = tmp_path / "client.pem"
-    key_path = tmp_path / "client.key"
-    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
-    cert_path.write_bytes(client_cert.public_bytes(serialization.Encoding.PEM))
-    key_path.write_bytes(
-        client_key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    tls.minimum_version = ssl.TLSVersion.TLSv1_3
-    tls.check_hostname = True
-    tls.verify_mode = ssl.CERT_REQUIRED
-    tls.load_verify_locations(cafile=str(ca_path))
-    tls.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-    return _PkiMaterial(
-        ca_cert=ca_cert,
-        client_cert=client_cert,
-        client_key=client_key,
-        server_cert=server_cert,
-        server_key=server_key,
-        tls=tls,
-    )
-
-
-def _sign_receipt_envelope(
-    pki: _PkiMaterial,
-    *,
-    action: str,
-    data: dict[str, Any],
-    request_nonce: str | None,
-    status: str = "completed",
-) -> tuple[dict[str, Any], dict[str, str]]:
-    """Подписывает квитанцию шлюза симуляции алгоритмом SHA256withRSA-PSS."""
-    receipt_id = f"rcpt-{uuid.uuid4().hex[:12]}"
-    receipt = {
-        "receipt_id": receipt_id,
-        "action": action,
-        "status": status,
-        "timestamp": datetime.now(UTC).isoformat(),
-        "request_nonce": request_nonce,
-        "data": data,
-    }
-    canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    signature = base64.b64encode(
-        pki.server_key.sign(
-            canonical,
-            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
-            hashes.SHA256(),
-        )
-    ).decode("ascii")
-    envelope = {
-        "receipt": receipt,
-        "signature": signature,
-        "algorithm": "SHA256withRSA-PSS",
-        "signer_cn": "simulation-api.internal",
-        "cert_fingerprint": "stage3-fp",
-        "bank_cert_serial": str(pki.server_cert.serial_number),
-        "bank_cert_pem": pki.server_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8"),
-    }
-    headers = {
-        "content-type": "application/json",
-        "x-bank-signature": signature,
-        "x-receipt-id": receipt_id,
-    }
-    return envelope, headers
-
-
-def _json_response(status_code: int, payload: object, headers: dict[str, str] | None = None) -> httpx.Response:
-    """Формирует потоковый HTTP-ответ JSON без сжатия для ``httpx.MockTransport``."""
-    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    merged_headers = {"content-type": "application/json"}
-    if headers:
-        merged_headers.update(headers)
-    return httpx.Response(status_code, stream=httpx.ByteStream(raw), headers=merged_headers)
-
-
-def _install_strict_mock_transport(
-    monkeypatch: pytest.MonkeyPatch,
-    prefix: str,
-    handler: Callable[[httpx.Request], httpx.Response],
-) -> None:
-    """Регистрирует обработчик по префиксу пути в общем ``MockTransport`` с проверкой TLS 1.3."""
-    current = httpx.Client
-    routes: dict[str, Callable[[httpx.Request], httpx.Response]] | None = getattr(
-        current,
-        "_stage3_routes",
-        None,
-    )
-    if routes is not None:
-        routes[prefix] = handler
-        return
-
-    orig_client = current
-    route_table: dict[str, Callable[[httpx.Request], httpx.Response]] = {prefix: handler}
-
-    def _dispatch(request: httpx.Request) -> httpx.Response:
-        """Маршрутизирует запрос в обработчик соответствующего доменного префикса."""
-        for route_prefix, route_handler in route_table.items():
-            if request.url.path.startswith(route_prefix):
-                return route_handler(request)
-        return _json_response(404, {"detail": "Not found"})
-
-    def _build(**kwargs: Any) -> httpx.Client:
-        """Проверяет mTLS 1.3 перед подключением ``MockTransport``."""
-        tls = kwargs["verify"]
-        assert isinstance(tls, ssl.SSLContext)
-        assert tls.check_hostname is True
-        assert tls.verify_mode == ssl.CERT_REQUIRED
-        assert tls.minimum_version == ssl.TLSVersion.TLSv1_3
-        assert kwargs["trust_env"] is False
-        assert kwargs["follow_redirects"] is False
-        return orig_client(transport=httpx.MockTransport(_dispatch), **kwargs)
-
-    _build._stage3_routes = route_table  # type: ignore[attr-defined]
-    monkeypatch.setattr("httpx.Client", _build)
-
-
-# ---------------------------------------------------------------------------
-# Независимые тестовые адаптеры (иная внешняя схема, ID, минорные единицы, статусы)
-# ---------------------------------------------------------------------------
 
 
 def _minor_to_decimal(minor_units: int) -> Decimal:
@@ -1064,250 +844,6 @@ class _CustomMinorUnitAnalyticsAdapter:
 
 
 # ---------------------------------------------------------------------------
-# Фабрики симуляционных HTTP-клиентов с httpx.MockTransport и PKI
-# ---------------------------------------------------------------------------
-
-
-def _build_simulation_bank_http(
-    monkeypatch: pytest.MonkeyPatch,
-    pki: _PkiMaterial,
-    *,
-    reject_transfer_with_400: bool = False,
-) -> HttpBankClient:
-    """Создаёт ``HttpBankClient`` с подписанными ответами в памяти."""
-    accounts = [
-        {
-            "id": "acc-1",
-            "client_id": "client-1",
-            "account_number": "40817810000000000001",
-            "balance": "12500.50",
-            "currency": "RUB",
-            "tariff_id": "tariff-1",
-            "status": "active",
-            "created_at": "2026-01-10T09:00:00+00:00",
-        },
-        {
-            "id": "acc-2",
-            "client_id": "client-1",
-            "account_number": "40817810000000000002",
-            "balance": "5000.00",
-            "currency": "RUB",
-            "tariff_id": "tariff-1",
-            "status": "active",
-            "created_at": "2026-01-11T09:00:00+00:00",
-        },
-    ]
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        """Обрабатывает маршруты банковского шлюза с RSA-PSS квитанциями."""
-        path = request.url.path
-        nonce = request.headers.get("x-nonce")
-        if path == "/bank/accounts/by-client/client-1":
-            return _json_response(200, accounts)
-        if path == "/bank/clients/client-1/accounts":
-            return _json_response(200, accounts)
-        if path.startswith("/bank/accounts/") and path.endswith("/cards"):
-            return _json_response(200, [])
-        if path.startswith("/bank/accounts/") and path.endswith("/tariff"):
-            return _json_response(
-                200,
-                {
-                    "id": "tariff-1",
-                    "name": "Учебный",
-                    "service_cost": "0.00",
-                    "non_sbp_limit": "50000.00",
-                    "sbp_limit": "100000.00",
-                    "cash_withdrawal_limit": "50000.00",
-                    "cash_withdrawal_fee": "0.00",
-                    "transfer_over_limit_fee_percent": "1.00",
-                    "deposit_fee": "0.00",
-                },
-            )
-        if path.startswith("/bank/accounts/") and path.endswith("/autopayments"):
-            return _json_response(200, [])
-        if path.startswith("/bank/accounts/") and path.endswith("/transactions"):
-            return _json_response(200, [])
-        if path.startswith("/bank/clients/") and path.endswith("/transactions"):
-            return _json_response(200, [])
-        if path == "/bank/transfers":
-            body = json.loads(request.content.decode("utf-8"))
-            if reject_transfer_with_400:
-                return _json_response(400, {"detail": "Insufficient funds for transfer"})
-            tx_id = "tx-sim-1"
-            idem_key = body.get("idempotency_key") or request.headers.get("x-idempotency-key")
-            envelope, hdrs = _sign_receipt_envelope(
-                pki,
-                action="bank_transfer",
-                request_nonce=nonce,
-                data={
-                    "client_id": body.get("client_id", "client-1"),
-                    "from_account_id": body["from_account_id"],
-                    "to_account_id": body.get("to_account_id") or "ext-recipient-acc",
-                    "idempotency_key": idem_key,
-                    "transfer_type": body["transfer_type"],
-                    "destination": body["destination"],
-                    "amount": body["amount"],
-                    "transaction_id": tx_id,
-                },
-            )
-            return _json_response(200, {"status": "success", "transaction_id": tx_id, "signed_receipt": envelope}, hdrs)
-        return _json_response(404, {"detail": "Not found"})
-
-    _install_strict_mock_transport(monkeypatch, "/bank/", _handler)
-    return HttpBankClient(
-        "https://simulation-api.internal",
-        pki.tls,
-        client_certificate=pki.client_cert,
-        client_key=pki.client_key,
-        server_certificate=pki.server_cert,
-        trusted_cas=(pki.ca_cert,),
-    )
-
-
-def _build_simulation_invest_http(
-    monkeypatch: pytest.MonkeyPatch,
-    pki: _PkiMaterial,
-) -> HttpInvestClient:
-    """Создаёт ``HttpInvestClient`` с подписанными ответами в памяти."""
-    deposits = [
-        {
-            "id": "dep-sim-1",
-            "client_id": "client-1",
-            "account_number": "42301810000000000011",
-            "balance": "4000.00",
-            "term_months": 6,
-            "interest_rate": "14.50",
-            "status": "active",
-            "opened_at": "2026-01-12T08:00:00+00:00",
-        }
-    ]
-    brokers = [
-        {
-            "id": "brk-sim-1",
-            "client_id": "client-1",
-            "account_number": "30601810000000000099",
-            "balance": "2500.00",
-            "status": "active",
-            "opened_at": "2026-01-12T08:00:00+00:00",
-        }
-    ]
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        """Обрабатывает маршруты инвестиционного шлюза с RSA-PSS квитанциями."""
-        path = request.url.path
-        nonce = request.headers.get("x-nonce")
-        if path in ("/invest/portfolio/client-1", "/invest/clients/client-1/analytics-portfolio"):
-            return _json_response(200, {"deposits": deposits, "savings_accounts": [], "broker_accounts": brokers})
-        if path == "/invest/products/terms":
-            return _json_response(
-                200,
-                {"deposit_rates": {"3_months": "13.00", "6_months": "14.50", "12_months": "15.00"},
-                 "savings_account_rate": "10.00"},
-            )
-        if path == "/invest/clients/client-1/bank-accounts":
-            return _json_response(
-                200,
-                [{"id": "acc-1", "client_id": "client-1", "account_number": "40817810000000000001",
-                  "balance": "12500.50", "currency": "RUB", "status": "active"}],
-            )
-        if path == "/invest/strategies":
-            return _json_response(200, [])
-        if path == "/invest/deposits/open":
-            body = json.loads(request.content.decode("utf-8"))
-            dep_id = "dep-sim-new"
-            envelope, hdrs = _sign_receipt_envelope(
-                pki,
-                action="invest_deposit_open",
-                request_nonce=nonce,
-                data={
-                    "client_id": body["client_id"],
-                    "idempotency_key": body["idempotency_key"],
-                    "deposit_id": dep_id,
-                    "from_bank_account_id": body["from_bank_account_id"],
-                    "term_months": body["term_months"],
-                    "amount": body["initial_amount"],
-                    "rate": body["expected_rate"],
-                    "account_number": "42301810000000000099",
-                },
-            )
-            return _json_response(200, {"signed_receipt": envelope}, hdrs)
-        return _json_response(404, {"detail": "Not found"})
-
-    _install_strict_mock_transport(monkeypatch, "/invest/", _handler)
-    return HttpInvestClient(
-        "https://simulation-api.internal",
-        pki.tls,
-        client_certificate=pki.client_cert,
-        client_key=pki.client_key,
-        server_certificate=pki.server_cert,
-        trusted_cas=(pki.ca_cert,),
-    )
-
-
-def _build_simulation_digital_http(
-    monkeypatch: pytest.MonkeyPatch,
-    pki: _PkiMaterial,
-) -> HttpDigitalClient:
-    """Создаёт ``HttpDigitalClient`` с подписанными ответами в памяти."""
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        """Обрабатывает маршруты шлюза цифрового рубля с RSA-PSS квитанциями."""
-        path = request.url.path
-        nonce = request.headers.get("x-nonce")
-        if path == "/ruble/wallets/client-1":
-            return _json_response(
-                200,
-                {
-                    "id": "wallet-sim-1",
-                    "client_id": "client-1",
-                    "wallet_number": "70010000000000000001",
-                    "balance": "7500.00",
-                    "frozen_balance": "0.00",
-                    "status": "active",
-                    "opened_at": "2026-01-15T08:00:00+00:00",
-                },
-            )
-        if path == "/ruble/wallets/wallet-sim-1/smart-contracts":
-            return _json_response(200, [])
-        if path == "/ruble/clients/client-1/wallets/wallet-sim-1/transactions":
-            return _json_response(200, [])
-        if path == "/ruble/wallets/lookup/wallet-sim-2":
-            return _json_response(
-                200,
-                {"id": "wallet-sim-2", "client_id": "client-2", "wallet_number": "70010000000000000002",
-                 "status": "active"},
-            )
-        if path == "/ruble/wallets/wallet-sim-1/transfers":
-            body = json.loads(request.content.decode("utf-8"))
-            tx_id = "ruble-tx-1"
-            envelope, hdrs = _sign_receipt_envelope(
-                pki,
-                action="ruble_transfer",
-                request_nonce=nonce,
-                data={
-                    "client_id": body["client_id"],
-                    "idempotency_key": body["idempotency_key"],
-                    "transaction_id": tx_id,
-                    "sender_wallet_id": "wallet-sim-1",
-                    "receiver_wallet_id": body["to_wallet_id"],
-                    "amount": body["amount"],
-                },
-            )
-            return _json_response(200, {"signed_receipt": envelope}, hdrs)
-        return _json_response(404, {"detail": "Not found"})
-
-    _install_strict_mock_transport(monkeypatch, "/ruble/", _handler)
-    return HttpDigitalClient(
-        "https://simulation-api.internal",
-        pki.tls,
-        client_certificate=pki.client_cert,
-        client_key=pki.client_key,
-        server_certificate=pki.server_cert,
-        trusted_cas=(pki.ca_cert,),
-    )
-
-
-# ---------------------------------------------------------------------------
 # 23.1. Контрактные тесты реестра и моделей инструментов
 # ---------------------------------------------------------------------------
 
@@ -1612,13 +1148,11 @@ def test_tool_registry_capability_permission_filtering_and_safe_catalog() -> Non
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("adapter_variant", ["simulation_http", "independent_custom"])
-def test_bank_adapter_contract_equivalence_across_backends(
-    adapter_variant: str,
+def test_bank_adapter_contract_with_independent_provider(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Доказывает одинаковую работу ``Supervisor`` и ``BankGraph`` с симуляцией и независимым банком."""
+    """Проверяет работу ``Supervisor`` и ``BankGraph`` с независимым банком."""
     from src.agent_runtime import BankModel, InMemoryBankOperationStore, Supervisor
 
     class _ScriptedBankSupervisorModel:
@@ -1642,14 +1176,8 @@ def test_bank_adapter_contract_equivalence_across_backends(
 
     assert isinstance(_ScriptedBankSupervisorModel(), BankModel)
     state = _ForeignLedgerState()
-    if adapter_variant == "simulation_http":
-        pki = _build_pki_material(tmp_path)
-        client = _build_simulation_bank_http(monkeypatch, pki)
-        adapter: Any = SimulationBankAdapter(client)
-        expected_acc_id = "acc-1"
-    else:
-        adapter = _CustomMinorUnitBankAdapter(state)
-        expected_acc_id = "EXT-ACC-77"
+    adapter = _CustomMinorUnitBankAdapter(state)
+    expected_acc_id = "EXT-ACC-77"
 
     conn_reg = ConnectionRegistry()
     conn_reg.register(adapter.build_trusted_connection(owner_client_id="client-1"))
@@ -1707,11 +1235,7 @@ def test_bank_adapter_contract_equivalence_across_backends(
         assert confirmed.bank_data["result"]["receipt_verified"] is True
 
         # Проверяем нормализованное отображение отказа провайдера без утечки сырого внешнего кода.
-        if adapter_variant == "simulation_http":
-            reject_client = _build_simulation_bank_http(monkeypatch, pki, reject_transfer_with_400=True)
-            reject_adapter: Any = SimulationBankAdapter(reject_client)
-        else:
-            reject_adapter = _CustomMinorUnitBankAdapter(state)
+        reject_adapter = _CustomMinorUnitBankAdapter(state)
         r_conn_reg = ConnectionRegistry()
         r_conn_reg.register(reject_adapter.build_trusted_connection(owner_client_id="client-1"))
         r_adp_reg = AdapterRegistry()
@@ -1739,13 +1263,11 @@ def test_bank_adapter_contract_equivalence_across_backends(
         supervisor.close()
 
 
-@pytest.mark.parametrize("adapter_variant", ["simulation_http", "independent_custom"])
-def test_invest_adapter_contract_equivalence_across_backends(
-    adapter_variant: str,
+def test_invest_adapter_contract_with_independent_provider(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Доказывает одинаковую работу ``Supervisor`` и ``InvestRuntime`` с симуляцией и независимым брокером."""
+    """Проверяет работу ``Supervisor`` и ``InvestRuntime`` с независимым брокером."""
     from src.agent_runtime import InvestRuntime, Supervisor
 
     class _ScriptedInvestModel:
@@ -1764,14 +1286,8 @@ def test_invest_adapter_contract_equivalence_across_backends(
             return self.intent_json
 
     state = _ForeignLedgerState()
-    if adapter_variant == "simulation_http":
-        pki = _build_pki_material(tmp_path)
-        client = _build_simulation_invest_http(monkeypatch, pki)
-        adapter: Any = SimulationInvestAdapter(client)
-        expected_acc_id = "acc-1"
-    else:
-        adapter = _CustomMinorUnitInvestAdapter(state)
-        expected_acc_id = "EXT-ACC-77"
+    adapter = _CustomMinorUnitInvestAdapter(state)
+    expected_acc_id = "EXT-ACC-77"
 
     conn_reg = ConnectionRegistry()
     conn_reg.register(adapter.build_trusted_connection(owner_client_id="client-1"))
@@ -1779,7 +1295,7 @@ def test_invest_adapter_contract_equivalence_across_backends(
     adapter_reg.register(adapter)
     executor = ToolExecutor(build_default_tool_registry(), conn_reg, adapter_reg)
 
-    store = InvestStore(tmp_path / f"invest_{adapter_variant}.sqlite")
+    store = InvestStore(tmp_path / "invest.sqlite")
     model = _ScriptedInvestModel()
     runtime = InvestRuntime(
         None,
@@ -1828,13 +1344,11 @@ def test_invest_adapter_contract_equivalence_across_backends(
         store.close()
 
 
-@pytest.mark.parametrize("adapter_variant", ["simulation_http", "independent_custom"])
-def test_digital_adapter_contract_equivalence_across_backends(
-    adapter_variant: str,
+def test_digital_adapter_contract_with_independent_provider(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Доказывает одинаковую работу ``Supervisor`` и ``DigitalRuntime`` с симуляцией и независимым CBDC."""
+    """Проверяет работу ``Supervisor`` и ``DigitalRuntime`` с независимым CBDC."""
     from src.agent_runtime import DigitalRuntime, Supervisor
 
     class _ScriptedDigitalModel:
@@ -1853,14 +1367,8 @@ def test_digital_adapter_contract_equivalence_across_backends(
             return self.intent_json
 
     state = _ForeignLedgerState()
-    if adapter_variant == "simulation_http":
-        pki = _build_pki_material(tmp_path)
-        client = _build_simulation_digital_http(monkeypatch, pki)
-        adapter: Any = SimulationDigitalAdapter(client)
-        recipient_ref = "wallet-sim-2"
-    else:
-        adapter = _CustomMinorUnitDigitalAdapter(state)
-        recipient_ref = "CBDC-WALLET-BETA"
+    adapter = _CustomMinorUnitDigitalAdapter(state)
+    recipient_ref = "CBDC-WALLET-BETA"
 
     conn_reg = ConnectionRegistry()
     conn_reg.register(adapter.build_trusted_connection(owner_client_id="client-1"))
@@ -1868,7 +1376,7 @@ def test_digital_adapter_contract_equivalence_across_backends(
     adapter_reg.register(adapter)
     executor = ToolExecutor(build_default_tool_registry(), conn_reg, adapter_reg)
 
-    store = DigitalStore(tmp_path / f"digital_{adapter_variant}.sqlite")
+    store = DigitalStore(tmp_path / "digital.sqlite")
     model = _ScriptedDigitalModel()
     runtime = DigitalRuntime(
         None,
@@ -1916,13 +1424,11 @@ def test_digital_adapter_contract_equivalence_across_backends(
         store.close()
 
 
-@pytest.mark.parametrize("adapter_variant", ["simulation_http", "independent_custom"])
-def test_analytics_adapter_contract_equivalence_across_backends(
-    adapter_variant: str,
+def test_analytics_adapter_contract_with_independent_provider(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Доказывает одинаковый расчёт сводки ``AnalyticsRuntime`` поверх симуляции и независимого адаптера."""
+    """Проверяет расчёт сводки ``AnalyticsRuntime`` с независимым адаптером."""
     from src.agent_runtime import AnalyticsRuntime, Supervisor
 
     class _ScriptedAnalyticsModel:
@@ -1937,7 +1443,7 @@ def test_analytics_adapter_contract_equivalence_across_backends(
             return '{"scenario":"summary","data_mode":"live"}'
 
     state = _ForeignLedgerState()
-    store = AnalyticsStore(tmp_path / f"analytics_{adapter_variant}.sqlite")
+    store = AnalyticsStore(tmp_path / "analytics.sqlite")
     conn_reg = ConnectionRegistry()
     adapter_reg = AdapterRegistry()
 
@@ -1945,19 +1451,9 @@ def test_analytics_adapter_contract_equivalence_across_backends(
     conn_reg.register(store_adapter.build_trusted_connection(owner_client_id="client-1", read_only=True))
     adapter_reg.register(store_adapter)
 
-    if adapter_variant == "simulation_http":
-        pki = _build_pki_material(tmp_path)
-        for source_adapter in (
-            AnalyticsBankSourceAdapter(_build_simulation_bank_http(monkeypatch, pki)),
-            AnalyticsInvestSourceAdapter(_build_simulation_invest_http(monkeypatch, pki)),
-            AnalyticsDigitalSourceAdapter(_build_simulation_digital_http(monkeypatch, pki)),
-        ):
-            conn_reg.register(source_adapter.build_trusted_connection(owner_client_id="client-1", read_only=True))
-            adapter_reg.register(source_adapter)
-    else:
-        custom_analytics = _CustomMinorUnitAnalyticsAdapter(state)
-        conn_reg.register(custom_analytics.build_trusted_connection(owner_client_id="client-1", read_only=True))
-        adapter_reg.register(custom_analytics)
+    custom_analytics = _CustomMinorUnitAnalyticsAdapter(state)
+    conn_reg.register(custom_analytics.build_trusted_connection(owner_client_id="client-1", read_only=True))
+    adapter_reg.register(custom_analytics)
 
     executor = ToolExecutor(build_default_tool_registry(), conn_reg, adapter_reg)
     model = _ScriptedAnalyticsModel()
@@ -2493,9 +1989,7 @@ def test_trusted_connection_forbids_secrets_tokens_pan_in_label_and_metadata() -
             )
 
 
-@pytest.mark.parametrize("adapter_variant", ["simulation_http", "independent_custom"])
 def test_tool_executor_adapter_equivalence_without_graphs(
-    adapter_variant: str,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -2504,32 +1998,15 @@ def test_tool_executor_adapter_equivalence_without_graphs(
     conn_reg = ConnectionRegistry()
     adapter_reg = AdapterRegistry()
 
-    if adapter_variant == "simulation_http":
-        pki = _build_pki_material(tmp_path)
-        bank_client = _build_simulation_bank_http(monkeypatch, pki)
-        invest_client = _build_simulation_invest_http(monkeypatch, pki)
-        digital_client = _build_simulation_digital_http(monkeypatch, pki)
-        adapters: tuple[Any, ...] = (
-            SimulationBankAdapter(bank_client),
-            SimulationInvestAdapter(invest_client),
-            SimulationDigitalAdapter(digital_client),
-            AnalyticsBankSourceAdapter(bank_client),
-            AnalyticsInvestSourceAdapter(invest_client),
-            AnalyticsDigitalSourceAdapter(digital_client),
-        )
-        bank_acc_id = "acc-1"
-        wallet_to = "wallet-sim-2"
-        wallet_from = "wallet-sim-1"
-    else:
-        adapters = (
-            _CustomMinorUnitBankAdapter(state),
-            _CustomMinorUnitInvestAdapter(state),
-            _CustomMinorUnitDigitalAdapter(state),
-            _CustomMinorUnitAnalyticsAdapter(state),
-        )
-        bank_acc_id = "EXT-ACC-77"
-        wallet_to = "CBDC-WALLET-BETA"
-        wallet_from = "CBDC-WALLET-ALPHA"
+    adapters = (
+        _CustomMinorUnitBankAdapter(state),
+        _CustomMinorUnitInvestAdapter(state),
+        _CustomMinorUnitDigitalAdapter(state),
+        _CustomMinorUnitAnalyticsAdapter(state),
+    )
+    bank_acc_id = "EXT-ACC-77"
+    wallet_to = "CBDC-WALLET-BETA"
+    wallet_from = "CBDC-WALLET-ALPHA"
 
     by_domain_conn: dict[ToolDomain, Any] = {}
     for adp in adapters:

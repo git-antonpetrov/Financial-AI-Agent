@@ -1,7 +1,7 @@
 """
 Комплексные тесты сквозной инфраструктуры Zero-Trust (Phase 7: test_zero_trust_infrastructure.py).
 Проверяет:
-1. Топологию микросегментации Docker Compose (6 подсетей, изоляция Root CA, Data Net и Agent Runtime Net);
+1. Топологию микросегментации Docker Compose (5 подсетей, изоляция Root CA, Data Net и Agent Runtime Net);
 2. Конфигурацию Ingress и внутреннего TLS веб-сервера Caddy;
 3. Матрицу отказов mTLS аутентификации (verify_mtls_client_identity);
 4. Защиту от атак повторного воспроизведения (Anti-Replay Nonce & Timestamp drift);
@@ -21,7 +21,7 @@ import pytest
 from fastapi import HTTPException, Request
 
 # Моки внешних сервисов
-for mod in ["redis", "minio", "litellm", "asyncpg", "chromadb", "psycopg2"]:
+for mod in ["minio", "litellm", "asyncpg", "chromadb", "psycopg2"]:
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 
@@ -30,7 +30,6 @@ sys.path.insert(0, os.path.abspath("src/pki"))
 sys.path.insert(0, os.path.abspath("src/admin_server"))
 sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
 sys.path.insert(0, os.path.abspath("src/admin_client/backend"))
-sys.path.insert(0, os.path.abspath("src/simulations/core/crypto"))
 
 from src.pki.bootstrap_pki import bootstrap_pki
 from src.pki.core.ca_engine import RootCAEngine
@@ -82,7 +81,6 @@ def test_docker_compose_zero_trust_topology():
         "edge_net",
         "admin_backend_net",
         "data_net",
-        "simulation_net",
         "agent_runtime_net",
     ]
     for net in expected_networks:
@@ -159,8 +157,8 @@ def test_caddyfile_mtls_ingress_rules():
     assert "header_up X-Client-Cert-Serial {tls_client_serial}" in content
     assert "header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}" in content
 
-    # 3. Внутренний банковский контур с сертификатом Root CA
-    assert "simulation-api.internal" in content
+    assert "admin-server.internal" in content
+    assert "simulation-api.internal" not in content
     assert "tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key" in content
     assert "tls internal" not in content
 

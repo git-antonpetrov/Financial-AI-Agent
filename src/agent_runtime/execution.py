@@ -10,28 +10,16 @@ from pathlib import Path
 from typing import Any
 
 from .adapters.wiring import (
-    RuntimeToolContext,
     build_runtime_tool_context,
-    resolve_invest_paper_enabled,
     resolve_owner_client_id,
     resolve_rag_search,
 )
 from .analytics.graph import AnalyticsRuntime
 from .analytics.models import AnalyticsModel
 from .analytics.store import AnalyticsStore
-from .bank.http import HttpBankClient
 from .bank.store import SqliteBankOperationStore
-from .digital.graph import DigitalRuntime
-from .digital.http import HttpDigitalClient
-from .digital.models import DigitalService
-from .digital.store import DigitalStore
 from .dynamic import DynamicRuntime
 from .external import ExternalGateway
-from .invest.graph import InvestRuntime
-from .invest.http import HttpInvestClient
-from .invest.models import InvestService, TradingAdapter
-from .invest.store import InvestStore
-from .invest.trading import PaperTradingAdapter
 from .privacy import PrivacyEngine, PrivacyKeyError, PrivacyKeyring, PrivacyLogFilter, StateCipher
 from .rag.http import HttpRagSearch
 from .shared.sqlite_checkpointer import SqliteCheckpointSaver
@@ -170,52 +158,18 @@ def _open_supervisor(
         dynamic = DynamicRuntime(gateway, privacy_engine, raw_path)
 
     rag_search = None if decision else resolve_rag_search(HttpRagSearch.from_env)
-    bank_service = HttpBankClient.from_env()
-    invest_service = HttpInvestClient.from_env()
-    digital_service = HttpDigitalClient.from_env()
-    paper_enabled = resolve_invest_paper_enabled(has_invest_service=invest_service is not None)
-
     checkpointer, operation_store = _open_state_stores(stores, state_cipher=state_cipher)
-    invest_store = (
-        _open_invest_store(stores, state_cipher=state_cipher)
-        if (invest_service is not None or paper_enabled)
-        else None
-    )
-    trading = PaperTradingAdapter(invest_store) if (paper_enabled and invest_store is not None) else None
-    digital_store = (
-        _open_digital_store(stores, state_cipher=state_cipher) if digital_service is not None else None
-    )
     analytics_store = None if decision else _open_analytics_store(stores, state_cipher=state_cipher)
 
     tool_ctx = build_runtime_tool_context(
         owner_client_id=owner_client_id,
         privacy_engine=privacy_engine,
-        bank_service=bank_service,
-        invest_service=invest_service,
-        trading=trading,
-        invest_store=invest_store,
-        digital_service=digital_service,
         analytics_store=analytics_store,
     )
     return Supervisor(
         model,
         dynamic_runtime=dynamic,
         rag_search=rag_search,
-        invest_runtime=_open_invest_runtime(
-            invest_service,
-            invest_store,
-            model,
-            trading=trading,
-            privacy_engine=privacy_engine,
-            tool_ctx=tool_ctx,
-        ),
-        digital_runtime=_open_digital_runtime(
-            digital_service,
-            model,
-            digital_store=digital_store,
-            privacy_engine=privacy_engine,
-            tool_ctx=tool_ctx,
-        ),
         analytics_runtime=(
             None
             if analytics_store is None
@@ -258,83 +212,9 @@ def _open_state_stores(
     return checkpointer, operation_store
 
 
-def _open_invest_store(stores: ExitStack, *, state_cipher: StateCipher | None = None) -> InvestStore:
-    """Открывает хранилище учебных инвестиционных заявок для обеих веток."""
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    store = InvestStore(raw_path or ":memory:", state_cipher=state_cipher)
-    stores.callback(store.close)
-    return store
-
-
-def _open_digital_store(stores: ExitStack, *, state_cipher: StateCipher | None = None) -> DigitalStore:
-    """Открывает хранилище черновиков и смарт-контрактов цифрового рубля."""
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    store = DigitalStore(raw_path or ":memory:", state_cipher=state_cipher)
-    stores.callback(store.close)
-    return store
-
-
 def _open_analytics_store(stores: ExitStack, *, state_cipher: StateCipher | None = None) -> AnalyticsStore:
     """Открывает хранилище зашифрованных аналитических снимков и состояния уточнений."""
     raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
     store = AnalyticsStore(raw_path or ":memory:", state_cipher=state_cipher)
     stores.callback(store.close)
     return store
-
-
-def _open_invest_runtime(
-    service: InvestService | None,
-    store: InvestStore | None,
-    model: VertexModel | None,
-    *,
-    trading: TradingAdapter | None,
-    privacy_engine: PrivacyEngine,
-    tool_ctx: RuntimeToolContext,
-) -> InvestRuntime | None:
-    """Подключает инвестиционную ветку и разрешает черновики при постоянном хранилище."""
-    if (service is None and trading is None) or store is None:
-        return None
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    invest_adapter = tool_ctx.invest_adapter or tool_ctx.paper_trading_adapter
-    return InvestRuntime(
-        service,
-        store,
-        model,
-        allow_drafts=bool(raw_path and raw_path != ":memory:"),
-        trading=trading,
-        privacy_engine=privacy_engine,
-        tool_executor=tool_ctx.tool_executor,
-        connection_registry=tool_ctx.connection_registry,
-        adapter_registry=tool_ctx.adapter_registry,
-        capabilities=invest_adapter.capabilities if invest_adapter is not None else None,
-        connection_id=invest_adapter.connection_id if invest_adapter is not None else None,
-        provider_id=invest_adapter.provider_id if invest_adapter is not None else None,
-    )
-
-
-def _open_digital_runtime(
-    service: DigitalService | None,
-    model: VertexModel | None,
-    *,
-    digital_store: DigitalStore | None,
-    privacy_engine: PrivacyEngine,
-    tool_ctx: RuntimeToolContext,
-) -> DigitalRuntime | None:
-    """Открывает ветку цифрового рубля и разрешает черновики при постоянном хранилище."""
-    if service is None or digital_store is None:
-        return None
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    digital_adapter = tool_ctx.digital_adapter
-    return DigitalRuntime(
-        service,
-        digital_store,
-        model,
-        allow_drafts=bool(raw_path and raw_path != ":memory:"),
-        privacy_engine=privacy_engine,
-        tool_executor=tool_ctx.tool_executor,
-        connection_registry=tool_ctx.connection_registry,
-        adapter_registry=tool_ctx.adapter_registry,
-        capabilities=digital_adapter.capabilities if digital_adapter is not None else None,
-        connection_id=digital_adapter.connection_id if digital_adapter is not None else None,
-        provider_id=digital_adapter.provider_id if digital_adapter is not None else None,
-    )

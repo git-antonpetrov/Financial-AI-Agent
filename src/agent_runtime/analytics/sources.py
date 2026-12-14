@@ -154,7 +154,7 @@ def fetch_invest_snapshot(
     include_history: bool,
     now_utc: datetime | None = None,
 ) -> SourceSnapshot:
-    """Читает портфель и учебные заявки. Портфель содержит связи отдельных операций."""
+    """Читает портфель и заявки. Портфель содержит связи отдельных операций."""
     adapter = wrap_invest_reader(reader)
     assert adapter is not None
     client_id = validate_identifier(client_id, field_name="client_id")
@@ -172,7 +172,7 @@ def fetch_invest_snapshot(
     try:
         payload["local_state"] = adapter.get_local_state(client_id)
     except (InvestReadError, OSError, ValueError):
-        gaps.append("Учебные стратегии и заявки недоступны.")
+        gaps.append("Стратегии и заявки недоступны.")
     if include_history:
         gaps.append("Инвестиционный портфель не предоставляет полную историю движений за период.")
     return SourceSnapshot(

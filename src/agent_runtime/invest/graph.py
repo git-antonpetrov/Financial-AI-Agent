@@ -56,7 +56,7 @@ from .tools import InvestTools, InvestToolSession, _required_id
 
 _DRAFT_TTL = timedelta(minutes=5)
 _STRATEGY_ACTIONS = {"design_strategy", "revise_strategy", "resume_strategy", "complete_strategy"}
-_PAPER_ACTIONS = {"create_order", "cancel_order"}
+_ORDER_ACTIONS = {"create_order", "cancel_order"}
 _INTENT_SCHEMA = InvestIntent.model_json_schema()
 _RESULT_MESSAGES: dict[str, tuple[InvestStatus, str]] = {
     "completed": ("operation_completed", "Операция подтверждена."),
@@ -104,7 +104,6 @@ class InvestRuntime:
         self._store = store
         self._model = model
         self._allow_drafts = allow_drafts
-        self._trading = trading
         self._privacy_engine = privacy_engine
         self._privacy_lock = threading.Lock()
         self._owned_privacy_engine: PrivacyEngine | None = None
@@ -281,7 +280,7 @@ class InvestRuntime:
         """Направляет намерение в чтение, управление стратегией или подготовку черновика."""
         action = intent.action
         now = datetime.now(UTC)
-        if action in REMOTE_ACTIONS | _STRATEGY_ACTIONS | _PAPER_ACTIONS:
+        if action in REMOTE_ACTIONS | _STRATEGY_ACTIONS | _ORDER_ACTIONS:
             details = self._prepare_details(intent, client_id, now)
             return self._draft(action, details, client_id, thread_id, now)
 
@@ -542,7 +541,7 @@ class InvestRuntime:
                     privacy_binding=verified_binding,
                     now=datetime.now(UTC),
                 )
-                if not self._store.settle_paper_order(operation, result):
+                if not self._store.settle_order(operation, result):
                     raise InvestUncertainError
                 if result.status != "rejected":
                     privacy_engine.consume_draft_binding(
@@ -559,7 +558,7 @@ class InvestRuntime:
                     privacy_binding=verified_binding,
                     now=datetime.now(UTC),
                 )
-                if not self._store.settle_paper_order(operation, result):
+                if not self._store.settle_order(operation, result):
                     raise InvestUncertainError
                 if result.status != "rejected":
                     privacy_engine.consume_draft_binding(
@@ -572,21 +571,21 @@ class InvestRuntime:
                     )
         except PrivacyBindingError as error:
             if operation.action == "create_order":
-                self._store.reject_paper_send(operation, reason=error.safe_message)
+                self._store.reject_order_send(operation, reason=error.safe_message)
             else:
                 self._store.finish(operation.operation_id, ("sending",), "rejected", {"reason": error.safe_message})
         except InvestProvenRejectionError as error:
             self._record_proven_rejection(operation, error)
         except InvestTermsChangedError as error:
             rejected = (
-                self._store.reject_paper_send(operation, reason=str(error)) if operation.action == "create_order"
+                self._store.reject_order_send(operation, reason=str(error)) if operation.action == "create_order"
                 else self._store.finish(operation.operation_id, ("sending",), "rejected", {"reason": str(error)})
             )
             if rejected:
                 return self._redraft_after_precondition(operation)
         except InvestRejectedError as error:
             if operation.action == "create_order":
-                self._store.reject_paper_send(operation, reason=str(error))
+                self._store.reject_order_send(operation, reason=str(error))
             else:
                 self._store.finish(operation.operation_id, ("sending",), "rejected", {"reason": str(error)})
         except (InvestUncertainError, InvestReadError, OSError, sqlite3.Error):
@@ -615,8 +614,8 @@ class InvestRuntime:
 
     def _reconcile_record(self, operation: InvestOperation) -> InvestResult:
         """Сверяет подтверждение по исходному подключению и сохраняет резерв без доказательства."""
-        is_paper = operation.action in _PAPER_ACTIONS
-        if operation.status not in ("sending", "uncertain") and not (is_paper and operation.status == "completed"):
+        is_order = operation.action in _ORDER_ACTIONS
+        if operation.status not in ("sending", "uncertain") and not (is_order and operation.status == "completed"):
             return _operation_result(operation)
         if (
             not hmac.compare_digest(operation.draft_hash, draft_digest(operation))
@@ -642,7 +641,7 @@ class InvestRuntime:
                     allow_consumed=True,
                 )
             read_only = verified_binding is not None and verified_binding.read_only
-            if is_paper:
+            if is_order:
                 order_id = operation.details.get("order_id", operation.operation_id)
                 result = self._session.reconcile_order(
                     operation.client_id,
@@ -650,7 +649,7 @@ class InvestRuntime:
                     connection_id=operation.connection_id,
                 )
                 if result is not None:
-                    settled = self._store.settle_paper_order(operation, result)
+                    settled = self._store.settle_order(operation, result)
                     if settled and was_pending and result.status != "rejected":
                         if verified_binding is not None and not read_only:
                             privacy_engine.consume_draft_binding(
@@ -661,9 +660,6 @@ class InvestRuntime:
                                 draft_hash=operation.draft_hash,
                                 resolved_details=operation.details,
                             )
-                elif getattr(self._trading, "supports_unplaced_local_reconcile", False):
-                    assert self._trading is not None
-                    self._trading.reject_expired_unplaced_order(operation, journal=self._store)  # type: ignore[attr-defined]
             else:
                 outcome = self._session.reconcile_remote_operation(
                     operation,
@@ -684,7 +680,7 @@ class InvestRuntime:
         except PrivacyBindingError as error:
             if was_pending:
                 if operation.action == "create_order":
-                    self._store.reject_paper_send(operation, reason=error.safe_message)
+                    self._store.reject_order_send(operation, reason=error.safe_message)
                 else:
                     self._store.finish(
                         operation.operation_id, ("sending", "uncertain"), "rejected", {"reason": error.safe_message}
@@ -702,10 +698,10 @@ class InvestRuntime:
         )
 
     def _owned_order(self, order_id: str, client_id: str) -> InvestOperation:
-        """Возвращает только учебное поручение указанного владельца."""
+        """Возвращает только поручение указанного владельца."""
         order = self._store.get(order_id)
         if order is None or order.client_id != client_id or order.action != "create_order":
-            raise InvestRejectedError("Учебное поручение владельца не найдено.")
+            raise InvestRejectedError("Поручение владельца не найдено.")
         if (
             not order.provider_id
             or order.connection_id != self._session.trading_connection_id
@@ -724,7 +720,7 @@ class InvestRuntime:
 
     def _connection_id(self, action: str) -> str:
         """Выбирает закрепляемое подключение для торгового или продуктового инструмента."""
-        if action in _PAPER_ACTIONS:
+        if action in _ORDER_ACTIONS:
             return self._session.trading_connection_id
         return self._session.service_connection_id
 

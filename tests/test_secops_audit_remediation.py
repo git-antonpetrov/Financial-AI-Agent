@@ -127,10 +127,13 @@ def test_sec10_strict_security_forbids_default_passwords():
     ("name", "value"),
     [
         ("POSTGRES_PASSWORD", "change_this_strong_password_in_production"),
+        ("ADMIN_DB_PASSWORD", "change_this_admin_db_password"),
+        ("VECTOR_DB_PASSWORD", "change_this_vector_db_password"),
         ("BANK_DB_PASSWORD", "change_this_bank_db_password"),
         ("INVEST_DB_PASSWORD", "change_this_invest_db_password"),
         ("DIGITAL_DB_PASSWORD", "change_this_digital_db_password"),
         ("REDIS_PASSWORD", "change_this_redis_password"),
+        ("REDIS_VECTOR_PASSWORD", "change_this_redis_vector_password"),
         ("PGADMIN_DEFAULT_PASSWORD", "change_this_pgadmin_password"),
         ("MINIO_ACCESS_KEY", "minio_access_key_placeholder"),
         ("MINIO_SECRET_KEY", "minio_secret_key_placeholder"),

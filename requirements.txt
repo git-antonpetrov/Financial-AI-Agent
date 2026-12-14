@@ -1,5 +1,4 @@
 # Закрепляет прямые зависимости всех сервисов одной версией для локальной установки и CI.
-apscheduler==3.11.3
 asyncpg==0.32.0
 bcrypt==4.3.0
 chromadb==1.5.9
@@ -20,8 +19,6 @@ psycopg2-binary==2.9.13
 pydantic==2.12.5
 pyjwt[crypto]==2.15.1
 pyotp==2.10.0
-python-dateutil==2.9.0.post0
-python-dotenv==1.0.1
 python-multipart==0.0.33
 pyyaml==6.0.3
 qrcode==8.2

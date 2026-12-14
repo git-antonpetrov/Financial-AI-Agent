@@ -1,6 +1,10 @@
+"""Проверяет изоляцию очереди индексатора и обработку документов."""
+
 import os
 import sys
 from unittest.mock import MagicMock
+
+import pytest
 
 # Мокирует внешние сервисы только если они отсутствуют в системе
 for mod in ["redis", "psycopg2", "psycopg2.pool"]:
@@ -19,6 +23,25 @@ sys.path.insert(0, os.path.abspath("src/admin_server/vectors"))
 from src.admin_server.vectors.vector_worker import extract_metadata_from_markdown, sanitize_chroma_metadata, process_task
 import datetime
 import json
+
+
+def test_worker_uses_dedicated_redis_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет обязательность пароля и запрет подключения от имени пользователя default."""
+    from src.admin_server.vectors import vector_worker as worker
+
+    connect = MagicMock()
+    monkeypatch.setattr(worker, "open_redis_or_none", connect)
+    monkeypatch.setattr(worker, "REDIS_PASSWORD", "")
+    assert worker._open_queue_client() is None
+    connect.assert_not_called()
+    monkeypatch.setattr(worker, "REDIS_PASSWORD", "test-vector-only")
+    worker._open_queue_client()
+    assert connect.call_args.kwargs["username"] == "vector_app"
+    assert connect.call_args.kwargs["password"] == "test-vector-only"
+    monkeypatch.setattr(worker, "redis_client", None)
+    with pytest.raises(RuntimeError, match="vector_app"):
+        worker.main()
+
 
 def test_extract_metadata_basic():
     md = """---

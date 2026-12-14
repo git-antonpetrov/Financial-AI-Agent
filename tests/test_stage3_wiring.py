@@ -1,27 +1,23 @@
-"""Проверяет сборку графов с реальными фабриками клиентов и временными сертификатами."""
+"""Проверяет сборку графов с независимыми адаптерами без учебных сервисов."""
 
 import ast
 from contextlib import ExitStack
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import product
 import os
 from pathlib import Path
-from typing import Any
 
-import httpx
 import pytest
 
 from src.agent_runtime import execution
 from src.agent_runtime.adapters.wiring import build_runtime_tool_context
-from src.agent_runtime.digital.models import DigitalOperation
 from src.agent_runtime.privacy import EntityCategory, PrivacyEngine, PrivacyPrincipal, PrivacyScope
 from src.agent_runtime.tools.connections import resolve_connection
 from src.agent_runtime.tools.contracts import ToolDomain
 from src.agent_runtime.tools.errors import DomainConstraintError, ToolErrorCode
 from src.agent_runtime.tools.policies import ToolPolicyContext
-from tests.test_agent_runtime_bank import FakeBankService, pki_material as pki_material
+from tests.test_agent_runtime_bank import FakeBankService
 
 _DOMAINS = (ToolDomain.BANK, ToolDomain.INVEST, ToolDomain.DIGITAL)
 
@@ -34,59 +30,22 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(key)
 
 
-def _configure(monkeypatch: pytest.MonkeyPatch, domain: ToolDomain, materials: dict[str, Any]) -> None:
-    """Подключает тестовые материалы mTLS одного домена без сетевых запросов."""
-    prefix = f"AGENT_RUNTIME_{domain.value.upper()}_"
-    monkeypatch.setenv(prefix + "URL", "https://simulation.test")
-    paths = {"CA": "ca_path", "CLIENT_CERT": "cert_path", "CLIENT_KEY": "key_path", "SERVER_CERT": "server_path"}
-    for suffix, key in paths.items():
-        monkeypatch.setenv(prefix + suffix, str(materials[key]))
-
-
 @pytest.mark.parametrize("enabled", list(product((True, False), repeat=3)))
-def test_financial_domain_combinations(
-    monkeypatch: pytest.MonkeyPatch, enabled: tuple[bool, bool, bool], pki_material: dict[str, Any],
-) -> None:
-    """Проверяет все комбинации подключений и запрет автоматического возврата отключённого клиента."""
+def test_financial_domain_combinations(monkeypatch: pytest.MonkeyPatch, enabled: tuple[bool, bool, bool]) -> None:
+    """Проверяет, что прежние параметры окружения больше не включают учебных провайдеров."""
     for domain, active in zip(_DOMAINS, enabled, strict=True):
-        _configure(monkeypatch, domain, pki_material)
-        prefix = f"AGENT_RUNTIME_{domain.value.upper()}_"
-        monkeypatch.setenv(prefix + "PROVIDER", "simulation" if active else "disabled")
-        monkeypatch.setenv(prefix + "READ_ONLY", "true")
+        if active:
+            prefix = f"AGENT_RUNTIME_{domain.value.upper()}_"
+            monkeypatch.setenv(prefix + "PROVIDER", "simulation")
+            monkeypatch.setenv(prefix + "URL", "https://invalid.test")
+    monkeypatch.setenv("AGENT_RUNTIME_INVEST_PAPER_ENABLED", "true")
     with ExitStack() as stack:
         supervisor = execution._open_supervisor(stack, model=None, decision=False, client_id="alice")
         registry = supervisor._connection_registry
-        assert registry is not None
-        assert registry.list_for_owner("bob") == ()
-        for domain, active in zip(_DOMAINS, enabled, strict=True):
-            connections = registry.list_for_owner("alice", domain=domain)
-            assert bool(connections) == active
-            assert all(connection.read_only for connection in connections)
-        assert (supervisor._bank is not None, supervisor._invest is not None, supervisor._digital is not None) == enabled
-
-
-@pytest.mark.parametrize("domain", _DOMAINS)
-def test_invalid_configuration_fails_closed(monkeypatch: pytest.MonkeyPatch, domain: ToolDomain) -> None:
-    """Отличает отключение от некорректной настройки и запрещает имитацию неизвестного провайдера."""
-    prefix = f"AGENT_RUNTIME_{domain.value.upper()}_"
-    factory = {
-        ToolDomain.BANK: execution.HttpBankClient,
-        ToolDomain.INVEST: execution.HttpInvestClient,
-        ToolDomain.DIGITAL: execution.HttpDigitalClient,
-    }[domain].from_env
-    assert factory() is None
-    for provider in ("real", "custom", "browser", "mcp"):
-        monkeypatch.setenv(prefix + "PROVIDER", provider)
-        with pytest.raises(ValueError, match="Неизвестный провайдер"):
-            factory()
-    monkeypatch.setenv(prefix + "PROVIDER", "simulation")
-    with pytest.raises(ValueError):
-        factory()
-    monkeypatch.setenv(prefix + "URL", "https://simulation.test")
-    with pytest.raises(ValueError):
-        factory()
-    monkeypatch.setenv(prefix + "PROVIDER", "none")
-    assert factory() is None
+        assert registry is not None and registry.list_for_owner("bob") == ()
+        for domain in _DOMAINS:
+            assert registry.list_for_owner("alice", domain=domain) == ()
+        assert supervisor._bank is None and supervisor._invest is None and supervisor._digital is None
 
 
 def test_unsupported_tool_name_not_returned_or_logged() -> None:
@@ -99,35 +58,6 @@ def test_unsupported_tool_name_not_returned_or_logged() -> None:
     assert not result.ok and result.error.code == ToolErrorCode.TOOL_NOT_FOUND
     assert result.audit.tool_id == "unknown.tool" and not result.audit.external_called
     assert "external.method" not in result.model_dump_json()
-
-
-@pytest.mark.parametrize("action", ["fund", "withdraw"])
-def test_digital_receipt_read_never_recovers(
-    action: str, monkeypatch: pytest.MonkeyPatch, pki_material: dict[str, Any],
-) -> None:
-    """При 404 проверяет, что чтение квитанции и истёкшее согласие не допускают POST."""
-    _configure(monkeypatch, ToolDomain.DIGITAL, pki_material)
-    client = execution.HttpDigitalClient.from_env()
-    assert client is not None
-    calls = []
-
-    def missing(method: str, path: str, **kwargs: Any) -> tuple[int, httpx.Headers, None]:
-        """Возвращает отсутствие квитанции и фиксирует число внешних обращений."""
-        calls.append(method)
-        return 404, httpx.Headers(), None
-
-    monkeypatch.setattr(client, "_request", missing)
-    now = datetime.now(UTC)
-    pending = DigitalOperation(
-        operation_id="op", client_id="alice", thread_id="test", action=action, connection_id=client.connection_id,
-        draft_hash="a" * 64, prepared_at=now, expires_at=now + timedelta(minutes=5), details={},
-        status="uncertain", nonce="test-nonce",
-    )
-    assert client.read_receipt(pending) is None
-    assert client.reconcile(replace(pending, expires_at=now)) is None
-    assert calls == ["GET", "GET"]
-    assert client.reconcile(pending) is None
-    assert calls == ["GET", "GET", "GET", "POST"]
 
 
 def test_runtime_dependency_boundaries() -> None:

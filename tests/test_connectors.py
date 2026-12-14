@@ -9,7 +9,6 @@ from pathlib import Path
 import socketserver
 from threading import Thread
 import time
-from types import SimpleNamespace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
@@ -17,7 +16,7 @@ import pytest
 import yaml
 
 from src.common.connector_wire import KINDS, WireRequest, WireResult, canonical_json
-from src.connectors import service, simulation
+from src.connectors import service
 from src.connectors.drivers import browser_origins, driver_envelope, parse_response
 
 
@@ -166,32 +165,6 @@ def test_actual_driver_socket(kind: str, tmp_path: Path, signer: Ed25519PrivateK
         finally:
             server.shutdown()
             worker.join(timeout=2)
-
-
-@pytest.mark.parametrize("name,domain,expected", [
-    ("accounts", "bank", {"accounts": [{"balance": "2.40", "currency": "RUB"}]}),
-    ("portfolio", "invest", {"deposits": 0, "savings_accounts": 0, "broker_accounts": 1}),
-    ("wallet", "digital", {"balance": "2.40"}),
-])
-def test_simulation_only_reads_owner(
-    name: str, domain: str, expected: dict, tmp_path: Path, signer: Ed25519PrivateKey, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Передаёт учебным клиентам только проверенного владельца и запрещает произвольные операции."""
-    from unittest.mock import Mock
-
-    source = Mock()
-    source.get_analytics_accounts.return_value = [SimpleNamespace(balance="2.40", currency="RUB")]
-    source.get_portfolio.return_value = {"deposits": [], "savings_accounts": [], "broker_accounts": [{}]}
-    source.get_wallet.return_value = {"balance": "2.40", "wallet_number": "omitted"}
-    for cls in (simulation.HttpBankClient, simulation.HttpDigitalClient, simulation.HttpInvestClient):
-        monkeypatch.setattr(cls, "from_env", lambda: source)
-    path = tmp_path / "catalog.json"
-    data = _publish(path, signer, "api", tool_id=f"simulation.{name}", domain=domain, provider_id="simulation")
-    with TestClient(simulation.create_simulation_app(path, _public(signer))) as client:
-        assert client.post("/v1/execute", json=data).json()["data"] == expected
-        assert client.post("/v1/execute", json=data | {"client_id": "other"}).status_code == 403
-        assert client.post("/v1/cancel", json=data).status_code == 404
-        assert len(source.method_calls) == 1 and source.method_calls[0].args == ("owner",)
 
 
 def test_connector_isolation() -> None:

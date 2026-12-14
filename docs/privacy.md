@@ -117,6 +117,7 @@
 
 - Для полей соответствий и привязок в `privacy_mappings` и `privacy_draft_bindings` применяются собственные ключи и контекст проверки целостности. Срок действия соответствия входит в AAD версии 2. Обслуживающие столбцы и индексы остаются доступны SQLite.
 - Контрольные точки [`SqliteCheckpointSaver`](../src/agent_runtime/shared/sqlite_checkpointer.py): `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` (`type` вида `enc:v1:json`/`enc:v1:msgpack`, при этом `pickle` отбрасывается до расшифровки);
+- Журнал `runtime_connector_operations` хранит зашифрованное состояние внешних операций. В `connector_versions` и `connector_sends` остаются технические метаданные для защиты от отката и дублирования. Правила переноса описаны в [регламенте хранения](storage.md).
 - Предметные таблицы: `bank_operations`, `invest_operations`, `invest_strategy_versions`, `digital_operations`, `digital_dialog_context`, `digital_contracts`, `analytics_snapshots`, `analytics_dialog_state`.
 - На соединениях устанавливаются `PRAGMA mmap_size = 0`, `PRAGMA busy_timeout = 5000`, `PRAGMA synchronous = FULL`, а на POSIX файлы SQLite (`db`, `-wal`, `-shm`) ограничиваются до `0600`.
 

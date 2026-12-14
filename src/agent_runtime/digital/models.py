@@ -162,7 +162,7 @@ class DigitalAdapterCapabilities:
     supports_template_catalog: bool = True
     supports_local_contract_hash: bool = True
     read_only: bool = False
-    environment: DigitalEnvironment = "simulation"
+    environment: DigitalEnvironment = "custom"
 
 
 class StructuredDealConditions(BaseModel):
@@ -370,7 +370,7 @@ class DigitalOperation:
 
 @runtime_checkable
 class DigitalService(Protocol):
-    """Разделяет цифровой подграф и HTTP-шлюз симуляции цифрового рубля."""
+    """Разделяет цифровой подграф и поставщика операций цифрового рубля."""
 
     connection_id: str
     capabilities: DigitalAdapterCapabilities

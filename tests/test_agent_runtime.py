@@ -363,7 +363,7 @@ def test_runtime_startup_checks_durable_state_and_enabled_adapters(
         execution.validate_configuration()
     monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
     execution.validate_configuration()
-    monkeypatch.setenv("AGENT_RUNTIME_BANK_URL", "https://simulation.test")
+    monkeypatch.setenv("AGENT_RUNTIME_RAG_PROVIDER", "invalid")
     with pytest.raises(ValueError):
         execution.validate_configuration()
 
@@ -375,9 +375,7 @@ def test_executor_uses_only_caller_identity_and_reloads_owned_thread(
     monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(tmp_path / "runtime.db"))
     monkeypatch.setenv("AGENT_RUNTIME_CLIENT_ID", "local-cli")
     monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
-    for adapter in (execution.HttpBankClient, execution.HttpInvestClient, execution.HttpDigitalClient,
-                    execution.HttpRagSearch):
-        monkeypatch.setattr(adapter, "from_env", lambda: None)
+    monkeypatch.setattr(execution.HttpRagSearch, "from_env", lambda: None)
     model = StubModel('{"route":"answer","text":"Ответ"}')
     monkeypatch.setattr(execution, "VertexModel", lambda _: model)
     request = dict(thread_id="dialog", message="Привет", approved=None, operation_id=None, draft_hash=None)

@@ -11,8 +11,8 @@ import pytest
 from src.agent_runtime.digital.catalog import TemplateCatalog
 from src.agent_runtime.digital.compiler import compile_and_simulate
 from src.agent_runtime.digital.models import DigitalAdapterCapabilities, StructuredDealConditions
-from src.simulations.smart_contracts.dsl.context import ContractContext
-from src.simulations.smart_contracts.sandbox.executor import SandboxExecutionError, SmartContractSandbox
+from src.common.smart_contracts.context import ContractContext
+from src.common.smart_contracts.sandbox import SandboxExecutionError, SmartContractSandbox
 
 
 def test_valid_smart_contract_execution():

@@ -10,8 +10,6 @@
     "src/admin_server/fastapi",
     "src/admin_server",
     "src/admin_client/backend",
-    "src/simulations",
-    "src/simulations/api",
     "src/pki"
   ],
   "typeCheckingMode": "off",

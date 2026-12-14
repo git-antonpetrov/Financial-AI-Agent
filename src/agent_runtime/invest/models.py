@@ -152,7 +152,7 @@ class InvestOperation:
 
 @dataclass(frozen=True, slots=True)
 class Quote:
-    """Хранит учебную рублёвую цену, лот и срок действия котировки."""
+    """Хранит рублёвую цену, лот и срок действия котировки."""
 
     instrument: str
     price: Decimal
@@ -162,8 +162,8 @@ class Quote:
 
 
 @dataclass(frozen=True, slots=True)
-class PaperOrderResult:
-    """Описывает подтверждённое состояние поручения учебного адаптера."""
+class TradingOrderResult:
+    """Описывает подтверждённое состояние поручения адаптера."""
 
     order_id: str
     status: OrderStatus
@@ -172,26 +172,26 @@ class PaperOrderResult:
 
 
 class TradingAdapter(Protocol):
-    """Определяет контракт учебных котировок и подтверждённых состояний поручений."""
+    """Определяет контракт котировок и подтверждённых состояний поручений."""
 
     connection_id: str
     supported_instruments: tuple[str, ...]
 
     def quote(self, instrument: str, *, now: datetime) -> Quote:
-        """Возвращает цену, лот и срок действия учебной котировки."""
+        """Возвращает цену, лот и срок действия котировки."""
 
-    def place_order(self, operation: InvestOperation) -> PaperOrderResult:
+    def place_order(self, operation: InvestOperation) -> TradingOrderResult:
         """Размещает подтверждённую заявку с устойчивым идентификатором и действующим резервом."""
 
-    def reconcile(self, order_id: str, *, client_id: str) -> PaperOrderResult | None:
+    def reconcile(self, order_id: str, *, client_id: str) -> TradingOrderResult | None:
         """Возвращает подтверждённое состояние указанного поручения владельца."""
 
-    def cancel(self, operation: InvestOperation) -> PaperOrderResult:
+    def cancel(self, operation: InvestOperation) -> TradingOrderResult:
         """Отменяет остаток заявки согласно подтверждённому владельцем снимку."""
 
 
 class InvestService(Protocol):
-    """Разделяет подграф и учебный инвестиционный HTTP-сервис."""
+    """Разделяет подграф и инвестиционный сервис."""
 
     connection_id: str
 
@@ -199,13 +199,13 @@ class InvestService(Protocol):
         """Возвращает нормализованные продукты указанного владельца."""
 
     def get_product_terms(self) -> dict[str, Any]:
-        """Возвращает текущие ставки и сроки учебных продуктов."""
+        """Возвращает текущие ставки и сроки продуктов."""
 
     def get_funding_accounts(self, client_id: str) -> list[dict[str, Any]]:
         """Возвращает нормализованные банковские счета указанного владельца."""
 
     def get_strategies(self) -> list[dict[str, Any]]:
-        """Возвращает учебный каталог без пользовательских версий."""
+        """Возвращает каталог без пользовательских версий."""
 
     def execute(self, operation: InvestOperation) -> dict[str, Any]:
         """Отправляет одну подтверждённую мутацию со стабильным ключом и nonce."""

@@ -1,8 +1,8 @@
-"""Хранит инвестиционные черновики, версии стратегий и резервы учебных поручений."""
+"""Хранит инвестиционные черновики, версии стратегий и резервы поручений."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, replace
@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..privacy.errors import PrivacyStorageError
 from ..shared import sqlite_utils
-from .models import InvestOperation, InvestRejectedError, OperationState, PaperOrderResult, canonical_json
+from .models import InvestOperation, InvestRejectedError, OperationState, TradingOrderResult, canonical_json
 
 if TYPE_CHECKING:
     from ..privacy.store import StateCipher
@@ -55,15 +55,6 @@ CREATE TABLE IF NOT EXISTS invest_trade_reservations (
     reserved TEXT NOT NULL,
     executed TEXT NOT NULL,
     filled_quantity INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS invest_paper_orders (
-    order_id TEXT PRIMARY KEY,
-    client_id TEXT NOT NULL,
-    connection_id TEXT NOT NULL,
-    request TEXT NOT NULL,
-    status TEXT NOT NULL,
-    filled_quantity INTEGER NOT NULL,
-    executed_amount TEXT NOT NULL
 );
 """
 
@@ -324,7 +315,7 @@ class InvestStore:
                 db, operation.operation_id, ("draft",), "completed", result, state_cipher=self._state_cipher
             )
 
-    def settle_paper_order(self, operation: InvestOperation, result: PaperOrderResult) -> bool:
+    def settle_order(self, operation: InvestOperation, result: TradingOrderResult) -> bool:
         """Сохраняет фактический итог заявки и меняет резерв только по подтверждённому состоянию."""
         order_id = operation.operation_id if operation.action == "create_order" else operation.details["order_id"]
         with self.transaction() as db:
@@ -407,24 +398,10 @@ class InvestStore:
                 )
             return True
 
-    def reject_paper_send(self, operation: InvestOperation, *, reason: str) -> bool:
-        """Освобождает резерв, когда учебный адаптер подтвердил отказ до создания поручения."""
+    def reject_order_send(self, operation: InvestOperation, *, reason: str) -> bool:
+        """Освобождает резерв, когда адаптер подтвердил отказ до создания поручения."""
         with self.transaction() as db:
             return _reject_unplaced_order(db, operation, ("sending",), reason, state_cipher=self._state_cipher)
-
-    def reject_expired_unplaced_order(self, operation: InvestOperation, *, clock: Callable[[], datetime]) -> bool:
-        """Под той же блокировкой, что и отправка, доказывает отсутствие просроченной заявки и снимает резерв."""
-        with self.transaction() as db:
-            current = _get_operation(db, operation.operation_id, state_cipher=self._state_cipher)
-            if current is None or current.draft_hash != operation.draft_hash or clock() < current.expires_at:
-                return False
-            return _reject_unplaced_order(
-                db,
-                operation,
-                ("sending", "uncertain"),
-                "Согласие истекло, заявка в учебный журнал не поступила.",
-                state_cipher=self._state_cipher,
-            )
 
     def list_orders(self, client_id: str) -> list[dict[str, Any]]:
         """Показывает журнал фактов исполнения и неосвобождённых резервов владельца."""
@@ -558,7 +535,11 @@ def _reject_unplaced_order(
         or current.draft_hash != operation.draft_hash
     ):
         return False
-    if db.execute("SELECT 1 FROM invest_paper_orders WHERE order_id=?", (current.operation_id,)).fetchone():
+    # Сохраняет резерв ранее подтверждённого поручения при чтении старой базы.
+    old_orders = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invest_paper_orders'")
+    if old_orders.fetchone() and db.execute(
+        "SELECT 1 FROM invest_paper_orders WHERE order_id=?", (current.operation_id,)
+    ).fetchone():
         return False
     released = db.execute(
         "UPDATE invest_trade_reservations SET operation_status='rejected', reserved='0' "

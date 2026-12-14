@@ -1342,7 +1342,9 @@ def _row_to_record(row: tuple[Any, ...], *, state_cipher: StateCipher) -> BankOp
     """Преобразует и расшифровывает строку таблицы ``bank_operations`` в ``BankOperationRecord``."""
     operation_id = row[0]
     client_id = row[2]
-    env: BankEnvironment = "real" if row[5] == "real" else "simulation"
+    env: BankEnvironment = row[5]
+    if env not in ("real", "custom", "local", "simulation"):
+        raise ValueError("Неизвестная среда сохранённой банковской операции.")
     status: BankOperationStatus = row[13]
     execution_params = state_cipher.decrypt_json(
         row[8],
