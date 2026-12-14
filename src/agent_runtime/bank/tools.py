@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+import copy
+from dataclasses import dataclass, fields
 import datetime as dt
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -11,22 +12,35 @@ import hashlib
 import json
 import re
 import secrets
-from typing import Any
+from typing import Any, NoReturn
 import uuid
 
+from ..privacy.engine import PrivacyEngine
+from ..privacy.models import PrivacyDraftBinding, PrivacyPrincipal, PrivacyScope
 from ..privacy.validator import sanitize_exception_message
+from ..tools.connections import ConnectionRegistry
+from ..tools.contracts import OperationLifecycleState, ToolDomain
+from ..tools.errors import ToolErrorCode
+from ..tools.executor import AdapterRegistry, ToolExecutor
+from ..tools.policies import ConfirmationEvidence, ToolPolicyContext
+from ..tools.registry import build_default_tool_registry
+from ..tools.results import ToolExecutionResult
 from .models import (
     BANK_TOOL_REGISTRY,
     BankAccount,
     BankAdapterCapabilities,
+    BankAutoPayment,
     BankCard,
     BankCategoryFilter,
     BankEnvironment,
     BankIntent,
     BankOperationRecord,
     BankService,
+    BankServiceAmbiguousError,
     BankServiceReadError,
+    BankServiceRejectionError,
     BankStatus,
+    BankTariff,
     BankTransaction,
     format_money,
     mask_account_number,
@@ -36,11 +50,565 @@ from .models import (
     validate_money,
 )
 
+_SHARED_BANK_TOOL_REGISTRY = build_default_tool_registry()
+_REJECTION_TOOL_CODES = frozenset(
+    {
+        ToolErrorCode.OPERATION_REJECTED,
+        ToolErrorCode.IDEMPOTENCY_CONFLICT,
+        ToolErrorCode.DOMAIN_CONSTRAINT,
+        ToolErrorCode.INSUFFICIENT_PERMISSIONS,
+        ToolErrorCode.AUTHORIZATION_REQUIRED,
+        ToolErrorCode.INVALID_TOOL_PARAMETERS,
+        ToolErrorCode.OPERATION_UNSUPPORTED,
+        ToolErrorCode.CONFIRMATION_REQUIRED,
+        ToolErrorCode.CONFIRMATION_EXPIRED,
+        ToolErrorCode.PRIVACY_CONSENT_REQUIRED,
+        ToolErrorCode.CONNECTION_DISABLED,
+    }
+)
+_AMBIGUOUS_MUTATION_CODES = frozenset(
+    {
+        ToolErrorCode.PROVIDER_UNAVAILABLE,
+        ToolErrorCode.TOOL_UNAVAILABLE,
+        ToolErrorCode.PROVIDER_NOT_CONNECTED,
+        ToolErrorCode.INVALID_PROVIDER_RESPONSE,
+        ToolErrorCode.INTERNAL_EXECUTION,
+    }
+)
+_CAPABILITY_FIELD_NAMES = frozenset(item.name for item in fields(BankAdapterCapabilities))
+
 _ISO_DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SUPPORTED_CAPABILITIES_SUMMARY = (
     "Доступны: просмотр счетов, тарифов, карт, выписки и автоплатежей, "
     "а также перевод, создание автоплатежа, выпуск, заморозка, блокировка, перевыпуск карты и закрытие счёта."
 )
+
+
+def _raise_bank_error_from_tool_result(result: ToolExecutionResult, *, is_read: bool) -> NoReturn:
+    """Преобразует неуспешный ``ToolExecutionResult`` обратно в типизированную ошибку банка."""
+    error = result.error
+    if error is None:
+        if is_read:
+            raise BankServiceReadError("Банковский инструмент завершился с неизвестной ошибкой чтения.")
+        raise BankServiceAmbiguousError("Банковский инструмент завершился без подтверждённого результата.")
+
+    message = error.message
+    code = error.code
+    raw_status = error.details.get("status_code") if isinstance(error.details, Mapping) else None
+    status_code = raw_status if isinstance(raw_status, int) else None
+
+    if code == ToolErrorCode.UNCERTAIN_OUTCOME:
+        raise BankServiceAmbiguousError(message)
+    if code == ToolErrorCode.TOOL_TIMEOUT:
+        if is_read:
+            raise BankServiceReadError(message)
+        raise BankServiceAmbiguousError(message)
+    if code in _REJECTION_TOOL_CODES:
+        raise BankServiceRejectionError(message, status_code=status_code)
+    if not is_read and code in _AMBIGUOUS_MUTATION_CODES:
+        raise BankServiceAmbiguousError(message)
+    if not is_read and result.lifecycle_state == OperationLifecycleState.REJECTED:
+        raise BankServiceRejectionError(message, status_code=status_code)
+    raise BankServiceReadError(message)
+
+
+class BankToolSession:
+    """Маршрутизирует банковские операции через ``ToolExecutor`` и ``BankProviderAdapter``."""
+
+    def __init__(
+        self,
+        *,
+        client_id: str,
+        bank_service: BankService | None = None,
+        tool_executor: ToolExecutor | None = None,
+        connection_registry: ConnectionRegistry | None = None,
+        adapter_registry: AdapterRegistry | None = None,
+        connection_id: str | None = None,
+        provider_id: str | None = None,
+        privacy_engine: PrivacyEngine | None = None,
+    ) -> None:
+        """Создаёт или использует готовый конвейер ``ToolExecutor`` для банковского клиента."""
+        self._client_id = validate_identifier(client_id, field_name="client_id")
+        self._requested_connection_id = connection_id
+        self._account_hashes: dict[str, str | None] = {}
+        self._capabilities_cache: BankAdapterCapabilities | None = None
+        self._connection_id_cache: str | None = None
+        self._environment_cache: BankEnvironment | None = None
+
+        if tool_executor is not None:
+            self._executor = tool_executor
+            self._connection_registry = connection_registry or getattr(tool_executor, "_connection_registry", None)
+            self._adapter_registry = adapter_registry or getattr(tool_executor, "_adapter_registry", None)
+            self._bank_service = bank_service
+            return
+
+        if bank_service is None:
+            raise ValueError("Для банковской операции требуется tool_executor или bank_service.")
+
+        from ..adapters.bank import BankProviderAdapter
+
+        resolved_provider = provider_id or "bank-service"
+        adapter = BankProviderAdapter(
+            bank_service,
+            provider_id=resolved_provider,
+            connection_id=connection_id,
+            supported_currencies=(),
+        )
+        conn_reg = ConnectionRegistry()
+        conn_reg.register(adapter.build_trusted_connection(owner_client_id=self._client_id))
+        adapter_reg = AdapterRegistry()
+        adapter_reg.register(adapter)
+        self._executor = ToolExecutor(
+            _SHARED_BANK_TOOL_REGISTRY,
+            conn_reg,
+            adapter_reg,
+            privacy_engine=privacy_engine,
+        )
+        self._connection_registry = conn_reg
+        self._adapter_registry = adapter_reg
+        self._requested_connection_id = adapter.connection_id
+        self._bank_service = bank_service
+
+    @property
+    def provider_id(self) -> str:
+        """Определяет провайдера из доверенного подключения владельца."""
+        provider = self._executor.provider_for(ToolDomain.BANK, self._client_id, self.connection_id)
+        if provider is None:
+            raise BankServiceReadError("Исходное подключение банка недоступно.")
+        return provider
+
+    @property
+    def account_hashes(self) -> dict[str, str | None]:
+        """Возвращает карту хэшей номеров счетов, загруженных в текущей сессии."""
+        return dict(self._account_hashes)
+
+    def _call(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        is_read: bool,
+        is_retry: bool = False,
+        thread_id: str | None = None,
+        origin_connection_id: str | None = None,
+        confirmation: ConfirmationEvidence | None = None,
+        privacy_principal: PrivacyPrincipal | None = None,
+        now: datetime | None = None,
+    ) -> ToolExecutionResult:
+        """Вызывает инструмент домена ``bank`` через ``ToolExecutor`` с проверкой политик."""
+        args = dict(arguments)
+        if self._requested_connection_id is not None and "connection_id" not in args:
+            args["connection_id"] = self._requested_connection_id
+        permissions = frozenset({"bank:read"}) if is_read else frozenset({"bank:read", "bank:write"})
+        policy_context = ToolPolicyContext(
+            caller_client_id=self._client_id,
+            caller_permissions=permissions,
+            thread_id=thread_id,
+            is_retry=is_retry,
+            origin_connection_id=origin_connection_id,
+            confirmation=confirmation,
+            privacy_consent_granted=True,
+            now=now,
+        )
+        result = self._executor.execute(
+            domain=ToolDomain.BANK,
+            name=name,
+            arguments=args,
+            policy_context=policy_context,
+            privacy_principal=privacy_principal,
+            preserve_masked_output=True,
+        )
+        if not result.ok or result.data is None:
+            _raise_bank_error_from_tool_result(result, is_read=is_read)
+        return result
+
+    def _ensure_capabilities_loaded(self) -> None:
+        """Загружает карту возможностей и метаданные подключения через ``get_capabilities``."""
+        if self._capabilities_cache is not None:
+            return
+        res = self._call(
+            "get_capabilities",
+            {"client_id": self._client_id},
+            is_read=True,
+        )
+        data = res.data
+        assert data is not None
+        kwargs: dict[str, Any] = {
+            key: bool(value)
+            for key, value in data.capabilities.items()
+            if key in _CAPABILITY_FIELD_NAMES
+        }
+        kwargs["supported_autopayment_schedules"] = tuple(data.supported_autopayment_schedules)
+        self._capabilities_cache = BankAdapterCapabilities(**kwargs)
+        self._connection_id_cache = res.connection_id
+        raw_env = str(data.environment or "simulation").strip()
+        if raw_env not in ("simulation", "real", "local", "custom"):
+            raw_env = "custom"
+        self._environment_cache = raw_env  # type: ignore[assignment]
+
+    @property
+    def capabilities(self) -> BankAdapterCapabilities:
+        """Возвращает карту возможностей подключённого банковского провайдера."""
+        self._ensure_capabilities_loaded()
+        assert self._capabilities_cache is not None
+        return self._capabilities_cache
+
+    @property
+    def connection_id(self) -> str:
+        """Возвращает устойчивый идентификатор банковского подключения."""
+        self._ensure_capabilities_loaded()
+        if self._connection_id_cache is None:
+            raise BankServiceReadError("Не удалось определить идентификатор банковского подключения.")
+        return self._connection_id_cache
+
+    @property
+    def environment(self) -> BankEnvironment:
+        """Возвращает тип среды банковского подключения."""
+        self._ensure_capabilities_loaded()
+        assert self._environment_cache is not None
+        return self._environment_cache
+
+    def bind_nonce_store(self, store: Any) -> None:
+        """Передаёт постоянный реестр nonce целевому адаптеру или сервису."""
+        target_conn = self._connection_id_cache or self._requested_connection_id
+        if self._adapter_registry is not None and target_conn is not None:
+            adapter = self._adapter_registry.get(target_conn, domain=ToolDomain.BANK)
+            binder = getattr(adapter, "bind_nonce_store", None) if adapter is not None else None
+            if callable(binder):
+                binder(store)
+                return
+        if self._bank_service is not None:
+            binder = getattr(self._bank_service, "bind_nonce_store", None)
+            if callable(binder):
+                binder(store)
+
+    def get_accounts(self, client_id: str) -> tuple[BankAccount, ...]:
+        """Запрашивает счета клиента через ``get_accounts`` и сохраняет хэши номеров."""
+        res = self._call("get_accounts", {"client_id": client_id}, is_read=True)
+        assert res.data is not None
+        accounts: list[BankAccount] = []
+        for item in res.data.accounts:
+            self._account_hashes[item.id] = item.account_number_hash
+            accounts.append(
+                BankAccount(
+                    id=item.id,
+                    client_id=item.client_id,
+                    account_number=item.account_number,
+                    balance=item.balance,
+                    currency=item.currency,
+                    tariff_id=item.tariff_id,
+                    status=item.status,
+                    created_at=item.created_at,
+                )
+            )
+        return tuple(accounts)
+
+    def get_tariff(self, account_id: str) -> BankTariff:
+        """Запрашивает тариф указанного счёта через ``get_tariff``."""
+        res = self._call("get_tariff", {"client_id": self._client_id, "account_id": account_id}, is_read=True)
+        assert res.data is not None
+        t = res.data.tariff
+        return BankTariff(
+            id=t.id,
+            name=t.name,
+            service_cost=t.service_cost,
+            non_sbp_limit=t.non_sbp_limit,
+            sbp_limit=t.sbp_limit,
+            cash_withdrawal_limit=t.cash_withdrawal_limit,
+            cash_withdrawal_fee=t.cash_withdrawal_fee,
+            transfer_over_limit_fee_percent=t.transfer_over_limit_fee_percent,
+            deposit_fee=t.deposit_fee,
+        )
+
+    def get_cards(self, account_id: str) -> tuple[BankCard, ...]:
+        """Запрашивает карты указанного счёта через ``get_cards``."""
+        res = self._call("get_cards", {"client_id": self._client_id, "account_id": account_id}, is_read=True)
+        assert res.data is not None
+        return tuple(
+            BankCard(
+                id=c.id,
+                account_id=c.account_id,
+                card_number=c.card_number,
+                status=c.status,
+                created_at=c.created_at,
+            )
+            for c in res.data.cards
+        )
+
+    def get_statement_summary(
+        self,
+        account_id: str,
+        *,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        category: BankCategoryFilter | None = None,
+    ) -> dict[str, Any]:
+        """Запрашивает выписку через ``get_statement`` и сохраняет формат агрегатов."""
+        parsed_from = _parse_optional_date(date_from, field_name="date_from")
+        parsed_to = _parse_optional_date(date_to, field_name="date_to")
+        if parsed_from is not None and parsed_to is not None and parsed_from > parsed_to:
+            raise ValueError("Дата начала периода не может быть позже даты окончания.")
+        if category is not None and category not in ("income", "expense"):
+            raise ValueError("Недопустимый фильтр категории транзакций.")
+
+        res = self._call(
+            "get_statement",
+            {
+                "client_id": self._client_id,
+                "account_id": account_id,
+                "date_from": parsed_from,
+                "date_to": parsed_to,
+                "category": category,
+            },
+            is_read=True,
+        )
+        assert res.data is not None
+        data = res.data
+        return {
+            "total_income": format_money(data.total_income),
+            "total_expense": format_money(data.total_expense),
+            "total_commission": format_money(data.total_commission),
+            "net_flow": format_money(data.net_flow),
+            "completed_count": data.completed_count,
+            "pending_count": data.pending_count,
+            "failed_count": data.failed_count,
+            "count": data.count,
+            "date_from": parsed_from.isoformat() if parsed_from is not None else None,
+            "date_to": parsed_to.isoformat() if parsed_to is not None else None,
+            "category": category,
+            "transactions": [
+                {
+                    "id": tx.id,
+                    "account_id": tx.account_id,
+                    "category": tx.category,
+                    "operation_type": tx.operation_type,
+                    "amount": format_money(tx.amount),
+                    "commission": format_money(tx.commission),
+                    "description": tx.description,
+                    "status": tx.status,
+                    "date": tx.date.isoformat() if tx.date is not None else None,
+                    "time": tx.time,
+                }
+                for tx in data.transactions
+            ],
+        }
+
+    def get_autopayments(self, account_id: str) -> tuple[BankAutoPayment, ...]:
+        """Запрашивает регулярные автоплатежи указанного счёта через ``get_autopayments``."""
+        res = self._call(
+            "get_autopayments",
+            {"client_id": self._client_id, "account_id": account_id},
+            is_read=True,
+        )
+        assert res.data is not None
+        return tuple(
+            BankAutoPayment(
+                id=ap.id,
+                account_id=ap.account_id,
+                amount=ap.amount,
+                recipient=ap.recipient,
+                schedule=ap.schedule,
+                next_payment_date=ap.next_payment_date,
+                is_active=ap.is_active,
+                first_payment_date=ap.first_payment_date,
+            )
+            for ap in res.data.autopayments
+        )
+
+    def execute_mutation(
+        self,
+        record: BankOperationRecord,
+        *,
+        is_retry: bool,
+        receipt_not_before: datetime | None = None,
+        privacy_binding: PrivacyDraftBinding | None = None,
+        operation_store: Any | None = None,
+    ) -> tuple[str | None, dict[str, Any]]:
+        """Выполняет подтверждённую банковскую мутацию через ``ToolExecutor``."""
+        if operation_store is not None:
+            self.bind_nonce_store(operation_store)
+
+        params = record.execution_params
+        currency = str(record.display.get("currency") or record.confirmation.get("currency") or "RUB")
+        if record.action == "transfer":
+            args: dict[str, Any] = {
+                "client_id": record.client_id,
+                "from_account_id": params["from_account_id"],
+                "amount": Decimal(str(params["amount"])),
+                "currency": currency,
+                "transfer_type": params["transfer_type"],
+                "destination": params["destination"],
+                "idempotency_key": record.idempotency_key,
+                "to_account_id": params.get("to_account_id"),
+                "description": params.get("description") or None,
+                "is_retry": is_retry,
+                "receipt_not_before": receipt_not_before,
+            }
+        elif record.action == "create_autopayment":
+            args = {
+                "client_id": record.client_id,
+                "account_id": params["account_id"],
+                "amount": Decimal(str(params["amount"])),
+                "currency": currency,
+                "recipient": params["recipient"],
+                "schedule": params["schedule"],
+                "next_payment_date": dt.date.fromisoformat(params["next_payment_date"]),
+                "idempotency_key": record.idempotency_key,
+                "is_retry": is_retry,
+                "receipt_not_before": receipt_not_before,
+            }
+        elif record.action == "issue_card":
+            args = {
+                "client_id": record.client_id,
+                "account_id": params["account_id"],
+            }
+        elif record.action in ("freeze_card", "block_card", "reissue_card"):
+            args = {
+                "client_id": record.client_id,
+                "card_id": params["card_id"],
+                "account_id": params.get("account_id"),
+            }
+        elif record.action == "close_account":
+            args = {
+                "client_id": record.client_id,
+                "account_id": params["account_id"],
+                "idempotency_key": record.idempotency_key,
+                "is_retry": is_retry,
+                "receipt_not_before": receipt_not_before,
+            }
+        else:
+            raise BankServiceRejectionError("Неизвестный тип банковской операции.")
+
+        expires_at = datetime.fromisoformat(record.expires_at)
+        confirmation = ConfirmationEvidence(
+            confirmed=True,
+            confirmed_connection_id=record.connection_id,
+            confirmed_provider_id=record.confirmation.get("provider_id"),
+            operation_id=record.operation_id,
+            expires_at=expires_at,
+            privacy_binding=privacy_binding,
+            privacy_consent_granted=True,
+        )
+        principal = PrivacyPrincipal(record.client_id, PrivacyScope.DIALOG, record.thread_id)
+        res = self._call(
+            record.action,
+            args,
+            is_read=False,
+            is_retry=is_retry,
+            thread_id=record.thread_id,
+            origin_connection_id=record.connection_id if is_retry else None,
+            confirmation=confirmation,
+            privacy_principal=principal,
+        )
+        data = res.data
+        assert data is not None
+        if record.action == "transfer":
+            return data.transaction_id, {
+                "action": "transfer",
+                "status": "completed",
+                "transaction_id": data.transaction_id,
+                "receipt_id": data.receipt_id,
+                "receipt_verified": data.receipt_verified,
+                "signed_receipt": copy.deepcopy(data.signed_receipt),
+                "display": copy.deepcopy(record.display),
+            }
+        if record.action == "create_autopayment":
+            ap = data.autopayment
+            return ap.id, {
+                "action": "create_autopayment",
+                "status": "completed",
+                "autopayment_id": ap.id,
+                "account_id": ap.account_id,
+                "amount": format_money(ap.amount),
+                "schedule": ap.schedule,
+                "next_payment_date": ap.next_payment_date.isoformat(),
+                "is_active": ap.is_active,
+                "display": copy.deepcopy(record.display),
+            }
+        if record.action == "issue_card":
+            card = data.card
+            return card.id, {
+                "action": "issue_card",
+                "status": "completed",
+                "card": {
+                    "id": card.id,
+                    "account_id": card.account_id,
+                    "card_number": card.card_number,
+                    "status": card.status,
+                },
+                "display": copy.deepcopy(record.display),
+            }
+        if record.action in ("freeze_card", "block_card"):
+            target_status = "frozen" if record.action == "freeze_card" else "blocked"
+            return params["card_id"], {
+                "action": record.action,
+                "status": "completed",
+                "card_id": params["card_id"],
+                "card_status": target_status,
+                "bank_message": data.message,
+                "display": copy.deepcopy(record.display),
+            }
+        if record.action == "reissue_card":
+            card = data.card
+            return card.id, {
+                "action": "reissue_card",
+                "status": "completed",
+                "card": {
+                    "id": card.id,
+                    "account_id": card.account_id,
+                    "card_number": card.card_number,
+                    "status": card.status,
+                },
+                "display": copy.deepcopy(record.display),
+            }
+        return data.account_id, {
+            "action": "close_account",
+            "status": data.status,
+            "account_id": data.account_id,
+            "receipt_id": data.receipt_id,
+            "receipt_verified": data.receipt_verified,
+            "signed_receipt": copy.deepcopy(data.signed_receipt),
+            "display": copy.deepcopy(record.display),
+        }
+
+
+def resolve_bank_tool_session(
+    *,
+    client_id: str,
+    bank_service: BankService | None = None,
+    tool_executor: ToolExecutor | None = None,
+    connection_registry: ConnectionRegistry | None = None,
+    adapter_registry: AdapterRegistry | None = None,
+    connection_id: str | None = None,
+    provider_id: str | None = None,
+    privacy_engine: PrivacyEngine | None = None,
+) -> BankToolSession:
+    """Создаёт ``BankToolSession`` поверх внешнего ``ToolExecutor`` или оборачивает ``bank_service``."""
+    if isinstance(bank_service, BankToolSession):
+        return bank_service
+    return BankToolSession(
+        client_id=client_id,
+        bank_service=bank_service,
+        tool_executor=tool_executor,
+        connection_registry=connection_registry,
+        adapter_registry=adapter_registry,
+        connection_id=connection_id,
+        provider_id=provider_id,
+        privacy_engine=privacy_engine,
+    )
+
+
+def _account_number_matches(
+    account: BankAccount,
+    candidate: str,
+    account_hashes: Mapping[str, str | None],
+) -> bool:
+    """Сверяет номер счёта напрямую, по маске либо по SHA-256 хэшу от адаптера."""
+    expected_hash = account_hashes.get(account.id)
+    candidate_hash = hashlib.sha256(f"{account.id}:{candidate}".encode("utf-8")).hexdigest()
+    if expected_hash is not None and secrets.compare_digest(expected_hash, candidate_hash):
+        return True
+    return candidate == account.account_number or candidate == mask_account_number(account.account_number)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +654,7 @@ def verify_account_ownership(accounts: Sequence[BankAccount], account_id: str) -
 
 
 def verify_card_ownership(
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
     accounts: Sequence[BankAccount],
     card_id: str,
 ) -> tuple[BankAccount, BankCard]:
@@ -245,6 +813,7 @@ def compute_draft_hash(
     connection_id: str,
     environment: BankEnvironment,
     execution_params: dict[str, Any],
+    provider_id: str | None = None,
     operation_id: str | None = None,
 ) -> str:
     """Вычисляет детерминированный SHA-256 отпечаток существенных параметров поручения.
@@ -255,6 +824,7 @@ def compute_draft_hash(
         connection_id: Идентификатор подключения к банку.
         environment: Среда выполнения (``simulation`` или ``real``).
         execution_params: Нормализованные параметры выполнения мутации.
+        provider_id: Доверенный провайдер исходного подключения.
         operation_id: Идентификатор черновика. Пропускается для проверки старых записей.
 
     Возвращает:
@@ -267,6 +837,8 @@ def compute_draft_hash(
         "environment": environment,
         "execution_params": execution_params,
     }
+    if provider_id is not None:
+        payload["provider_id"] = provider_id
     if operation_id is not None:
         payload["operation_id"] = operation_id
     canonical = json.dumps(
@@ -290,6 +862,7 @@ def draft_hash_matches(record: BankOperationRecord, *, require_operation_id: boo
                 connection_id=record.connection_id,
                 environment=record.environment,
                 execution_params=record.execution_params,
+                provider_id=record.confirmation.get("provider_id"),
                 operation_id=operation_id,
             ),
         )
@@ -302,9 +875,15 @@ def prepare_bank_action(
     client_id: str,
     thread_id: str,
     intent: BankIntent,
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession | None = None,
     draft_ttl_seconds: int = 300,
     now: datetime | None = None,
+    tool_executor: ToolExecutor | None = None,
+    connection_registry: ConnectionRegistry | None = None,
+    adapter_registry: AdapterRegistry | None = None,
+    connection_id: str | None = None,
+    provider_id: str | None = None,
+    privacy_engine: PrivacyEngine | None = None,
 ) -> PreparedBankAction:
     """Проверяет намерение и права, выполняет чтение или формирует проект мутации.
 
@@ -312,9 +891,15 @@ def prepare_bank_action(
         client_id: Доверенный идентификатор клиента.
         thread_id: Идентификатор потока диалога или операции.
         intent: Структурированное намерение, полученное от модели.
-        bank_service: Адаптер чтения и мутаций банка.
+        bank_service: Адаптер чтения и мутаций банка (или ``None`` при внешнем ``tool_executor``).
         draft_ttl_seconds: Время жизни проекта операции в секундах.
         now: Необязательное текущее время UTC для детерминированных проверок.
+        tool_executor: Необязательный единый исполнитель финансовых инструментов.
+        connection_registry: Необязательный реестр доверенных подключений.
+        adapter_registry: Необязательный реестр зарегистрированных адаптеров.
+        connection_id: Необязательный идентификатор выбранного подключения.
+        provider_id: Необязательный идентификатор провайдера.
+        privacy_engine: Необязательный движок ПДн для локальной обёртки ``ToolExecutor``.
 
     Возвращает:
         Результат подготовки ``PreparedBankAction`` со статусом чтения, уточнения, отказа или подтверждения.
@@ -337,8 +922,30 @@ def prepare_bank_action(
             message=f"Запрошенная операция не поддерживается. {_SUPPORTED_CAPABILITIES_SUMMARY}",
         )
 
+    session = resolve_bank_tool_session(
+        client_id=clean_client_id,
+        bank_service=bank_service,
+        tool_executor=tool_executor,
+        connection_registry=connection_registry,
+        adapter_registry=adapter_registry,
+        connection_id=connection_id,
+        provider_id=provider_id,
+        privacy_engine=privacy_engine,
+    )
+
     spec = BANK_TOOL_REGISTRY.get(intent.action)
-    if spec is None or not bank_service.capabilities.supports_tool(spec):
+    try:
+        caps = session.capabilities
+    except BankServiceRejectionError as error:
+        return PreparedBankAction(outcome="rejected", status="bank_rejected", message=str(error))
+    except BankServiceReadError:
+        return PreparedBankAction(
+            outcome="error",
+            status="bank_error",
+            message="Не удалось получить данные счетов из банковского сервиса.",
+        )
+
+    if spec is None or not caps.supports_tool(spec):
         return PreparedBankAction(
             outcome="rejected",
             status="bank_rejected",
@@ -350,9 +957,11 @@ def prepare_bank_action(
         return PreparedBankAction(outcome="rejected", status="bank_rejected", message=syntax_rejection)
 
     try:
-        accounts = bank_service.get_accounts(clean_client_id)
+        accounts = session.get_accounts(clean_client_id)
         if any(account.client_id != clean_client_id for account in accounts):
             raise BankServiceReadError("Несоответствие владельца счетов.")
+    except BankServiceRejectionError as error:
+        return PreparedBankAction(outcome="rejected", status="bank_rejected", message=str(error))
     except BankServiceReadError:
         return PreparedBankAction(
             outcome="error",
@@ -361,17 +970,17 @@ def prepare_bank_action(
         )
 
     if intent.action == "get_accounts":
-        return _prepare_get_accounts(accounts, bank_service=bank_service)
+        return _prepare_get_accounts(accounts, bank_service=session)
 
     if intent.action in ("get_tariff", "get_cards", "get_statement", "get_autopayments"):
-        return _prepare_account_read(intent, accounts, bank_service=bank_service)
+        return _prepare_account_read(intent, accounts, bank_service=session)
 
     return _prepare_mutation(
         client_id=clean_client_id,
         thread_id=clean_thread_id,
         intent=intent,
         accounts=accounts,
-        bank_service=bank_service,
+        bank_service=session,
         draft_ttl_seconds=draft_ttl_seconds,
         now=now or datetime.now(UTC),
     )
@@ -381,16 +990,28 @@ def admit_bank_operation(
     record: BankOperationRecord,
     *,
     client_id: str,
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession | None = None,
     now: datetime | None = None,
+    tool_executor: ToolExecutor | None = None,
+    connection_registry: ConnectionRegistry | None = None,
+    adapter_registry: AdapterRegistry | None = None,
+    connection_id: str | None = None,
+    provider_id: str | None = None,
+    privacy_engine: PrivacyEngine | None = None,
 ) -> AdmissionResult:
     """Повторно проверяет владельца, срок, неизменность подключения, хэш и свежее состояние в банке.
 
     Аргументы:
         record: Сохранённая запись черновика операции.
         client_id: Доверенный идентификатор текущего клиента.
-        bank_service: Активный банковский адаптер.
+        bank_service: Активный банковский адаптер (или ``None`` при внешнем ``tool_executor``).
         now: Необязательное текущее время UTC.
+        tool_executor: Необязательный единый исполнитель инструментов.
+        connection_registry: Необязательный реестр доверенных подключений.
+        adapter_registry: Необязательный реестр адаптеров.
+        connection_id: Необязательный идентификатор подключения.
+        provider_id: Необязательный идентификатор провайдера.
+        privacy_engine: Необязательный движок ПДн.
 
     Возвращает:
         Решение допуска ``AdmissionResult`` перед захватом отправки.
@@ -413,7 +1034,33 @@ def admit_bank_operation(
             message="Срок действия проекта операции истёк. Создай новый запрос.",
         )
 
-    if record.connection_id != bank_service.connection_id or record.environment != bank_service.environment:
+    session = resolve_bank_tool_session(
+        client_id=client_id,
+        bank_service=bank_service,
+        tool_executor=tool_executor,
+        connection_registry=connection_registry,
+        adapter_registry=adapter_registry,
+        connection_id=connection_id,
+        provider_id=provider_id,
+        privacy_engine=privacy_engine,
+    )
+    try:
+        resolved_connection_id = session.connection_id
+        resolved_environment = session.environment
+        resolved_capabilities = session.capabilities
+    except BankServiceRejectionError as error:
+        return AdmissionResult(allowed=False, status="bank_rejected", message=str(error))
+    except BankServiceReadError:
+        return AdmissionResult(
+            allowed=False,
+            status="bank_error",
+            message="Не удалось перепроверить состояние счёта в банковском сервисе.",
+        )
+
+    if (
+        record.connection_id != resolved_connection_id or record.environment != resolved_environment
+        or record.confirmation.get("provider_id") != session.provider_id
+    ):
         return AdmissionResult(
             allowed=False,
             status="bank_rejected",
@@ -428,7 +1075,7 @@ def admit_bank_operation(
         )
 
     spec = BANK_TOOL_REGISTRY.get(record.action)
-    if spec is None or not bank_service.capabilities.supports_tool(spec):
+    if spec is None or not resolved_capabilities.supports_tool(spec):
         return AdmissionResult(
             allowed=False,
             status="bank_rejected",
@@ -436,9 +1083,11 @@ def admit_bank_operation(
         )
 
     try:
-        accounts = bank_service.get_accounts(client_id)
+        accounts = session.get_accounts(client_id)
         if any(account.client_id != client_id for account in accounts):
             raise BankServiceReadError("Несоответствие владельца счетов.")
+    except BankServiceRejectionError as error:
+        return AdmissionResult(allowed=False, status="bank_rejected", message=str(error))
     except BankServiceReadError:
         return AdmissionResult(
             allowed=False,
@@ -490,7 +1139,7 @@ def admit_bank_operation(
                         status="bank_rejected",
                         message="При указании целевого счёта способ перевода должен быть account.",
                     )
-                if params.get("destination") != target.account_number:
+                if not _account_number_matches(target, str(params.get("destination", "")), session.account_hashes):
                     return AdmissionResult(
                         allowed=False,
                         status="bank_rejected",
@@ -508,7 +1157,7 @@ def admit_bank_operation(
                 )
             validate_money(params["amount"], require_positive=True, allow_more_decimals=False)
             unsupported = validate_autopayment_capabilities(
-                bank_service.capabilities,
+                resolved_capabilities,
                 schedule=str(params["schedule"]),
             )
             if unsupported:
@@ -531,7 +1180,7 @@ def admit_bank_operation(
             return AdmissionResult(allowed=True, status="operation_completed", message="Допуск подтверждён.")
 
         if record.action in ("freeze_card", "block_card", "reissue_card"):
-            account, card = verify_card_ownership(bank_service, accounts, params["card_id"])
+            account, card = verify_card_ownership(session, accounts, params["card_id"])
             if account.status != "active":
                 return AdmissionResult(
                     allowed=False,
@@ -563,6 +1212,8 @@ def admit_bank_operation(
                     message="Невозможно закрыть счёт с ненулевым балансом.",
                 )
             return AdmissionResult(allowed=True, status="operation_completed", message="Допуск подтверждён.")
+    except BankServiceRejectionError as error:
+        return AdmissionResult(allowed=False, status="bank_rejected", message=str(error))
     except BankServiceReadError:
         return AdmissionResult(
             allowed=False,
@@ -619,7 +1270,11 @@ def _parse_optional_date(value: dt.date | str | None, *, field_name: str) -> dt.
         raise ValueError(f"Поле {field_name} содержит несуществующую дату.") from None
 
 
-def _prepare_get_accounts(accounts: Sequence[BankAccount], *, bank_service: BankService) -> PreparedBankAction:
+def _prepare_get_accounts(
+    accounts: Sequence[BankAccount],
+    *,
+    bank_service: BankService | BankToolSession,
+) -> PreparedBankAction:
     """Формирует безопасную сводку по счетам клиента с маскированием номеров."""
     serialized = [serialize_account(account) for account in accounts]
     return PreparedBankAction(
@@ -639,7 +1294,7 @@ def _prepare_account_read(
     intent: BankIntent,
     accounts: Sequence[BankAccount],
     *,
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
 ) -> PreparedBankAction:
     """Выполняет чтение тарифа, карт, выписки или автоплатежей для однозначного счёта."""
     selected, fallback = _select_account(accounts, intent.account_id)
@@ -692,12 +1347,20 @@ def _prepare_account_read(
             )
 
         if intent.action == "get_statement":
-            transactions = bank_service.get_transactions(selected.id)
-            summary = compute_statement_summary(
-                transactions,
-                date_from=intent.date_from,
-                date_to=intent.date_to,
-                category=intent.category,
+            summary = (
+                bank_service.get_statement_summary(
+                    selected.id,
+                    date_from=intent.date_from,
+                    date_to=intent.date_to,
+                    category=intent.category,
+                )
+                if isinstance(bank_service, BankToolSession)
+                else compute_statement_summary(
+                    bank_service.get_transactions(selected.id),
+                    date_from=intent.date_from,
+                    date_to=intent.date_to,
+                    category=intent.category,
+                )
             )
             return PreparedBankAction(
                 outcome="result",
@@ -729,6 +1392,8 @@ def _prepare_account_read(
                 "autopayments": [_serialize_autopayment(ap) for ap in autopayments],
             },
         )
+    except BankServiceRejectionError as error:
+        return PreparedBankAction(outcome="rejected", status="bank_rejected", message=str(error))
     except BankServiceReadError:
         return PreparedBankAction(
             outcome="error",
@@ -743,7 +1408,7 @@ def _prepare_mutation(
     thread_id: str,
     intent: BankIntent,
     accounts: Sequence[BankAccount],
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
     draft_ttl_seconds: int,
     now: datetime,
 ) -> PreparedBankAction:
@@ -807,7 +1472,7 @@ def _prepare_transfer(
     thread_id: str,
     intent: BankIntent,
     accounts: Sequence[BankAccount],
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
     draft_ttl_seconds: int,
     now: datetime,
 ) -> PreparedBankAction:
@@ -875,7 +1540,8 @@ def _prepare_transfer(
                 status="bank_rejected",
                 message="При указании целевого счёта способ перевода должен быть account.",
             )
-        if destination is not None and destination != own_target.account_number:
+        account_hashes = bank_service.account_hashes if isinstance(bank_service, BankToolSession) else {}
+        if destination is not None and not _account_number_matches(own_target, destination, account_hashes):
             return PreparedBankAction(
                 outcome="rejected",
                 status="bank_rejected",
@@ -891,7 +1557,8 @@ def _prepare_transfer(
             message="Уточни способ перевода (номер счёта, телефона или карты) и реквизит получателя.",
         )
 
-    if transfer_type == "account" and destination == from_account.account_number:
+    account_hashes = bank_service.account_hashes if isinstance(bank_service, BankToolSession) else {}
+    if transfer_type == "account" and _account_number_matches(from_account, destination, account_hashes):
         return PreparedBankAction(
             outcome="rejected",
             status="bank_rejected",
@@ -969,7 +1636,7 @@ def _prepare_autopayment(
     thread_id: str,
     intent: BankIntent,
     accounts: Sequence[BankAccount],
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
     draft_ttl_seconds: int,
     now: datetime,
 ) -> PreparedBankAction:
@@ -1139,7 +1806,7 @@ def _prepare_issue_card(
     thread_id: str,
     intent: BankIntent,
     accounts: Sequence[BankAccount],
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
     draft_ttl_seconds: int,
     now: datetime,
 ) -> PreparedBankAction:
@@ -1186,7 +1853,7 @@ def _prepare_card_mutation(
     thread_id: str,
     intent: BankIntent,
     accounts: Sequence[BankAccount],
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
     draft_ttl_seconds: int,
     now: datetime,
 ) -> PreparedBankAction:
@@ -1303,7 +1970,7 @@ def _prepare_close_account(
     thread_id: str,
     intent: BankIntent,
     accounts: Sequence[BankAccount],
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
     draft_ttl_seconds: int,
     now: datetime,
 ) -> PreparedBankAction:
@@ -1351,7 +2018,7 @@ def _build_draft_action(
     client_id: str,
     thread_id: str,
     action: str,
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
     execution_params: dict[str, Any],
     from_account: BankAccount,
     amount: str | None,
@@ -1373,6 +2040,7 @@ def _build_draft_action(
     created_at = now.isoformat()
     expires_at = (now + timedelta(seconds=draft_ttl_seconds)).isoformat()
     draft_hash = compute_draft_hash(
+        provider_id=bank_service.provider_id,
         client_id=client_id,
         action=action,
         connection_id=bank_service.connection_id,
@@ -1387,6 +2055,7 @@ def _build_draft_action(
         "action": action,
         "environment": bank_service.environment,
         "connection_id": bank_service.connection_id,
+        "provider_id": bank_service.provider_id,
         "expires_at": expires_at,
         "from_account_id": from_account.id,
         "masked_from_account": mask_account_number(from_account.account_number),

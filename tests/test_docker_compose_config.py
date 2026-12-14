@@ -1,5 +1,10 @@
-import yaml
 from pathlib import Path
+import re
+import shutil
+import subprocess
+
+import pytest
+import yaml
 
 
 def test_docker_compose_simulations_seeder_profile():
@@ -387,6 +392,21 @@ def test_caddy_mounts_platform_cert_on_docker_addresses():
     assert networks["agent_runtime_net"]["ipam"]["config"][0]["gateway"] == "10.90.40.1"
 
 
+def test_agent_runtime_starts_without_simulation_dependencies() -> None:
+    """Проверяет, что даже косвенные зависимости ядра не запускают учебные финансовые сервисы."""
+    compose_path = Path(__file__).parent.parent / "docker-compose.yml"
+    services = yaml.safe_load(compose_path.read_text(encoding="utf-8"))["services"]
+    pending = ["agent-runtime"]
+    seen: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        pending.extend(services[name].get("depends_on", ()))
+    assert seen.isdisjoint({"simulation-api", "simulations-seeder", "bank-worker", "invest-worker", "digital-worker"})
+
+
 def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     """Проверяет изоляцию agent-runtime, полный набор переменных, образ MinIO и sentinel postgres-db."""
     compose_path = Path(__file__).parent.parent / "docker-compose.yml"
@@ -409,9 +429,11 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
         "agent_runtime_certs:/app/certs:ro",
         "./data:/app/data:ro",
     ]
+    assert "simulation-api" in services
+    assert runtime["depends_on"]["root-ca"]["condition"] == "service_completed_successfully"
     assert runtime["depends_on"]["caddy"]["condition"] == "service_healthy"
     assert runtime["depends_on"]["admin-server"]["condition"] == "service_healthy"
-    assert runtime["depends_on"]["simulation-api"]["condition"] == "service_healthy"
+    assert "simulation-api" not in runtime["depends_on"]
 
     assert not runtime.get("ports")
     assert runtime["healthcheck"]["test"] == ["CMD", "python", "/app/src/agent_runtime/probe.py"]
@@ -422,6 +444,7 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
         "AGENT_RUNTIME_CLIENT_ID=",
         "AGENT_RUNTIME_ISSUER_KEY=",
         "AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key",
+        "AGENT_RUNTIME_PRIVACY_KEY_FILE=/app/jobs-key/privacy.key",
         "AGENT_RUNTIME_SOCKET=/app/run/runtime.sock",
         "AGENT_RUNTIME_STATE_DB=",
         "AGENT_RUNTIME_RAG_URL=",
@@ -429,16 +452,20 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
         "AGENT_RUNTIME_RAG_CLIENT_CERT=",
         "AGENT_RUNTIME_RAG_CLIENT_KEY=",
         "AGENT_RUNTIME_RAG_SERVER_CERT=",
+        "AGENT_RUNTIME_BANK_PROVIDER=",
         "AGENT_RUNTIME_BANK_URL=",
         "AGENT_RUNTIME_BANK_CA=",
         "AGENT_RUNTIME_BANK_CLIENT_CERT=",
         "AGENT_RUNTIME_BANK_CLIENT_KEY=",
         "AGENT_RUNTIME_BANK_SERVER_CERT=",
+        "AGENT_RUNTIME_INVEST_PROVIDER=",
         "AGENT_RUNTIME_INVEST_URL=",
         "AGENT_RUNTIME_INVEST_CA=",
         "AGENT_RUNTIME_INVEST_CLIENT_CERT=",
         "AGENT_RUNTIME_INVEST_CLIENT_KEY=",
         "AGENT_RUNTIME_INVEST_SERVER_CERT=",
+        "AGENT_RUNTIME_INVEST_PAPER_ENABLED=",
+        "AGENT_RUNTIME_DIGITAL_PROVIDER=",
         "AGENT_RUNTIME_DIGITAL_URL=",
         "AGENT_RUNTIME_DIGITAL_CA=",
         "AGENT_RUNTIME_DIGITAL_CLIENT_CERT=",
@@ -451,6 +478,24 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     )
     for prefix in expected_prefixes:
         assert any(item.startswith(prefix) for item in runtime_env), prefix
+
+    assert "AGENT_RUNTIME_RAG_PROVIDER=${AGENT_RUNTIME_RAG_PROVIDER:-}" in runtime_env
+    for domain in ("BANK", "INVEST", "DIGITAL"):
+        for suffix in ("PROVIDER", "READ_ONLY", "URL", "CA", "CLIENT_CERT", "CLIENT_KEY", "SERVER_CERT"):
+            var_name = f"AGENT_RUNTIME_{domain}_{suffix}"
+            expected_entry = f"{var_name}=${{{var_name}:-}}"
+            assert expected_entry in runtime_env, expected_entry
+    assert "AGENT_RUNTIME_INVEST_PAPER_ENABLED=${AGENT_RUNTIME_INVEST_PAPER_ENABLED:-}" in runtime_env
+
+    sim_env_items = [
+        item for item in runtime_env
+        if item.startswith(("AGENT_RUNTIME_BANK_", "AGENT_RUNTIME_INVEST_", "AGENT_RUNTIME_DIGITAL_"))
+    ]
+    assert sim_env_items
+    for item in sim_env_items:
+        assert "simulation-api.internal" not in item
+        assert "runtime_sim" not in item
+        assert "/app/certs/" not in item
 
     pg_test = " ".join(str(part) for part in services["postgres-db"]["healthcheck"]["test"])
     assert "/var/run/postgresql/.app_roles_ready" in pg_test
@@ -499,3 +544,94 @@ def test_docker_compose_passes_admin_domains_and_cors_origins():
         assert "ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}" in environment
         if name in {"admin-server", "simulation-api"}:
             assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}" in environment
+
+
+def test_env_example_has_no_duplicate_keys() -> None:
+    """Проверяет отсутствие дублирующихся ключей и каноническую модель эмбеддингов в .env.example."""
+    env_example = Path(__file__).parent.parent / ".env.example"
+    content = env_example.read_text(encoding="utf-8")
+    seen: dict[str, list[int]] = {}
+    for line_no, raw_line in enumerate(content.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        seen.setdefault(key, []).append(line_no)
+
+    duplicates = {key: lines for key, lines in seen.items() if len(lines) > 1}
+    assert not duplicates, f"Обнаружены дублирующиеся ключи в .env.example: {duplicates}"
+    assert "EMBEDDING_MODEL_NAME=vertex_ai/gemini-embedding-2" in content.splitlines()
+    assert "EMBEDDING_MODEL_NAME=gemini-embedding-2" not in content.splitlines()
+    for stage3_key in (
+        "AGENT_RUNTIME_RAG_PROVIDER",
+        "AGENT_RUNTIME_BANK_PROVIDER",
+        "AGENT_RUNTIME_BANK_READ_ONLY",
+        "AGENT_RUNTIME_INVEST_PROVIDER",
+        "AGENT_RUNTIME_INVEST_READ_ONLY",
+        "AGENT_RUNTIME_INVEST_PAPER_ENABLED",
+        "AGENT_RUNTIME_DIGITAL_PROVIDER",
+        "AGENT_RUNTIME_DIGITAL_READ_ONLY",
+    ):
+        assert stage3_key in seen, f"Отсутствует ключ Stage 3: {stage3_key}"
+
+
+def test_docker_compose_env_files_optional_without_physical_dotenv() -> None:
+    """Проверяет необязательность .env в env_file и наличие всех обязательных ссылок в .env.example."""
+    root = Path(__file__).parent.parent
+    compose_text = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    compose_data = yaml.safe_load(compose_text)
+    services = compose_data["services"]
+
+    admin_env_file = services["admin-server"]["env_file"]
+    assert admin_env_file == [{"path": ".env", "required": False}]
+
+    for svc_name, svc_conf in services.items():
+        if "env_file" not in svc_conf:
+            continue
+        env_files = svc_conf["env_file"]
+        assert isinstance(env_files, list), f"{svc_name}: env_file должен быть списком"
+        for entry in env_files:
+            assert isinstance(entry, dict), f"{svc_name}: запись env_file должна быть объектом с required: false"
+            if entry.get("path") == ".env":
+                assert entry.get("required") is False, f"{svc_name}: .env должен иметь required: false"
+
+    env_keys = {
+        line.split("=", 1)[0].strip()
+        for line in (root / ".env.example").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#") and "=" in line
+    }
+    required_refs = set(re.findall(r"\$\{([A-Z0-9_]+)(?::\?[^}]*)?\}", compose_text))
+    missing = sorted(required_refs - env_keys)
+    assert not missing, f"Переменные без значений по умолчанию отсутствуют в .env.example: {missing}"
+
+
+def _resolve_compose_command() -> list[str] | None:
+    """Возвращает доступную и рабочую команду Docker Compose либо None."""
+    for candidate in (["docker", "compose"], ["docker-compose"]):
+        if not shutil.which(candidate[0]):
+            continue
+        probe = subprocess.run([*candidate, "version"], capture_output=True, text=True, check=False)
+        if probe.returncode == 0:
+            return candidate
+    return None
+
+
+def test_docker_compose_cli_validates_without_physical_dotenv(tmp_path: Path) -> None:
+    """Проверяет валидацию docker-compose.yml через CLI с --env-file .env.example при отсутствии .env."""
+    compose_cmd = _resolve_compose_command()
+    if compose_cmd is None:
+        pytest.skip("Docker Compose CLI недоступен в текущей тестовой среде")
+
+    root = Path(__file__).parent.parent
+    shutil.copy2(root / "docker-compose.yml", tmp_path / "docker-compose.yml")
+    shutil.copy2(root / ".env.example", tmp_path / ".env.example")
+    assert not (tmp_path / ".env").exists()
+
+    result = subprocess.run(
+        [*compose_cmd, "--env-file", ".env.example", "config", "--quiet"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

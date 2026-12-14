@@ -61,11 +61,14 @@ from .models import (
     validate_money,
 )
 
+_PROVIDER_ENV = "AGENT_RUNTIME_BANK_PROVIDER"
 _URL_ENV = "AGENT_RUNTIME_BANK_URL"
 _CA_ENV = "AGENT_RUNTIME_BANK_CA"
 _CERT_ENV = "AGENT_RUNTIME_BANK_CLIENT_CERT"
 _KEY_ENV = "AGENT_RUNTIME_BANK_CLIENT_KEY"
 _SERVER_CERT_ENV = "AGENT_RUNTIME_BANK_SERVER_CERT"
+_SUPPORTED_PROVIDERS = frozenset({"simulation", "http", "http_mtls"})
+_DISABLED_PROVIDERS = frozenset({"none", "disabled"})
 
 _MAX_RESPONSE_BYTES = 512 * 1024
 _MAX_TRACKED_IDEMPOTENCY_KEYS = 4096
@@ -250,10 +253,19 @@ class HttpBankClient:
         Вызывает:
             ValueError: Задан неполный комплект переменных или сертификаты/ключи недействительны.
         """
+        provider = os.environ.get(_PROVIDER_ENV, "").strip().lower()
+        if provider in _DISABLED_PROVIDERS:
+            return None
         settings = tuple(
             os.environ.get(name, "").strip() for name in (_URL_ENV, _CA_ENV, _CERT_ENV, _KEY_ENV, _SERVER_CERT_ENV)
         )
+        if provider and provider not in _SUPPORTED_PROVIDERS:
+            raise ValueError("Неизвестный провайдер банковского клиента.")
         if not any(settings):
+            if provider:
+                raise ValueError(
+                    "Для банковского подключения задай адрес, CA, клиентский сертификат, ключ и сертификат банка."
+                )
             return None
         if not all(settings):
             raise ValueError(

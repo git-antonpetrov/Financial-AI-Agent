@@ -11,6 +11,8 @@ from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..tools.capabilities import InvestAdapterCapabilities as InvestAdapterCapabilities
+
 InvestStatus = Literal[
     "model_error",
     "invest_read",
@@ -35,7 +37,8 @@ OperationState = Literal["draft", "sending", "uncertain", "completed", "rejected
 OrderStatus = Literal["open", "partially_filled", "filled", "cancelled", "rejected"]
 OPEN_ACTIONS = frozenset({"open_deposit", "open_savings", "open_broker_account"})
 REMOTE_ACTIONS = OPEN_ACTIONS | {
-    "close_deposit", "close_savings", "subscribe_catalog_strategy", "unsubscribe_catalog_strategy",
+    "close_deposit", "close_savings", "close_broker_account",
+    "subscribe_catalog_strategy", "unsubscribe_catalog_strategy",
 }
 
 
@@ -98,11 +101,11 @@ class InvestRejectedError(Exception):
 
 
 class InvestProvenRejectionError(InvestRejectedError):
-    """Передаёт прошедшую проверку квитанцию об окончательном отказе симуляции."""
+    """Передаёт прошедшую проверку квитанцию об окончательном отказе провайдера."""
 
     def __init__(self, evidence: dict[str, Any]) -> None:
         """Сохраняет проверенные поля квитанции для журнала."""
-        super().__init__("Симуляция окончательно отклонила закрытие продукта до банковского зачисления.")
+        super().__init__("Провайдер окончательно отклонил закрытие продукта до банковского зачисления.")
         self.evidence = evidence
 
 
@@ -144,6 +147,7 @@ class InvestOperation:
     nonce: str | None = None
     sent_at: datetime | None = None
     result: dict[str, Any] | None = None
+    provider_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,4 +230,6 @@ def draft_digest(operation: InvestOperation) -> str:
         "expires_at": operation.expires_at.isoformat(),
         "details": operation.details,
     }
+    if operation.provider_id is not None:
+        fields["provider_id"] = operation.provider_id
     return hashlib.sha256(canonical_json(fields).encode("utf-8")).hexdigest()

@@ -164,8 +164,16 @@ def _bank_execution(**kwargs: object) -> dict:
 
         def transfer(self, **params):
             """Считает вызовы до проверки идемпотентности адаптера."""
-            with Path(os.environ["AGENT_RUNTIME_STATE_DB"]).with_suffix(".calls").open("a") as log:
+            state = Path(os.environ["AGENT_RUNTIME_STATE_DB"])
+            with state.with_suffix(".calls").open("a") as log:
                 print(params["amount"], file=log)
+            if state.with_suffix(".lost").exists():
+                from src.agent_runtime.bank.models import BankServiceAmbiguousError
+
+                with state.with_suffix(".attempts").open("a") as log:
+                    print(params["idempotency_key"], params.get("is_retry", False), file=log)
+                if not params.get("is_retry"):
+                    raise BankServiceAmbiguousError("Нет ответа от тестового провайдера")
             return super().transfer(**params)
 
     intent = json.dumps({
@@ -246,3 +254,60 @@ def test_service_supervisor_and_owner(issuer: Ed25519PrivateKey) -> None:
         assert retry.json()["task_id"] == sent.json()["task_id"]
         assert "result" not in retry.json()
         assert client.post(cancel, headers=_signed(issuer, cancel, "tasks:cancel")).status_code == 409
+
+
+def _unconnected_execution(**kwargs: object) -> dict:
+    """Выбирает банковскую ветку с отключёнными финансовыми сервисами внутри worker."""
+    from tests.test_agent_runtime_bank import StubBankModel
+
+    with patch.object(execution, "VertexModel", return_value=StubBankModel('{"action":"get_accounts"}')):
+        return execution.execute(**kwargs)
+
+
+def test_service_without_financial_providers(issuer: Ed25519PrivateKey, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет доступность подписанного API без финансовых клиентов даже с оставшимися адресами."""
+    for domain in ("BANK", "INVEST", "DIGITAL"):
+        monkeypatch.setenv(f"AGENT_RUNTIME_{domain}_PROVIDER", "disabled")
+        monkeypatch.setenv(f"AGENT_RUNTIME_{domain}_URL", "https://unused.invalid")
+    monkeypatch.setattr(service, "execute", _unconnected_execution)
+    with TestClient(service._create_app()) as client:
+        assert client.get("/ready").status_code == 200
+        thread = client.post(_DIALOGS, headers=_signed(issuer)).json()["thread_id"]
+        path = f"{_DIALOGS}/{thread}/messages"
+        body = json.dumps({"message": "Какой баланс на счетах?"}).encode()
+        sent = client.post(path, headers=_signed(issuer, path, "messages:send", body), content=body)
+        result = _result(client, issuer, sent.json()["task_id"])
+        assert result["status"] == "branch_unavailable"
+        assert result["route"] == "bank"
+        assert result["bank_data"] is None
+        assert not result["requires_confirmation"]
+
+
+def test_service_uncertain_transfer_recovery(issuer: Ed25519PrivateKey, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет ключ и отсутствие повторной отправки после успешной сверки через подписанные решения."""
+    monkeypatch.setattr(service, "execute", _bank_execution)
+    state = Path(os.environ["AGENT_RUNTIME_STATE_DB"])
+    state.with_suffix(".lost").touch()
+    with TestClient(service._create_app()) as client:
+        thread = client.post(_DIALOGS, headers=_signed(issuer)).json()["thread_id"]
+        path = f"{_DIALOGS}/{thread}/messages"
+        body = json.dumps({"message": "Переведи 250.50 на карту 4276999900001111"}).encode()
+        sent = client.post(path, headers=_signed(issuer, path, "messages:send", body), content=body)
+        draft = _result(client, issuer, sent.json()["task_id"])
+        assert draft["status"] == "awaiting_confirmation"
+        refs = {name: draft["confirmation"][name] for name in ("operation_id", "draft_hash")}
+
+    path = f"{_DIALOGS}/{thread}/decisions"
+    body = json.dumps({**refs, "approved": True}).encode()
+    for expected in ("operation_uncertain", "operation_completed", "operation_completed"):
+        with TestClient(service._create_app()) as client:
+            request = _signed(issuer, path, "operations:decide", body)
+            receipt = client.post(path, headers=request, content=body)
+            assert receipt.status_code == 202
+            result = _result(client, issuer, receipt.json()["task_id"])
+            assert result["status"] == expected
+    attempts = state.with_suffix(".attempts").read_text().splitlines()
+    assert len(attempts) == 2
+    key, first = attempts[0].split()
+    assert key and first == "False"
+    assert attempts[1] == f"{key} True"

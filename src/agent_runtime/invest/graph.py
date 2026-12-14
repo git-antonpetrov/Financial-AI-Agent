@@ -29,6 +29,9 @@ from ..privacy.models import (
 from ..privacy.policies import REDACTED_TAG_REGEX
 from ..privacy.validator import sanitize_exception_message
 from ..shared.models import ModelCallError, validate_approval, validate_identifier
+from ..tools.capabilities import InvestAdapterCapabilities
+from ..tools.connections import ConnectionRegistry
+from ..tools.executor import AdapterRegistry, ToolExecutor
 from .instructions import INVEST_INSTRUCTION
 from .models import (
     REMOTE_ACTIONS,
@@ -49,15 +52,14 @@ from .models import (
     draft_digest,
 )
 from .store import InvestStore
-from .tools import InvestTools, _required_id
-from .trading import PaperTradingAdapter
+from .tools import InvestTools, InvestToolSession, _required_id
 
 _DRAFT_TTL = timedelta(minutes=5)
 _STRATEGY_ACTIONS = {"design_strategy", "revise_strategy", "resume_strategy", "complete_strategy"}
 _PAPER_ACTIONS = {"create_order", "cancel_order"}
 _INTENT_SCHEMA = InvestIntent.model_json_schema()
 _RESULT_MESSAGES: dict[str, tuple[InvestStatus, str]] = {
-    "completed": ("operation_completed", "Операция подтверждена симуляцией."),
+    "completed": ("operation_completed", "Операция подтверждена."),
     "rejected": ("operation_rejected", "Операция отклонена."),
     "cancelled": ("operation_cancelled", "Черновик операции отменён."),
     "sending": ("operation_uncertain", "Результат отправки ещё не подтверждён."),
@@ -90,17 +92,41 @@ class InvestRuntime:
         allow_drafts: bool = True,
         trading: TradingAdapter | None = None,
         privacy_engine: PrivacyEngine | None = None,
+        tool_executor: ToolExecutor | None = None,
+        connection_registry: ConnectionRegistry | None = None,
+        adapter_registry: AdapterRegistry | None = None,
+        capabilities: InvestAdapterCapabilities | None = None,
+        connection_id: str | None = None,
+        provider_id: str | None = None,
     ) -> None:
         """Компилирует подграф для новых запросов, отдельных согласий и сверки."""
         self._service = service
         self._store = store
         self._model = model
         self._allow_drafts = allow_drafts
-        self._paper = trading if trading is not None else PaperTradingAdapter(store)
-        self._tools = InvestTools(service, store, self._paper)
+        self._trading = trading
         self._privacy_engine = privacy_engine
         self._privacy_lock = threading.Lock()
         self._owned_privacy_engine: PrivacyEngine | None = None
+        self._session = InvestToolSession(
+            service=service,
+            store=store,
+            trading=trading,
+            tool_executor=tool_executor,
+            connection_registry=connection_registry,
+            adapter_registry=adapter_registry,
+            capabilities=capabilities,
+            connection_id=connection_id,
+            provider_id=provider_id,
+            privacy_engine=privacy_engine,
+        )
+        self._tools = InvestTools(
+            service,
+            store,
+            trading,
+            tool_session=self._session,
+            capabilities=capabilities,
+        )
         self._finalizer = weakref.finalize(self, _close_optional_engine, self)
         graph = StateGraph(_State)
         graph.add_node("prepare", self._request)
@@ -116,6 +142,7 @@ class InvestRuntime:
         with self._privacy_lock:
             if self._privacy_engine is None and self._owned_privacy_engine is None:
                 self._privacy_engine = privacy_engine
+                self._session.set_privacy_engine(privacy_engine)
 
     def close(self) -> None:
         """Закрывает внутренний ``PrivacyEngine``, если он создавался подграфом."""
@@ -128,9 +155,11 @@ class InvestRuntime:
     def _get_privacy_engine(self) -> PrivacyEngine:
         """Возвращает переданный, активный или лениво созданный ``PrivacyEngine``."""
         if self._privacy_engine is not None:
+            self._session.set_privacy_engine(self._privacy_engine)
             return self._privacy_engine
         active = get_active_privacy_context()
         if active is not None:
+            self._session.set_privacy_engine(active.engine)
             return active.engine
         with self._privacy_lock:
             if self._owned_privacy_engine is None:
@@ -138,6 +167,7 @@ class InvestRuntime:
                 self._owned_privacy_engine = (
                     PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.ephemeral()
                 )
+            self._session.set_privacy_engine(self._owned_privacy_engine)
             return self._owned_privacy_engine
 
     def run(self, message: str, *, client_id: str, thread_id: str) -> InvestResult:
@@ -259,46 +289,51 @@ class InvestRuntime:
             if not self._allow_drafts:
                 raise InvestRejectedError("Для записи стратегии настрой постоянное хранилище инвестиционной ветки.")
             strategy_id = _required_id(intent.strategy_id, "пользовательской стратегии")
-            strategy = self._store.pause_strategy(client_id, strategy_id)
+            self._session.pause_strategy(client_id=client_id, strategy_id=strategy_id)
+            strategy = self._store.strategy(client_id, strategy_id)
             if strategy is None:
                 raise InvestRejectedError("Стратегия владельца не найдена.")
             return _result("operation_completed", "Стратегия приостановлена.", thread_id,
                            {"strategy": _display_details(strategy)})
 
         if action == "reconcile_order":
-            order_id = _required_id(intent.order_id, "учебного поручения")
+            caps = self._session.get_capabilities(client_id)
+            order_id = _required_id(intent.order_id, "торгового поручения")
+            if not caps.supports_reconcile_order:
+                raise InvestRejectedError("Подключённый адаптер не поддерживает сверку торговых заявок.")
             operation = self._owned_order(order_id, client_id)
             return self._reconcile_record(operation)
-        if action == "close_broker_account":
-            raise InvestRejectedError("Адаптер симуляции не поддерживает закрытие брокерского счёта.")
-
         data = self._read(intent, client_id)
-        return _result("invest_read", "Получены данные инвестиционной симуляции.", thread_id, data)
+        return _result("invest_read", "Получены инвестиционные данные.", thread_id, data)
 
     def _read(self, intent: InvestIntent, client_id: str) -> dict[str, Any]:
-        """Выполняет чтение у адаптера либо в локальном журнале владельца."""
+        """Выполняет чтение через ``ToolExecutor`` либо в локальном журнале владельца."""
         action = intent.action
         if action == "portfolio":
-            return self._service.get_portfolio(client_id)
+            return self._session.get_portfolio(client_id)
         if action == "terms":
-            return self._service.get_product_terms()
+            return self._session.get_product_terms(client_id)
         if action == "catalog":
-            return {"catalog": self._service.get_strategies()}
+            return {"catalog": self._session.get_strategies(client_id)}
         if action == "funding_accounts":
-            return {"accounts": self._service.get_funding_accounts(client_id)}
+            return {"accounts": self._session.get_funding_accounts(client_id)}
         if action == "get_strategy_status":
             if intent.strategy_id is not None:
                 return {"strategy": _display_details(self._tools.strategy(client_id, intent.strategy_id))}
             return {"strategy_versions": [_display_details(row) for row in self._store.list_strategies(client_id)]}
         if action == "get_quote":
-            return self._tools.quote_data(intent.instrument)
+            return self._tools.quote_data(intent.instrument, client_id=client_id)
         if action == "list_orders":
             return {"orders": self._store.list_orders(client_id)}
+        cap_out = self._session.get_capabilities_output(client_id)
         return {
-            "simulation": True,
-            "actions": sorted(REMOTE_ACTIONS | _STRATEGY_ACTIONS | _PAPER_ACTIONS),
-            "unsupported": ["broker_close", "exchange", "sell", "market_order", "order_batch"],
-            "instruments": list(self._paper.supported_instruments),
+            "environment": cap_out.environment,
+            "provider_id": cap_out.provider_id,
+            "connection_id": cap_out.connection_id,
+            "read_only": cap_out.read_only,
+            "capabilities": dict(cap_out.capabilities),
+            "supported_instruments": list(cap_out.supported_instruments),
+            "actions": list(cap_out.actions),
             "durable_writes_enabled": self._allow_drafts,
         }
 
@@ -312,13 +347,14 @@ class InvestRuntime:
             return self._tools.strategy_details(intent, client_id, now)
         if intent.action == "create_order":
             return self._tools.order_details(intent, client_id, now)
-        order_id = _required_id(intent.order_id, "учебного поручения")
+        order_id = _required_id(intent.order_id, "торгового поручения")
+        caps = self._session.get_capabilities(client_id)
+        if not caps.supports_cancel_order:
+            raise InvestRejectedError("Подключённый адаптер не поддерживает отмену торговых заявок.")
         order = self._owned_order(order_id, client_id)
-        if order.connection_id != self._paper.connection_id:
-            raise InvestRejectedError("Исходное торговое подключение недоступно.")
-        observed = self._paper.reconcile(order_id, client_id=client_id)
+        observed = self._session.reconcile_order(client_id, order_id, connection_id=order.connection_id, now=now)
         if observed is None or observed.status not in ("open", "partially_filled"):
-            raise InvestRejectedError("У учебного поручения нет подтверждённой открытой части для отмены.")
+            raise InvestRejectedError("У поручения нет подтверждённой открытой части для отмены.")
         return {"order_id": order_id, "status": observed.status, "filled_quantity": observed.filled_quantity}
 
     def _draft(
@@ -333,6 +369,10 @@ class InvestRuntime:
             connection_id=self._connection_id(action), draft_hash="", prepared_at=now, expires_at=now + _DRAFT_TTL,
             details=details,
         )
+        provider = self._session.provider_for(client_id, operation.connection_id)
+        if provider is None:
+            raise InvestRejectedError("Исходный провайдер недоступен.")
+        operation = replace(operation, provider_id=provider)
         operation = replace(operation, draft_hash=draft_digest(operation))
         privacy_engine = self._get_privacy_engine()
         try:
@@ -375,7 +415,11 @@ class InvestRuntime:
             return {"outcome": self._latest(operation)}
         if not self._allow_drafts:
             return {"outcome": _result("invest_rejected", "Постоянное хранилище не настроено.", thread_id)}
-        if operation.connection_id != self._connection_id(operation.action):
+        if (
+            operation.connection_id != self._connection_id(operation.action)
+            or not operation.provider_id
+            or operation.provider_id != self._session.provider_for(operation.client_id, operation.connection_id)
+        ):
             return {"outcome": _result("invest_rejected", "Исходное подключение изменилось.", thread_id)}
         now = datetime.now(UTC)
         if now >= operation.expires_at:
@@ -455,7 +499,12 @@ class InvestRuntime:
                                   instrument=details["instrument"], quantity=details["quantity"])
             return self._tools.order_details(intent, client_id, now)
         order = self._owned_order(details["order_id"], client_id)
-        result = self._paper.reconcile(order.operation_id, client_id=client_id)
+        result = self._session.reconcile_order(
+            client_id,
+            order.operation_id,
+            connection_id=order.connection_id,
+            now=now,
+        )
         if result is None or result.status not in ("open", "partially_filled"):
             raise InvestRejectedError("У поручения больше нет открытой части для отмены.")
         latest = {"order_id": order.operation_id, "status": result.status, "filled_quantity": result.filled_quantity}
@@ -465,7 +514,7 @@ class InvestRuntime:
         """Вызывает исполнителя только после долговечной фиксации согласия и проверки §13."""
         privacy_engine = self._get_privacy_engine()
         try:
-            privacy_engine.verify_draft_binding(
+            verified_binding = privacy_engine.verify_draft_binding(
                 operation_id=operation.operation_id,
                 client_id=operation.client_id,
                 thread_id=operation.thread_id,
@@ -477,7 +526,7 @@ class InvestRuntime:
             if datetime.now(UTC) >= operation.expires_at:
                 raise InvestRejectedError("Срок согласия истёк до отправки операции.")
             if operation.action in REMOTE_ACTIONS:
-                outcome = self._service.execute(operation)
+                outcome = self._session.execute_remote_operation(operation, privacy_binding=verified_binding)
                 if self._store.finish(operation.operation_id, ("sending", "uncertain"), "completed", outcome):
                     privacy_engine.consume_draft_binding(
                         operation_id=operation.operation_id,
@@ -488,7 +537,11 @@ class InvestRuntime:
                         resolved_details=operation.details,
                     )
             elif operation.action == "create_order":
-                result = self._paper.place_order(operation)
+                result = self._session.place_order(
+                    operation,
+                    privacy_binding=verified_binding,
+                    now=datetime.now(UTC),
+                )
                 if not self._store.settle_paper_order(operation, result):
                     raise InvestUncertainError
                 if result.status != "rejected":
@@ -501,7 +554,11 @@ class InvestRuntime:
                         resolved_details=operation.details,
                     )
             else:
-                result = self._paper.cancel(operation)
+                result = self._session.cancel_order(
+                    operation,
+                    privacy_binding=verified_binding,
+                    now=datetime.now(UTC),
+                )
                 if not self._store.settle_paper_order(operation, result):
                     raise InvestUncertainError
                 if result.status != "rejected":
@@ -564,6 +621,8 @@ class InvestRuntime:
         if (
             not hmac.compare_digest(operation.draft_hash, draft_digest(operation))
             or operation.connection_id != self._connection_id(operation.action)
+            or not operation.provider_id
+            or operation.provider_id != self._session.provider_for(operation.client_id, operation.connection_id)
         ):
             return _result("operation_uncertain", "Сверка возможна только по исходному подключению и черновику.",
                            operation.thread_id, _operation_data(operation))
@@ -585,7 +644,11 @@ class InvestRuntime:
             read_only = verified_binding is not None and verified_binding.read_only
             if is_paper:
                 order_id = operation.details.get("order_id", operation.operation_id)
-                result = self._paper.reconcile(order_id, client_id=operation.client_id)
+                result = self._session.reconcile_order(
+                    operation.client_id,
+                    order_id,
+                    connection_id=operation.connection_id,
+                )
                 if result is not None:
                     settled = self._store.settle_paper_order(operation, result)
                     if settled and was_pending and result.status != "rejected":
@@ -598,14 +661,15 @@ class InvestRuntime:
                                 draft_hash=operation.draft_hash,
                                 resolved_details=operation.details,
                             )
-                elif type(self._paper) is PaperTradingAdapter:
-                    self._paper.reject_expired_unplaced_order(operation, journal=self._store)
+                elif getattr(self._trading, "supports_unplaced_local_reconcile", False):
+                    assert self._trading is not None
+                    self._trading.reject_expired_unplaced_order(operation, journal=self._store)  # type: ignore[attr-defined]
             else:
-                if read_only:
-                    read_receipt = getattr(self._service, "read_receipt", None)
-                    outcome = read_receipt(operation) if callable(read_receipt) else None
-                else:
-                    outcome = self._service.reconcile(operation)
+                outcome = self._session.reconcile_remote_operation(
+                    operation,
+                    read_only=read_only,
+                    privacy_binding=verified_binding,
+                )
                 if outcome is not None:
                     if self._store.finish(operation.operation_id, ("sending", "uncertain"), "completed", outcome):
                         if verified_binding is not None and not read_only:
@@ -642,6 +706,12 @@ class InvestRuntime:
         order = self._store.get(order_id)
         if order is None or order.client_id != client_id or order.action != "create_order":
             raise InvestRejectedError("Учебное поручение владельца не найдено.")
+        if (
+            not order.provider_id
+            or order.connection_id != self._session.trading_connection_id
+            or order.provider_id != self._session.provider_for(client_id, order.connection_id)
+        ):
+            raise InvestRejectedError("Исходное торговое подключение недоступно.")
         return order
 
     def _latest(self, operation: InvestOperation) -> InvestResult:
@@ -653,8 +723,10 @@ class InvestRuntime:
         return _operation_result(current)
 
     def _connection_id(self, action: str) -> str:
-        """Выбирает закрепляемое подключение для учебного или продуктового инструмента."""
-        return self._paper.connection_id if action in _PAPER_ACTIONS else self._service.connection_id
+        """Выбирает закрепляемое подключение для торгового или продуктового инструмента."""
+        if action in _PAPER_ACTIONS:
+            return self._session.trading_connection_id
+        return self._session.service_connection_id
 
 
 def _entry(state: _State) -> Literal["prepare", "admit", "reconcile"]:

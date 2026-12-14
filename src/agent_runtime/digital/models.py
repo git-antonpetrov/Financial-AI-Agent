@@ -12,7 +12,13 @@ from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..shared.models import validate_money
+from ..shared.models import (
+    mask_wallet_number as mask_wallet_number,
+    mask_wallet_references as mask_wallet_references,
+    normalize_wallet_identifier as normalize_wallet_identifier,
+    sanitize_wallet_text as sanitize_wallet_text,
+    validate_money,
+)
 
 DigitalStatus = Literal[
     "model_error",
@@ -43,6 +49,7 @@ DigitalAction = Literal[
     "cancel_smart_contract",
     "clarify",
 ]
+DigitalEnvironment = Literal["simulation", "real", "local", "custom"]
 
 DigitalOperationState = Literal["draft", "sending", "uncertain", "completed", "rejected", "cancelled"]
 DigitalContractState = Literal["reserved", "awaiting_events", "executed", "expired", "cancelled", "failed"]
@@ -124,135 +131,6 @@ def validate_contract_token(value: str, *, field_name: str) -> str:
     return cleaned
 
 
-_MASKED_WALLET_PATTERN = re.compile(r"\d{4}\*{4,11}\d{4}")
-_WALLET_SEPARATOR_CHARACTERS = r"\s\-\u00ad\u2010-\u2015\u2212\ufe63\uff0d"
-_WALLET_SEPARATOR_PATTERN = re.compile(rf"[{_WALLET_SEPARATOR_CHARACTERS}]")
-_MASKED_WALLET_IN_TEXT_PATTERN = re.compile(
-    rf"\d{{4}}[{_WALLET_SEPARATOR_CHARACTERS}]*\*{{4,11}}[{_WALLET_SEPARATOR_CHARACTERS}]*\d{{4}}"
-)
-_DIGIT_RUN_PATTERN = re.compile(rf"\d+(?:[{_WALLET_SEPARATOR_CHARACTERS}]+\d+)*")
-_DIGIT_GROUP_PATTERN = re.compile(r"\d+")
-
-
-def mask_wallet_number(wallet_number: object) -> str:
-    """Маскирует номер кошелька из 13–19 цифр, оставляя не более первых и последних четырёх цифр.
-
-    Аргументы:
-        wallet_number: Исходный номер кошелька, уже маскированная строка или произвольное значение.
-
-    Возвращает:
-        Маскированный номер вида ``5987********8765`` или ``****`` для коротких и неподходящих значений.
-    """
-    if wallet_number is None:
-        return "****"
-    cleaned = _WALLET_SEPARATOR_PATTERN.sub("", str(wallet_number))
-    if cleaned.isascii() and _MASKED_WALLET_PATTERN.fullmatch(cleaned) is not None:
-        return f"{cleaned[:4]}********{cleaned[-4:]}"
-    if cleaned.isascii() and cleaned.isdigit() and 13 <= len(cleaned) <= 19:
-        return f"{cleaned[:4]}********{cleaned[-4:]}"
-    return "****"
-
-
-def normalize_wallet_identifier(identifier: str) -> str:
-    """Сводит 13–19-значный номер кошелька с разделителями к компактной цифровой строке.
-
-    Аргументы:
-        identifier: Строковый идентификатор или номер кошелька получателя.
-
-    Возвращает:
-        Компактную строку цифр при 13–19 ASCII-цифрах либо очищенный исходный идентификатор.
-    """
-    cleaned = identifier.strip()
-    compact = _WALLET_SEPARATOR_PATTERN.sub("", cleaned)
-    if compact.isascii() and compact.isdigit() and 13 <= len(compact) <= 19:
-        return compact
-    return cleaned
-
-
-def sanitize_wallet_text(text: str | None, *, raw_wallet: str | None = None) -> str | None:
-    """Маскирует номера кошельков и карт (13–19 цифр), если они встретились в тексте.
-
-    Аргументы:
-        text: Исходный текст или ``None``.
-        raw_wallet: Явный номер кошелька, который также требуется заменить на маску.
-
-    Возвращает:
-        Текст с замаскированными номерами кошельков либо ``None``.
-    """
-    if text is None:
-        return None
-    sanitized = text
-    if raw_wallet and sum(ch.isdigit() for ch in raw_wallet) >= 12:
-        sanitized = sanitized.replace(raw_wallet, mask_wallet_number(raw_wallet))
-    return mask_wallet_references(sanitized)[0]
-
-
-def mask_wallet_references(text: str) -> tuple[str, dict[str, str | None]]:
-    """Скрывает 13–19-значные номера кошельков и возвращает соответствия однозначных масок.
-
-    Аргументы:
-        text: Исходный текст сообщения или описания.
-
-    Возвращает:
-        Кортеж ``(маскированный_текст, словарь_соответствий)``, где неоднозначные маски
-        помечены значением ``None``.
-    """
-    parts: list[str] = []
-    references: dict[str, str | None] = {}
-    cursor = 0
-    for run in _DIGIT_RUN_PATTERN.finditer(text):
-        for begin, end, unambiguous in _wallet_spans(run.group()):
-            start, stop = run.start() + begin, run.start() + end
-            digits = "".join(character for character in text[start:stop] if character.isdecimal())
-            mask = mask_wallet_number(digits) if unambiguous and digits.isascii() else "****"
-            if unambiguous and digits.isascii() and mask != "****":
-                previous = references.setdefault(mask, digits)
-                if previous != digits:
-                    references[mask] = None
-            parts.extend((text[cursor:start], mask))
-            cursor = stop
-    for existing in _MASKED_WALLET_IN_TEXT_PATTERN.finditer(text):
-        mask = mask_wallet_number(existing.group())
-        if mask in references:
-            references[mask] = None
-    parts.append(text[cursor:])
-    return "".join(parts), references
-
-
-def _wallet_spans(run: str) -> list[tuple[int, int, bool]]:
-    """Объединяет пересечения кандидатов 13–19 цифр и помечает неоднозначные области."""
-    groups = list(_DIGIT_GROUP_PATTERN.finditer(run))
-    spans: list[tuple[int, int, bool]] = []
-    for start, first in enumerate(groups):
-        first_size = len(first.group())
-        if 13 <= first_size <= 19:
-            _add_wallet_span(spans, first.start(), first.end())
-        if not 4 <= first_size <= 6:
-            continue
-        total = first_size
-        for offset, group in enumerate(groups[start + 1 : start + 6], 1):
-            size = len(group.group())
-            total += size
-            if total > 19:
-                break
-            if total >= 13 and (size <= 7 or (offset == 1 and size <= 15)):
-                _add_wallet_span(spans, first.start(), group.end())
-            if not 3 <= size <= 8:
-                break
-    if not spans and len(groups) > 1 and 13 <= sum(len(group.group()) for group in groups) <= 19:
-        return [(0, len(run), False)]
-    return spans
-
-
-def _add_wallet_span(spans: list[tuple[int, int, bool]], start: int, stop: int) -> None:
-    """Добавляет непересекающийся фрагмент либо скрывает объединённую неоднозначную область."""
-    if spans and start < spans[-1][1]:
-        previous_start, previous_stop, _ = spans[-1]
-        spans[-1] = (previous_start, max(previous_stop, stop), False)
-    else:
-        spans.append((start, stop, True))
-
-
 class DigitalResult(TypedDict):
     """Возвращает сериализуемый итог цифрового подграфа для Supervisor."""
 
@@ -279,6 +157,12 @@ class DigitalAdapterCapabilities:
     allowed_on_execute: tuple[str, ...] = ALLOWED_ON_EXECUTE
     allowed_on_expire: tuple[str, ...] = ALLOWED_ON_EXPIRE
     allowed_trusted_oracles: tuple[str, ...] = ALLOWED_TRUSTED_ORACLES
+    supports_contract_authoring: bool = True
+    supports_dsl_sandbox: bool = True
+    supports_template_catalog: bool = True
+    supports_local_contract_hash: bool = True
+    read_only: bool = False
+    environment: DigitalEnvironment = "simulation"
 
 
 class StructuredDealConditions(BaseModel):
@@ -481,6 +365,7 @@ class DigitalOperation:
     nonce: str | None = None
     sent_at: datetime | None = None
     result: dict[str, Any] | None = None
+    provider_id: str | None = None
 
 
 @runtime_checkable
@@ -570,4 +455,6 @@ def draft_digest(operation: DigitalOperation) -> str:
         "contract_hash": operation.contract_hash,
         "details": operation.details,
     }
+    if operation.provider_id is not None:
+        fields["provider_id"] = operation.provider_id
     return hashlib.sha256(canonical_json(fields).encode("utf-8")).hexdigest()

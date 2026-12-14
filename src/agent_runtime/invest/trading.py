@@ -34,6 +34,11 @@ class PaperTradingAdapter:
         self._store = store
         self._clock = clock or _utc_now
 
+    @property
+    def supports_unplaced_local_reconcile(self) -> bool:
+        """Подтверждает поддержку локального снятия зависшего резерва только штатным бумажным адаптером."""
+        return type(self) is PaperTradingAdapter
+
     def quote(self, instrument: str, *, now: datetime) -> Quote:
         """Возвращает котировку из учебного каталога с ограниченным сроком действия."""
         if instrument not in _QUOTES:

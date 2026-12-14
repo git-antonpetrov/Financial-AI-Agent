@@ -1479,6 +1479,7 @@ def test_http_fund_withdraw_guards_lost_response_and_connection_reconcile(
         base_stuck = DigitalOperation(
             operation_id="wd-recover-1",
             thread_id="t-wd-rec",
+            provider_id="digital-provider",
             client_id="alice",
             action="withdraw",
             connection_id=service.connection_id,
@@ -1519,8 +1520,20 @@ def test_http_fund_withdraw_guards_lost_response_and_connection_reconcile(
                 )
             )
             rdb.commit()
+        # Без привязки допускается только GET, даже когда сервер готов выполнить компенсацию.
+        fault_state["seen_requests"].clear()
+        waiting = right_rt.reconcile_operation("wd-recover-1", client_id="alice")
+        assert waiting["status"] == "operation_uncertain"
+        assert [item[0] for item in fault_state["seen_requests"]] == ["GET"]
+        fault_state["seen_requests"].clear()
+        right_rt._get_privacy_engine().create_draft_binding(
+            operation_id=stuck_draft.operation_id, thread_id=stuck_draft.thread_id,
+            client_id=stuck_draft.client_id, domain="digital", draft_hash=stuck_hash,
+            resolved_details=wd_details, tokens=(), ttl_seconds=180,
+        )
         recovered_wd = right_rt.reconcile_operation("wd-recover-1", client_id="alice")
         assert recovered_wd["status"] == "operation_rejected"
+        assert [item[0] for item in fault_state["seen_requests"]] == ["GET", "POST"]
         assert recovered_wd["digital_data"]["result"]["reason_code"] == "bank_movement_absent"
         with Session(ruble_engine) as rdb:
             assert rdb.get(Wallet, "wallet-alice").balance == Decimal("8200.00")
@@ -2364,6 +2377,7 @@ def test_runtime_guards_resume_expiry_execute_corruption_and_dialog_reset(
         now_dt = clock_state["now"]
         bad_base = DigitalOperation(
             operation_id="op-corrupt-1",
+            provider_id="digital-provider",
             thread_id="t-corrupt",
             client_id="alice",
             action="transfer",
