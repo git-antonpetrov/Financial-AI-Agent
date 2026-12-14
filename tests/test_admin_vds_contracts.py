@@ -251,22 +251,6 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
                 assert await server.check_totp_enrolled(db, username="auditor") is True
                 assert await server.check_totp_enrolled(db, username="operator") is False
 
-                k1 = rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key().public_bytes(
-                    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-                ).decode("utf-8")
-                k2 = rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key().public_bytes(
-                    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-                ).decode("utf-8")
-                k3 = rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key().public_bytes(
-                    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-                ).decode("utf-8")
-                agent = await crud.register_agent(db, "agent-susp", k1)
-                agent.status = "suspended"
-                await db.commit()
-                agent_after_reg = await crud.register_agent(db, "agent-susp", k2)
-                assert agent_after_reg.status == "suspended"
-                agent_after_rot, _ = await crud.rotate_agent_key(db, "agent-susp", k3)
-                assert agent_after_rot.status == "suspended"
 
         asyncio.run(_check_crud_and_totp())
     finally:

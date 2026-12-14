@@ -22,11 +22,11 @@ from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from src.common.crl import parse_serial_number
-from src.common.rag_wire import request_payload, response_receipt
+from src.common.rag_wire import REPORT_PATH, REQUEST_PATH, SUBGRAPHS, TOPICS, request_payload, response_receipt
 
 try:
     from db.database import get_db
-    from db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
+    from db.models import MAX_RAG_EVENT_CHARS, AgentRequest, AuditLog, Document
     from security import (
         ReplayStoreUnavailable,
         record_admin_nonce_if_new,
@@ -37,7 +37,7 @@ try:
     )
 except ImportError:
     from ..db.database import get_db
-    from ..db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
+    from ..db.models import MAX_RAG_EVENT_CHARS, AgentRequest, AuditLog, Document
     from ..security import (
         ReplayStoreUnavailable,
         record_admin_nonce_if_new,
@@ -108,7 +108,7 @@ class _ApprovedDocument:
 
 def is_rag_read(method: str, path: str) -> bool:
     """Определяет точные методы и пути выделенного клиента поиска."""
-    return (method == "POST" and path == SEARCH_PATH) or (
+    return (method == "POST" and path in (SEARCH_PATH, REPORT_PATH, REQUEST_PATH)) or (
         method == "GET" and _SOURCE_REQUEST.fullmatch(path) is not None
     )
 
@@ -162,10 +162,8 @@ def _signed_request(request: Request, body: bytes) -> tuple[str, bytes]:
 
 
 async def _verified_request(request: Request, body: bytes) -> tuple[str, bytes]:
-    """Запоминает в процессе API только время успешной проверки запроса и одноразовости nonce."""
-    verified = await run_in_threadpool(_signed_request, request, body)
-    request.app.state.rag_verified_at = (datetime.now(UTC), time.monotonic())
-    return verified
+    """Выносит проверку сертификата и подписи из основного цикла."""
+    return await run_in_threadpool(_signed_request, request, body)
 
 
 async def _request_body(request: Request, limit: int) -> bytes:
@@ -409,3 +407,100 @@ async def read_rag_source(
     if not docs or docs[0].version != version:
         raise HTTPException(status_code=404, detail="Источник недоступен", headers=_NO_STORE)
     return _sign_response(PlainTextResponse(docs[0].body), nonce, canonical)
+
+
+_Count = Annotated[int, Field(ge=0, le=2**63 - 1)]
+
+
+class Totals(BaseModel):
+    """Показывает завершённые задания с момента запуска."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+    processed: _Count
+    errors: _Count
+    average_ms: float | None = Field(ge=0)
+
+
+class Subgraph(Totals):
+    """Принимает показатели одного маршрута ядра."""
+
+    name: str
+
+
+class RuntimeReport(Totals):
+    """Принимает только агрегаты текущего процесса без идентификаторов и пользовательских полей."""
+
+    started_at: datetime
+    healthy: bool
+    authorized_api: bool
+    active_dialogs: _Count
+    running: _Count
+    queued: _Count
+    subgraphs: list[Subgraph] = Field(max_length=len(SUBGRAPHS))
+
+
+class Core(RuntimeReport):
+    """Добавляет к отчёту серверное время проверки связи."""
+
+    checked_at: datetime
+
+
+@router.post(REPORT_PATH)
+async def runtime_report(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> Response:
+    """Подтверждает доступ к таблице документов без извлечения текстов."""
+    body = await _request_body(request, 4096)
+    nonce, canonical = await _verified_request(request, body)
+    now = datetime.now(UTC)
+    try:
+        report = RuntimeReport.model_validate_json(body)
+        names = [item.name for item in report.subgraphs]
+        if len(names) != len(set(names)) or not set(names).issubset(SUBGRAPHS):
+            raise ValueError
+        if report.started_at.tzinfo is None or report.started_at > now:
+            raise ValueError
+        for item in [report, *report.subgraphs]:
+            if item.errors > item.processed or bool(item.processed) != (item.average_ms is not None):
+                raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Некорректный отчёт", headers=_NO_STORE) from None
+    await db.execute(select(Document.id).where(Document.agent_name == _CORPUS).limit(1))
+    response = _sign_response(JSONResponse({"ok": True}), nonce, canonical)
+    core = Core(checked_at=now, **report.model_dump())
+    request.app.state.runtime_report = (core, time.monotonic())
+    return response
+
+
+class TopicRequest(BaseModel):
+    """Не допускает передачи произвольного обоснования из диалога."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    topic: str
+
+
+@router.post(REQUEST_PATH)
+async def suggest_document(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> Response:
+    """Сериализует конкурирующие заявки по теме и сохраняет одну ожидающую запись."""
+    body = await _request_body(request, 256)
+    nonce, canonical = await _verified_request(request, body)
+    try:
+        topic = TopicRequest.model_validate_json(body).topic
+        if topic not in TOPICS:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Недопустимая тема", headers=_NO_STORE) from None
+    async with db.begin():
+        if db.get_bind().dialect.name == "postgresql":
+            await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("rag-topic:" + topic))))
+        pending = await db.execute(select(AgentRequest.id).where(
+            AgentRequest.agent_name == _CORPUS,
+            AgentRequest.document_name_ru == topic,
+            AgentRequest.status == "pending",
+        ).limit(1))
+        if pending.first() is None:
+            db.add(AgentRequest(
+                agent_name=_CORPUS, document_name_ru=topic, document_name_en=topic.replace("ФЗ", "FZ"),
+                justification_ru="Ядро не нашло выдержок по запросу с упоминанием закона.",
+                justification_en="The core found no excerpts for a query mentioning this law.",
+                status="pending",
+            ))
+    return _sign_response(JSONResponse({"ok": True}), nonce, canonical)

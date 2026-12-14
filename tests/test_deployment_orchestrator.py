@@ -53,7 +53,6 @@ def test_setup_vds_security_env_creates_and_hardens_env(tmp_path):
     assert "ADMIN_TOTP_SECRET=JBSWY3DPEHPK3PXP" not in env_content
     assert "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=" not in env_content
     assert "ALLOWED_MTLS_SUBJECTS=superadmin-workstation" in env_content
-    assert "bootstrap_token_bank_agent_secret" not in env_content
     assert "minio_secret_key_placeholder" not in env_content
 
 
@@ -175,7 +174,6 @@ def test_setup_keeps_random_secrets_and_fills_empty_mtls_subjects(tmp_path):
                 "ADMIN_TOTP_SECRET=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
                 "MINIO_ACCESS_KEY=minio_access_key_placeholder",
                 "MINIO_SECRET_KEY=minio_secret_key_placeholder",
-                "AGENT_BANK_BOOTSTRAP_TOKEN=bootstrap_token_bank_agent_secret",
                 'JWT_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----"',
                 'JWT_PUBLIC_KEY="-----BEGIN PUBLIC KEY-----\\nabc\\n-----END PUBLIC KEY-----"',
             ]
@@ -194,7 +192,6 @@ def test_setup_keeps_random_secrets_and_fills_empty_mtls_subjects(tmp_path):
     assert "JBSWY3DPEHPK3PXP" not in first
     assert "minio_access_key_placeholder" not in first
     assert "minio_secret_key_placeholder" not in first
-    assert "bootstrap_token_bank_agent_secret" not in first
     postgres_password = _env_value(first, "POSTGRES_PASSWORD")
     encryption_key = _env_value(first, "DATA_ENCRYPTION_KEY")
 

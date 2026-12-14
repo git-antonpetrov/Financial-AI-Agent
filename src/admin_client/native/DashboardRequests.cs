@@ -6,7 +6,7 @@ namespace FinancialAdmin;
 /// <summary>Обрабатывает одиночные и групповые решения по заявкам на документы.</summary>
 public sealed partial class MainWindow
 {
-    /// <summary>Хранит исходные локализованные поля заявки и имя агента для очереди RAG.</summary>
+    /// <summary>Хранит исходные локализованные поля заявки и коллекцию для очереди RAG.</summary>
     private sealed record AgentRequest(long Id, string AgentName, string DocumentNameRu,
         string DocumentNameEn, string JustificationRu, string JustificationEn, string Status);
 
@@ -190,7 +190,7 @@ public sealed partial class MainWindow
         body.Child = Stack(Stack(cards.ToArray()), notice, confirm);
         dialog.Closing += (_, e) => e.Cancel = !body.IsEnabled && Authenticated;
         if (dialog.ShowDialog() == true)
-            QueueFiles(requests.Select(item => (files[item.Id], item.AgentName)), "Одобрение заявки агента");
+            QueueFiles(requests.Select(item => (files[item.Id], item.AgentName)), "Одобрение заявки RAG");
         return Task.CompletedTask;
 
         // Не допускает повторного POST или смены файла, пока сервер принимает решение.

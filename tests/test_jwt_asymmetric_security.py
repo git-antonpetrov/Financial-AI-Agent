@@ -161,16 +161,12 @@ def test_validate_production_env():
     # Сохраняем исходное окружение
     saved_env = {k: os.environ.get(k) for k in [
         "JWT_PRIVATE_KEY", "JWT_PRIVATE_KEY_PATH",
-        "AGENT_DIGITAL_BOOTSTRAP_TOKEN", "AGENT_BANK_BOOTSTRAP_TOKEN",
-        "AGENT_INVEST_BOOTSTRAP_TOKEN", "AGENT_MAIN_BOOTSTRAP_TOKEN"
     ]}
 
     try:
         # Убираем приватные ключи
         os.environ.pop("JWT_PRIVATE_KEY", None)
         os.environ.pop("JWT_PRIVATE_KEY_PATH", None)
-        for a in ["DIGITAL", "BANK", "INVEST", "MAIN"]:
-            os.environ[f"AGENT_{a}_BOOTSTRAP_TOKEN"] = "token"
 
         with pytest.raises(RuntimeError) as exc_info:
             test_settings.validate_production_env()

@@ -43,6 +43,8 @@
         }
 
         abort @retired_client
+        @runtime_internal path_regexp (?i)^/+api/+v1/+rag/+(runtime-report|requests)/*$
+        respond @runtime_internal 404
 
         # header_up удаляет поле после записи, поэтому маска там стирает
         # уже проверенные значения. Подделку снимает request_header.

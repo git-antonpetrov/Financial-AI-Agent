@@ -58,7 +58,7 @@ GRANT USAGE ON SCHEMA public TO vector_app;
 -- ALTER TABLE переносит и привязанные к столбцам последовательности SERIAL.
 SELECT format('ALTER TABLE public.%I OWNER TO admin_app', relname)
 FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p')
-    AND relname IN ('documents','agent_requests','agents','agent_keys','audit_logs','system_settings')
+    AND relname IN ('documents','agent_requests','audit_logs','system_settings')
     AND relowner <> 'admin_app'::regrole \gexec
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, vector_app;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, vector_app;

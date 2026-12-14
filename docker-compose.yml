@@ -366,10 +366,6 @@ services:
       - VERTEX_PROJECT=${VERTEX_PROJECT:-}
       - CONTENTAI_USERNAME=${CONTENTAI_USERNAME:-}
       - CONTENTAI_PASSWORD=${CONTENTAI_PASSWORD:-}
-      - AGENT_BANK_BOOTSTRAP_TOKEN=${AGENT_BANK_BOOTSTRAP_TOKEN:-}
-      - AGENT_DIGITAL_BOOTSTRAP_TOKEN=${AGENT_DIGITAL_BOOTSTRAP_TOKEN:-}
-      - AGENT_INVEST_BOOTSTRAP_TOKEN=${AGENT_INVEST_BOOTSTRAP_TOKEN:-}
-      - AGENT_MAIN_BOOTSTRAP_TOKEN=${AGENT_MAIN_BOOTSTRAP_TOKEN:-}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
     volumes:
       - ./data:/app/data:ro
@@ -477,6 +473,14 @@ services:
       - CHUNK_SLEEP_SECONDS=${CHUNK_SLEEP_SECONDS:-10}
       - CHUNK_SIZE=${CHUNK_SIZE:-1000}
       - CHUNK_OVERLAP=${CHUNK_OVERLAP:-100}
+    tmpfs:
+      - /run/vector-health:size=64k,mode=1777,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD", "python", "-I", "-B", "-c", "import os,time;raise SystemExit(not 0 <= time.time()-os.stat('/run/vector-health/progress').st_mtime < 180)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     volumes:
       - ./data:/app/data:ro
       - ca_public:/certs:ro

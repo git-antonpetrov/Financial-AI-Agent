@@ -104,6 +104,12 @@ def reject_known_placeholder_secrets(extra: Mapping[str, str] | None = None) -> 
     if extra:
         pairs.extend((str(name), str(value)) for name, value in extra.items())
     for name, value in pairs:
+        # Устаревшие переменные не читаются сервисами, но могут остаться в .env после обновления.
+        if name in {
+            "AGENT_DIGITAL_BOOTSTRAP_TOKEN", "AGENT_BANK_BOOTSTRAP_TOKEN", "AGENT_INVEST_BOOTSTRAP_TOKEN",
+            "AGENT_MAIN_BOOTSTRAP_TOKEN", "AGENT_ORACLE_BOOTSTRAP_TOKEN", "ORACLE_BOOTSTRAP_TOKEN",
+        }:
+            continue
         if not _name_carries_secret(name):
             continue
         if is_known_placeholder_secret(name, value):

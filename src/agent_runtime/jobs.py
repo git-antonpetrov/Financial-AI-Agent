@@ -1,17 +1,22 @@
 """Хранит диалоги и ограниченную очередь запросов одного экземпляра внутреннего API."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
 import hmac
 import json
 import os
 from pathlib import Path
 import stat
 from threading import Condition, Event, Thread
+import time
 from typing import Any, Iterator
 from uuid import uuid4
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from src.common.rag_wire import SUBGRAPHS
 
 from . import jobs_worker
 from .privacy import sanitize_log_text
@@ -57,6 +62,26 @@ def _json(value: Any) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()
 
 
+@dataclass
+class _Totals:
+    """Накапливает число и длительность завершённых заданий текущего процесса."""
+
+    processed: int = 0
+    errors: int = 0
+    seconds: float = 0
+
+    def record(self, status: str, duration: float) -> None:
+        """Учитывает результат после фиксации в очереди."""
+        self.processed += 1
+        self.errors += int(status != "succeeded")
+        self.seconds += duration
+
+    def snapshot(self) -> dict[str, int | float | None]:
+        """Оставляет среднее время неизвестным до первого результата."""
+        return dict(processed=self.processed, errors=self.errors,
+                    average_ms=round(self.seconds * 1000 / self.processed, 2) if self.processed else None)
+
+
 class Jobs:
     """Сериализует доступ к очереди, сохраняя параллелизм между диалогами."""
 
@@ -85,6 +110,9 @@ class Jobs:
         self._timeout = timeout
         self._capacity = capacity
         self._condition = Condition()
+        self._started_at = datetime.now(UTC).isoformat()
+        self._total = _Totals()
+        self._routes = {name: _Totals() for name in SUBGRAPHS}
         self._stop = Event()
         self._failed = Event()
         self._threads = [Thread(target=self._worker, name=f"jobs-{i}") for i in range(workers)] if enabled else []
@@ -164,6 +192,21 @@ class Jobs:
             self._fail()
             return False
         return True
+
+    def metrics(self) -> dict[str, Any]:
+        """Считает активными диалоги с ожидающими или выполняемыми заданиями."""
+        with self._condition:
+            healthy = self.healthy()
+            row = self._db.execute(
+                """SELECT count(distinct thread_id), count(*) FILTER (WHERE status='running'),
+                          count(*) FILTER (WHERE status='queued')
+                   FROM job_tasks WHERE status IN ('queued', 'running')"""
+            ).fetchone()
+            return dict(
+                started_at=self._started_at, healthy=healthy, authorized_api=bool(self._threads),
+                active_dialogs=row[0], running=row[1], queued=row[2], **self._total.snapshot(),
+                subgraphs=[dict(name=name, **counts.snapshot()) for name, counts in self._routes.items()],
+            )
 
     def healthy(self) -> bool:
         """Проверяет обработчики и доступность таблиц сервиса."""
@@ -350,6 +393,7 @@ class Jobs:
                     if not row:
                         self._condition.wait()
                         continue
+                start = time.monotonic()
                 try:
                     params = json.loads(self._open(row, b"in"))
                     if self._process is None:
@@ -358,6 +402,8 @@ class Jobs:
                         status, error, raw = self._process.run(params, self._timeout, self._stop)
                 except InvalidTag:
                     status, error, raw = "failed", "invalid_payload", None
+                duration = time.monotonic() - start
+                route = json.loads(raw).get("route") if raw is not None else None
                 safe_error = sanitize_log_text(error) if isinstance(error, str) else error
                 aad = b"out" + row["owner"] + row["request_id"] + _json([row["thread_id"], row["task_id"]])
                 result = self._seal(raw, aad) if raw is not None else None
@@ -366,6 +412,9 @@ class Jobs:
                         "UPDATE job_tasks SET status=%s, error=%s, payload=%s WHERE task_id=%s",
                         (status, safe_error, result, row["task_id"]),
                     )
+                    self._total.record(status, duration)
+                    if isinstance(route, str) and route in self._routes:
+                        self._routes[route].record(status, duration)
                     if self._stop.is_set() or not self._process_ready():
                         return
         except Exception:

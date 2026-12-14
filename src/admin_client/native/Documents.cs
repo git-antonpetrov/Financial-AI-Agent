@@ -27,17 +27,17 @@ public sealed partial class MainWindow
         public Action? Refresh { get; set; }
     }
 
-    /// <summary>Показывает полное имя агента в очереди и заявках.</summary>
+    /// <summary>Показывает название коллекции в очереди и заявках.</summary>
     private string AgentName(string name) => name.ToLowerInvariant() switch
     {
-        "main" => T("Главный агент", "Main agent"),
-        "bank" => T("Банковский агент", "Banking agent"),
-        "invest" => T("Инвестиционный агент", "Investment agent"),
-        "digital" => T("Цифровой агент", "Digital agent"),
+        "main" => T("Основная", "General"),
+        "bank" => T("Банк", "Banking"),
+        "invest" => T("Инвестиции", "Investments"),
+        "digital" => T("Цифровой рубль", "Digital ruble"),
         _ => name
     };
 
-    /// <summary>Выбирает агента и показывает список документов с независимыми статусами.</summary>
+    /// <summary>Выбирает коллекцию и показывает список документов с независимыми статусами.</summary>
     private FrameworkElement DocumentsPage()
     {
         var tabs = new WrapPanel();
@@ -73,7 +73,19 @@ public sealed partial class MainWindow
         choose.VerticalAlignment = VerticalAlignment.Center;
         var description = Stack(LabelText(AgentName(selectedAgent), 20, "Text", true),
             LabelText(T("Можно выбрать несколько документов одновременно.", "Select one or more documents."), 14, "Muted"));
-        var upload = Card(Stack(DashboardRow(description, choose), LabelText(reasonLabel, 13, "Muted"), reason));
+        var fields = Stack(LabelText(reasonLabel, 13, "Muted"), reason);
+        fields.Visibility = Visibility.Collapsed;
+        string add = T("Добавить основание для загрузки", "Add upload reason");
+        var toggle = new Button { Content = add, HorizontalAlignment = HorizontalAlignment.Left };
+        toggle.Click += (_, _) =>
+        {
+            bool open = fields.Visibility == Visibility.Collapsed;
+            fields.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            toggle.Content = open ? T("Убрать основание", "Remove reason") : add;
+            if (open) reason.Focus();
+            else reason.Clear();
+        };
+        var upload = Card(Stack(DashboardRow(description, choose), toggle, fields));
 
         var queue = Stack(uploads.Select(UploadRow).ToArray());
         if (uploads.Count == 0)
@@ -209,7 +221,7 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>Передаёт файл, имя агента и основание без секретов сеанса.</summary>
+    /// <summary>Передаёт файл, коллекцию и основание без секретов сеанса.</summary>
     private async Task<string> UploadAsync(Upload item, CancellationToken token)
     {
         using var file = File.OpenRead(item.Path);

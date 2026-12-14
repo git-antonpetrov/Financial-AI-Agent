@@ -146,11 +146,6 @@ class Settings:
     POSTGRES_SSLMODE: str = os.getenv("POSTGRES_SSLMODE", "verify-full").strip()
     PROXY_INTERNAL_SECRET: str = os.getenv("PROXY_INTERNAL_SECRET", "").strip()
 
-    AGENT_DIGITAL_BOOTSTRAP_TOKEN: str = os.getenv("AGENT_DIGITAL_BOOTSTRAP_TOKEN", "")
-    AGENT_BANK_BOOTSTRAP_TOKEN: str = os.getenv("AGENT_BANK_BOOTSTRAP_TOKEN", "")
-    AGENT_INVEST_BOOTSTRAP_TOKEN: str = os.getenv("AGENT_INVEST_BOOTSTRAP_TOKEN", "")
-    AGENT_MAIN_BOOTSTRAP_TOKEN: str = os.getenv("AGENT_MAIN_BOOTSTRAP_TOKEN", "")
-
     PRIVATE_KEY: str = ""
     PUBLIC_KEY: str = ""
     SERVER_CERT: str = ""
@@ -406,12 +401,6 @@ class Settings:
         if ca_cert_path and not os.path.isfile(ca_cert_path):
             missing.append(f"Файл ROOT_CA_CERT_PATH не найден на диске: {ca_cert_path}")
 
-        for agent in ["DIGITAL", "BANK", "INVEST", "MAIN"]:
-            if not getattr(self, f"AGENT_{agent}_BOOTSTRAP_TOKEN", None) and not os.getenv(
-                f"AGENT_{agent}_BOOTSTRAP_TOKEN"
-            ):
-                missing.append(f"AGENT_{agent}_BOOTSTRAP_TOKEN")
-
         data_key = self.DATA_ENCRYPTION_KEY or os.getenv("DATA_ENCRYPTION_KEY", "")
         if not data_key:
             missing.append("DATA_ENCRYPTION_KEY (обязательно для шифрования данных при хранении / Data at Rest)")
@@ -453,16 +442,6 @@ class Settings:
                 "ADMIN_TOTP_SECRET не задан в .env. Сервер ожидает загрузку секрета "
                 "из зашифрованной базы данных или первичную привязку 2FA (onboarding).",
             )
-
-    def get_bootstrap_token(self, agent_name: str) -> str | None:
-        """Возвращает bootstrap-токен для указанного агента."""
-        tokens = {
-            "digital": self.AGENT_DIGITAL_BOOTSTRAP_TOKEN,
-            "bank": self.AGENT_BANK_BOOTSTRAP_TOKEN,
-            "invest": self.AGENT_INVEST_BOOTSTRAP_TOKEN,
-            "main": self.AGENT_MAIN_BOOTSTRAP_TOKEN,
-        }
-        return tokens.get(agent_name)
 
 
 settings = Settings()
@@ -921,12 +900,6 @@ def calculate_key_fingerprint(public_key_pem: str) -> str:
         return "sha256:unknown"
 
 
-def generate_key_id(agent_name: str, public_key_pem: str) -> str:
-    """Генерирует уникальный идентификатор ключа (Key ID / kid) на основе имени и хэша ключа."""
-    digest = hashlib.sha256(public_key_pem.strip().encode("utf-8")).hexdigest()[:12]
-    return f"{agent_name}-{digest}"
-
-
 # Локальное хранилище отозванных сертификатов и ключей для тестов и отказоустойчивости при сбое Redis
 _revoked_certs_memory: set[str] = set()
 
@@ -954,134 +927,6 @@ def _redis_unavailable(detail: str, cause: Exception | None = None) -> HTTPExcep
     if cause is not None:
         error.__cause__ = cause
     return error
-
-
-def revoke_agent_key_in_redis(
-    agent_name: str,
-    kid: str | None = None,
-    ttl_seconds: int = 86400 * 90,
-    redis_conn=None,
-) -> None:
-    """Записывает отзыв ключа агента в Redis и в локальную память.
-
-    Аргументы:
-        agent_name: Имя агента. Пустая строка не создаёт ключ агента.
-        kid: Идентификатор конкретного ключа. Пустое значение отзывает агента целиком.
-        ttl_seconds: Срок записи в Redis, в секундах.
-        redis_conn: Клиент Redis. Без него берётся общий клиент процесса.
-
-    Вызывает:
-        HTTPException: Строгий режим включён, а Redis не записал отзыв.
-
-    Побочные эффекты:
-        Пишет ключи revoked:agent и revoked:agent_key и публикует security:revocations.
-    """
-    client = redis_conn or redis_blacklist
-    a_clean = agent_name.strip().lower() if agent_name else ""
-    if a_clean:
-        _revoked_certs_memory.add(f"agent:{a_clean}")
-    if kid:
-        _revoked_certs_memory.add(f"agent_key:{kid}")
-    if client is None:
-        if _strict_security_enabled():
-            raise _redis_unavailable("Отзыв ключа агента не записан: Redis недоступен")
-        return
-    try:
-        if kid:
-            client.setex(f"revoked:agent_key:{kid}", ttl_seconds, "revoked")
-            try:
-                client.publish("security:revocations", f"agent_key:{kid}")
-            except Exception as publish_error:
-                log_warning("Безопасность", f"Сбой публикации в Redis PubSub: {publish_error}")
-        if a_clean:
-            client.setex(f"revoked:agent:{a_clean}", ttl_seconds, "revoked")
-            try:
-                client.publish("security:revocations", f"agent:{a_clean}")
-            except Exception as publish_error:
-                log_warning("Безопасность", f"Сбой публикации в Redis PubSub: {publish_error}")
-    except Exception as error:
-        log_error("Безопасность", f"Ошибка сохранения отзыва ключа агента в Redis: {error}")
-        if _strict_security_enabled():
-            raise _redis_unavailable("Отзыв ключа агента не записан", error) from error
-
-
-def is_agent_key_revoked_in_redis(agent_name: str, kid: str | None = None, redis_conn=None) -> bool:
-    """Проверяет отзыв ключа агента в памяти процесса и в Redis.
-
-    Аргументы:
-        agent_name: Имя агента.
-        kid: Идентификатор ключа. Пустое значение проверяет только агента.
-        redis_conn: Клиент Redis. Без него берётся общий клиент процесса.
-
-    Возвращает:
-        True, если агент или ключ есть в списке отзыва.
-
-    Вызывает:
-        HTTPException: Строгий режим включён, а Redis не ответил на проверку.
-    """
-    a_clean = agent_name.strip().lower() if agent_name else ""
-    if kid and f"agent_key:{kid}" in _revoked_certs_memory:
-        return True
-    if a_clean and f"agent:{a_clean}" in _revoked_certs_memory:
-        return True
-    client = redis_conn or redis_blacklist
-    if client is None:
-        if _strict_security_enabled():
-            raise _redis_unavailable("Проверка отзыва ключа агента недоступна")
-        return False
-    try:
-        if kid and client.exists(f"revoked:agent_key:{kid}") in (1, True, "1"):
-            return True
-        if a_clean and client.exists(f"revoked:agent:{a_clean}") in (1, True, "1"):
-            return True
-    except Exception as error:
-        log_warning("Безопасность", f"Ошибка проверки отзыва агента в Redis: {error}")
-        if _strict_security_enabled():
-            raise _redis_unavailable("Проверка отзыва ключа агента недоступна", error) from error
-    return False
-
-
-def unrevoke_agent_key_in_redis(agent_name: str, kid: str | None = None, redis_conn=None) -> None:
-    """Снимает блокировку агента или ключа в памяти процесса и в Redis.
-
-    Аргументы:
-        agent_name: Имя агента.
-        kid: Идентификатор ключа. Пустое значение снимает отзыв агента целиком.
-        redis_conn: Клиент Redis. Без него берётся общий клиент процесса.
-
-    Вызывает:
-        HTTPException: Строгий режим включён, а Redis не снял отзыв.
-
-    Побочные эффекты:
-        Удаляет ключи revoked:agent и revoked:agent_key.
-    """
-    client = redis_conn or redis_blacklist
-    a_clean = agent_name.strip().lower() if agent_name else ""
-    if a_clean:
-        _revoked_certs_memory.discard(f"agent:{a_clean}")
-    if kid:
-        _revoked_certs_memory.discard(f"agent_key:{kid}")
-    if client is None:
-        if _strict_security_enabled():
-            raise _redis_unavailable("Снятие отзыва ключа агента не записано: Redis недоступен")
-        return
-    try:
-        if a_clean:
-            client.delete(f"revoked:agent:{a_clean}")
-            try:
-                client.publish("security:revocations", f"unrevoked:agent:{a_clean}")
-            except Exception as publish_error:
-                log_warning("Безопасность", f"Сбой публикации в Redis PubSub: {publish_error}")
-        if kid:
-            client.delete(f"revoked:agent_key:{kid}")
-            try:
-                client.publish("security:revocations", f"unrevoked:agent_key:{kid}")
-            except Exception as publish_error:
-                log_warning("Безопасность", f"Сбой публикации в Redis PubSub: {publish_error}")
-    except Exception as error:
-        log_warning("Безопасность", f"Ошибка снятия блокировки агента в Redis: {error}")
-        if _strict_security_enabled():
-            raise _redis_unavailable("Снятие отзыва ключа агента не записано", error) from error
 
 
 async def run_revocation_listener(redis_client_instance=None):
@@ -1121,25 +966,6 @@ async def run_revocation_listener(redis_client_instance=None):
                 pubsub.close()
             except Exception:
                 pass
-
-
-def verify_agent_jwt(token: str, public_key: str, expected_kid: str | None = None) -> dict | None:
-    """Проверяет подпись JWT-токена агента по алгоритму RS256 с валидацией kid и обязательным exp."""
-    try:
-        if expected_kid:
-            unverified_headers = jwt.get_unverified_header(token)
-            token_kid = unverified_headers.get("kid")
-            if token_kid and token_kid != expected_kid:
-                log_warning(
-                    "Аутентификация",
-                    f"Несовпадение Key ID: в токене {token_kid}, ожидался {expected_kid}",
-                )
-                return None
-        payload = jwt.decode(token, public_key, algorithms=["RS256"], options={"require": ["exp"]})
-        return payload
-    except Exception as e:
-        log_warning("Аутентификация", f"Сбой проверки JWT-токена агента: {e}")
-        return None
 
 
 def generate_totp_secret() -> str:
@@ -1593,7 +1419,6 @@ def parse_mtls_client_certificate(request: Request) -> dict[str, Any]:
 
 
 # Локальное хранилище отозванных сертификатов для тестов и отказоустойчивости при сбое Redis
-# (Инициализировано выше перед функциями отзыва агентов)
 
 
 def revoke_certificate_in_redis(

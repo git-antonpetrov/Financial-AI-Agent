@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from datetime import datetime
+import time
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from asyncpg import PostgresError
@@ -15,7 +16,8 @@ from sqlalchemy import Result, Select, case, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .diagnostics import Certificate, Check, diagnostics, rag_observation
+from .diagnostics import Certificate, Check, diagnostics
+from .rag_search import Core
 from .snapshot import Snapshot, read_snapshot
 
 _UPLOAD = "RAG_DOCUMENT_SUBMITTED"
@@ -37,6 +39,7 @@ class Monitoring(BaseModel):
     snapshot: Snapshot | None
     certificates: list[Certificate]
     checks: list[Check]
+    core: Core | None
 
 
 class DocumentItem(BaseModel):
@@ -86,8 +89,15 @@ async def monitoring(request: Request) -> Monitoring:
     """Загружает ограниченный снимок и проверяет связи из административного API."""
     certificates, checks = await diagnostics()
     state, snapshot = await asyncio.to_thread(read_snapshot)
-    rag = rag_observation(getattr(request.app.state, "rag_verified_at", None))
-    return Monitoring(status=state, snapshot=snapshot, certificates=certificates, checks=[*checks, rag])
+    core = None
+    report = getattr(request.app.state, "runtime_report", None)
+    if report is not None:
+        candidate, tick = report
+        age = datetime.now(UTC) - candidate.checked_at
+        if 0 <= time.monotonic() - tick <= 90 and timedelta() <= age <= timedelta(seconds=90):
+            core = candidate
+    rag = Check(name="RAG", checked_at=core.checked_at, status="ok") if core else Check(name="RAG", checked_at=None)
+    return Monitoring(status=state, snapshot=snapshot, certificates=certificates, checks=[*checks, rag], core=core)
 
 
 @router.get("/documents", dependencies=[Depends(require_permission(Permission.DOCUMENTS_READ))])

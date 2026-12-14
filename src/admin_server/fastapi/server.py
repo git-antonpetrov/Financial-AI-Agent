@@ -1,6 +1,4 @@
 import asyncio
-import base64
-import hashlib
 import ipaddress
 import json
 import os
@@ -11,7 +9,6 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
-import jwt
 import urllib3
 
 # pyrefly: ignore [missing-import]
@@ -37,20 +34,15 @@ from security import (
     get_current_user,
     get_pending_totp_secret,
     get_totp_uri,
-    is_agent_key_revoked_in_redis,
     oauth2_scheme,
     parse_mtls_client_certificate,
     rag_client_fingerprint,
     ReplayStoreUnavailable,
-    record_admin_nonce_if_new,
     require_permission,
-    revoke_agent_key_in_redis,
     revoke_certificate_in_redis,
     run_revocation_listener,
     set_pending_totp_secret,
     settings,
-    unrevoke_agent_key_in_redis,
-    verify_agent_jwt,
     verify_and_rotate_refresh_token,
     verify_mtls_client_certificate,
     verify_password,
@@ -988,7 +980,7 @@ async def pair_2fa(
 
     is_enrolled = await check_totp_enrolled(db, username=normalized_user)
 
-    # Проверка recovery / bootstrap токена администратора (полная изоляция от токенов агентов)
+    # Проверка recovery / bootstrap токена администратора
     expected_setup_token = os.getenv("ADMIN_SETUP_TOKEN", "").strip()
     supplied_setup_token = (payload.setup_token or "").strip()
     has_valid_setup_token = bool(
@@ -1251,206 +1243,10 @@ async def read_agent_requests(
     current_admin: CurrentUser = Depends(require_permission(Permission.REQUESTS_READ)),
 ):
     """
-    Возвращает список заявок от агентов с поддержкой пагинации через skip и limit.
+    Возвращает список заявок RAG с поддержкой пагинации через skip и limit.
     """
     requests = await crud.get_agent_requests(db, skip=skip, limit=limit)
     return requests
-
-
-@app.post("/api/agents/register", response_model=schemas.AgentRegisterResponse)
-async def register_agent(
-    req: schemas.AgentRegisterRequest,
-    x_bootstrap_token: str = Header(...),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Регистрация или плановая ротация публичного ключа агента. Защищено Bootstrap-токеном.
-    """
-    expected_token = settings.get_bootstrap_token(req.agent_name)
-    if not expected_token or not secrets.compare_digest(x_bootstrap_token, expected_token):
-        log_warning("Agent Registration", f"Invalid bootstrap token for {req.agent_name}")
-        raise HTTPException(status_code=403, detail="Invalid bootstrap token")
-
-    try:
-        await crud.register_agent(db, req.agent_name, req.public_key)
-    except ValueError as e:
-        log_warning("Agent Registration", str(e))
-        raise HTTPException(status_code=409, detail=str(e))
-
-    log_success(
-        "Agent Registration",
-        f"Agent {req.agent_name} registered/rotated successfully with public key",
-    )
-    return schemas.AgentRegisterResponse(status="success", message="Public key registered/rotated successfully")
-
-
-@app.post("/api/agents/rotate", response_model=schemas.AgentActionResponse)
-async def rotate_agent_key_endpoint(
-    req: schemas.AgentRotateKeyRequest,
-    x_bootstrap_token: str = Header(...),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Эндпоинт плановой ротации ключа со стороны агента (с валидацией bootstrap-токена).
-    """
-    expected_token = settings.get_bootstrap_token(req.agent_name)
-    if not expected_token or not secrets.compare_digest(x_bootstrap_token, expected_token):
-        log_warning("Agent Key Rotation", f"Invalid bootstrap token for {req.agent_name}")
-        raise HTTPException(status_code=403, detail="Invalid bootstrap token")
-
-    try:
-        _, new_key = await crud.rotate_agent_key(db, req.agent_name, req.new_public_key, req.ttl_days or 1)
-    except ValueError as e:
-        log_warning("Agent Key Rotation", str(e))
-        raise HTTPException(status_code=400, detail=str(e))
-
-    log_success(
-        "Agent Key Rotation",
-        f"Successfully rotated key for {req.agent_name}, new kid: {new_key.kid}",
-    )
-    return schemas.AgentActionResponse(
-        status="success",
-        message="Agent key rotated successfully",
-        agent_name=req.agent_name,
-        key_id=new_key.kid,
-    )
-
-
-# --- АДМИНИСТРАТИВНОЕ УПРАВЛЕНИЕ КЛЮЧАМИ И ЖИЗНЕННЫМ ЦИКЛОМ АГЕНТОВ ---
-@app.get("/api/agents", response_model=list[schemas.AgentDetailResponse])
-async def list_agents(
-    db: AsyncSession = Depends(get_db),
-    current_admin: CurrentUser = Depends(require_permission(Permission.AGENTS_READ)),
-):
-    """Возвращает список всех зарегистрированных агентов с полной историей ключей и статусами."""
-    agents = await crud.list_all_agents(db)
-    response = []
-    for a in agents:
-        keys_info = []
-        active_kid = None
-        for k in a.keys:
-            if k.status == "active" and not k.is_revoked:
-                active_kid = k.kid
-            keys_info.append(
-                schemas.AgentKeyInfo(
-                    kid=k.kid,
-                    status=k.status,
-                    is_revoked=k.is_revoked,
-                    revocation_reason=k.revocation_reason,
-                    created_at=k.created_at,
-                    expires_at=k.expires_at,
-                    revoked_at=k.revoked_at,
-                    fingerprint=calculate_key_fingerprint(k.public_key),
-                )
-            )
-        response.append(
-            schemas.AgentDetailResponse(
-                id=a.id,
-                name=a.name,
-                status=a.status,
-                registered_at=a.registered_at,
-                active_key_id=active_kid,
-                keys=keys_info,
-            )
-        )
-    return response
-
-
-@app.get("/api/agents/{agent_name}/keys", response_model=list[schemas.AgentKeyInfo])
-async def get_agent_keys(
-    agent_name: str,
-    db: AsyncSession = Depends(get_db),
-    current_admin: CurrentUser = Depends(require_permission(Permission.AGENTS_READ)),
-):
-    """Возвращает историю ключей конкретного агента."""
-    keys = await crud.list_agent_keys(db, agent_name)
-    return [
-        schemas.AgentKeyInfo(
-            kid=k.kid,
-            status=k.status,
-            is_revoked=k.is_revoked,
-            revocation_reason=k.revocation_reason,
-            created_at=k.created_at,
-            expires_at=k.expires_at,
-            revoked_at=k.revoked_at,
-            fingerprint=calculate_key_fingerprint(k.public_key),
-        )
-        for k in keys
-    ]
-
-
-@app.post("/api/agents/{agent_name}/rotate", response_model=schemas.AgentActionResponse)
-async def admin_rotate_agent_key(
-    agent_name: str,
-    req: schemas.AgentRotateKeyRequest,
-    db: AsyncSession = Depends(get_db),
-    current_admin: CurrentUser = Depends(require_permission(Permission.KEYS_ROTATE)),
-):
-    """Административная принудительная ротация открытого ключа агента."""
-    if agent_name != req.agent_name:
-        raise HTTPException(status_code=400, detail="Path agent_name does not match request body")
-    try:
-        _, new_key = await crud.rotate_agent_key(db, agent_name, req.new_public_key, req.ttl_days or 1)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    log_success(
-        "Admin Agent Key",
-        f"Admin {current_admin} rotated key for {agent_name}, new kid: {new_key.kid}",
-    )
-    await audit.log_audit_event(
-        db,
-        actor=current_admin,
-        action="KEY_ROTATED",
-        status="SUCCESS",
-        resource=f"agent:{agent_name}",
-        details={"kid": new_key.kid, "ttl_days": req.ttl_days or 1},
-    )
-    return schemas.AgentActionResponse(
-        status="success",
-        message="Key rotated successfully by administrator",
-        agent_name=agent_name,
-        key_id=new_key.kid,
-    )
-
-
-@app.post("/api/agents/{agent_name}/revoke", response_model=schemas.AgentActionResponse)
-async def admin_revoke_agent_key(
-    agent_name: str,
-    req: schemas.AgentRevokeKeyRequest,
-    db: AsyncSession = Depends(get_db),
-    current_admin: CurrentUser = Depends(require_permission(Permission.KEYS_REVOKE)),
-):
-    """Отзывает скомпрометированный ключ агента и записывает отзыв в Redis."""
-    try:
-        revoked_keys = await crud.revoke_agent_key(db, agent_name, req.kid, req.reason)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    for k in revoked_keys:
-        revoke_agent_key_in_redis(agent_name, k.kid, redis_conn=redis_client)
-
-    log_warning(
-        "Admin Agent Key",
-        f"Admin {current_admin} revoked {len(revoked_keys)} key(s) for agent {agent_name}, reason: {req.reason}",
-    )
-    await audit.log_audit_event(
-        db,
-        actor=current_admin,
-        action="KEY_REVOKED",
-        status="WARNING",
-        resource=f"agent:{agent_name}",
-        details={
-            "kid": req.kid or "all",
-            "revoked_count": len(revoked_keys),
-            "reason": req.reason,
-        },
-    )
-    return schemas.AgentActionResponse(
-        status="success",
-        message=f"Revoked {len(revoked_keys)} key(s) successfully",
-        agent_name=agent_name,
-        key_id=req.kid,
-    )
 
 
 @app.post("/api/certificates/revoke")
@@ -1493,210 +1289,6 @@ async def admin_revoke_certificate(
         details={"fingerprint": req.fingerprint, "reason": req.reason},
     )
     return {"status": "success", "serial": req.serial}
-
-
-@app.post("/api/agents/{agent_name}/suspend", response_model=schemas.AgentActionResponse)
-async def admin_suspend_agent(
-    agent_name: str,
-    db: AsyncSession = Depends(get_db),
-    current_admin: CurrentUser = Depends(require_permission(Permission.AGENTS_MANAGE)),
-):
-    """Аварийная блокировка агента (Emergency Kill Switch) администратором."""
-    try:
-        await crud.suspend_agent(db, agent_name)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    revoke_agent_key_in_redis(agent_name, redis_conn=redis_client)
-    log_warning("Admin Agent Key", f"Admin {current_admin} SUSPENDED agent {agent_name}")
-    await audit.log_audit_event(
-        db,
-        actor=current_admin,
-        action="AGENT_SUSPENDED",
-        status="WARNING",
-        resource=f"agent:{agent_name}",
-        details="Emergency kill switch triggered",
-    )
-    return schemas.AgentActionResponse(
-        status="success",
-        message=f"Agent {agent_name} suspended successfully",
-        agent_name=agent_name,
-    )
-
-
-@app.post("/api/agents/{agent_name}/reactivate", response_model=schemas.AgentActionResponse)
-async def admin_reactivate_agent(
-    agent_name: str,
-    db: AsyncSession = Depends(get_db),
-    current_admin: CurrentUser = Depends(require_permission(Permission.AGENTS_MANAGE)),
-):
-    """Разблокировка ранее приостановленного агента администратором."""
-    try:
-        await crud.reactivate_agent(db, agent_name)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    unrevoke_agent_key_in_redis(agent_name, redis_conn=redis_client)
-    log_success("Admin Agent Key", f"Admin {current_admin} reactivated agent {agent_name}")
-    await audit.log_audit_event(
-        db,
-        actor=current_admin,
-        action="AGENT_REACTIVATED",
-        status="SUCCESS",
-        resource=f"agent:{agent_name}",
-    )
-    return schemas.AgentActionResponse(
-        status="success",
-        message=f"Agent {agent_name} reactivated successfully",
-        agent_name=agent_name,
-    )
-
-
-@app.post("/api/agent_requests", response_model=schemas.AgentRequestResponse)
-@app.post("/api/agent-requests", response_model=schemas.AgentRequestResponse)
-async def create_agent_request(req: schemas.AgentRequestJWT, db: AsyncSession = Depends(get_db)):
-    """Создаёт заявку на документ от агента.
-
-    Проверяет агента, отзыв и блокировку в Redis и в базе, соответствие kid
-    и подпись RS256.
-    """
-    try:
-        unverified_headers = jwt.get_unverified_header(req.token)
-        token_kid = unverified_headers.get("kid")
-        # Извлечение имени агента из полезной нагрузки без обхода проверки подписи в jwt.decode
-        payload_b64 = req.token.split(".")[1]
-        padded_b64 = payload_b64 + "=" * (-len(payload_b64) % 4)
-        raw_claims = json.loads(base64.urlsafe_b64decode(padded_b64).decode("utf-8"))
-        agent_name = raw_claims.get("agent_name")
-        if not agent_name and token_kid:
-            agent_name = token_kid.split("-")[0]
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JWT format")
-
-    if not agent_name:
-        raise HTTPException(status_code=400, detail="Missing 'agent_name' claim in JWT")
-
-    # 1. Мгновенная проверка в черном списке Redis (Revocation Cache)
-    if is_agent_key_revoked_in_redis(agent_name, token_kid):
-        log_warning(
-            "Agent Request",
-            f"Agent {agent_name} or key {token_kid} is blacklisted in Redis",
-        )
-        raise HTTPException(status_code=403, detail="Agent public key has been revoked")
-
-    # 2. Проверка статуса агента в БД
-    agent = await crud.get_agent(db, agent_name)
-    if not agent:
-        log_warning("Agent Request", f"Agent {agent_name} is not registered")
-        raise HTTPException(status_code=404, detail="Agent not registered")
-
-    if agent.status in ("suspended", "revoked"):
-        log_warning("Agent Request", f"Agent {agent_name} has status '{agent.status}'")
-        raise HTTPException(status_code=403, detail=f"Agent {agent_name} is currently {agent.status}")
-
-    # 3. Поиск активного неотзозванного и непросроченного ключа
-    active_key = await crud.get_active_agent_key(db, agent_name, token_kid)
-    if not active_key:
-        all_keys = await crud.list_agent_keys(db, agent_name)
-        matching_key = next((k for k in all_keys if k.kid == token_kid), None) if token_kid else None
-        if matching_key and matching_key.is_revoked:
-            log_warning("Agent Request", f"Key {token_kid} for agent {agent_name} is revoked")
-            raise HTTPException(status_code=403, detail="Agent public key has been revoked")
-        if matching_key and matching_key.status == "expired":
-            log_warning("Agent Request", f"Key {token_kid} for agent {agent_name} has expired")
-            raise HTTPException(
-                status_code=403,
-                detail="Agent public key has expired (rotation required)",
-            )
-        log_warning("Agent Request", f"No valid active public key found for agent {agent_name}")
-        raise HTTPException(status_code=403, detail="No active or valid public key found for agent")
-
-    # 4. Проверка криптографической подписи RS256
-    verified_payload = verify_agent_jwt(
-        req.token,
-        active_key.public_key,
-        expected_kid=active_key.kid if token_kid else None,
-    )
-    if not verified_payload:
-        log_warning("Agent Request", f"Invalid RSA signature from agent {agent_name}")
-        raise HTTPException(status_code=403, detail="Invalid RSA signature")
-
-    # 5. Защита от Replay-атак (SEC-14): проверка уникальности JTI / Nonce и контроль дрейфа времени
-    jti = verified_payload.get("jti") or verified_payload.get("nonce")
-    iat = verified_payload.get("iat")
-    exp = verified_payload.get("exp")
-    now_ts = int(time.time())
-
-    # Проверка дрейфа времени (если указан iat)
-    if iat is not None:
-        try:
-            iat_val = int(iat)
-            if abs(now_ts - iat_val) > 300:
-                log_warning(
-                    "Agent Request",
-                    f"Timestamp out of acceptable window for {agent_name} (drift={abs(now_ts - iat_val)}s)",
-                )
-                raise HTTPException(
-                    status_code=400,
-                    detail="Request timestamp is outside the allowed ±300s window",
-                )
-        except (ValueError, TypeError):
-            raise HTTPException(
-                status_code=400,
-                detail="Некорректный формат iat",
-            )
-
-    # Атомарная фиксация идентификатора запроса для предотвращения повторного использования (Replay Attack)
-    token_fp = hashlib.sha256(req.token.encode("utf-8")).hexdigest()[:32]
-    replay_id = f"agent_req:{agent_name}:{jti or token_fp}"
-    ttl = max(60, int(exp - now_ts)) if exp else 900
-    try:
-        nonce_is_new = record_admin_nonce_if_new(replay_id, ttl_seconds=ttl, redis_conn=redis_client)
-    except ReplayStoreUnavailable as replay_error:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Проверка nonce недоступна",
-        ) from replay_error
-    if not nonce_is_new:
-        log_warning(
-            "Agent Request",
-            f"Replay attack detected: duplicate request from {agent_name} (id={jti or token_fp})",
-        )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Replay attack detected: request token identifier '{jti or token_fp}' has already been processed",
-        )
-
-    # 6. Извлекает все поля заявки строго из верифицированного payload
-    verified_agent_name = verified_payload.get("agent_name")
-    if verified_agent_name != agent_name:
-        log_warning(
-            "Agent Request",
-            f"Agent name mismatch between unverified ({agent_name}) and verified ({verified_agent_name}) claims",
-        )
-        raise HTTPException(status_code=403, detail="Agent name mismatch")
-
-    document_name_ru = verified_payload.get("document_name_ru")
-    document_name_en = verified_payload.get("document_name_en") or ""
-    justification_ru = verified_payload.get("justification_ru")
-    justification_en = verified_payload.get("justification_en") or ""
-
-    if not document_name_ru or not justification_ru:
-        raise HTTPException(
-            status_code=400,
-            detail="Missing required claims (document_name_ru, justification_ru) in verified JWT",
-        )
-
-    log_info(
-        "Agent Request",
-        f"Verified request from {verified_agent_name} (kid: {active_key.kid}) for {document_name_ru}",
-    )
-    return await crud.create_agent_request(
-        db,
-        verified_agent_name,
-        document_name_ru,
-        document_name_en,
-        justification_ru,
-        justification_en,
-    )
 
 
 # --- МАРШРУТЫ: ПРОКСИ LLM ---
@@ -1859,7 +1451,7 @@ async def approve_agent_requests(
     db: AsyncSession = Depends(get_db),
     current_admin: CurrentUser = Depends(require_permission(Permission.REQUESTS_MANAGE)),
 ):
-    """Одобряет пакет заявок агентов по переданным идентификаторам."""
+    """Одобряет пакет заявок RAG по переданным идентификаторам."""
     await crud.update_agent_request_status(db, req.request_ids, "approved")
     await audit.log_audit_event(
         db,
@@ -1877,7 +1469,7 @@ async def reject_agent_requests(
     db: AsyncSession = Depends(get_db),
     current_admin: CurrentUser = Depends(require_permission(Permission.REQUESTS_MANAGE)),
 ):
-    """Отклоняет пакет заявок агентов по переданным идентификаторам."""
+    """Отклоняет пакет заявок RAG по переданным идентификаторам."""
     await crud.update_agent_request_status(db, req.request_ids, "rejected")
     await audit.log_audit_event(
         db,

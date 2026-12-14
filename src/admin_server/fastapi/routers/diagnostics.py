@@ -42,17 +42,6 @@ class Check(BaseModel):
     latency_ms: float | None = None
 
 
-def rag_observation(verified_at: tuple[datetime, float] | None) -> Check:
-    """Показывает только недавний факт аутентификации входящего запроса без повторной отправки."""
-    name = "RAG · mTLS + signature"
-    if verified_at is not None:
-        stamp, tick = verified_at
-        elapsed = time.monotonic() - tick
-        if 0 <= elapsed <= 120 and timedelta() <= datetime.now(UTC) - stamp <= timedelta(seconds=120):
-            return Check(name=name, status="ok", checked_at=stamp)
-    return Check(name=name, checked_at=None)
-
-
 def _validity(name: str, cert: x509.Certificate) -> Certificate:
     """Проверяет временной интервал сертификата в UTC."""
     now = datetime.now(UTC)

@@ -153,16 +153,6 @@ class WindowsEnrollmentInstallRequest(BaseModel):
     certificate_pem: str = Field(min_length=1, max_length=32768)
 
 
-class AgentRevokeRequest(BaseModel):
-    kid: str | None = None
-    reason: str = "Compromised"
-
-
-class AgentRotateKeyRequest(BaseModel):
-    new_public_key: str
-    ttl_days: int | None = 90
-
-
 class AgentBatchRequest(BaseModel):
     request_ids: list[int]
 
@@ -490,96 +480,6 @@ async def local_auth_2fa_pair(req: Pair2FARequest):
         handle_remote_error(e)
 
 
-@app.get("/api/local/agents")
-async def local_get_agents():
-    """Возвращает актуальный список всех агентов системы."""
-    client = get_remote_client()
-    if not client.is_authenticated():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Admin session not authenticated",
-        )
-    try:
-        return client.get_agents()
-    except Exception as e:
-        handle_remote_error(e)
-
-
-@app.post("/api/local/agents/{agent_name}/suspend")
-async def local_suspend_agent(agent_name: str):
-    """Приостанавливает операции указанного агента."""
-    client = get_remote_client()
-    if not client.is_authenticated():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Admin session not authenticated",
-        )
-    try:
-        return client.suspend_agent(agent_name)
-    except Exception as e:
-        handle_remote_error(e)
-
-
-@app.post("/api/local/agents/{agent_name}/reactivate")
-async def local_reactivate_agent(agent_name: str):
-    """Возобновляет функционирование приостановленного агента."""
-    client = get_remote_client()
-    if not client.is_authenticated():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Admin session not authenticated",
-        )
-    try:
-        return client.reactivate_agent(agent_name)
-    except Exception as e:
-        handle_remote_error(e)
-
-
-@app.post("/api/local/agents/{agent_name}/revoke")
-async def local_revoke_agent(agent_name: str, req: AgentRevokeRequest = AgentRevokeRequest()):
-    """Выполняет немедленный отзыв криптографического ключа агента (Instant Revocation)."""
-    client = get_remote_client()
-    if not client.is_authenticated():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Admin session not authenticated",
-        )
-    try:
-        return client.revoke_agent(agent_name, kid=req.kid, reason=req.reason)
-    except Exception as e:
-        handle_remote_error(e)
-
-
-@app.get("/api/local/agents/{agent_name}/keys")
-async def local_get_agent_keys(agent_name: str):
-    """Возвращает историю открытых ключей агента."""
-    client = get_remote_client()
-    if not client.is_authenticated():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Admin session not authenticated",
-        )
-    try:
-        return client.get_agent_keys(agent_name)
-    except Exception as e:
-        handle_remote_error(e)
-
-
-@app.post("/api/local/agents/{agent_name}/rotate")
-async def local_rotate_agent_key(agent_name: str, req: AgentRotateKeyRequest):
-    """Выполняет ротацию открытого ключа агента."""
-    client = get_remote_client()
-    if not client.is_authenticated():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Admin session not authenticated",
-        )
-    try:
-        return client.rotate_agent_key(agent_name, req.new_public_key, req.ttl_days or 90)
-    except Exception as e:
-        handle_remote_error(e)
-
-
 def _dashboard_report(
     path: str, params: dict[str, int | str] | None = None, search: str | None = None,
 ) -> dict:
@@ -756,7 +656,7 @@ def local_renew_windows_certificate() -> dict[str, str]:
 
 @app.get("/api/local/agent-requests")
 async def local_get_agent_requests():
-    """Возвращает список запросов на регламентные документы от агентов."""
+    """Возвращает список запросов на регламентные документы от ядра."""
     client = get_remote_client()
     if not client.is_authenticated():
         raise HTTPException(
@@ -771,7 +671,7 @@ async def local_get_agent_requests():
 
 @app.post("/api/local/agent-requests/approve")
 async def local_approve_agent_requests(req: AgentBatchRequest):
-    """Одобряет выбранные заявки агентов на доступ к документам."""
+    """Одобряет выбранные заявки на пополнение RAG."""
     client = get_remote_client()
     if not client.is_authenticated():
         raise HTTPException(
@@ -786,7 +686,7 @@ async def local_approve_agent_requests(req: AgentBatchRequest):
 
 @app.post("/api/local/agent-requests/reject")
 async def local_reject_agent_requests(req: AgentBatchRequest):
-    """Отклоняет выбранные заявки агентов."""
+    """Отклоняет выбранные заявки на пополнение RAG."""
     client = get_remote_client()
     if not client.is_authenticated():
         raise HTTPException(
@@ -815,7 +715,7 @@ async def process_document(
     file: UploadFile = File(...),
 ):
     """Принимает файл и параметры запуска, валидирует входные данные и ставит задачу обработки в очередь."""
-    # Валидация агента, чтобы не тратить ресурсы впустую
+    # Валидация коллекции, чтобы не тратить ресурсы впустую
     VALID_AGENTS = {"main", "bank", "invest", "digital"}
     if agent_name not in VALID_AGENTS:
         raise HTTPException(status_code=400, detail=f"Invalid agent: {agent_name}")

@@ -107,7 +107,6 @@ def test_role_and_permission_definitions():
     # Superadmin обладает всеми разрешениями
     assert len(superadmin_perms) == len(Permission)
     assert Permission.SECURITY_MANAGE in superadmin_perms
-    assert Permission.KEYS_REVOKE in superadmin_perms
     assert Permission.AUDIT_VERIFY in superadmin_perms
 
     # Operator имеет доступ к документам и заявкам, но не имеет прав на отзыв ключей, блокировку и аудит
@@ -115,22 +114,16 @@ def test_role_and_permission_definitions():
     assert Permission.DOCUMENTS_WRITE in operator_perms
     assert Permission.DOCUMENTS_DELETE in operator_perms
     assert Permission.REQUESTS_MANAGE in operator_perms
-    assert Permission.KEYS_ROTATE in operator_perms
-    assert Permission.KEYS_REVOKE not in operator_perms
-    assert Permission.AGENTS_MANAGE not in operator_perms
     assert Permission.AUDIT_READ not in operator_perms
     assert Permission.SECURITY_MANAGE not in operator_perms
 
     # Auditor имеет Read-Only доступ и право верификации аудита
     assert Permission.DOCUMENTS_READ in auditor_perms
     assert Permission.REQUESTS_READ in auditor_perms
-    assert Permission.AGENTS_READ in auditor_perms
     assert Permission.AUDIT_READ in auditor_perms
     assert Permission.AUDIT_VERIFY in auditor_perms
     assert Permission.DOCUMENTS_WRITE not in auditor_perms
     assert Permission.DOCUMENTS_DELETE not in auditor_perms
-    assert Permission.KEYS_ROTATE not in auditor_perms
-    assert Permission.KEYS_REVOKE not in auditor_perms
 
 
 def test_current_user_compatibility():
@@ -177,14 +170,14 @@ def test_create_access_token_with_roles():
     payload_admin = decode_access_token(admin_token)
     assert payload_admin["role"] == "superadmin"
     assert "security:manage" in payload_admin["permissions"]
-    assert "keys:revoke" in payload_admin["permissions"]
+    assert "monitoring:read" in payload_admin["permissions"]
 
     # 2. Operator
     op_token = create_access_token({"sub": "operator"}, role=Role.OPERATOR)
     payload_op = decode_access_token(op_token)
     assert payload_op["role"] == "operator"
     assert "documents:write" in payload_op["permissions"]
-    assert "keys:revoke" not in payload_op["permissions"]
+    assert "security:manage" not in payload_op["permissions"]
     assert "audit:read" not in payload_op["permissions"]
 
     # 3. Auditor
@@ -243,7 +236,7 @@ def test_refresh_token_rotation_preserves_role():
     assert acc_payload["role"] == "operator"
     assert ref_payload["role"] == "operator"
     assert "documents:write" in acc_payload["permissions"]
-    assert "keys:revoke" not in acc_payload["permissions"]
+    assert "security:manage" not in acc_payload["permissions"]
 
 
 # --- 3. ТЕСТЫ FASTAPI-ЗАВИСИМОСТЕЙ require_role И require_permission ---
@@ -312,7 +305,7 @@ def test_api_auth_me_endpoint():
     assert data["username"] == "operator"
     assert data["role"] == "operator"
     assert "documents:write" in data["permissions"]
-    assert "keys:revoke" not in data["permissions"]
+    assert "security:manage" not in data["permissions"]
 
 
 def test_api_auth_roles_endpoint():
@@ -333,7 +326,7 @@ def test_api_auth_roles_endpoint():
 
 
 def test_operator_access_restrictions():
-    """Проверяет, что оператор имеет доступ к своим операциям, но заблокирован на аудите и отзыве ключей."""
+    """Проверяет, что оператор имеет доступ к своим операциям, но заблокирован на аудите и изменении настроек безопасности."""
     from server import app
     client = TestClient(app)
 
@@ -350,11 +343,6 @@ def test_operator_access_restrictions():
     assert resp_verify.status_code == 403
     assert "audit:verify" in resp_verify.json()["detail"]
 
-    # 3. Запрет на отзыв ключа агента (keys:revoke) -> 403
-    resp_revoke = client.post("/api/agents/main/revoke", json={"agent_name": "main", "reason": "test"}, headers=headers)
-    assert resp_revoke.status_code == 403
-    assert "keys:revoke" in resp_revoke.json()["detail"]
-
     # 4. Запрет на настройку 2FA (security:manage) -> 403
     resp_2fa = client.get("/api/auth/2fa/setup", headers=headers)
     assert resp_2fa.status_code == 403
@@ -362,7 +350,7 @@ def test_operator_access_restrictions():
 
 
 def test_auditor_access_restrictions():
-    """Проверяет, что аудитор имеет Read-Only доступ, но заблокирован на мутациях документов и ключей."""
+    """Проверяет, что аудитор имеет Read-Only доступ, но заблокирован на мутациях документов и заявок."""
     from server import app
     client = TestClient(app)
 
@@ -378,11 +366,6 @@ def test_auditor_access_restrictions():
     resp_approve = client.post("/api/agent-requests/approve", json={"request_ids": [1]}, headers=headers)
     assert resp_approve.status_code == 403
     assert "requests:manage" in resp_approve.json()["detail"]
-
-    # 3. Запрет на ротацию ключа (keys:rotate) -> 403
-    resp_rotate = client.post("/api/agents/main/rotate", json={"agent_name": "main", "new_public_key": "dummy"}, headers=headers)
-    assert resp_rotate.status_code == 403
-    assert "keys:rotate" in resp_rotate.json()["detail"]
 
 
 def test_login_always_issues_superadmin_role():
@@ -405,5 +388,5 @@ def test_login_always_issues_superadmin_role():
     payload = decode_access_token(token_data["access_token"])
     assert payload["role"] == "superadmin"
     assert "documents:write" in payload["permissions"]
-    assert "keys:revoke" in payload["permissions"]
     assert "security:manage" in payload["permissions"]
+    assert "monitoring:read" in payload["permissions"]

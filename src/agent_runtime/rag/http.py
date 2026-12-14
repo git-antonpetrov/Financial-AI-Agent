@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 import httpx
 
-from src.common.rag_wire import receipt_payload, request_payload, response_receipt
+from src.common.rag_wire import REPORT_PATH, REQUEST_PATH, TOPICS, receipt_payload, request_payload, response_receipt
 
 from ..privacy.engine import PrivacyEngine
 from ..privacy.validator import sanitize_exception_message
@@ -154,9 +154,28 @@ class HttpRagSearch:
         try:
             content = json.dumps({"query": query}, ensure_ascii=False).encode("utf-8")
             body = self._request("POST", _SEARCH_PATH, content, "application/json", _MAX_RESPONSE_BYTES)
-            return self._parse_reply(body)
+            hits = self._parse_reply(body)
+            if not hits:
+                self._suggest_topic(query)
+            return hits
         except (RecursionError, TypeError, ValueError):
             raise RagSearchError(_SEARCH_ERROR) from None
+
+    def _suggest_topic(self, query: str) -> None:
+        """Передаёт только известный номер закона, не меняя исход поиска при отказе заявок."""
+        for topic in TOPICS:
+            if re.search(rf"(?<![\w-]){re.escape(topic)}(?![\w-])", query, re.IGNORECASE):
+                try:
+                    content = json.dumps({"topic": topic}).encode()
+                    self._request("POST", REQUEST_PATH, content, "application/json", 1024)
+                except RagSearchError:
+                    pass
+                return
+
+    def report(self, metrics: dict) -> None:
+        """Отправляет обезличенные показатели и проверяет подписанную квитанцию сервера."""
+        content = json.dumps(metrics, allow_nan=False).encode()
+        self._request("POST", REPORT_PATH, content, "application/json", 1024)
 
     def read_source(self, document_id: str, version: str) -> str:
         """Возвращает проверенный UTF-8-текст конкретной версии источника.

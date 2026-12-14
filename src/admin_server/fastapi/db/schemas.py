@@ -1,5 +1,5 @@
 """
-Pydantic-схемы валидации запросов и ответов API администратора и агентов.
+Pydantic-схемы валидации запросов и ответов API администратора и ядра.
 """
 
 from datetime import datetime
@@ -46,7 +46,7 @@ class UploadResponse(BaseModel):
 
 
 class BatchActionResponse(BaseModel):
-    """Схема ответа при пакетном изменении статуса заявок агентов."""
+    """Схема ответа при пакетном изменении статуса заявок RAG."""
 
     status: str = Field(default="ok", description="Статус выполнения операции")
 
@@ -131,7 +131,7 @@ class LLMRepealedResponse(BaseModel):
 
 
 class AgentRequestResponse(BaseModel):
-    """Схема представления заявки агента на добавление документа."""
+    """Схема представления заявки ядра на добавление документа."""
 
     id: int
     agent_name: str
@@ -145,151 +145,10 @@ class AgentRequestResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class AgentRequestCreate(BaseModel):
-    """Схема создания заявки агента на добавление документа."""
-
-    agent_name: str = Field(
-        ...,
-        min_length=1,
-        max_length=50,
-        pattern=r"^[a-zA-Z0-9_-]+$",
-        description="Имя агента",
-    )
-    document_name_ru: str = Field(
-        ...,
-        min_length=1,
-        max_length=300,
-        description="Название документа на русском языке",
-    )
-    document_name_en: str = Field(
-        ...,
-        min_length=1,
-        max_length=300,
-        description="Название документа на английском языке",
-    )
-    justification_ru: str = Field(
-        ...,
-        min_length=1,
-        max_length=2000,
-        description="Обоснование запроса на русском языке",
-    )
-    justification_en: str = Field(
-        ...,
-        min_length=1,
-        max_length=2000,
-        description="Обоснование запроса на английском языке",
-    )
-
-
 class AgentRequestBatchAction(BaseModel):
-    """Схема пакетного действия над заявками агентов."""
+    """Схема пакетного действия над заявками RAG."""
 
     request_ids: list[int] = Field(..., min_length=1, description="Список идентификаторов заявок")
-
-
-class AgentRegisterRequest(BaseModel):
-    """Схема регистрации агента в системе."""
-
-    agent_name: str = Field(
-        ...,
-        min_length=1,
-        max_length=50,
-        pattern=r"^[a-zA-Z0-9_-]+$",
-        description="Имя агента",
-    )
-    public_key: str = Field(
-        ...,
-        min_length=10,
-        max_length=8192,
-        description="Публичный RSA-ключ в формате PEM",
-    )
-
-
-class AgentRegisterResponse(BaseModel):
-    """Схема ответа на регистрацию агента."""
-
-    status: str = Field(..., description="Статус регистрации")
-    message: str = Field(..., description="Поясняющее сообщение")
-
-
-class AgentRequestJWT(BaseModel):
-    """Схема запроса с JWT-токеном агента."""
-
-    token: str = Field(..., min_length=10, max_length=4096, description="JWT-токен агента")
-
-
-class AgentKeyInfo(BaseModel):
-    """Схема информации о конкретном ключе агента."""
-
-    kid: str = Field(..., description="Идентификатор ключа (Key ID)")
-    status: str = Field(..., description="Статус ключа (active, superseded, revoked, expired)")
-    is_revoked: bool = Field(..., description="Флаг отзыва ключа")
-    revocation_reason: str | None = Field(default=None, description="Причина отзыва")
-    created_at: datetime = Field(..., description="Дата создания")
-    expires_at: datetime = Field(..., description="Срок действия ключа")
-    revoked_at: datetime | None = Field(default=None, description="Дата отзыва")
-    fingerprint: str = Field(..., description="SHA-256 отпечаток публичного ключа")
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AgentDetailResponse(BaseModel):
-    """Детальная информация об агенте и всех его ключах."""
-
-    id: int
-    name: str
-    status: str
-    registered_at: datetime
-    active_key_id: str | None = None
-    keys: list[AgentKeyInfo] = []
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AgentRotateKeyRequest(BaseModel):
-    """Схема запроса плановой ротации открытого ключа агента."""
-
-    agent_name: str = Field(
-        ...,
-        min_length=1,
-        max_length=50,
-        pattern=r"^[a-zA-Z0-9_-]+$",
-        description="Имя агента",
-    )
-    new_public_key: str = Field(
-        ...,
-        min_length=10,
-        max_length=8192,
-        description="Новый публичный RSA-ключ в формате PEM",
-    )
-    ttl_days: int | None = Field(
-        default=1,
-        ge=1,
-        le=365,
-        description="Срок действия ключа в днях (по умолчанию 1 день / 24 часа)",
-    )
-
-
-class AgentRevokeKeyRequest(BaseModel):
-    """Схема запроса отзыва ключа агента при компрометации."""
-
-    agent_name: str = Field(
-        ...,
-        min_length=1,
-        max_length=50,
-        pattern=r"^[a-zA-Z0-9_-]+$",
-        description="Имя агента",
-    )
-    kid: str | None = Field(
-        default=None,
-        description="ID ключа (если не указан, отзываются все активные ключи)",
-    )
-    reason: str = Field(
-        default="Compromised",
-        min_length=1,
-        max_length=255,
-        description="Причина отзыва",
-    )
 
 
 class CertificateRevokeRequest(BaseModel):
@@ -313,15 +172,6 @@ class CertificateRevokeRequest(BaseModel):
         max_length=255,
         description="Причина отзыва",
     )
-
-
-class AgentActionResponse(BaseModel):
-    """Схема статусного ответа на действие над ключом/агентом."""
-
-    status: str = Field(..., description="Статус операции")
-    message: str = Field(..., description="Поясняющее сообщение")
-    agent_name: str = Field(..., description="Имя агента")
-    key_id: str | None = Field(default=None, description="ID затронутого ключа")
 
 
 # --- СХЕМЫ ДЛЯ ЖУРНАЛА АУДИТА (AUDIT TRAIL / HASH-CHAINING) ---

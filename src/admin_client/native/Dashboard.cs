@@ -24,9 +24,7 @@ public sealed partial class MainWindow
     private async Task<bool> RunDashboardAsync(TextBlock notice, string failure, Func<Task> action)
     {
         int session = SessionId;
-        notice.Foreground = Ink("Muted");
-        notice.Text = T("Загрузка…", "Loading…");
-        notice.Visibility = Visibility.Visible;
+        notice.Visibility = Visibility.Collapsed;
         try
         {
             await action();
@@ -41,6 +39,7 @@ public sealed partial class MainWindow
         catch (Exception ex) when (ex is ApiException or HttpRequestException or IOException
             or OperationCanceledException or JsonException or InvalidOperationException)
         {
+            notice.Visibility = Visibility.Visible;
             notice.Foreground = Ink("Error");
             notice.Text = ex switch
             {

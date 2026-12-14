@@ -5,6 +5,7 @@ import hashlib
 import json
 import secrets
 import time
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from unittest.mock import AsyncMock
@@ -18,7 +19,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from src.common.rag_wire import receipt_payload, request_payload, response_receipt
+from src.common.rag_wire import REPORT_PATH, REQUEST_PATH, receipt_payload, request_payload, response_receipt
 from tests.crypto_material import create_test_ca_and_client_cert
 from tests.memory_redis import MemoryRedis
 
@@ -34,8 +35,25 @@ class _Database:
         """Хранит соединение, общее для тестового приложения и подготовки данных."""
         self.engine = engine
 
+    @asynccontextmanager
+    async def begin(self):
+        """Повторяет транзакцию сохранения заявки."""
+        with Session(self.engine) as session, session.begin():
+            self.session = session
+            yield
+
+    def get_bind(self):
+        """Возвращает диалект тестовой базы."""
+        return self.engine
+
+    def add(self, row):
+        """Регистрирует заявку в текущей транзакции."""
+        self.session.add(row)
+
     async def execute(self, statement):
         """Читает снимок строк до освобождения соединения."""
+        if hasattr(self, "session"):
+            return self.session.execute(statement)
         with Session(self.engine) as session:
             frozen = session.execute(statement).freeze()
         return frozen()
@@ -80,7 +98,7 @@ def _authorized_headers(certificate: x509.Certificate, key: rsa.RSAPrivateKey, m
 def rag_system(monkeypatch):
     """Подключает реальное приложение к учебной базе и тестовым сертификатам."""
     server = import_module("server")
-    monkeypatch.setattr(server.app.state, "rag_verified_at", None, raising=False)
+    monkeypatch.setattr(server.app.state, "runtime_report", None, raising=False)
     security = import_module("security")
     models = import_module("db.models")
     ca_pem, client_pem, client_key = create_test_ca_and_client_cert(cn="rag-runtime")
@@ -100,6 +118,7 @@ def rag_system(monkeypatch):
     monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", certificate.fingerprint(hashes.SHA256()).hex())
     monkeypatch.setattr("src.common.crl.client_serial_is_revoked", lambda serial: False)
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    models.AgentRequest.__table__.create(engine)
     models.Document.__table__.create(engine)
     models.AuditLog.__table__.create(engine)
     monkeypatch.setitem(server.app.dependency_overrides, server.get_db, lambda: _Database(engine))
@@ -168,7 +187,7 @@ def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkey
     """Проверяет время входящего запроса на реальном маршруте и исключает утечку данных."""
     from routers import dashboard
 
-    client, _, _, cert, key, _, security = rag_system
+    client, _, _, cert, key, signer, security = rag_system
     reports = ([], [])
     monkeypatch.setattr(dashboard, "diagnostics", AsyncMock(return_value=reports))
     monkeypatch.setattr(dashboard, "read_snapshot", lambda: ("unavailable", None))
@@ -181,23 +200,52 @@ def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkey
         check, = response.json()["checks"]
         return check
 
-    absent = {"name": "RAG · mTLS + signature", "checked_at": None, "latency_ms": None, "status": "unavailable"}
+    absent = {"name": "RAG", "checked_at": None, "latency_ms": None, "status": "unavailable"}
     headers, _ = _authorized_headers(cert, key, "POST", _SEARCH, _BODY)
     assert client.post(_SEARCH, content=b'{"query":"changed"}', headers=headers).status_code == 403
     assert observe() == absent
     before = datetime.now(UTC)
     assert client.post(_SEARCH, content=_BODY, headers=headers).status_code == 200
+    assert observe() == absent
+    body = json.dumps(dict(
+        started_at=before.isoformat(), healthy=True, authorized_api=False, active_dialogs=0, queued=0,
+        running=0, processed=0, errors=0, average_ms=None, subgraphs=[],
+    )).encode()
+    headers, canonical = _authorized_headers(cert, key, "POST", REPORT_PATH, body)
+    assert client.post(REPORT_PATH, content=body+b" ", headers=headers).status_code == 403
+    assert observe() == absent
+    response = client.post(REPORT_PATH, content=body, headers=headers)
+    assert response.status_code == 200
+    _verify_receipt(signer, response, headers, canonical)
     accepted = observe()
     stamp = datetime.fromisoformat(accepted["checked_at"])
     assert before <= stamp <= datetime.now(UTC)
     assert accepted == absent | {"status": "ok", "checked_at": accepted["checked_at"]}
-    assert client.post(_SEARCH, content=_BODY, headers=headers).status_code == 409
+    assert client.post(REPORT_PATH, content=body, headers=headers).status_code == 409
     assert observe() == accepted
     assert reports == ([], [])
-    client.app.state.rag_verified_at = (stamp, time.monotonic() - 121)
+    core, tick = client.app.state.runtime_report
+    assert core.authorized_api is False
+    client.app.state.runtime_report = (core, tick - 91)
     assert observe() == absent
-    client.app.state.rag_verified_at = (stamp - timedelta(seconds=121), time.monotonic())
+    client.app.state.runtime_report = (core.model_copy(update={"checked_at": stamp - timedelta(seconds=91)}), tick)
     assert observe() == absent
+
+
+def test_signed_topic_only_deduplicates_pending(rag_system):
+    """Проверяет ограничение тем, подписанную квитанцию и повтор при потере ответа."""
+    client, engine, models, cert, key, signer, _ = rag_system
+    for topic, status in (("private", 422), ("115-ФЗ", 200), ("115-ФЗ", 200)):
+        body = json.dumps({"topic": topic}).encode()
+        headers, canonical = _authorized_headers(cert, key, "POST", REQUEST_PATH, body)
+        response = client.post(REQUEST_PATH, content=body, headers=headers)
+        assert response.status_code == status
+        if status == 200:
+            _verify_receipt(signer, response, headers, canonical)
+            assert client.post(REQUEST_PATH, content=body, headers=headers).status_code == 409
+    with Session(engine) as session:
+        record = session.query(models.AgentRequest).one()
+        assert (record.agent_name, record.status, record.document_name_ru) == ("main", "pending", "115-ФЗ")
 
 
 def test_search_checks_signature_before_consuming_nonce_and_scopes_certificate(rag_system):

@@ -24,15 +24,9 @@ class Permission(str, Enum):
     DOCUMENTS_WRITE = "documents:write"
     DOCUMENTS_DELETE = "documents:delete"
 
-    # Управление заявками агентов
+    # Управление заявками RAG
     REQUESTS_READ = "requests:read"
     REQUESTS_MANAGE = "requests:manage"
-
-    # Управление агентами и открытыми ключами
-    AGENTS_READ = "agents:read"
-    AGENTS_MANAGE = "agents:manage"
-    KEYS_ROTATE = "keys:rotate"
-    KEYS_REVOKE = "keys:revoke"
 
     # Неизменяемый журнал аудита
     AUDIT_READ = "audit:read"
@@ -51,30 +45,23 @@ ROLE_PERMISSIONS: dict[Role, set[Permission]] = {
         Permission.DOCUMENTS_DELETE,
         Permission.REQUESTS_READ,
         Permission.REQUESTS_MANAGE,
-        Permission.AGENTS_READ,
-        Permission.AGENTS_MANAGE,
-        Permission.KEYS_ROTATE,
-        Permission.KEYS_REVOKE,
         Permission.AUDIT_READ,
         Permission.AUDIT_VERIFY,
         Permission.MONITORING_READ,
         Permission.SECURITY_MANAGE,
     },
     Role.OPERATOR: {
-        # Оператор управляет документами, обрабатывает заявки, видит агентов и может выполнять плановую ротацию ключей
+        # Оператор управляет документами, обрабатывает заявки
         Permission.DOCUMENTS_READ,
         Permission.DOCUMENTS_WRITE,
         Permission.DOCUMENTS_DELETE,
         Permission.REQUESTS_READ,
         Permission.REQUESTS_MANAGE,
-        Permission.AGENTS_READ,
-        Permission.KEYS_ROTATE,
     },
     Role.AUDITOR: {
         # Аудитор имеет исключительно Read-Only доступ и право верификации цепочки аудита
         Permission.DOCUMENTS_READ,
         Permission.REQUESTS_READ,
-        Permission.AGENTS_READ,
         Permission.AUDIT_READ,
         Permission.AUDIT_VERIFY,
         Permission.MONITORING_READ,
@@ -83,7 +70,7 @@ ROLE_PERMISSIONS: dict[Role, set[Permission]] = {
 
 ROLE_DESCRIPTIONS: dict[Role, str] = {
     Role.SUPERADMIN: "Главный администратор системы с абсолютными привилегиями управления",
-    Role.OPERATOR: "Оператор документооборота и обработки входящих заявок агентов",
+    Role.OPERATOR: "Оператор документооборота и обработки входящих заявок RAG",
     Role.AUDITOR: "Офицер безопасности и аудита с правом чтения и верификации цепочки журналов",
 }
 

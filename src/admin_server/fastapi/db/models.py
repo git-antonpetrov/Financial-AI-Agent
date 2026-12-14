@@ -1,9 +1,8 @@
 """
-Модели SQLAlchemy для хранения документов, заявок агентов и зарегистрированных агентов.
+Модели SQLAlchemy для хранения документов, заявок RAG.
 """
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
-from sqlalchemy.orm import relationship
+from sqlalchemy import Column, DateTime, Integer, String, Text, UniqueConstraint
 from sqlalchemy.sql import func
 
 from .custom_types import EncryptedText
@@ -30,7 +29,7 @@ class Document(Base):
 
 
 class AgentRequest(Base):
-    """Хранит запрос агента на добавление нормативного документа с обоснованием на двух языках."""
+    """Хранит запрос ядра на добавление нормативного документа с обоснованием на двух языках."""
 
     __tablename__ = "agent_requests"
 
@@ -42,44 +41,6 @@ class AgentRequest(Base):
     justification_en = Column(Text, nullable=False)
     status = Column(String, default="pending", nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-
-
-class Agent(Base):
-    """Содержит зарегистрированного агента системы и статус его жизненного цикла."""
-
-    __tablename__ = "agents"
-
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, unique=True, index=True, nullable=False)
-    status = Column(String, default="active", nullable=False)  # "active", "suspended", "revoked"
-    public_key = Column(String, nullable=True)  # Текущий активный открытый ключ (PEM)
-    registered_at = Column(DateTime(timezone=True), server_default=func.now())
-
-    keys = relationship(
-        "AgentKey",
-        back_populates="agent",
-        cascade="all, delete-orphan",
-        order_by="desc(AgentKey.created_at)",
-    )
-
-
-class AgentKey(Base):
-    """Модель версионирования, ротации и отзыва открытых ключей агентов."""
-
-    __tablename__ = "agent_keys"
-
-    id = Column(Integer, primary_key=True, index=True)
-    agent_id = Column(Integer, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True)
-    kid = Column(String, unique=True, index=True, nullable=False)  # Идентификатор ключа (Key ID / Fingerprint)
-    public_key = Column(String, nullable=False)  # PEM-формат
-    status = Column(String, default="active", nullable=False)  # "active", "superseded", "revoked", "expired"
-    is_revoked = Column(Boolean, default=False, nullable=False)
-    revocation_reason = Column(String, nullable=True)
-    revoked_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    expires_at = Column(DateTime(timezone=True), nullable=False)  # Срок действия ключа (TTL)
-
-    agent = relationship("Agent", back_populates="keys")
 
 
 class AuditLog(Base):

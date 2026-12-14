@@ -13,6 +13,8 @@ loader.env.PYTHONUTF8 = "1"
 loader.env.LANG = "C.UTF-8"
 loader.env.HOME = "/app"
 loader.env.AGENT_RUNTIME_TRANSPORT = "loopback"
+# Декларация направлений приложения. Сеть ограничивают Compose и vertex-egress.
+loader.env.AGENT_RUNTIME_CHANNELS = "postgres-db:5432 admin-server.internal:443 oauth2.googleapis.com:443 {vertex}:443 127.0.0.1:17000 127.0.0.1:17001 127.0.0.1:17002 127.0.0.1:17003"
 loader.env.AGENT_RUNTIME_CLIENT_ID.passthrough = true
 loader.env.AGENT_RUNTIME_ISSUER_KEY.passthrough = true
 loader.env.AGENT_RUNTIME_CONNECTOR_KEY.passthrough = true

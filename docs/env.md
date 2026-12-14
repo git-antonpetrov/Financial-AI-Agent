@@ -126,14 +126,10 @@ CLI читает настройки из окружения процесса. Д
 
 ---
 
-## 6. Агенты и распознавание
+## 6. Распознавание
 
 | Переменная | Назначение |
 | --- | --- |
-| `AGENT_DIGITAL_BOOTSTRAP_TOKEN` | Токен агента цифрового рубля |
-| `AGENT_BANK_BOOTSTRAP_TOKEN` | Токен банковского агента |
-| `AGENT_INVEST_BOOTSTRAP_TOKEN` | Токен инвестиционного агента |
-| `AGENT_MAIN_BOOTSTRAP_TOKEN` | Токен основного агента |
 | `CONTENTAI_USERNAME` | Пользователь Content AI |
 | `CONTENTAI_PASSWORD` | Пароль Content AI |
 | `CONTENT_AI_API_URI` | Адрес SOAP-сервиса распознавания |

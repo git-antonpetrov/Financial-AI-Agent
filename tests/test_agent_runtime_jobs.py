@@ -19,7 +19,7 @@ def _execute(**params: Any) -> dict[str, Any]:
     if params["message"] == "fail":
         raise PermissionError("never-expose")
     if params["message"] == "model":
-        return {"status": "model_error"}
+        return {"status": "model_error", "route": "rag"}
     return {"status": "answer", "data": params}
 
 
@@ -103,12 +103,16 @@ def test_jobs_shutdown_recovery_and_limits(tmp_path: Path) -> None:
         queued = jobs.submit("client", "cancel", second, message="text")["task_id"]
         with pytest.raises(JobError, match="queue_full"):
             jobs.submit("client", "full", third, message="any")
+        live = jobs.metrics()
+        assert (live["running"], live["queued"], live["active_dialogs"]) == (1, 1, 2)
+        assert live["authorized_api"] and live["processed"] == 0 and live["average_ms"] is None
         cancelled = jobs.cancel("client", queued)
         assert cancelled["status"] == "cancelled"
         assert jobs.cancel("client", queued) == cancelled
         decision = jobs.submit("client", "decision", second, approved=False, operation_id="op")["task_id"]
     with _running(path, enabled=False) as jobs:
         assert jobs.healthy()
+        assert jobs.metrics()["authorized_api"] is False
         with pytest.raises(JobError, match="unavailable"):
             jobs.get("client", decision)
     # Воспроизводит дисковое состояние после аварии между отправкой и сохранением ответа.
@@ -174,6 +178,11 @@ def test_jobs_error_boundary(tmp_path: Path) -> None:
         failure = _wait(jobs, denied["task_id"], "failed")
         assert failure["error"] == "access_denied" and failure["result"] is None
         assert _wait(jobs, model["task_id"], "failed")["error"] == "model_error"
+        live = jobs.metrics()
+        assert live["errors"] == live["processed"] == 2
+        assert live["average_ms"] > 0 and live["active_dialogs"] == 0
+        rag = next(item for item in live["subgraphs"] if item["name"] == "rag")
+        assert rag["errors"] == rag["processed"] == 1 and rag["average_ms"] > 0
     with _running(path, timeout=0.2) as jobs:
         task = jobs.submit("client", "slow", first, message="wait")
         assert _wait(jobs, task["task_id"], "interrupted")["error"] == "execution_timeout"

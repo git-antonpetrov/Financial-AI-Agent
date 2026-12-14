@@ -13,7 +13,6 @@ public sealed partial class MainWindow
     private bool? connected;
     private bool? certificateOk;
     private Border[] lamps = [];
-    private TextBlock? workCount;
     private TextBlock? connectionText;
 
     /// <summary>Выводит три индикатора с доступными пояснениями в обоих режимах меню.</summary>
@@ -26,15 +25,20 @@ public sealed partial class MainWindow
         }).ToArray();
         foreach (var lamp in lamps) bar.Children.Add(lamp);
         UpdateHealth();
-        var heading = new DockPanel { LastChildFill = !compact };
+        if (compact) return new Border
+        {
+            Child = bar, Background = Ink("Surface"), CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(3, 5, 3, 5)
+        };
+        var heading = new DockPanel();
         var info = HealthLegendButton();
         DockPanel.SetDock(info, Dock.Right);
         heading.Children.Add(info);
-        if (!compact) heading.Children.Add(LabelText(T("Администратор", "Administrator"), 13));
+        heading.Children.Add(LabelText(T("Администратор", "Administrator"), 13));
         return new Border
         {
             Background = Ink("Surface"), CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(compact ? 3 : 13, 12, compact ? 3 : 13, 12),
+            Padding = new Thickness(13, 12, 13, 12),
             Child = Stack(heading, bar)
         };
     }
@@ -147,7 +151,6 @@ public sealed partial class MainWindow
             _ => T("Нет данных о сертификате", "Certificate status unavailable")
         });
         Set(2, busy ? "Accent" : "Line", busy ? T("Выполняется задача", "Working") : T("Нет активных задач", "Idle"));
-        if (workCount != null) workCount.Text = active.ToString();
         if (connectionText != null)
         {
             connectionText.Text = "●  " + connection;
@@ -165,14 +168,7 @@ public sealed partial class MainWindow
     /// <summary>Загружает блоки независимо с учётом доступных разрешений администратора.</summary>
     private FrameworkElement HomePage()
     {
-        var agents = LabelText("…", 30);
-        var requests = LabelText("…", 30);
-        workCount = LabelText("…", 30);
         connectionText = LabelText("", 13);
-        var stats = new UniformGrid { Rows = 1, Columns = 3, Margin = new Thickness(-8, 6, -8, 4) };
-        Metric(T("Активные агенты в реестре", "Active registered agents"), agents);
-        Metric(T("Заявки в ожидании из 50 последних", "Pending requests in latest 50"), requests);
-        Metric(T("Документы в работе за сеанс", "Documents in progress this session"), workCount);
         var tasks = new Border();
         var activities = new Border();
         var top = DashboardRow(Row(
@@ -184,7 +180,7 @@ public sealed partial class MainWindow
                 RefreshHealth(null, EventArgs.Empty);
                 return NavigateAsync(Section.Home);
             })), connectionText);
-        var page = Stack(top, stats, MonitoringPanel(Section.Home), LabelText(T("Заявки агентов", "Agent requests"), 20), tasks,
+        var page = Stack(top, MonitoringPanel(Section.Home), LabelText(SectionTitle(Section.Requests), 20), tasks,
             LabelText(T("Последние события", "Recent activity"), 20), activities);
         UpdateHealth();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
@@ -194,29 +190,22 @@ public sealed partial class MainWindow
         page.Unloaded += (_, _) => timer.Stop();
         return page;
 
-        // Обновляет реестр, заявки и аудит отдельно от снимка Docker.
+        // Обновляет заявки и аудит отдельно от снимка Docker.
         async Task RefreshSummary()
         {
             timer.Stop();
             if (!page.IsLoaded || session != SessionId || !Authenticated) return;
             await Task.WhenAll(
-                Load(agents, null, async () =>
-                {
-                    var list = await ReadDashboardAsync<AgentInfo[]>("/api/local/agents");
-                    if (list.Any(item => item == null)) throw new JsonException();
-                    agents.Text = list.Count(item => item.Status == "active").ToString();
-                }),
-                Load(requests, tasks, async () =>
+                Load(tasks, async () =>
                 {
                     var list = await ReadDashboardAsync<AgentRequest[]>("/api/local/agent-requests");
                     if (list.Any(item => item == null)) throw new JsonException();
                     var pending = list.Where(item => item.Status == "pending").ToArray();
-                    requests.Text = pending.Length.ToString();
                     tasks.Child = Rows(pending.Take(3).Select(item => DashboardRow(
                         LabelText(T(item.DocumentNameRu, item.DocumentNameEn)), Badge(AgentName(item.AgentName)))),
                         T("Среди последних 50 заявок нет ожидающих", "No pending requests in latest 50"));
                 }),
-                Load(null, activities, async () =>
+                Load(activities, async () =>
                 {
                     var logs = await ReadDashboardAsync<AuditPageData>("/api/local/audit/logs?limit=5");
                     if (logs.Items.Any(item => item == null)) throw new JsonException();
@@ -230,34 +219,17 @@ public sealed partial class MainWindow
             timer.Start();
         }
 
-        void Metric(string name, TextBlock value)
-        {
-            var card = Card(Stack(LabelText(name, 14, "Muted"), value));
-            card.Margin = new Thickness(8, 0, 8, 0);
-            stats.Children.Add(card);
-        }
-
         Border Rows(IEnumerable<DockPanel> entries, string empty)
         {
             var rows = entries.ToArray();
             return Card(rows.Length == 0 ? LabelText(empty, 14, "Muted") : Stack(rows));
         }
 
-        async Task Load(TextBlock? number, Border? area, Func<Task> action)
+        async Task Load(Border area, Func<Task> action)
         {
             var message = LabelText("");
-            if (number != null)
-            {
-                number.Text = "…";
-                number.ToolTip = null;
-            }
-            if (area != null) area.Child = message;
-            if (!await RunDashboardAsync(message, T("Данные недоступны", "Data unavailable"), action)
-                && number != null)
-            {
-                number.Text = "—";
-                number.ToolTip = message.Text;
-            }
+            if (!await RunDashboardAsync(message, T("Данные недоступны", "Data unavailable"), action))
+                area.Child = message;
         }
     }
 }
