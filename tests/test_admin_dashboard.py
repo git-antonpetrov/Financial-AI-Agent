@@ -90,6 +90,22 @@ def test_monitoring_permissions_and_snapshot(monkeypatch, tmp_path: Path) -> Non
     assert result.json()["snapshot"]["links"] == [data["links"][0] | {
         "source_container": None, "target_container": None, "source_network": None, "target_network": None,
     }]
+    detail = "POST /api/monitoring · HTTP 401 Unauthorized"
+    for public_message, event_detail, expected_by_role in [
+        ("Connection timed out", detail, {"superadmin": detail, "auditor": "Connection timed out"}),
+        (None, detail, {"superadmin": detail, "auditor": None}),
+        ("Connection timed out", None, {"superadmin": "Connection timed out", "auditor": "Connection timed out"}),
+    ]:
+        data["events"][0].update(message=public_message, detail=event_detail)
+        path.write_text(json.dumps(data))
+        for role, expected in expected_by_role.items():
+            response = client.get(url, headers=_headers(role))
+            event = response.json()["snapshot"]["events"][0]
+            assert event["message"] == expected and "detail" not in event
+            assert response.headers["cache-control"] == "no-store"
+            if role == "auditor" and event_detail is not None:
+                assert event_detail not in response.text
+
     data["captured_at"] = data["history"][0]["at"] = (datetime.now(UTC) - timedelta(minutes=3)).isoformat()
     path.write_text(json.dumps(data))
     stale = client.get(url, headers=_headers("superadmin")).json()
@@ -121,6 +137,11 @@ def test_history_memory_requires_matching_capacity(fields: dict, expected: int |
 
 
 @pytest.mark.parametrize("field,value", [
+    ("events.0.detail", "POST /api/monitoring · HTTP 401 Unauthorized\nprivate query"),
+    ("events.0.detail", "POST /api/monitoring HTTP 401 Unauthorized"),
+    ("events.0.detail", "private query"), ("events.0.detail", "x" * 513),
+    ("events.0.detail", " · ".join(["OSError"] * 9)),
+    ("events.0.message", "POST /api/monitoring · HTTP 401 Unauthorized"),
     ("version", 1), ("services.1.state", "exited"), ("services.0.state", "paused"),
     ("links.0.source", "nonexistent"), ("links.0.port", 0), ("links.0.connections", 0),
     ("links.0.protection", "TLS"), ("links.0.expected", 1), ("tcp_status", "unavailable"),
@@ -338,3 +359,95 @@ async def test_audit_error_hides_reason(monkeypatch) -> None:
     assert "private-reason" not in repr(logger.call_args)
     assert "private-reason" not in str(failure.value)
     assert failure.value.__suppress_context__
+
+
+def test_log_details_contract_and_boundaries(monkeypatch) -> None:
+    """Проверяет извлечение безопасных признаков, границы валидации и совместимость HTTPStatus."""
+    from src.common import log_details
+
+    assert log_details.validate_detail("POST /api/monitoring · HTTP 401 Unauthorized")
+    assert log_details.validate_detail("POST /api/v1/rag/documents · HTTP 413 Request Entity Too Large")
+    assert log_details.validate_detail("POST /api/v1/rag/documents · HTTP 413 Content Too Large")
+    assert log_details.validate_detail("POST /api/documents/search · HTTP 422 Unprocessable Entity")
+    assert log_details.validate_detail("POST /api/documents/search · HTTP 422 Unprocessable Content")
+    assert log_details.validate_detail("File snapshot.py, line 258")
+    assert log_details.validate_detail(" · ".join(["OSError"] * 8))
+    assert not log_details.validate_detail("")
+    assert not log_details.validate_detail("OSError · ")
+    assert not log_details.validate_detail(" · ".join(["OSError"] * 9))
+    assert not log_details.validate_detail("File unknown_module.py, line 10")
+
+    caddy_json = json.dumps({
+        "request": {
+            "method": "POST",
+            "uri": "/api/documents/search?q=secret#frag",
+            "headers": {"Authorization": ["Bearer top-secret"]},
+        },
+        "status": 422,
+        "msg": "upstream roundtrip",
+        "error": "tls: certificate required",
+    }).encode("utf-8")
+    caddy_detail = log_details.log_detail("caddy", caddy_json)
+    assert caddy_detail == (
+        f"POST /api/documents/search · {log_details._STATUS[422]}"
+        " · certificate required · upstream roundtrip"
+    )
+    assert "top-secret" not in caddy_detail and "frag" not in caddy_detail
+
+    param_json = json.dumps({
+        "request": {"method": "GET", "uri": "/api/v1/rag/sources/12/deadbeef?token=abc"},
+        "status": 404,
+    }).encode("utf-8")
+    assert log_details.log_detail("caddy", param_json) == "GET [path omitted] · HTTP 404 Not Found"
+
+    assert log_details.log_detail(
+        "caddy",
+        b"2026/12/14 10:00:00 http: TLS handshake error from 10.90.10.1:54321: remote error: tls: unknown certificate authority",
+    ) == "TLS handshake error · unknown certificate authority"
+    assert log_details.log_detail(
+        "caddy",
+        b"2026/12/14 10:00:00 http: TLS handshake error from 10.90.10.1:54321: remote error: tls: certificate required",
+    ) == "TLS handshake error · certificate required"
+
+    assert log_details.log_detail(
+        "admin-server",
+        rb'  File "C:\Users\dev\app\routers\snapshot.py", line 42, in handle_syntax_error',
+    ) == "File snapshot.py, line 42"
+    assert log_details.log_detail(
+        "admin-server",
+        b'  File "/app/src/admin_server/fastapi/routers/rag_documents.py", line 512, in submit',
+    ) == "File rag_documents.py, line 512"
+    assert log_details.log_detail(
+        "admin-server",
+        b'  File "/tmp/postgres-db:5432/unknown_secret.py", line 17, in raise_syntax_error',
+    ) is None
+
+    assert log_details.log_detail(
+        "admin-server", b"sqlalchemy.exc.OperationalError: secret detail"
+    ) == "OperationalError"
+    assert log_details.log_detail("agent-runtime", b"httpx.ReadTimeout") == "ReadTimeout"
+    assert log_details.log_detail("agent-runtime", b"TimeoutError") == "TimeoutError"
+    assert log_details.log_detail("agent-runtime", b"MyValueError: custom") is None
+
+    assert log_details.log_detail(
+        "vertex-egress",
+        b"[WARNING] (1) : vertex/global IP changed from 1.2.3.4 to 5.6.7.8 by docker/dns.",
+    ) == "vertex/global · IP changed by docker/dns"
+    assert log_details.log_detail(
+        "vertex-egress",
+        b"[WARNING] (1) : oauth/token changed its IP from (none) to 142.250.74.106 by resolver/dns.",
+    ) == "oauth/token · IP changed via DNS"
+
+    # Проверяет усечение по длине 512 с сохранением префикса и дедупликацией вместо возврата None.
+    assert all(
+        item and log_details._SEPARATOR not in item and "\n" not in item and "\r" not in item
+        for item in log_details._FIXED
+    )
+    long_reasons = ("a" * 70, "b" * 70, "c" * 70, "d" * 70, "e" * 70, "f" * 70, "g" * 70, "h" * 70)
+    monkeypatch.setattr(log_details, "_REASONS", long_reasons)
+    monkeypatch.setattr(log_details, "_FIXED", frozenset((*log_details._FIXED, *long_reasons)))
+    packed = log_details.log_detail("admin-server", (" ".join((long_reasons[0], long_reasons[0], *long_reasons[1:]))).encode("ascii"))
+    assert packed is not None
+    assert len(packed) <= 512
+    assert packed.split(log_details._SEPARATOR) == list(long_reasons[:7])
+    assert log_details.validate_detail(packed)

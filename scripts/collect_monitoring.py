@@ -19,6 +19,11 @@ from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.common.log_details import parse_log  # noqa: E402
+
 OUTPUT = ROOT / ".monitoring" / "snapshot.json"
 MAX_BYTES = 512 * 1024
 _PROC = Path("/proc")
@@ -68,9 +73,11 @@ _NETWORK = """{
     "subnets":[{{range .IPAM.Config}}{{json .Subnet}},{{end}}null]
 }""".replace("\n", "")
 
+_ERROR_EVENT = re.compile(rb"error|failed|failure|exception|fatal|panic|critical")
+_WARNING_EVENT = re.compile(rb"warn|denied|timeout")
 _CATEGORY = (
     (b"tls|certificate|x509|ssl", "tls"),
-    (b"unauthorized|forbidden|authentication|permission denied| 40[13] ", "auth"),
+    (b"unauthorized|forbidden|authentication|permission denied", "auth"),
     (b"timeout|timed out", "timeout"),
     (b"connection|disconnected|unreachable", "connection"),
     (b"shutdown|shutting down|stopping", "shutdown"),
@@ -113,7 +120,10 @@ def _inspect(project: str, resource: str, template: str) -> list[dict]:
 
 # Возвращаем только постоянный фрагмент совпавшей строки, без адресов, имён и параметров.
 _MESSAGES = (
-    (rb"ip changed from \S+ to \S+ by \S+/dns", "IP changed from [redacted] to [redacted] by [redacted]/dns"),
+    (
+        rb"(?:ip changed|changed its ip) from \S+ to \S+ by \S+/dns",
+        "IP changed from [redacted] to [redacted] by [redacted]/dns",
+    ),
     (rb"server \S+ is down", "Server [redacted] is DOWN"),
     (rb"server \S+ is up", "Server [redacted] is UP"),
     (rb"has no server available", "Backend [redacted] has no server available"),
@@ -142,7 +152,16 @@ _MESSAGES = (
 
 
 def _events(service: str, identifier: str) -> list[dict]:
-    """Выбирает метаданные события и безопасный текст из закрытого словаря."""
+    """Выбирает метаданные события, безопасный шаблон и проверенные детали из журнала.
+
+    Аргументы:
+        service: Имя сервиса Compose, которому принадлежит контейнер.
+        identifier: Полный шестнадцатеричный идентификатор контейнера Docker.
+
+    Возвращает:
+        Список до 20 событий с отметкой времени UTC, сервисом, уровнем,
+        категорией, постоянным сообщением и проверенным полем detail.
+    """
     events = []
     logs = _docker("logs", "--timestamps", "--tail", "20", identifier, logs=True)
     for line in logs.splitlines()[:20]:
@@ -150,21 +169,28 @@ def _events(service: str, identifier: str) -> list[dict]:
         if not re.fullmatch(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z", stamp):
             continue
         at = datetime.strptime(stamp[:26].decode(), "%Y-%m-%dT%H:%M:%S.%f").replace(tzinfo=timezone.utc)
-        message = message[:4096].lower()
-        level = "info"
-        category = "activity"
-        if re.search(rb"error|failed|failure|exception|fatal|panic|critical| 5\d\d ", message):
+        parsed = parse_log(service, message)
+        lowered = parsed.diagnostic_text.lower().encode("utf-8")
+        status = parsed.status or 0
+        level, category = "info", "activity"
+        if status >= 500 or parsed.level == "error" or (
+            parsed.level is None and _ERROR_EVENT.search(lowered)
+        ):
             level, category = "error", "failure"
-        elif re.search(rb"warn|denied|timeout| 4\d\d ", message):
+        elif status >= 400 or parsed.level == "warn" or (
+            parsed.level is None and _WARNING_EVENT.search(lowered)
+        ):
             level, category = "warning", "warning"
+        if status in (401, 403):
+            category = "auth"
         for pattern, code in _CATEGORY:
-            if re.search(pattern, message):
+            if re.search(pattern, lowered):
                 category = code
                 break
-        fragment = next((text for pattern, text in _MESSAGES if re.search(pattern, message)), None)
+        fragment = next((text for pattern, text in _MESSAGES if re.search(pattern, lowered)), None)
         events.append({
             "at": at.isoformat(), "service": service, "level": level, "category": category,
-            "message": fragment,
+            "message": fragment, "detail": parsed.detail,
         })
     return events
 

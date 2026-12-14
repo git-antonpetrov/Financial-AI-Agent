@@ -10,7 +10,7 @@
 | `src/vertex_egress` | Передача TLS к разрешённым узлам Vertex AI и OAuth |
 | `src/caddy` | Публичный mTLS-вход и внутренние маршруты RAG |
 | `src/pki` | Выпуск сертификатов и отдельный сервис продления для рабочих станций |
-| `src/common` | Код, который подключают несколько сервисов: журнал, клиент Redis, разбор CRL, клиент LLM, мелкие криптографические помощники, параметры TLS для asyncpg и общий пакет `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |
+| `src/common` | Код, который подключают несколько сервисов: журнал, разбор и проверка безопасных технических деталей журналов (`log_details.py`), клиент Redis, разбор CRL, клиент LLM, мелкие криптографические помощники, параметры TLS для asyncpg и общий пакет `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |
 | `src/admin_server/fastapi` | Административный API: вход, JWT, TOTP, RBAC, журнал аудита, документы RAG |
 | `src/admin_server/vectors` | Воркер нарезки документов, запись в MinIO и ChromaDB |
 | `src/admin_server/core` | Общий для сервера и воркера журнал |
