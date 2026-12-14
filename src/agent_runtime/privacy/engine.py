@@ -138,10 +138,10 @@ class PrivacyEngine:
         key_file: str | Path | None = None,
         attribute_provider: UserAttributeProvider | None = None,
     ) -> "PrivacyEngine":
-        """Создаёт движок ПДн на базе файловой или ``:memory:`` БД SQLite.
+        """Создаёт движок ПДн на базе PostgreSQL.
 
         Аргументы:
-            db_path: Путь к файлу SQLite или ``:memory:``.
+            db_path: Базовый путь локального файла ключа.
             key_file: Необязательный путь к файлу ключа ПДн.
             attribute_provider: Необязательный поставщик известных атрибутов клиента.
 
@@ -152,20 +152,13 @@ class PrivacyEngine:
         return cls(store, attribute_provider=attribute_provider, owns_store=True)
 
     @classmethod
-    def ephemeral(
+    def for_runtime(
         cls,
         *,
         attribute_provider: UserAttributeProvider | None = None,
     ) -> "PrivacyEngine":
-        """Создаёт эфемерный движок ПДн исключительно в оперативной памяти без записи на диск.
-
-        Аргументы:
-            attribute_provider: Необязательный поставщик известных атрибутов клиента.
-
-        Возвращает:
-            Экземпляр ``PrivacyEngine`` со случайным ключом в RAM.
-        """
-        store = PrivacyStore(":memory:")
+        """Открывает хранилище PostgreSQL с общим ключом рантайма."""
+        store = PrivacyStore()
         return cls(store, attribute_provider=attribute_provider, owns_store=True)
 
     @property
@@ -461,6 +454,18 @@ class PrivacyEngine:
             ``[REDACTED_SECRET]`` и ПДн на ``[REDACTED_<TAG>]``.
         """
         _ = scope_id
+        known = self._known_attributes(principal.owner_client_id if principal is not None else None)
+        return self.redact_fragment(text, self._detector, self._classifier, principal, known)
+
+    @staticmethod
+    def redact_fragment(
+        text: str,
+        detector: PrivacyDetector,
+        classifier: PrivacyClassifier,
+        principal: PrivacyPrincipal | None,
+        known: dict[str, str],
+    ) -> str:
+        """Очищает автономные выдержки RAG без подключения к хранилищу."""
         if not isinstance(text, str):
             raise TypeError("Для редактирования текста RAG ожидается строка str.")
         if not text:
@@ -479,14 +484,13 @@ class PrivacyEngine:
         else:
             working = text
 
-        known = self._known_attributes(principal.owner_client_id if principal is not None else None)
         ctx = DetectionContext(
             principal=principal,
             trust_zone=TrustZone.UNTRUSTED_RAG,
             known_attributes=known,
         )
-        raw_spans = self._detector.detect(working, context=ctx)
-        spans = self._classifier.classify_and_resolve(raw_spans, text=working, context=ctx)
+        raw_spans = detector.detect(working, context=ctx)
+        spans = classifier.classify_and_resolve(raw_spans, text=working, context=ctx)
         if not spans:
             return working
 

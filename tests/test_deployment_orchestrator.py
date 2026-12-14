@@ -622,18 +622,22 @@ def test_setup_vds_populates_runtime_defaults_and_rag_sha_without_worker_secrets
         assert f"{variable}=" not in content
     assert info["RAG_CLIENT_CERT_SHA256"]
     assert _env_value(content, "RAG_CLIENT_CERT_SHA256") == sha_value
-    assert _env_value(content, "AGENT_RUNTIME_STATE_DB") == "/app/var/agent_runtime.db"
+    assert "AGENT_RUNTIME_STATE_DB=" not in content
+    assert _env_value(content, "POSTGRES_DB") == "admin_db"
+    assert _env_value(content, "POSTGRES_PREVIOUS_DB") == "financial_agent"
     assert _env_value(content, "AGENT_RUNTIME_RAG_URL") == "https://admin-server.internal"
     assert "AGENT_RUNTIME_BANK_URL=" not in content
     assert "AGENT_RUNTIME_INVEST_CLIENT_CERT=" not in content
     assert "AGENT_RUNTIME_DIGITAL_CLIENT_KEY=" not in content
-    passwords = [_env_value(content, key) for key in ("ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "POSTGRES_PASSWORD")]
-    assert all(passwords) and len(set(passwords)) == 3
+    db_keys = ("ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "RUNTIME_DB_PASSWORD", "POSTGRES_PASSWORD")
+    passwords = [_env_value(content, key) for key in db_keys]
+    assert all(passwords) and len(set(passwords)) == len(db_keys)
 
     # Имитирует обновление существующего окружения без выделенных паролей приложений.
-    added = ("ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "REDIS_VECTOR_PASSWORD")
+    added = ("ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "REDIS_VECTOR_PASSWORD", "RUNTIME_DB_PASSWORD")
     env_file = tmp_path / ".env"
-    old = [line for line in content.splitlines() if line.partition("=")[0] not in added]
+    old = [line for line in content.splitlines() if line.partition("=")[0] not in (*added, "POSTGRES_DB")]
+    old.extend(("POSTGRES_DB=custom_admin", "AGENT_RUNTIME_STATE_DB=/app/var/agent_runtime.db"))
     env_file.write_text("\n".join(old) + "\n", encoding="utf-8")
     setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
     migrated = env_file.read_text(encoding="utf-8")
@@ -645,6 +649,15 @@ def test_setup_vds_populates_runtime_defaults_and_rag_sha_without_worker_secrets
     setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
     restarted = env_file.read_text(encoding="utf-8")
     assert [_env_value(restarted, key) for key in keys] == values
+    assert "AGENT_RUNTIME_STATE_DB=" not in restarted
+    assert _env_value(restarted, "POSTGRES_DB") == "admin_db"
+    assert _env_value(restarted, "POSTGRES_PREVIOUS_DB") == "custom_admin"
+
+    custom_state = restarted + "\nAGENT_RUNTIME_STATE_DB=/custom/runtime.db\n"
+    env_file.write_text(custom_state, encoding="utf-8")
+    with pytest.raises(ValueError, match="AGENT_RUNTIME_STATE_DB"):
+        setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
+    assert env_file.read_text(encoding="utf-8") == custom_state
 
 
 def test_luks_gate_accepts_non_root_open_mapper_via_sysfs(monkeypatch):

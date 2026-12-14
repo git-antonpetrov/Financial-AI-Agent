@@ -6,7 +6,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import hmac
 import secrets
-import sqlite3
 import threading
 from typing import Any, Literal, TypedDict
 from uuid import uuid4
@@ -16,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 from pydantic import ValidationError
 
+from ..shared.postgres import PostgresError
 from ..privacy.engine import PrivacyEngine, get_active_privacy_context
 from ..privacy.errors import PrivacyAuthSecretInputError, PrivacyBindingError, PrivacyEgressViolationError
 from ..privacy.models import (
@@ -164,7 +164,7 @@ class InvestRuntime:
             if self._owned_privacy_engine is None:
                 db_path = getattr(self._store, "db_path", None)
                 self._owned_privacy_engine = (
-                    PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.ephemeral()
+                    PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.for_runtime()
                 )
             self._session.set_privacy_engine(self._owned_privacy_engine)
             return self._owned_privacy_engine
@@ -220,7 +220,7 @@ class InvestRuntime:
         try:
             with tracing_context(enabled=False, parent=False):
                 return self._graph.invoke(state)["outcome"]
-        except (OSError, sqlite3.Error):
+        except (OSError, PostgresError):
             return _result("invest_error", "Локальное хранилище инвестиций недоступно.", state["thread_id"])
 
     def _request(self, state: _State) -> _State:
@@ -588,7 +588,7 @@ class InvestRuntime:
                 self._store.reject_order_send(operation, reason=str(error))
             else:
                 self._store.finish(operation.operation_id, ("sending",), "rejected", {"reason": str(error)})
-        except (InvestUncertainError, InvestReadError, OSError, sqlite3.Error):
+        except (InvestUncertainError, InvestReadError, OSError, PostgresError):
             self._store.finish(operation.operation_id, ("sending",), "uncertain")
         return self._latest(operation)
 

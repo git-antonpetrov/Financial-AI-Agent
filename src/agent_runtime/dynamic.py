@@ -16,7 +16,7 @@ from .external import ExternalDenied, ExternalGateway, ExternalUncertain
 from .privacy import TOKEN_REGEX, PrivacyEngine, PrivacyError, PrivacyPrincipal, PrivacyScope, TrustZone
 from .privacy.models import SAFE_PLACEHOLDERS, EntityCategory
 from .privacy.policies import permits_tool_token
-from .shared.sqlite_utils import _open_sqlite
+from .shared import postgres
 
 _TABLE = "runtime_connector_operations"
 _PENDING = frozenset({"sending", "uncertain", "pending"})
@@ -56,17 +56,13 @@ class _Changed(ValueError):
 
 
 class DynamicRuntime:
-    """Использует общий SQLite рантайма и ключ состояния privacy. Каждая отправка однократна."""
+    """Использует общий PostgreSQL рантайма и ключ состояния privacy. Каждая отправка однократна."""
 
     def __init__(self, gateway: ExternalGateway, privacy: PrivacyEngine, path: str) -> None:
         """Создаёт журнал без сохранения открытых реквизитов и моделей провайдера."""
         self.gateway = gateway
         self.privacy = privacy
         self.path = path
-        with closing(_open_sqlite(path)) as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS runtime_connector_operations (
-                operation_id TEXT PRIMARY KEY, owner TEXT NOT NULL, payload BLOB NOT NULL
-            )""")
 
     def available(self, client_id: str) -> dict[str, ExternalTool]:
         """Получает свежий каталог владельца для одного решения Supervisor."""
@@ -78,9 +74,9 @@ class DynamicRuntime:
     def _read(self, operation_id: str, principal: PrivacyPrincipal) -> tuple[dict, bytes] | None:
         """Проверяет владельца и подлинность записи до использования её реквизитов."""
         owner = _owner(principal)
-        with closing(_open_sqlite(self.path)) as db:
+        with closing(postgres.open_postgres(self.path)) as db:
             row = db.execute(
-                "SELECT owner, payload FROM runtime_connector_operations WHERE operation_id=?", (operation_id,),
+                "SELECT owner, payload FROM runtime_connector_operations WHERE operation_id=%s", (operation_id,),
             ).fetchone()
         if row is None:
             return None
@@ -96,13 +92,16 @@ class DynamicRuntime:
         payload = self.privacy.state_cipher.encrypt_bytes(
             canonical_json(state), table=_TABLE, row_key=operation_id, client_id=owner,
         )
-        with closing(_open_sqlite(self.path)) as db:
-            db.execute("PRAGMA synchronous=FULL")
+        with closing(postgres.open_postgres(self.path)) as db:
             if previous is None:
-                db.execute("INSERT INTO runtime_connector_operations VALUES (?, ?, ?)", (operation_id, owner, payload))
+                db.execute(
+                    "INSERT INTO runtime_connector_operations VALUES (%s, %s, %s)",
+                    (operation_id, owner, payload),
+                )
             else:
                 cursor = db.execute(
-                    "UPDATE runtime_connector_operations SET payload=? WHERE operation_id=? AND owner=? AND payload=?",
+                    "UPDATE runtime_connector_operations SET payload=%s "
+                    "WHERE operation_id=%s AND owner=%s AND payload=%s",
                     (payload, operation_id, owner, previous),
                 )
                 if cursor.rowcount != 1:

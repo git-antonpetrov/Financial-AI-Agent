@@ -1,4 +1,4 @@
-"""Хранит операции цифрового рубля, активированные контракты и контекст диалога в SQLite."""
+"""Хранит операции цифрового рубля, активированные контракты и контекст диалога в PostgreSQL."""
 
 from __future__ import annotations
 
@@ -6,14 +6,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime
-import json
 from pathlib import Path
-import sqlite3
 import threading
 from typing import TYPE_CHECKING, Any
 
 from ..privacy.errors import PrivacyStorageError
-from ..shared import sqlite_utils
+from ..shared import postgres
 from .models import (
     DigitalContractState,
     DigitalOperation,
@@ -26,104 +24,41 @@ from .models import (
 if TYPE_CHECKING:
     from ..privacy.store import StateCipher
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS digital_operations (
-    operation_id TEXT PRIMARY KEY,
-    client_id TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    draft_hash TEXT NOT NULL,
-    contract_hash TEXT,
-    status TEXT NOT NULL,
-    payload TEXT NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS digital_pending_draft
-ON digital_operations(thread_id) WHERE status = 'draft';
-CREATE INDEX IF NOT EXISTS digital_thread_operations
-ON digital_operations(thread_id, client_id, draft_hash);
-
-CREATE TABLE IF NOT EXISTS digital_contracts (
-    contract_id TEXT NOT NULL,
-    operation_id TEXT NOT NULL,
-    client_id TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    connection_id TEXT NOT NULL,
-    contract_hash TEXT NOT NULL,
-    creator_wallet_id TEXT NOT NULL,
-    receiver_wallet_id TEXT NOT NULL,
-    amount TEXT NOT NULL,
-    allow_cancel INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (contract_id, client_id)
-);
-CREATE INDEX IF NOT EXISTS digital_contracts_client
-ON digital_contracts(client_id, status);
-
-CREATE TABLE IF NOT EXISTS digital_dialog_context (
-    thread_id TEXT PRIMARY KEY,
-    client_id TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-"""
-
 
 class DigitalStore:
-    """Управляет SQLite-журналом операций цифрового рубля и состоянием контрактов."""
+    """Управляет PostgreSQL-журналом операций цифрового рубля и состоянием контрактов."""
 
-    def __init__(self, path: str | Path, *, state_cipher: StateCipher | None = None) -> None:
-        """Открывает локальный SQLite-файл или базу в памяти, настраивает шифрование и таблицы.
-
-        Аргументы:
-            path: Путь к файлу SQLite или ``:memory:``.
-            state_cipher: Необязательный шифратор ``StateCipher`` для защиты колонок ``payload``.
-        """
+    def __init__(self, path: str | Path | None = None, *, state_cipher: StateCipher | None = None) -> None:
+        """Открывает соединение с мигрированной БД и привязывает шифратор доменного состояния."""
         self._lock = threading.RLock()
-        self._db_path = sqlite_utils._resolve_file_db_path(path)
-        self._state_cipher = (
-            state_cipher if state_cipher is not None else sqlite_utils.resolve_state_cipher(path)
-        )
-        self._db = sqlite_utils._open_sqlite(path)
+        path = postgres.state_locator() if path is None else path
+        self._db_path = path
+        self._state_cipher = state_cipher if state_cipher is not None else postgres.resolve_state_cipher(path)
+        self._db = postgres.open_postgres(path)
         self._closed = False
-        self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA synchronous=FULL")
-        try:
-            self._db.executescript(_SCHEMA)
-            _ensure_composite_contracts_pk(self._db)
-            sqlite_utils._restrict_sqlite_files(self._db_path)
-        except BaseException:
-            self._db.close()
-            self._closed = True
-            raise
 
     @property
-    def db_path(self) -> Path | None:
-        """Возвращает канонический путь к файлу SQLite либо ``None`` для БД в памяти."""
+    def db_path(self) -> str | Path:
+        """Возвращает идентификатор хранилища для привязки privacy к той же БД."""
         return self._db_path
 
     def close(self) -> None:
-        """Закрывает соединение с SQLite."""
+        """Закрывает соединение с PostgreSQL."""
         with self._lock:
             if not self._closed:
-                try:
-                    sqlite_utils._restrict_sqlite_files(self._db_path)
-                finally:
-                    self._db.close()
-                    self._closed = True
+                self._db.close()
+                self._closed = True
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
-        """Обеспечивает исключительную транзакцию ``BEGIN IMMEDIATE`` в SQLite."""
+    def transaction(self) -> Iterator[postgres.Connection]:
+        """Сериализует составные записи до конца транзакции PostgreSQL."""
         with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
+            self._db.begin_write("operations")
             try:
                 yield self._db
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._db.execute("COMMIT")
-                sqlite_utils._restrict_sqlite_files(self._db_path)
+                self._db.commit()
             except BaseException:
-                sqlite_utils._rollback_if_active(self._db)
+                postgres._rollback_if_active(self._db)
                 raise
 
     def save_draft(self, operation: DigitalOperation, *, replace_op: DigitalOperation | None = None) -> None:
@@ -137,7 +72,7 @@ class DigitalStore:
             try:
                 db.execute(
                     "INSERT INTO digital_operations (operation_id, client_id, thread_id, draft_hash, contract_hash, "
-                    "status, payload) VALUES (?, ?, ?, ?, ?, 'draft', ?)",
+                    "status, payload) VALUES (%s, %s, %s, %s, %s, 'draft', %s)",
                     (
                         operation.operation_id,
                         operation.client_id,
@@ -147,7 +82,7 @@ class DigitalStore:
                         _encode_operation(operation, state_cipher=self._state_cipher),
                     ),
                 )
-            except sqlite3.IntegrityError:
+            except postgres.IntegrityError:
                 raise DigitalRejectedError("В этом потоке уже ожидается подтверждение операции.") from None
 
     def get(self, operation_id: str) -> DigitalOperation | None:
@@ -161,13 +96,13 @@ class DigitalStore:
             if draft_hash is None:
                 row = self._db.execute(
                     "SELECT operation_id, client_id, payload FROM digital_operations "
-                    "WHERE thread_id=? AND client_id=? AND status='draft'",
+                    "WHERE thread_id=%s AND client_id=%s AND status='draft'",
                     (thread_id, client_id),
                 ).fetchone()
             else:
                 row = self._db.execute(
                     "SELECT operation_id, client_id, payload FROM digital_operations "
-                    "WHERE thread_id=? AND client_id=? AND draft_hash=?",
+                    "WHERE thread_id=%s AND client_id=%s AND draft_hash=%s",
                     (thread_id, client_id, draft_hash),
                 ).fetchone()
         return (
@@ -214,7 +149,7 @@ class DigitalStore:
         with self.transaction() as db:
             cancelled = False
             row = db.execute(
-                "SELECT operation_id FROM digital_operations WHERE thread_id=? AND client_id=? AND status='draft'",
+                "SELECT operation_id FROM digital_operations WHERE thread_id=%s AND client_id=%s AND status='draft'",
                 (thread_id, client_id),
             ).fetchone()
             if row is not None:
@@ -228,7 +163,7 @@ class DigitalStore:
                 )
             if clear_dialog:
                 db.execute(
-                    "DELETE FROM digital_dialog_context WHERE thread_id=? AND client_id=?",
+                    "DELETE FROM digital_dialog_context WHERE thread_id=%s AND client_id=%s",
                     (thread_id, client_id),
                 )
             return cancelled
@@ -264,7 +199,7 @@ class DigitalStore:
                     contract_id, operation_id, client_id, thread_id, connection_id,
                     contract_hash, creator_wallet_id, receiver_wallet_id, amount,
                     allow_cancel, status, payload, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT(contract_id, client_id) DO NOTHING
                 """,
                 (
@@ -280,7 +215,7 @@ class DigitalStore:
                     1 if allow_cancel else 0,
                     status,
                     encrypted_payload,
-                    sqlite_utils._now_iso(),
+                    postgres._now_iso(),
                 ),
             )
 
@@ -301,13 +236,13 @@ class DigitalStore:
                 return
             db.execute(
                 """
-                UPDATE digital_contracts SET status='cancelled', payload=?, updated_at=?
-                WHERE contract_id=? AND client_id=? AND connection_id=?
+                UPDATE digital_contracts SET status='cancelled', payload=%s, updated_at=%s
+                WHERE contract_id=%s AND client_id=%s AND connection_id=%s
                 AND status NOT IN ('executed', 'expired', 'failed', 'cancelled')
                 """,
                 (
                     encrypted_payload,
-                    sqlite_utils._now_iso(),
+                    postgres._now_iso(),
                     contract_id,
                     operation.client_id,
                     operation.connection_id,
@@ -333,14 +268,14 @@ class DigitalStore:
         with self.transaction() as db:
             cur = db.execute(
                 """
-                UPDATE digital_contracts SET status=?, payload=?, updated_at=?
-                WHERE contract_id=? AND client_id=? AND connection_id=?
+                UPDATE digital_contracts SET status=%s, payload=%s, updated_at=%s
+                WHERE contract_id=%s AND client_id=%s AND connection_id=%s
                 AND status IN ('reserved', 'awaiting_events')
                 """,
                 (
                     status,
                     encrypted_payload,
-                    sqlite_utils._now_iso(),
+                    postgres._now_iso(),
                     contract_id,
                     client_id,
                     connection_id,
@@ -352,7 +287,7 @@ class DigitalStore:
         """Возвращает сохранённые метаданные смарт-контракта по идентификатору и владельцу."""
         with self._lock:
             row = self._db.execute(
-                "SELECT * FROM digital_contracts WHERE contract_id=? AND client_id=?",
+                "SELECT * FROM digital_contracts WHERE contract_id=%s AND client_id=%s",
                 (contract_id, client_id),
             ).fetchone()
         if row is None:
@@ -363,7 +298,7 @@ class DigitalStore:
         """Возвращает все сохранённые смарт-контракты указанного клиента."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT * FROM digital_contracts WHERE client_id=? ORDER BY rowid",
+                "SELECT * FROM digital_contracts WHERE client_id=%s ORDER BY seq",
                 (client_id,),
             ).fetchall()
         return [_decode_contract_row(row, state_cipher=self._state_cipher) for row in rows]
@@ -372,7 +307,7 @@ class DigitalStore:
         """Возвращает сохранённый и расшифрованный контекст уточнения для потока и клиента."""
         with self._lock:
             row = self._db.execute(
-                "SELECT payload FROM digital_dialog_context WHERE thread_id=? AND client_id=?",
+                "SELECT payload FROM digital_dialog_context WHERE thread_id=%s AND client_id=%s",
                 (thread_id, client_id),
             ).fetchone()
         if row is None:
@@ -398,13 +333,13 @@ class DigitalStore:
             cursor = db.execute(
                 """
                 INSERT INTO digital_dialog_context (thread_id, client_id, payload, updated_at)
-                VALUES (?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s)
                 ON CONFLICT(thread_id) DO UPDATE SET
                     payload = excluded.payload,
                     updated_at = excluded.updated_at
                 WHERE digital_dialog_context.client_id = excluded.client_id
                 """,
-                (thread_id, client_id, encrypted_payload, sqlite_utils._now_iso()),
+                (thread_id, client_id, encrypted_payload, postgres._now_iso()),
             )
             if cursor.rowcount != 1:
                 raise PermissionError("Контекст диалога цифрового рубля принадлежит другому клиенту.")
@@ -413,7 +348,7 @@ class DigitalStore:
         """Удаляет временный контекст диалога после завершения подготовки черновика."""
         with self.transaction() as db:
             db.execute(
-                "DELETE FROM digital_dialog_context WHERE thread_id=? AND client_id=?",
+                "DELETE FROM digital_dialog_context WHERE thread_id=%s AND client_id=%s",
                 (thread_id, client_id),
             )
 
@@ -453,14 +388,14 @@ def _decode_operation(
 
 
 def _get_operation(
-    db: sqlite3.Connection,
+    db: postgres.Connection,
     operation_id: str,
     *,
     state_cipher: StateCipher,
 ) -> DigitalOperation | None:
     """Читает и расшифровывает запись операции внутри активной транзакции или блокировки."""
     row = db.execute(
-        "SELECT operation_id, client_id, payload FROM digital_operations WHERE operation_id=?",
+        "SELECT operation_id, client_id, payload FROM digital_operations WHERE operation_id=%s",
         (operation_id,),
     ).fetchone()
     return (
@@ -476,7 +411,7 @@ def _get_operation(
 
 
 def _transition(
-    db: sqlite3.Connection,
+    db: postgres.Connection,
     operation_id: str,
     expected: tuple[DigitalOperationState, ...],
     status: DigitalOperationState,
@@ -491,73 +426,14 @@ def _transition(
         return False
     updated = replace(operation, status=status, result=result, **changes)
     db.execute(
-        "UPDATE digital_operations SET status=?, payload=? WHERE operation_id=?",
+        "UPDATE digital_operations SET status=%s, payload=%s WHERE operation_id=%s",
         (status, _encode_operation(updated, state_cipher=state_cipher), operation_id),
     )
     return True
 
 
-def _ensure_composite_contracts_pk(db: sqlite3.Connection) -> None:
-    """Мигрирует таблицу ``digital_contracts`` на составной ключ ``(contract_id, client_id)``."""
-    rows = db.execute("PRAGMA table_info(digital_contracts)").fetchall()
-    if not rows:
-        return
-    pk_columns = {row["name"]: int(row["pk"]) for row in rows if int(row["pk"]) > 0}
-    if pk_columns == {"contract_id": 1, "client_id": 2}:
-        return
-    db.execute("BEGIN IMMEDIATE")
-    try:
-        inner_rows = db.execute("PRAGMA table_info(digital_contracts)").fetchall()
-        inner_pk = {row["name"]: int(row["pk"]) for row in inner_rows if int(row["pk"]) > 0}
-        if inner_pk == {"contract_id": 1, "client_id": 2}:
-            db.execute("COMMIT")
-            return
-        db.execute("DROP TABLE IF EXISTS digital_contracts_migrated")
-        db.execute(
-            """
-            CREATE TABLE digital_contracts_migrated (
-                contract_id TEXT NOT NULL,
-                operation_id TEXT NOT NULL,
-                client_id TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                connection_id TEXT NOT NULL,
-                contract_hash TEXT NOT NULL,
-                creator_wallet_id TEXT NOT NULL,
-                receiver_wallet_id TEXT NOT NULL,
-                amount TEXT NOT NULL,
-                allow_cancel INTEGER NOT NULL,
-                status TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                PRIMARY KEY (contract_id, client_id)
-            )
-            """
-        )
-        db.execute(
-            """
-            INSERT OR IGNORE INTO digital_contracts_migrated (
-                contract_id, operation_id, client_id, thread_id, connection_id,
-                contract_hash, creator_wallet_id, receiver_wallet_id, amount,
-                allow_cancel, status, payload, updated_at
-            )
-            SELECT
-                contract_id, operation_id, client_id, thread_id, connection_id,
-                contract_hash, creator_wallet_id, receiver_wallet_id, amount,
-                allow_cancel, status, payload, updated_at
-            FROM digital_contracts
-            """
-        )
-        db.execute("DROP TABLE digital_contracts")
-        db.execute("ALTER TABLE digital_contracts_migrated RENAME TO digital_contracts")
-        db.execute("CREATE INDEX IF NOT EXISTS digital_contracts_client ON digital_contracts(client_id, status)")
-        db.execute("COMMIT")
-    except BaseException:
-        sqlite_utils._rollback_if_active(db)
-        raise
-
-
 def _sanitize_dialog_context(value: Any, *, field_key: str | None = None) -> Any:
-    """Маскирует возможные номера кошельков в полях контекста диалога перед записью в SQLite."""
+    """Маскирует возможные номера кошельков в полях контекста диалога перед записью в PostgreSQL."""
     if field_key == "resolved_receiver_wallet_id":
         return value
     if isinstance(value, str):
@@ -569,20 +445,17 @@ def _sanitize_dialog_context(value: Any, *, field_key: str | None = None) -> Any
     return value
 
 
-def _decode_contract_row(row: sqlite3.Row, *, state_cipher: StateCipher) -> dict[str, Any]:
-    """Преобразует строку таблицы ``digital_contracts`` с расшифровкой либо миграционным JSON-фоллбеком."""
+def _decode_contract_row(row: postgres.Row, *, state_cipher: StateCipher) -> dict[str, Any]:
+    """Проверяет привязку зашифрованной квитанции к контракту и его владельцу."""
     raw_payload = row["payload"]
-    if isinstance(raw_payload, str) and raw_payload.startswith("PENC1:"):
-        payload = state_cipher.decrypt_json(
-            raw_payload,
-            table="digital_contracts",
-            row_key=row["contract_id"],
-            client_id=row["client_id"],
-        )
-    elif isinstance(raw_payload, str) and raw_payload.lstrip().startswith("{"):
-        payload = json.loads(raw_payload)
-    else:
+    if not isinstance(raw_payload, str) or not raw_payload.startswith("PENC1:"):
         raise PrivacyStorageError("Недопустимый формат сохранённых данных смарт-контракта.")
+    payload = state_cipher.decrypt_json(
+        raw_payload,
+        table="digital_contracts",
+        row_key=row["contract_id"],
+        client_id=row["client_id"],
+    )
     return {
         "contract_id": row["contract_id"],
         "operation_id": row["operation_id"],

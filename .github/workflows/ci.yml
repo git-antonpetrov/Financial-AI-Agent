@@ -32,7 +32,19 @@ jobs:
 
       - name: Run Pytest Suite with strict warnings
         run: |
-          pytest
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          pg=$(docker run -d --rm -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:15-alpine)
+          trap 'docker stop "$pg" >/dev/null' EXIT
+          for attempt in {1..60}; do
+            docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres && break
+            sleep 1
+          done
+          docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres
+          port=$(docker port "$pg" 5432/tcp | cut -d: -f2)
+          export TEST_POSTGRES_DSN="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres"
+          unset POSTGRES_PASSWORD
+          python -m pytest
 
   build-desktop:
     name: Windows desktop client

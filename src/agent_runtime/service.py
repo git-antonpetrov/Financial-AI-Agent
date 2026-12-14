@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import socket
-import sqlite3
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Request
@@ -19,6 +18,7 @@ from .execution import execute, install_privacy_log_filter, validate_configurati
 from .jobs import JobError, Jobs
 from .privacy import PrivacyError, PrivacyKeyError, PrivacyStorageError
 from .service_auth import Principal, RequestVerifier
+from .shared import postgres
 from .shared.models import validate_identifier
 from .supervisor import MAX_MESSAGE_LENGTH
 
@@ -99,9 +99,7 @@ async def _authorize(request: Request, scope: str, *, payload: bool = False) -> 
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Проверяет конфигурацию и открывает единую очередь. При остановке завершает её работников."""
     install_privacy_log_filter()
-    path = os.environ["AGENT_RUNTIME_STATE_DB"].strip()
-    if not path or path == ":memory:":
-        raise ValueError("Для API нужен файл AGENT_RUNTIME_STATE_DB.")
+    path = postgres.state_locator()
     key = os.environ.get("AGENT_RUNTIME_ISSUER_KEY", "")
     validate_configuration(require_model=bool(key))
     verifier = RequestVerifier(path, key)
@@ -131,7 +129,7 @@ def _create_app() -> FastAPI:
         status_code = 503 if isinstance(error, (PrivacyKeyError, PrivacyStorageError)) else 422
         return JSONResponse({"detail": error.code}, status_code=status_code)
 
-    @app.exception_handler(sqlite3.Error)
+    @app.exception_handler(postgres.PostgresError)
     @app.exception_handler(OSError)
     async def storage_error(request: Request, error: Exception) -> JSONResponse:
         """Скрывает расположение хранилища и параметры исключений."""
@@ -203,8 +201,12 @@ class RuntimeServer(uvicorn.Server):
     """Завершает HTTP-сервис при отказе очереди, чтобы Compose восстановил весь процесс."""
 
     async def on_tick(self, counter: int) -> bool:
-        """Запрашивает штатную остановку с закрытием SQLite и дочерних процессов."""
-        return self.config.app.state.jobs.failed or await super().on_tick(counter)
+        """Запрашивает штатную остановку с закрытием PostgreSQL и дочерних процессов."""
+        jobs = self.config.app.state.jobs
+        # Проверяем сессию с блокировкой даже без запросов и заданий.
+        if counter % 50 == 0 and not jobs.failed:
+            await asyncio.to_thread(jobs.healthy)
+        return jobs.failed or await super().on_tick(counter)
 
 
 def main() -> None:

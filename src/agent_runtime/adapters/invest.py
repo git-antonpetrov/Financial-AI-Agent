@@ -322,7 +322,7 @@ class InvestProviderAdapter:
         elif trading is not None:
             self._transport = TransportKind.OFFICIAL_API
         else:
-            self._transport = TransportKind.LOCAL_SQLITE
+            self._transport = TransportKind.LOCAL_POSTGRES
         self._capabilities = (
             capabilities if capabilities is not None else _default_capabilities(service, trading, store)
         )

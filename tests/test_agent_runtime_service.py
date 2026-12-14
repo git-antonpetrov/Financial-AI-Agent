@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import sqlite3
+from tests import pg_support
 import time
 from unittest.mock import patch
 from uuid import uuid4
@@ -28,6 +28,7 @@ def _offline(**kwargs: object) -> dict:
     """Запускает общий исполнитель, заменяя в дочернем процессе только платную модель."""
     with patch.object(execution, "VertexModel") as model:
         model.return_value.generate.return_value = '{"route":"answer","text":"Учебный ответ."}'
+        pg_support.use_worker_state()
         return execution.execute(**kwargs)
 
 
@@ -41,7 +42,7 @@ def issuer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ed25519PrivateKey
         if name.startswith("AGENT_RUNTIME_"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("AGENT_RUNTIME_ISSUER_KEY", base64.b64encode(key.public_key().public_bytes_raw()).decode())
-    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(tmp_path / "runtime.db"))
+    monkeypatch.setenv("TEST_RUNTIME_STATE", str(tmp_path / "runtime.db"))
     monkeypatch.setenv("AGENT_RUNTIME_JOBS_KEY_FILE", str(tmp_path / "keys" / "queue"))
     monkeypatch.setenv("AGENT_RUNTIME_CLIENT_ID", "cli-only")
     monkeypatch.setenv("VERTEX_PROJECT", "example")
@@ -133,11 +134,13 @@ def test_worker_failure_stops_http_server(issuer: Ed25519PrivateKey) -> None:
         path = f"{_DIALOGS}/{thread}/messages"
         body = b'{"message":"hello"}'
         assert not asyncio.run(server.on_tick(1))
-        with closing(sqlite3.connect(os.environ["AGENT_RUNTIME_STATE_DB"])) as db:
+        with closing(pg_support.connect(os.environ["TEST_RUNTIME_STATE"])) as db:
             db.execute("""
-                CREATE TRIGGER refuse_result BEFORE UPDATE ON job_tasks
-                WHEN NEW.status = 'succeeded'
-                BEGIN SELECT RAISE(ABORT, 'test storage failure'); END
+                CREATE FUNCTION refuse_update() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN RAISE EXCEPTION 'test storage failure'; END;
+                $$;
+                CREATE TRIGGER refuse_result BEFORE UPDATE ON job_tasks FOR EACH ROW
+                WHEN (NEW.status = 'succeeded') EXECUTE FUNCTION refuse_update()
             """)
             receipt = client.post(path, headers=_signed(issuer, path, "messages:send", body), content=body)
             assert receipt.status_code == 202
@@ -147,7 +150,7 @@ def test_worker_failure_stops_http_server(issuer: Ed25519PrivateKey) -> None:
                 time.sleep(0.05)
             assert asyncio.run(server.on_tick(1))
             assert client.get("/health").status_code == 503
-            db.execute("DROP TRIGGER refuse_result")
+            db.execute("DROP TRIGGER refuse_result ON job_tasks")
     with TestClient(service._create_app()) as client:
         task = f"/v1/tasks/{receipt.json()['task_id']}"
         recovered = client.get(task, headers=_signed(issuer, task, "tasks:read")).json()
@@ -166,7 +169,7 @@ def _bank_execution(**kwargs: object) -> dict:
 
         def transfer(self, **params):
             """Считает вызовы до проверки идемпотентности адаптера."""
-            state = Path(os.environ["AGENT_RUNTIME_STATE_DB"])
+            state = Path(os.environ["TEST_RUNTIME_STATE"])
             with state.with_suffix(".calls").open("a") as log:
                 print(params["amount"], file=log)
             if state.with_suffix(".lost").exists():
@@ -189,6 +192,7 @@ def _bank_execution(**kwargs: object) -> dict:
             partial(build_runtime_tool_context, bank_service=RecordingBank(client_id="alice")),
         ),
     ):
+        pg_support.use_worker_state()
         return execution.execute(**kwargs)
 
 
@@ -208,7 +212,7 @@ def _result(client: TestClient, issuer: Ed25519PrivateKey, task_id: str) -> dict
 def test_service_bank_approval_and_retry_after_restart(issuer: Ed25519PrivateKey, monkeypatch: pytest.MonkeyPatch) -> None:
     """Проводит подтверждённый перевод один раз через два независимых перезапуска HTTP-сервиса."""
     monkeypatch.setattr(service, "execute", _bank_execution)
-    calls = Path(os.environ["AGENT_RUNTIME_STATE_DB"]).with_suffix(".calls")
+    calls = Path(os.environ["TEST_RUNTIME_STATE"]).with_suffix(".calls")
     with TestClient(service._create_app()) as client:
         thread = client.post(_DIALOGS, headers=_signed(issuer)).json()["thread_id"]
         path = f"{_DIALOGS}/{thread}/messages"
@@ -266,6 +270,7 @@ def _unconnected_execution(**kwargs: object) -> dict:
     from tests.test_agent_runtime_bank import StubBankModel
 
     with patch.object(execution, "VertexModel", return_value=StubBankModel('{"action":"get_accounts"}')):
+        pg_support.use_worker_state()
         return execution.execute(**kwargs)
 
 
@@ -291,7 +296,7 @@ def test_service_without_financial_providers(issuer: Ed25519PrivateKey, monkeypa
 def test_service_uncertain_transfer_recovery(issuer: Ed25519PrivateKey, monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет ключ и отсутствие повторной отправки после успешной сверки через подписанные решения."""
     monkeypatch.setattr(service, "execute", _bank_execution)
-    state = Path(os.environ["AGENT_RUNTIME_STATE_DB"])
+    state = Path(os.environ["TEST_RUNTIME_STATE"])
     state.with_suffix(".lost").touch()
     with TestClient(service._create_app()) as client:
         thread = client.post(_DIALOGS, headers=_signed(issuer)).json()["thread_id"]
@@ -316,3 +321,27 @@ def test_service_uncertain_transfer_recovery(issuer: Ed25519PrivateKey, monkeypa
     key, first = attempts[0].split()
     assert key and first == "False"
     assert attempts[1] == f"{key} True"
+
+
+@pytest.mark.parametrize("probe", ["idle", "health", "request"])
+def test_queue_session_loss_stops_server(issuer: Ed25519PrivateKey, probe: str) -> None:
+    """Потеря сессии с блокировкой останавливает даже полностью простаивающую очередь."""
+    app = service._create_app()
+    server = service.RuntimeServer(uvicorn.Config(app, log_config=None))
+    with TestClient(app) as client:
+        jobs = app.state.jobs
+        assert jobs.healthy()
+        with jobs._condition, closing(pg_support.connect(os.environ["TEST_RUNTIME_STATE"])) as db:
+            pid = jobs._db.execute("SELECT pg_backend_pid()").fetchone()[0]
+            assert db.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,)).fetchone()[0]
+        if probe == "health":
+            assert client.get("/health").status_code == 503
+        elif probe == "request":
+            assert client.post(_DIALOGS, headers=_signed(issuer)).status_code == 503
+        if probe != "idle":
+            assert jobs.failed
+        assert asyncio.run(server.on_tick(50))
+        assert jobs.failed and not jobs.healthy()
+        for worker in jobs._threads:
+            worker.join(2)
+            assert not worker.is_alive()

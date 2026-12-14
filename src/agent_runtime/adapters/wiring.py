@@ -295,7 +295,7 @@ def build_runtime_tool_context(
                 trading=trading,
                 store=invest_store,
                 environment=invest_env,
-                transport=TransportKind.LOCAL_SQLITE,
+                transport=TransportKind.LOCAL_POSTGRES,
                 capabilities=invest_caps,
             )
             invest_origin = connection_registry.register(
@@ -345,7 +345,7 @@ def build_runtime_tool_context(
         digital_adapter = DigitalProviderAdapter(
             digital_service,
             environment=digital_env,
-            transport=TransportKind.LOCAL_SQLITE,
+            transport=TransportKind.LOCAL_POSTGRES,
             capabilities=digital_caps,
         )
         digital_origin = connection_registry.register(
@@ -373,7 +373,7 @@ def build_runtime_tool_context(
             analytics_bank_adapter = AnalyticsBankSourceAdapter(
                 raw_bank,  # type: ignore[arg-type]
                 origin=(connection_registry, bank_origin),
-                transport=TransportKind.LOCAL_SQLITE,
+                transport=TransportKind.LOCAL_POSTGRES,
             )
             connection_registry.register(
                 analytics_bank_adapter.build_trusted_connection(owner_client_id=clean_owner, read_only=True)
@@ -385,7 +385,7 @@ def build_runtime_tool_context(
                 invest_service,  # type: ignore[arg-type]
                 invest_store=invest_store,
                 origin=(connection_registry, invest_origin),
-                transport=TransportKind.LOCAL_SQLITE,
+                transport=TransportKind.LOCAL_POSTGRES,
             )
             connection_registry.register(
                 analytics_invest_adapter.build_trusted_connection(owner_client_id=clean_owner, read_only=True)
@@ -396,7 +396,7 @@ def build_runtime_tool_context(
             analytics_digital_adapter = AnalyticsDigitalSourceAdapter(
                 digital_service,  # type: ignore[arg-type]
                 origin=(connection_registry, digital_origin),
-                transport=TransportKind.LOCAL_SQLITE,
+                transport=TransportKind.LOCAL_POSTGRES,
             )
             connection_registry.register(
                 analytics_digital_adapter.build_trusted_connection(owner_client_id=clean_owner, read_only=True)

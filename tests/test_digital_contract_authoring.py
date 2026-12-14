@@ -36,7 +36,7 @@ def draft_tools(tmp_path: Path) -> Iterator[tuple[DigitalTools, Mock, Mock]]:
         "id": "wallet-bob", "client_id": "bob", "status": "active", "wallet_number": "1234****6789",
     }
     model = Mock()
-    store = DigitalStore(tmp_path / "drafts.sqlite")
+    store = DigitalStore(tmp_path / "drafts")
     try:
         tools = DigitalTools(
             service, store, TemplateCatalog(), ContractAuthor(model), clock=lambda: datetime(2026, 3, 1, tzinfo=UTC),

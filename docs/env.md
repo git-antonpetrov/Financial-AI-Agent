@@ -44,8 +44,9 @@ CLI читает настройки из окружения процесса. Д
 | `AGENT_RUNTIME_ISSUER_KEY` | Публичный ключ Ed25519 пользовательского сервера (Base64 от 32 байт). При пустом значении [API рантайма](runtime-api.md) закрыт, CLI доступен |
 | `AGENT_RUNTIME_SOCKET` | Unix-сокет внутреннего HTTP. В Compose задан путь `/app/run/runtime.sock` |
 | `AGENT_RUNTIME_JOBS_KEY_FILE` | Файл ключа очереди. В Compose задан путь `/app/jobs-key/jobs.key` в отдельном постоянном томе |
-| `AGENT_RUNTIME_PRIVACY_KEY_FILE` | Файл ключа шифрования ПДн и состояний рантайма. В `docker-compose.yml` задан `/app/jobs-key/privacy.key` в томе `agent_runtime_jobs_key`; если переменная не задана, для файловой SQLite БД используется `<db_path>.privacy.key`, а для `:memory:` — эфемерный ключ в оперативной памяти (без записи на диск). При пустом значении переменной, отсутствии файла ключа для уже инициализированной БД, несовпадении с таблицей `privacy_keys` либо нарушении прав (`0o600`, запрет симлинков/`O_NOFOLLOW`) запуск блокируется (fail-closed) |
-| `AGENT_RUNTIME_STATE_DB` | Путь к SQLite. В Compose это `/app/var/agent_runtime.db` в томе `agent_runtime_data`. Содержит очередь, состояние графов, привязки privacy, журнал внешних операций и принятые версии каталогов. На POSIX используй выделенный каталог 0700 и файлы 0600. Для внешних инструментов требуется файловая БД. |
+| `AGENT_RUNTIME_PRIVACY_KEY_FILE` | Файл ключа шифрования ПДн и состояний рантайма. В `docker-compose.yml` задан `/app/jobs-key/privacy.key` в томе `agent_runtime_jobs_key`. Права файла 0600. Восстанавливай исходный ключ для существующей базы. |
+| `AGENT_RUNTIME_DB_HOST`, `AGENT_RUNTIME_DB_PORT`, `AGENT_RUNTIME_DB_NAME`, `AGENT_RUNTIME_DB_USER`, `AGENT_RUNTIME_DB_PASSWORD`, `AGENT_RUNTIME_DB_CA` | Compose задаёт postgres-db:5432, runtime_db, runtime_app, пароль из RUNTIME_DB_PASSWORD и /app/certs/ca.crt для verify-full. |
+| `AGENT_RUNTIME_LEGACY_STATE` | Проверка прежнего снимка /legacy-state/agent_runtime.db в томе только для чтения. [Импорт](storage.md). |
 
 См. [правила резервного копирования](storage.md) и [порядок публикации каталогов](connectors.md).
 ## 2. PostgreSQL и pgAdmin
@@ -54,7 +55,9 @@ CLI читает настройки из окружения процесса. Д
 | --- | --- |
 | `POSTGRES_USER` | Владелец кластера для локальной инициализации |
 | `POSTGRES_PASSWORD` | Пароль этого пользователя |
-| `POSTGRES_DB` | Имя административной базы |
+| `POSTGRES_DB` | Административная база `admin_db` |
+| `POSTGRES_PREVIOUS_DB` | Исходное имя административной БД для переименования (раньше `financial_agent`) |
+| `RUNTIME_DB_PASSWORD` | Отдельный пароль роли `runtime_app` базы `runtime_db` |
 | `ADMIN_DB_PASSWORD` | Пароль роли `admin_app` административного API |
 | `VECTOR_DB_PASSWORD` | Пароль роли `vector_app` индексатора PostgreSQL |
 | `POSTGRES_SSLMODE` | Режим TLS. Боевое значение `verify-full` |

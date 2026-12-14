@@ -12,6 +12,7 @@ from .execution import ERROR_STATUSES, execute, install_privacy_log_filter
 from .privacy import PrivacyError, PrivacyStorageError, sanitize_exception_message
 from .rag.graph import RagSearchError
 from .rag.http import HttpRagSearch
+from .shared.postgres import PostgresError
 from .supervisor import MAX_MESSAGE_LENGTH
 
 _MAX_INPUT_BYTES = MAX_MESSAGE_LENGTH * 4
@@ -26,8 +27,8 @@ def main() -> int:
         ``2`` при неверных параметрах или нарушении прав, ``130`` при прерывании.
 
     Побочные эффекты:
-        Читает переменные окружения, стандартный ввод (для нового запроса), файлы SQLite
-        состояния и печатает JSON-результат в ``stdout`` или сообщение об ошибке в ``stderr``.
+        Читает переменные окружения, стандартный ввод (для нового запроса), состояние
+        PostgreSQL и печатает JSON-результат в ``stdout`` или сообщение об ошибке в ``stderr``.
     """
     parser = argparse.ArgumentParser(description="Обрабатывает одну UTF-8-строку из стандартного ввода.")
     parser.add_argument("--rag-source", nargs=2, metavar=("DOCUMENT_ID", "VERSION"), help="Печатает источник RAG.")
@@ -73,6 +74,9 @@ def main() -> int:
     except (ValueError, PermissionError) as error:
         print(sanitize_exception_message(error), file=sys.stderr)
         return 2
+    except PostgresError:
+        print("Ошибка хранилища рантайма.", file=sys.stderr)
+        return 1
     except PrivacyStorageError as error:
         print(sanitize_exception_message(error), file=sys.stderr)
         return 1

@@ -294,7 +294,7 @@ class Depersonalizer:
         raw_spans = self._detector.detect(working_text, context=ctx)
         spans = self._classifier.classify_and_resolve(raw_spans, text=working_text, context=ctx)
 
-        # Проверяем запрещённые секреты во всех фрагментах строго ДО любых записей в SQLite.
+        # Проверяем запрещённые секреты во всех фрагментах строго ДО любых записей в PostgreSQL.
         if any(span.handling == EntityHandling.IRREVERSIBLE_REJECT for span in spans):
             raise PrivacyAuthSecretInputError()
 

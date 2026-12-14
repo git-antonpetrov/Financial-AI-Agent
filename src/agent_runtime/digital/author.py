@@ -145,7 +145,7 @@ class ContractAuthor:
             engine = active.engine
             principal = active.principal
         else:
-            temp_engine = PrivacyEngine.ephemeral()
+            temp_engine = PrivacyEngine.for_runtime()
             engine = temp_engine
             principal = PrivacyPrincipal("contract-author", PrivacyScope.OPERATION, "author")
 

@@ -42,7 +42,7 @@ from .models import (
     sanitize_signed_receipt,
     validate_money,
 )
-from .store import BankOperationStore, InMemoryBankOperationStore, SqliteBankOperationStore
+from .store import BankOperationStore, InMemoryBankOperationStore, PostgresBankOperationStore
 from .tools import (
     AdmissionResult,
     PreparedBankAction,
@@ -112,7 +112,7 @@ __all__ = [
     "BankTransferType",
     "InMemoryBankOperationStore",
     "PreparedBankAction",
-    "SqliteBankOperationStore",
+    "PostgresBankOperationStore",
     "admit_bank_operation",
     "compute_draft_hash",
     "compute_statement_summary",

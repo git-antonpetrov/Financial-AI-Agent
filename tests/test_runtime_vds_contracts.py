@@ -26,12 +26,12 @@ from src.agent_runtime import (
     InvestRuntime,
     InvestStore,
     ModelCallError,
-    SqliteBankOperationStore,
-    SqliteCheckpointSaver,
+    PostgresBankOperationStore,
+    PostgresCheckpointSaver,
     Supervisor,
 )
 from src.agent_runtime.analytics.models import ReadOnlyAnalyticsInvestAdapter
-from src.agent_runtime.shared import sqlite_utils
+from src.agent_runtime.shared import postgres
 from src.agent_runtime.shared.vertex import _TIMEOUT_SECONDS as VERTEX_TIMEOUT_SECONDS
 from src.agent_runtime.shared.vertex import VertexModel, VertexModelConfig
 
@@ -280,8 +280,8 @@ def test_supervisor_syncs_invest_digital_analytics_checkpoints_and_reconcile_loc
             """Возвращает пустую выписку."""
             return []
 
-    db_path = tmp_path / "sup_state.sqlite3"
-    cp = SqliteCheckpointSaver(db_path)
+    db_path = tmp_path / "sup_state"
+    cp = PostgresCheckpointSaver(db_path)
     inv_store = InvestStore(db_path)
     dig_store = DigitalStore(db_path)
     an_store = AnalyticsStore(db_path)
@@ -342,32 +342,26 @@ def test_supervisor_syncs_invest_digital_analytics_checkpoints_and_reconcile_loc
         cp.close()
 
 
-def test_invest_store_restricts_sqlite_wal_files_and_digital_store_guards_owner(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Проверяет повторное ограничение прав WAL в ``InvestStore`` и защиту владельца ``DigitalStore``."""
-    restricted_paths: list[Path] = []
-    orig_restrict = sqlite_utils._restrict_sqlite_files
+def test_invest_store_rolls_back_on_conflict(tmp_path: Path) -> None:
+    """После конфликта ключа транзакция целиком откатывается, а сессия пригодна для следующей записи."""
+    store = InvestStore(tmp_path / "invest")
+    insert = "INSERT INTO thread_owners(thread_id, client_id, created_at) VALUES (%s, %s, %s)"
+    params = ("th-test", "client-a", "2026-01-01T00:00:00Z")
+    try:
+        with pytest.raises(postgres.IntegrityError):
+            with store.transaction() as db:
+                db.execute(insert, params)
+                db.execute(insert, params)
+        with store.transaction() as db:
+            assert db.execute("SELECT client_id FROM thread_owners WHERE thread_id=%s", params[:1]).fetchone() is None
+            db.execute(insert, params)
+    finally:
+        store.close()
 
-    def _spy_restrict(path: Path | None) -> None:
-        """Считает вызовы ограничения прав SQLite и делегирует штатной функции."""
-        if path is not None:
-            restricted_paths.append(path)
-        orig_restrict(path)
 
-    monkeypatch.setattr(sqlite_utils, "_restrict_sqlite_files", _spy_restrict)
-    inv_path = tmp_path / "invest.sqlite"
-    inv_store = InvestStore(inv_path)
-    initial_calls = len(restricted_paths)
-    with inv_store.transaction() as db:
-        db.execute("SELECT 1").fetchone()
-    after_tx_calls = len(restricted_paths)
-    inv_store.close()
-    assert initial_calls >= 1
-    assert after_tx_calls > initial_calls
-    assert len(restricted_paths) > after_tx_calls
-
-    dig_store = DigitalStore(tmp_path / "digital.sqlite")
+def test_digital_store_guards_owner(tmp_path: Path) -> None:
+    """Сторонний клиент не может перезаписать состояние диалога."""
+    dig_store = DigitalStore(tmp_path / "digital")
     try:
         dig_store.save_dialog_context("th-owner-1", "client-a", {"step": "amount"})
         dig_store.save_dialog_context("th-owner-1", "client-a", {"step": "confirm"})
@@ -382,9 +376,9 @@ def test_supervisor_analytics_clears_active_op_and_reconcile_guards_newer_drafts
     tmp_path: Path,
 ) -> None:
     """Проверяет сброс active_operation_id в аналитике и защиту новых черновиков при сверке."""
-    db_path = tmp_path / "sup_guards.sqlite"
-    cp = SqliteCheckpointSaver(db_path)
-    op_store = SqliteBankOperationStore(db_path)
+    db_path = tmp_path / "sup_guards"
+    cp = PostgresCheckpointSaver(db_path)
+    op_store = PostgresBankOperationStore(db_path)
     try:
         # 1. Завершённая банковская операция -> аналитика -> resume не цепляет старый active_operation_id
         class _SwitchModel:
@@ -561,9 +555,9 @@ def test_supervisor_reconcile_digital_and_invest_clears_stale_bank_active_operat
     from src.agent_runtime.invest.models import InvestUncertainError
     from tests.test_agent_runtime_bank import FakeBankService, StubBankModel
 
-    db_path = tmp_path / "sup_reconcile_clear.sqlite"
-    cp = SqliteCheckpointSaver(db_path)
-    op_store = SqliteBankOperationStore(db_path)
+    db_path = tmp_path / "sup_reconcile_clear"
+    cp = PostgresCheckpointSaver(db_path)
+    op_store = PostgresBankOperationStore(db_path)
     dig_store = DigitalStore(db_path)
     inv_store = InvestStore(db_path)
     try:

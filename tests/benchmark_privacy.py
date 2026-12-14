@@ -7,7 +7,6 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -24,8 +23,9 @@ from src.agent_runtime.privacy import (
     PrivacyScope,
 )
 from src.agent_runtime.rag import RagHit
-from src.agent_runtime.shared import SqliteCheckpointSaver
+from src.agent_runtime.shared import PostgresCheckpointSaver, postgres
 from src.agent_runtime.supervisor import Supervisor
+from tests import pg_support
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -238,10 +238,10 @@ def _measure_perf() -> dict:
     }
 
     tracemalloc.start()
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = Path(tmp) / "runtime.sqlite3"
+    with tempfile.TemporaryDirectory() as tmp, pg_support.isolated_state(Path(tmp)):
+        db_path = postgres.state_locator()
         t_init = time.perf_counter()
-        checkpointer = SqliteCheckpointSaver(str(db_path))
+        checkpointer = PostgresCheckpointSaver(db_path)
         supervisor = Supervisor(model=_FakeModel(), checkpointer=checkpointer, rag_search=_FakeRag())
         try:
             init_ms = (time.perf_counter() - t_init) * 1000.0
@@ -272,9 +272,9 @@ def _measure_perf() -> dict:
                     supervisor.run(short_msg, client_id="user-bench", thread_id=same_thread_id).status == "rag_results"
                 )
                 if idx in (0, 4, 9):
-                    with closing(sqlite3.connect(db_path)) as conn:
+                    with closing(pg_support.connect(db_path)) as conn:
                         cnt = conn.execute(
-                            "SELECT COUNT(*) FROM privacy_mappings WHERE scope_id = ?", (same_thread_id,)
+                            "SELECT COUNT(*) FROM privacy_mappings WHERE scope_id = %s", (same_thread_id,)
                         ).fetchone()[0]
                     mapping_counts.append(cnt)
 

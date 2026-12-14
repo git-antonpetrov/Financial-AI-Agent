@@ -18,6 +18,7 @@ _EXACT_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
         "change_this_strong_password_in_production",
         "change_this_admin_db_password",
         "change_this_vector_db_password",
+        "change_this_runtime_db_password",
         "change_this_bank_db_password",
         "change_this_invest_db_password",
         "change_this_digital_db_password",

@@ -192,7 +192,7 @@ def test_supervisor_preserves_bank_interrupt_during_analytics_and_model_failure(
     )
     bank = FakeBankService()
     operations = InMemoryBankOperationStore()
-    analytics = AnalyticsStore(":memory:")
+    analytics = AnalyticsStore()
     try:
         runtime = AnalyticsRuntime(analytics, bank_reader=bank, clock=lambda: _NOW)
         supervisor = Supervisor(model, bank_service=bank, operation_store=operations, analytics_runtime=runtime)
@@ -232,7 +232,7 @@ class _ModelWithWrongPeriod:
 
 def test_request_period_and_timezone_take_precedence_over_model() -> None:
     """Применяет точные даты, названный год и пояс пользователя, а неполный период уточняет."""
-    store = AnalyticsStore(":memory:")
+    store = AnalyticsStore()
     bank = FakeBankService()
     try:
         runtime = AnalyticsRuntime(store, _ModelWithWrongPeriod(), bank_reader=bank, clock=lambda: _NOW)
@@ -272,7 +272,7 @@ def test_named_month_does_not_replace_explicit_natural_language_range(message: s
                 raise ModelCallError("Учебный отказ модели.")
             return json.dumps({"scenario": "period_report", "start_date": start, "end_date": end})
 
-    store = AnalyticsStore(":memory:")
+    store = AnalyticsStore()
     bank = FakeBankService()
     model = RangeModel()
     try:
@@ -298,7 +298,7 @@ def test_supervisor_prioritizes_multidomain_summary_and_explicit_period_followup
     )
     bank = FakeBankService()
     operations = InMemoryBankOperationStore()
-    store = AnalyticsStore(":memory:")
+    store = AnalyticsStore()
     try:
         runtime = AnalyticsRuntime(store, _ModelWithWrongPeriod(), bank_reader=bank, clock=lambda: _NOW)
         supervisor = Supervisor(model, bank_service=bank, operation_store=operations, analytics_runtime=runtime)
@@ -356,7 +356,7 @@ class _BlockedWallet:
 
 def test_summary_does_not_treat_restricted_assets_or_missing_details_as_available() -> None:
     """Учитывает заблокированный остаток в итоге и оставляет неизвестную детализацию пустой."""
-    store = AnalyticsStore(":memory:")
+    store = AnalyticsStore()
     try:
         runtime = AnalyticsRuntime(store, digital_reader=_BlockedWallet(), clock=lambda: _NOW)
         result = runtime.run("Покажи текущие остатки", client_id="client-1", thread_id="blocked-wallet")

@@ -114,12 +114,13 @@ def test_docker_compose_zero_trust_topology():
         for v in vols:
             assert "root_ca_data" not in str(v), f"Утечка изоляции: сервис {svc_name} имеет доступ к root_ca_data!"
 
-    # 3. База данных PostgreSQL строго в data_net (internal: true), без edge_net и без simulation_net
+    # 3. База данных PostgreSQL строго в data_net и runtime_pg_net (internal: true), без edge_net и без simulation_net
     pg_svc = services.get("postgres-db", {})
     pg_networks = pg_svc.get("networks", [])
     assert "edge_net" not in pg_networks, "PostgreSQL не должен быть подключен к публичной edge_net"
     assert "simulation_net" not in pg_networks, "PostgreSQL не должен быть в simulation_net (нарушение internal: true)"
-    assert pg_networks == ["data_net"], "PostgreSQL должен быть подключен исключительно к защищенной data_net"
+    assert pg_networks == ["data_net", "runtime_pg_net"]
+    assert networks["runtime_pg_net"]["internal"] is True
 
     # 4. Проверка исключительности публичной edge_net (только Caddy) и agent_runtime_net (только caddy + agent-runtime)
     runtime_net_services = []

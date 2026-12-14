@@ -15,7 +15,25 @@ def test_storage_services_and_application_roles() -> None:
     retired = {"bank-worker", "digital-worker", "invest-worker", "simulation-api", "simulations-seeder"}
     assert retired.isdisjoint(services)
     assert "simulation_net" not in compose["networks"]
-    for service in ("postgres-db", "minio", "redis", "chromadb", "pgadmin"):
+    postgres = services["postgres-db"]
+    assert postgres["networks"] == ["data_net", "runtime_pg_net"]
+    assert postgres["environment"]["POSTGRES_DB"] == "admin_db"
+    assert "./src/agent_runtime/shared/migrations:/runtime-migrations:ro" in postgres["volumes"]
+    for setting in (
+        "log_min_error_statement=panic", "log_statement=none",
+        "log_parameter_max_length_on_error=0", "log_error_verbosity=terse",
+    ):
+        assert setting in postgres["command"]
+    assert all(
+        "RUNTIME_DB_PASSWORD" not in str(svc.get("environment"))
+        for name, svc in services.items() if name not in {"postgres-db", "agent-runtime"}
+    )
+    assert compose["networks"]["runtime_pg_net"]["internal"] is True
+    assert compose["networks"]["runtime_pg_net"]["ipam"]["config"] == [{"subnet": "10.90.50.0/24"}]
+    assert {name for name, svc in services.items() if "runtime_pg_net" in svc.get("networks", [])} == {
+        "postgres-db", "agent-runtime"
+    }
+    for service in ("minio", "redis", "chromadb", "pgadmin"):
         assert services[service]["networks"] == ["data_net"]
     for name, role, password in (
         ("admin-server", "admin_app", "ADMIN_DB_PASSWORD"),
@@ -23,6 +41,8 @@ def test_storage_services_and_application_roles() -> None:
     ):
         env = dict(item.split("=", 1) for item in services[name]["environment"])
         assert env["POSTGRES_USER"] == role
+        assert env["POSTGRES_DB"] == "admin_db"
+        assert "RUNTIME_DB_PASSWORD" not in str(env)
         assert env["POSTGRES_PASSWORD"] == "${" + password + ":?" + password + " is required}"
         assert {"MINIO_KMS_SECRET_KEY", "ROOT_CA_PASSPHRASE", "POSTGRES_SUPERUSER"}.isdisjoint(env)
         assert "env_file" not in services[name]
@@ -121,11 +141,11 @@ def test_docker_compose_root_ca_service_and_pki_network():
     assert "certs_data" in compose_data.get("volumes", {})
 
 
-def test_docker_compose_five_isolated_networks():
+def test_docker_compose_six_isolated_networks():
     """
-    Проверяет сетевую топологию Defense-in-Depth / Zero-Trust (5 подсетей):
-    - Наличие pki_net, edge_net, admin_backend_net, data_net, agent_runtime_net;
-    - Строгая изоляция: pki_net и data_net имеют флаг internal: true;
+    Проверяет сетевую топологию Defense-in-Depth / Zero-Trust (6 подсетей):
+    - Наличие pki_net, edge_net, admin_backend_net, data_net, agent_runtime_net, runtime_pg_net;
+    - Строгая изоляция: pki_net, runtime_pg_net и data_net имеют флаг internal: true;
     - Изоляция Root CA: ни один другой сервис не подключен к pki_net;
     - Сеть agent_runtime_net обеспечивает выход к Vertex AI и содержит только caddy и agent-runtime.
     """
@@ -412,10 +432,11 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     assert "ALL" in runtime["cap_drop"]
     assert "no-new-privileges:true" in runtime["security_opt"]
     assert "/tmp:rw,noexec,nosuid,size=64m" in runtime["tmpfs"]
-    assert runtime["networks"] == ["agent_runtime_net"]
+    assert runtime["networks"] == ["agent_runtime_net", "runtime_pg_net"]
+    assert runtime["depends_on"]["postgres-db"]["condition"] == "service_healthy"
     assert "env_file" not in runtime
     assert runtime["volumes"] == [
-        "agent_runtime_data:/app/var",
+        "agent_runtime_data:/legacy-state:ro",
         "agent_runtime_socket:/app/run",
         "agent_runtime_jobs_key:/app/jobs-key",
         "connector_api_socket:/app/connectors/api:ro",
@@ -434,7 +455,8 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     assert runtime["healthcheck"]["test"] == ["CMD", "python", "/app/src/agent_runtime/probe.py"]
     assert runtime["stop_grace_period"] == "30s"
     runtime_env = runtime["environment"]
-    assert not any("PROXY_INTERNAL_SECRET" in item for item in runtime_env)
+    for param in ("PROXY_INTERNAL_SECRET", "AGENT_RUNTIME_STATE_DB", "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD"):
+        assert not any(param in item for item in runtime_env)
     expected_prefixes = (
         "AGENT_RUNTIME_CLIENT_ID=",
         "AGENT_RUNTIME_ISSUER_KEY=",
@@ -444,7 +466,13 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
         "AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key",
         "AGENT_RUNTIME_PRIVACY_KEY_FILE=/app/jobs-key/privacy.key",
         "AGENT_RUNTIME_SOCKET=/app/run/runtime.sock",
-        "AGENT_RUNTIME_STATE_DB=",
+        "AGENT_RUNTIME_DB_HOST=postgres-db",
+        "AGENT_RUNTIME_DB_PORT=5432",
+        "AGENT_RUNTIME_DB_NAME=runtime_db",
+        "AGENT_RUNTIME_DB_USER=runtime_app",
+        "AGENT_RUNTIME_DB_PASSWORD=${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}",
+        "AGENT_RUNTIME_DB_CA=/app/certs/ca.crt",
+        "AGENT_RUNTIME_LEGACY_STATE=/legacy-state/agent_runtime.db",
         "AGENT_RUNTIME_RAG_URL=",
         "AGENT_RUNTIME_RAG_CA=",
         "AGENT_RUNTIME_RAG_CLIENT_CERT=",

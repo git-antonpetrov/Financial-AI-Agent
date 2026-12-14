@@ -1,4 +1,4 @@
-"""Хранит обезличенные аналитические снимки и состояние уточнения диалога в SQLite."""
+"""Хранит обезличенные аналитические снимки и состояние уточнения диалога в PostgreSQL."""
 
 from __future__ import annotations
 
@@ -6,12 +6,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-import sqlite3
 import threading
 from typing import TYPE_CHECKING, Any
 
 from ..digital.models import mask_wallet_number
-from ..shared import sqlite_utils
+from ..shared import postgres
 from ..shared.models import mask_account_number, validate_identifier
 from .models import ALL_ANALYTICS_DOMAINS, AnalyticsDomain, canonical_json, sanitize_analytics_text
 
@@ -54,30 +53,6 @@ _PRESERVED_ID_KEYS = frozenset(
         "connection_id",
     }
 )
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS analytics_snapshots (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    client_id TEXT NOT NULL,
-    source TEXT NOT NULL,
-    connection_id TEXT NOT NULL,
-    captured_at TEXT NOT NULL,
-    history_from TEXT,
-    history_to TEXT,
-    payload TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS analytics_snapshots_lookup
-ON analytics_snapshots(client_id, source, connection_id, captured_at, id);
-
-CREATE TABLE IF NOT EXISTS analytics_dialog_state (
-    thread_id TEXT PRIMARY KEY,
-    client_id TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS analytics_dialog_owner
-ON analytics_dialog_state(thread_id, client_id);
-"""
 
 
 def _validate_source(source: str) -> AnalyticsDomain:
@@ -137,7 +112,7 @@ def _sanitize_snapshot_value(value: Any, *, field_key: str | None = None) -> Any
     return value
 
 
-def _decode_snapshot_row(row: sqlite3.Row, *, state_cipher: StateCipher) -> dict[str, Any]:
+def _decode_snapshot_row(row: postgres.Row, *, state_cipher: StateCipher) -> dict[str, Any]:
     """Расшифровывает и преобразует строку таблицы ``analytics_snapshots`` в словарь снимка."""
     row_id = int(row["id"])
     client_id = str(row["client_id"])
@@ -163,64 +138,44 @@ def _decode_snapshot_row(row: sqlite3.Row, *, state_cipher: StateCipher) -> dict
 
 def _snapshot_sort_key(item: dict[str, Any]) -> tuple[datetime, int]:
     """Возвращает ключ хронологической сортировки снимков в UTC."""
-    parsed = sqlite_utils._parse_iso_utc(item.get("captured_at"))
+    parsed = postgres._parse_iso_utc(item.get("captured_at"))
     return (parsed or datetime.min.replace(tzinfo=UTC), int(item.get("id") or 0))
 
 
 class AnalyticsStore:
-    """Управляет таблицами снимков и диалогового контекста аналитики в SQLite."""
+    """Управляет таблицами снимков и диалогового контекста аналитики в PostgreSQL."""
 
-    def __init__(self, path: str | Path, *, state_cipher: StateCipher | None = None) -> None:
-        """Открывает локальный SQLite-файл или базу в памяти, настраивает шифрование и таблицы.
-
-        Аргументы:
-            path: Путь к файлу SQLite или ``:memory:``.
-            state_cipher: Необязательный шифратор ``StateCipher`` для защиты колонок ``payload``.
-        """
+    def __init__(self, path: str | Path | None = None, *, state_cipher: StateCipher | None = None) -> None:
+        """Открывает соединение с мигрированной БД и привязывает шифратор доменного состояния."""
         self._lock = threading.RLock()
-        self._db_path = sqlite_utils._resolve_file_db_path(path)
-        self._state_cipher = (
-            state_cipher if state_cipher is not None else sqlite_utils.resolve_state_cipher(path)
-        )
-        self._db = sqlite_utils._open_sqlite(path)
+        path = postgres.state_locator() if path is None else path
+        self._db_path = path
+        self._state_cipher = state_cipher if state_cipher is not None else postgres.resolve_state_cipher(path)
+        self._db = postgres.open_postgres(path)
         self._closed = False
-        self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA synchronous=FULL")
-        try:
-            self._db.executescript(_SCHEMA)
-            sqlite_utils._restrict_sqlite_files(self._db_path)
-        except BaseException:
-            self._db.close()
-            self._closed = True
-            raise
 
     @property
-    def db_path(self) -> Path | None:
-        """Возвращает канонический путь к файлу SQLite либо ``None`` для БД в памяти."""
+    def db_path(self) -> str | Path:
+        """Возвращает идентификатор хранилища для привязки privacy к той же БД."""
         return self._db_path
 
     def close(self) -> None:
-        """Закрывает соединение с SQLite."""
+        """Закрывает соединение с PostgreSQL."""
         with self._lock:
             if not self._closed:
-                try:
-                    sqlite_utils._restrict_sqlite_files(self._db_path)
-                finally:
-                    self._db.close()
-                    self._closed = True
+                self._db.close()
+                self._closed = True
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
-        """Обеспечивает исключительную транзакцию ``BEGIN IMMEDIATE`` в SQLite."""
+    def transaction(self) -> Iterator[postgres.Connection]:
+        """Сериализует составные записи до конца транзакции PostgreSQL."""
         with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
+            self._db.begin_write("analytics")
             try:
                 yield self._db
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._db.execute("COMMIT")
-                sqlite_utils._restrict_sqlite_files(self._db_path)
+                self._db.commit()
             except BaseException:
-                sqlite_utils._rollback_if_active(self._db)
+                postgres._rollback_if_active(self._db)
                 raise
 
     def save_snapshot(
@@ -251,11 +206,11 @@ class AnalyticsStore:
                 """
                 INSERT INTO analytics_snapshots (
                     client_id, source, connection_id, captured_at, history_from, history_to, payload
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
                 """,
                 (clean_client, clean_source, clean_conn, norm_captured, norm_from, norm_to, ""),
             )
-            snapshot_id = str(int(cursor.lastrowid))
+            snapshot_id = str(cursor.fetchone()[0])
             encrypted_payload = self._state_cipher.encrypt_text(
                 encoded,
                 table="analytics_snapshots",
@@ -263,7 +218,7 @@ class AnalyticsStore:
                 client_id=clean_client,
             )
             db.execute(
-                "UPDATE analytics_snapshots SET payload = ? WHERE id = ?",
+                "UPDATE analytics_snapshots SET payload = %s WHERE id = %s",
                 (encrypted_payload, int(snapshot_id)),
             )
 
@@ -295,7 +250,7 @@ class AnalyticsStore:
                     """
                     SELECT id, client_id, source, connection_id, captured_at, history_from, history_to, payload
                     FROM analytics_snapshots
-                    WHERE client_id = ? AND source = ? AND connection_id = ?
+                    WHERE client_id = %s AND source = %s AND connection_id = %s
                     ORDER BY captured_at ASC, id ASC
                     """,
                     (clean_client, clean_source, clean_conn),
@@ -305,7 +260,7 @@ class AnalyticsStore:
                     """
                     SELECT id, client_id, source, connection_id, captured_at, history_from, history_to, payload
                     FROM analytics_snapshots
-                    WHERE client_id = ? AND source = ?
+                    WHERE client_id = %s AND source = %s
                     ORDER BY captured_at ASC, id ASC
                     """,
                     (clean_client, clean_source),
@@ -326,7 +281,7 @@ class AnalyticsStore:
         clean_client = validate_identifier(client_id, field_name="client_id")
         with self._lock:
             row = self._db.execute(
-                "SELECT client_id, payload, updated_at FROM analytics_dialog_state WHERE thread_id = ?",
+                "SELECT client_id, payload, updated_at FROM analytics_dialog_state WHERE thread_id = %s",
                 (clean_thread,),
             ).fetchone()
         if row is None:
@@ -360,7 +315,7 @@ class AnalyticsStore:
         clean_thread = validate_identifier(thread_id, field_name="thread_id")
         clean_client = validate_identifier(client_id, field_name="client_id")
         safe_question = sanitize_analytics_text(clarification_question) or ""
-        ts = _normalize_utc_iso(updated_at) if updated_at is not None else sqlite_utils._now_iso()
+        ts = _normalize_utc_iso(updated_at) if updated_at is not None else postgres._now_iso()
         context_payload = {
             "pending_scenario": str(pending_scenario),
             "data_mode": str(data_mode),
@@ -378,7 +333,7 @@ class AnalyticsStore:
 
         with self.transaction() as db:
             existing = db.execute(
-                "SELECT client_id FROM analytics_dialog_state WHERE thread_id = ?",
+                "SELECT client_id FROM analytics_dialog_state WHERE thread_id = %s",
                 (clean_thread,),
             ).fetchone()
             if existing is not None and existing["client_id"] != clean_client:
@@ -386,7 +341,7 @@ class AnalyticsStore:
             db.execute(
                 """
                 INSERT INTO analytics_dialog_state (thread_id, client_id, payload, updated_at)
-                VALUES (?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s)
                 ON CONFLICT(thread_id) DO UPDATE SET
                     payload = excluded.payload,
                     updated_at = excluded.updated_at
@@ -400,7 +355,7 @@ class AnalyticsStore:
         clean_client = validate_identifier(client_id, field_name="client_id")
         with self.transaction() as db:
             existing = db.execute(
-                "SELECT client_id FROM analytics_dialog_state WHERE thread_id = ?",
+                "SELECT client_id FROM analytics_dialog_state WHERE thread_id = %s",
                 (clean_thread,),
             ).fetchone()
             if existing is None:
@@ -408,6 +363,6 @@ class AnalyticsStore:
             if existing["client_id"] != clean_client:
                 raise PermissionError("Доступ к состоянию аналитического диалога другого клиента запрещён.")
             db.execute(
-                "DELETE FROM analytics_dialog_state WHERE thread_id = ? AND client_id = ?",
+                "DELETE FROM analytics_dialog_state WHERE thread_id = %s AND client_id = %s",
                 (clean_thread, clean_client),
             )

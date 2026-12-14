@@ -1,10 +1,10 @@
-"""Реализует постоянный SQLite-checkpointer LangGraph без pickle-десериализации."""
+"""Реализует постоянный PostgreSQL-checkpointer LangGraph без pickle-десериализации."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from pathlib import Path
 import random
 import threading
@@ -26,8 +26,8 @@ from langgraph.checkpoint.serde.base import SerializerProtocol
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from ..privacy.errors import PrivacyStorageError
-from . import sqlite_utils
-from .thread_lock import lock_sqlite_thread
+from . import postgres
+from .thread_lock import lock_postgres_thread
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -43,12 +43,12 @@ def _reject_pickle_type(type_name: Any) -> None:
         raise ValueError("Десериализация формата pickle запрещена.")
 
 
-class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
-    """Сохраняет контрольные точки LangGraph в SQLite без pickle-десериализации."""
+class PostgresCheckpointSaver(BaseCheckpointSaver[str]):
+    """Сохраняет контрольные точки LangGraph в PostgreSQL без pickle-десериализации."""
 
     def __init__(
         self,
-        path: str | Path = ":memory:",
+        path: str | Path | None = None,
         *,
         serde: SerializerProtocol | None = None,
         state_cipher: StateCipher | None = None,
@@ -56,9 +56,9 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         """Инициализирует таблицы контрольных точек, шифратор состояния и безопасный сериализатор.
 
         Аргументы:
-            path: Путь к файлу SQLite или ``:memory:``.
+            path: Базовый путь локального файла ключа.
             serde: Необязательный сериализатор; по умолчанию ``JsonPlusSerializer(pickle_fallback=False)``.
-            state_cipher: Необязательный шифратор ``StateCipher`` для защиты колонок SQLite.
+            state_cipher: Необязательный шифратор ``StateCipher`` для защиты колонок PostgreSQL.
 
         Побочные эффекты:
             Создаёт таблицы контрольных точек, инициализирует ключ шифрования и ограничивает права доступа.
@@ -66,85 +66,34 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         effective_serde = serde or JsonPlusSerializer(pickle_fallback=False, allowed_msgpack_modules=None)
         super().__init__(serde=effective_serde)
         self._lock = threading.RLock()
-        self._db_path = sqlite_utils._resolve_file_db_path(path)
+        self._db_path = Path(path or postgres.state_locator())
         self._state_cipher = (
-            state_cipher if state_cipher is not None else sqlite_utils.resolve_state_cipher(path)
+            state_cipher if state_cipher is not None else postgres.resolve_state_cipher(self._db_path)
         )
-        self._conn = sqlite_utils._open_sqlite(path)
+        self._conn = postgres.open_postgres(self._db_path)
         self._closed = False
-        try:
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS checkpoints (
-                    thread_id TEXT NOT NULL,
-                    checkpoint_ns TEXT NOT NULL DEFAULT '',
-                    checkpoint_id TEXT NOT NULL,
-                    parent_checkpoint_id TEXT,
-                    type TEXT NOT NULL,
-                    checkpoint BLOB NOT NULL,
-                    metadata_type TEXT NOT NULL,
-                    metadata BLOB NOT NULL,
-                    PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
-                )
-                """
-            )
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS checkpoint_blobs (
-                    thread_id TEXT NOT NULL,
-                    checkpoint_ns TEXT NOT NULL DEFAULT '',
-                    channel TEXT NOT NULL,
-                    version TEXT NOT NULL,
-                    type TEXT NOT NULL,
-                    blob BLOB,
-                    PRIMARY KEY (thread_id, checkpoint_ns, channel, version)
-                )
-                """
-            )
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS checkpoint_writes (
-                    thread_id TEXT NOT NULL,
-                    checkpoint_ns TEXT NOT NULL DEFAULT '',
-                    checkpoint_id TEXT NOT NULL,
-                    task_id TEXT NOT NULL,
-                    idx INTEGER NOT NULL,
-                    channel TEXT NOT NULL,
-                    type TEXT NOT NULL,
-                    blob BLOB NOT NULL,
-                    task_path TEXT NOT NULL DEFAULT '',
-                    PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
-                )
-                """
-            )
-            sqlite_utils._restrict_sqlite_files(self._db_path)
-        except BaseException:
-            self._conn.close()
-            raise
 
     @property
-    def db_path(self) -> Path | None:
-        """Возвращает канонический путь к файлу SQLite либо ``None`` для БД в памяти."""
+    def db_path(self) -> Path:
+        """Возвращает базовый путь ключа общего хранилища."""
         return self._db_path
 
     def lock_thread(self, thread_id: str) -> AbstractContextManager[None]:
-        """Сериализует чтение и запись графа одного потока файловой БД между процессами.
+        """Сериализует выполнение графа одного диалога между процессами.
 
         Аргументы:
             thread_id: Идентификатор потока диалога.
 
         Возвращает:
-            Контекстный менеджер блокировки ОС либо пустой контекст для БД в памяти.
+            Контекстный менеджер блокировки диалога в PostgreSQL.
         """
-        if self._db_path is None:
-            return nullcontext()
-        return lock_sqlite_thread(self._db_path, thread_id)
+        return lock_postgres_thread(self._db_path, thread_id)
 
-    def __enter__(self) -> "SqliteCheckpointSaver":
-        """Поддерживает контекстный менеджер для закрытия соединения SQLite.
+    def __enter__(self) -> "PostgresCheckpointSaver":
+        """Поддерживает контекстный менеджер для закрытия соединения PostgreSQL.
 
         Возвращает:
-            Текущий экземпляр ``SqliteCheckpointSaver``.
+            Текущий экземпляр ``PostgresCheckpointSaver``.
         """
         return self
 
@@ -154,7 +103,7 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Закрывает соединение SQLite при выходе из блока ``with``.
+        """Закрывает соединение PostgreSQL при выходе из блока ``with``.
 
         Аргументы:
             exc_type: Класс возникшего исключения или ``None``.
@@ -164,14 +113,11 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         self.close()
 
     def close(self) -> None:
-        """Закрывает соединение SQLite, если оно ещё открыто."""
+        """Закрывает соединение PostgreSQL, если оно ещё открыто."""
         with self._lock:
             if not self._closed:
-                try:
-                    sqlite_utils._restrict_sqlite_files(self._db_path)
-                finally:
-                    self._conn.close()
-                    self._closed = True
+                self._conn.close()
+                self._closed = True
 
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
         """Возвращает сохранённую контрольную точку по конфигурации или последнюю для потока.
@@ -194,7 +140,7 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
                     """
                     SELECT checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata_type, metadata
                     FROM checkpoints
-                    WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?
+                    WHERE thread_id = %s AND checkpoint_ns = %s AND checkpoint_id = %s
                     """,
                     (thread_id, checkpoint_ns, checkpoint_id),
                 ).fetchone()
@@ -203,7 +149,7 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
                     """
                     SELECT checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata_type, metadata
                     FROM checkpoints
-                    WHERE thread_id = ? AND checkpoint_ns = ?
+                    WHERE thread_id = %s AND checkpoint_ns = %s
                     ORDER BY checkpoint_id DESC
                     LIMIT 1
                     """,
@@ -285,16 +231,16 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         clauses: list[str] = []
         params: list[Any] = []
         if config is not None:
-            clauses.append("thread_id = ?")
+            clauses.append("thread_id = %s")
             params.append(str(config["configurable"]["thread_id"]))
             if "checkpoint_ns" in config["configurable"]:
-                clauses.append("checkpoint_ns = ?")
+                clauses.append("checkpoint_ns = %s")
                 params.append(str(config["configurable"]["checkpoint_ns"]))
             if config_checkpoint_id := get_checkpoint_id(config):
-                clauses.append("checkpoint_id = ?")
+                clauses.append("checkpoint_id = %s")
                 params.append(config_checkpoint_id)
         if before is not None and (before_id := get_checkpoint_id(before)):
-            clauses.append("checkpoint_id < ?")
+            clauses.append("checkpoint_id < %s")
             params.append(before_id)
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -373,7 +319,7 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         metadata: CheckpointMetadata,
         new_versions: ChannelVersions,
     ) -> RunnableConfig:
-        """Сохраняет контрольную точку и новые версии каналов в одной транзакции SQLite.
+        """Сохраняет контрольную точку и новые версии каналов в одной транзакции PostgreSQL.
 
         Аргументы:
             config: Конфигурация потока и родительской точки.
@@ -426,22 +372,28 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
             encoded_blobs.append((channel, version_str, blob_type, blob_bytes))
 
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("checkpoints")
             try:
                 for channel, version_str, blob_type, blob_bytes in encoded_blobs:
                     self._conn.execute(
                         """
-                        INSERT OR REPLACE INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type, blob)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type, blob)
+                        VALUES (%s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (thread_id, checkpoint_ns, channel, version)
+                        DO UPDATE SET type=EXCLUDED.type, blob=EXCLUDED.blob
                         """,
                         (thread_id, checkpoint_ns, channel, version_str, blob_type, blob_bytes),
                     )
                 self._conn.execute(
                     """
-                    INSERT OR REPLACE INTO checkpoints (
+                    INSERT INTO checkpoints (
                         thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id,
                         type, checkpoint, metadata_type, metadata
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (thread_id, checkpoint_ns, checkpoint_id) DO UPDATE SET
+                        parent_checkpoint_id=EXCLUDED.parent_checkpoint_id,
+                        type=EXCLUDED.type, checkpoint=EXCLUDED.checkpoint,
+                        metadata_type=EXCLUDED.metadata_type, metadata=EXCLUDED.metadata
                     """,
                     (
                         thread_id,
@@ -454,10 +406,9 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
                         meta_blob,
                     ),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
         return {
@@ -501,20 +452,23 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
             encoded_writes.append((mapped_idx, channel, write_type, write_blob))
 
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("checkpoints")
             try:
                 for mapped_idx, channel, write_type, write_blob in encoded_writes:
                     sql = (
                         """
-                        INSERT OR IGNORE INTO checkpoint_writes (
+                        INSERT INTO checkpoint_writes (
                             thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, blob, task_path
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT DO NOTHING
                         """
                         if mapped_idx >= 0
                         else """
-                        INSERT OR REPLACE INTO checkpoint_writes (
+                        INSERT INTO checkpoint_writes (
                             thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, blob, task_path
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (thread_id,checkpoint_ns,checkpoint_id,task_id,idx) DO UPDATE SET
+                            channel=EXCLUDED.channel,type=EXCLUDED.type,blob=EXCLUDED.blob,task_path=EXCLUDED.task_path
                         """
                     )
                     self._conn.execute(
@@ -531,10 +485,9 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
                             task_path,
                         ),
                     )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
                 self._conn.execute("COMMIT")
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def delete_thread(self, thread_id: str) -> None:
@@ -544,15 +497,14 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
             thread_id: Идентификатор очищаемого потока диалога.
         """
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("checkpoints")
             try:
-                self._conn.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,))
-                self._conn.execute("DELETE FROM checkpoint_blobs WHERE thread_id = ?", (thread_id,))
-                self._conn.execute("DELETE FROM checkpoint_writes WHERE thread_id = ?", (thread_id,))
-                sqlite_utils._restrict_sqlite_files(self._db_path)
+                self._conn.execute("DELETE FROM checkpoints WHERE thread_id = %s", (thread_id,))
+                self._conn.execute("DELETE FROM checkpoint_blobs WHERE thread_id = %s", (thread_id,))
+                self._conn.execute("DELETE FROM checkpoint_writes WHERE thread_id = %s", (thread_id,))
                 self._conn.execute("COMMIT")
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def get_next_version(self, current: str | None, channel: None) -> str:
@@ -613,7 +565,7 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         await asyncio.to_thread(self.put_writes, config, writes, task_id, task_path)
 
     async def adelete_thread(self, thread_id: str) -> None:
-        """Асинхронно удаляет все данные потока из SQLite."""
+        """Асинхронно удаляет все данные потока из PostgreSQL."""
         await asyncio.to_thread(self.delete_thread, thread_id)
 
     def _encrypt_typed(
@@ -650,8 +602,6 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
         if not isinstance(type_name, str):
             raise PrivacyStorageError("Некорректный тип сохранённой контрольной точки.")
         if not type_name.startswith(_ENC_TYPE_PREFIX):
-            if self._state_cipher.legacy_compat and type_name in ("json", "msgpack"):
-                return self.serde.loads_typed((type_name, payload))
             raise PrivacyStorageError("Обнаружено незашифрованное состояние контрольной точки.")
         inner_type = type_name[len(_ENC_TYPE_PREFIX) :]
         if not inner_type:
@@ -674,7 +624,7 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
                 """
                 SELECT type, blob
                 FROM checkpoint_blobs
-                WHERE thread_id = ? AND checkpoint_ns = ? AND channel = ? AND version = ?
+                WHERE thread_id = %s AND checkpoint_ns = %s AND channel = %s AND version = %s
                 """,
                 (thread_id, checkpoint_ns, channel, version_str),
             ).fetchone()
@@ -700,7 +650,7 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[str]):
             """
             SELECT task_id, idx, channel, type, blob, task_path
             FROM checkpoint_writes
-            WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?
+            WHERE thread_id = %s AND checkpoint_ns = %s AND checkpoint_id = %s
             """,
             (thread_id, checkpoint_ns, checkpoint_id),
         ).fetchall()

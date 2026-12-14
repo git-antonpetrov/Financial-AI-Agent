@@ -23,6 +23,7 @@ from src.agent_runtime.invest.models import (
     TradingOrderResult,
 )
 from src.agent_runtime.invest.store import InvestStore
+from src.agent_runtime.shared import postgres
 
 _CLIENT = "client-1"
 _BANK = "bank-1"
@@ -174,7 +175,7 @@ def test_open_requires_owner_and_new_consent_for_changed_terms(tmp_path: Path) -
     """Отклоняет чужой счёт и выдаёт новую версию согласия при смене ставки."""
     provider = _Provider()
     model = _IntentModel()
-    store = InvestStore(tmp_path / "runtime.sqlite")
+    store = InvestStore(tmp_path / "runtime")
     try:
         runtime = InvestRuntime(provider, store, model)
         foreign = _request(
@@ -208,7 +209,7 @@ def test_lost_product_response_recovers_only_original_connection(tmp_path: Path)
     provider = _Provider()
     provider.lose_response = True
     model = _IntentModel()
-    path = tmp_path / "runtime.sqlite"
+    path = tmp_path / "runtime"
     store = InvestStore(path)
     try:
         runtime = InvestRuntime(provider, store, model)
@@ -237,7 +238,7 @@ def test_proven_server_precondition_failure_requires_fresh_confirmation(tmp_path
     provider = _Provider()
     provider.change_on_send = True
     model = _IntentModel()
-    store = InvestStore(tmp_path / "runtime.sqlite")
+    store = InvestStore(tmp_path / "runtime")
     try:
         runtime = InvestRuntime(provider, store, model)
         original = _deposit(model, runtime)
@@ -256,7 +257,7 @@ def test_proven_server_precondition_failure_requires_fresh_confirmation(tmp_path
 def test_quote_change_creates_new_order_without_early_reservation(tmp_path: Path) -> None:
     """Показывает новую цену и переносит резервирование до нового согласия."""
     model = _IntentModel()
-    store = InvestStore(tmp_path / "runtime.sqlite")
+    store = InvestStore(tmp_path / "runtime")
     try:
         trading = _Broker()
         runtime = InvestRuntime(_Provider(), store, model, trading=trading)
@@ -279,7 +280,7 @@ def test_confirmation_rejects_mismatched_operation_hash_and_thread(tmp_path: Pat
     """Отличает ошибку реквизитов согласия от отказа в самой операции."""
     model = _IntentModel()
     provider = _Provider()
-    store = InvestStore(tmp_path / "runtime.sqlite")
+    store = InvestStore(tmp_path / "runtime")
     try:
         runtime = InvestRuntime(provider, store, model)
         first = _deposit(model, runtime, "first")["confirmation"]
@@ -304,7 +305,7 @@ def test_confirmation_rejects_mismatched_operation_hash_and_thread(tmp_path: Pat
 def test_order_reservation_survives_storage_transition(tmp_path: Path, legacy_receipt: bool) -> None:
     """Защищает резерв прежней исполненной заявки без создания удалённого журнала в новой БД."""
     model = _IntentModel()
-    path = tmp_path / "orders.sqlite"
+    path = tmp_path / "orders"
     store = InvestStore(path)
     try:
         runtime = InvestRuntime(_Provider(), store, model, trading=_Broker())
@@ -317,10 +318,8 @@ def test_order_reservation_survives_storage_transition(tmp_path: Path, legacy_re
         operation = store.get(order_id)
         assert operation is not None and store.begin_send(operation, sent_at=datetime.now(UTC), nonce="order-test")
         with store.transaction() as db:
-            assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='invest_paper_orders'").fetchone()
             if legacy_receipt:
-                db.execute("CREATE TABLE invest_paper_orders (order_id TEXT PRIMARY KEY)")
-                db.execute("INSERT INTO invest_paper_orders (order_id) VALUES (?)", (order_id,))
+                db.execute("UPDATE invest_trade_reservations SET legacy_placed=TRUE WHERE order_id=%s", (order_id,))
     finally:
         store.close()
 
@@ -335,11 +334,55 @@ def test_order_reservation_survives_storage_transition(tmp_path: Path, legacy_re
         reopened.close()
 
 
-def test_concurrent_orders_reserve_budget_once_across_sqlite_connections(tmp_path: Path) -> None:
+def test_duplicate_reservation_rolls_back_and_connection_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Откатывает весь резерв при нарушении уникальности и разрешает повтор из исходного черновика."""
+    model = _IntentModel()
+    path = tmp_path / "rollback"
+    store = InvestStore(path)
+    observer = InvestStore(path)
+    try:
+        runtime = InvestRuntime(_Provider(), store, model, trading=_Broker())
+        strategy_id = _strategy(model, runtime)
+        draft = _request(
+            model, runtime, "rollback", action="create_order", strategy_id=strategy_id,
+            instrument="SBER", quantity=8,
+        )
+        operation = store.get(draft["confirmation"]["operation_id"])
+        assert operation is not None
+        reserve = InvestStore._reserve
+
+        def reserve_twice(db: postgres.Connection, current: InvestOperation) -> None:
+            """Имитирует повтор SQL внутри ещё не завершённой отправки."""
+            reserve(db, current)
+            assert observer.list_orders(_CLIENT) == []
+            db.execute(
+                "INSERT INTO invest_trade_reservations "
+                "(order_id, client_id, strategy_id, operation_status, reserved, executed) "
+                "SELECT order_id, client_id, strategy_id, operation_status, reserved, executed "
+                "FROM invest_trade_reservations WHERE order_id=%s",
+                (current.operation_id,),
+            )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "_reserve", reserve_twice)
+            with pytest.raises(postgres.IntegrityError):
+                store.begin_send(operation, sent_at=datetime.now(UTC), nonce="duplicate")
+        assert observer.list_orders(_CLIENT) == []
+        assert observer.get(operation.operation_id) == operation
+        assert store.begin_send(operation, sent_at=datetime.now(UTC), nonce="retry")
+        assert len(observer.list_orders(_CLIENT)) == 1
+    finally:
+        observer.close()
+        store.close()
+
+
+def test_concurrent_orders_reserve_budget_once_across_postgres_connections(tmp_path: Path) -> None:
     """Оставляет ровно один резерв на два параллельных подтверждения по 2000 рублей."""
     provider = _Provider()
     model = _IntentModel()
-    path = tmp_path / "runtime.sqlite"
+    path = tmp_path / "runtime"
     stores = (InvestStore(path), InvestStore(path))
     try:
         first = InvestRuntime(provider, stores[0], model, trading=_Broker())
@@ -370,7 +413,7 @@ def test_paused_strategy_blocks_sends_but_allows_reconcile_and_cancel(tmp_path: 
     """Сохраняет резерв при потере ответа, извлекает его после рестарта и отменяет остаток."""
     provider = _Provider()
     model = _IntentModel()
-    path = tmp_path / "runtime.sqlite"
+    path = tmp_path / "runtime"
     store = InvestStore(path)
     try:
         broker = _Broker(lose_response=True)
@@ -411,7 +454,7 @@ def test_cancel_requires_original_broker(
 ) -> None:
     """Запрещает сверку и отмену старого поручения после подмены провайдера при том же ID подключения."""
     model = _IntentModel()
-    store = InvestStore(tmp_path / "runtime.sqlite")
+    store = InvestStore(tmp_path / "runtime")
     try:
         runtime = InvestRuntime(_Provider(), store, model, trading=_Broker())
         strategy_id = _strategy(model, runtime)

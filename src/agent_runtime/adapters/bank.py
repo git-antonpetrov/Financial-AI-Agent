@@ -169,7 +169,7 @@ class BankProviderAdapter:
         resolved_conn = connection_id if connection_id is not None else service.connection_id
         self._connection_id = validate_identifier(resolved_conn, field_name="connection_id")
         self._environment = ConnectionEnvironment(getattr(service, "environment", "custom"))
-        self._transport = transport if transport is not None else TransportKind.LOCAL_SQLITE
+        self._transport = transport if transport is not None else TransportKind.LOCAL_POSTGRES
         self._supported_currencies = frozenset(supported_currencies)
 
     @property

@@ -118,7 +118,7 @@ if not POSTGRES_PASSWORD:
         "Критическая ошибка конфигурации: переменная окружения POSTGRES_PASSWORD обязательна, но не задана.",
     )
     sys.exit(1)
-POSTGRES_DB = os.getenv("POSTGRES_DB", "financial_agent")
+POSTGRES_DB = os.getenv("POSTGRES_DB", "admin_db")
 POSTGRES_SSLMODE = os.getenv("POSTGRES_SSLMODE", "").strip()
 
 # Лимиты и Чанкинг

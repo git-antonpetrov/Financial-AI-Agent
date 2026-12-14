@@ -5,7 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
-import sqlite3
+from tests import pg_support
 import subprocess
 import sys
 import threading
@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from langsmith.utils import tracing_is_enabled
 
-from src.agent_runtime import InMemoryBankOperationStore, SqliteBankOperationStore, SqliteCheckpointSaver, Supervisor
+from src.agent_runtime import InMemoryBankOperationStore, PostgresBankOperationStore, PostgresCheckpointSaver, Supervisor
 from src.agent_runtime import __main__ as cli
 from src.agent_runtime import execution
 from src.agent_runtime.instructions import SUPERVISOR_INSTRUCTION
@@ -351,14 +351,15 @@ def test_runtime_startup_checks_durable_state_and_enabled_adapters(
         if name.startswith("AGENT_RUNTIME_") or name in ("VERTEX_PROJECT", "MAIN_MODEL_NAME", "VERTEX_LOCATION"):
             monkeypatch.delenv(name)
     monkeypatch.setattr(execution, "VertexModel", lambda _: pytest.fail("Проверка не должна создавать модель."))
-    for path in ("", ":memory:"):
-        monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", path)
-        with pytest.raises(ValueError, match="AGENT_RUNTIME_STATE_DB"):
+    with monkeypatch.context() as patch:
+        patch.setattr(pg_support.postgres, "_connect", lambda state: (_ for _ in ()).throw(pg_support.postgres.OperationalError()))
+        from src.agent_runtime.privacy.errors import PrivacyStorageError
+        with pytest.raises(PrivacyStorageError):
             execution.validate_configuration(require_model=False)
     database = tmp_path / "runtime.db"
-    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(database))
+    monkeypatch.setenv("TEST_RUNTIME_STATE", str(database))
     execution.validate_configuration(require_model=False)
-    assert database.is_file()
+    assert not database.exists()
     with pytest.raises(ValueError, match="VERTEX_PROJECT"):
         execution.validate_configuration()
     monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
@@ -371,8 +372,8 @@ def test_runtime_startup_checks_durable_state_and_enabled_adapters(
 def test_executor_uses_only_caller_identity_and_reloads_owned_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Не подменяет проверенного владельца настройками CLI и повторно проверяет его при чтении SQLite."""
-    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(tmp_path / "runtime.db"))
+    """Не подменяет проверенного владельца настройками CLI и повторно проверяет его при чтении PostgreSQL."""
+    monkeypatch.setenv("TEST_RUNTIME_STATE", str(tmp_path / "runtime.db"))
     monkeypatch.setenv("AGENT_RUNTIME_CLIENT_ID", "local-cli")
     monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
     monkeypatch.setattr(execution.HttpRagSearch, "from_env", lambda: None)
@@ -390,7 +391,7 @@ def test_executor_uses_only_caller_identity_and_reloads_owned_thread(
     assert execution.execute(client_id="server-client", **request)["status"] == "answer"
 
 
-@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
 def test_supervisor_run_claims_first_thread_owner_atomically(backend: str, tmp_path) -> None:
     """Закрепляет первого владельца thread_id при конкурентных запусках и блокирует чужой доступ."""
 
@@ -406,7 +407,7 @@ def test_supervisor_run_claims_first_thread_owner_atomically(backend: str, tmp_p
             threading.Event().wait(0.05)
             return '{"route":"answer","text":"Готово"}'
 
-    store = InMemoryBankOperationStore() if backend == "memory" else SqliteBankOperationStore(tmp_path / "owners.db")
+    store = InMemoryBankOperationStore() if backend == "memory" else PostgresBankOperationStore(tmp_path / "owners.db")
     try:
         sup = Supervisor(SlowAnswerModel(), operation_store=store)
         barrier = threading.Barrier(2)
@@ -431,12 +432,12 @@ def test_supervisor_run_claims_first_thread_owner_atomically(backend: str, tmp_p
         with pytest.raises(PermissionError):
             sup2.run("Попытка перехвата", client_id="client-c", thread_id="shared-thread-1")
     finally:
-        if isinstance(store, SqliteBankOperationStore):
+        if isinstance(store, PostgresBankOperationStore):
             store.close()
 
 
 def test_supervisor_reply_masks_pan_and_root_checkpoint_hides_pan_in_message(tmp_path: Path) -> None:
-    """Маскирует номера карт в тексте ответа модели и до записи состояния в SqliteCheckpointSaver."""
+    """Маскирует номера карт в тексте ответа модели и до записи состояния в PostgresCheckpointSaver."""
 
     class EchoModel:
         """Записывает полученный вход и возвращает текст с номером карты."""
@@ -450,8 +451,8 @@ def test_supervisor_reply_masks_pan_and_root_checkpoint_hides_pan_in_message(tmp
             self.inputs.append(message)
             return '{"route":"answer","text":"По карте 4276123456789012 уточняй выписку."}'
 
-    db_file = tmp_path / "root_pan.sqlite3"
-    cp = SqliteCheckpointSaver(db_file)
+    db_file = tmp_path / "root_pan"
+    cp = PostgresCheckpointSaver(db_file)
     try:
         model = EchoModel()
         sup = Supervisor(model, checkpointer=cp)
@@ -465,7 +466,7 @@ def test_supervisor_reply_masks_pan_and_root_checkpoint_hides_pan_in_message(tmp
         assert "4276999900001111" not in model.inputs[0]
         assert "4276********1111" not in model.inputs[0]
 
-        with sqlite3.connect(db_file) as conn:
+        with pg_support.connect(db_file) as conn:
             blobs = b"".join(r[0] for r in conn.execute("SELECT blob FROM checkpoint_blobs WHERE blob IS NOT NULL"))
             writes = b"".join(r[0] for r in conn.execute("SELECT blob FROM checkpoint_writes WHERE blob IS NOT NULL"))
             assert b"4276999900001111" not in blobs

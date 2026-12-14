@@ -8,7 +8,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import hmac
 import secrets
-import sqlite3
 import threading
 from typing import Any, Literal, TypedDict
 from uuid import uuid4
@@ -18,6 +17,7 @@ from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 from pydantic import ValidationError
 
+from ..shared.postgres import PostgresError
 from ..bank.models import mask_card_number
 from ..privacy.engine import PrivacyEngine, get_active_privacy_context
 from ..privacy.errors import PrivacyAuthSecretInputError, PrivacyBindingError, PrivacyEgressViolationError
@@ -197,7 +197,7 @@ class DigitalRuntime:
             if self._owned_privacy_engine is None:
                 db_path = getattr(self._store, "db_path", None)
                 self._owned_privacy_engine = (
-                    PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.ephemeral()
+                    PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.for_runtime()
                 )
                 self._session.set_privacy_engine(self._owned_privacy_engine)
             return self._owned_privacy_engine
@@ -312,11 +312,11 @@ class DigitalRuntime:
         return self._store.cancel_pending(thread_id, client_id=client_id, clear_dialog=clear_dialog)
 
     def _invoke(self, state: _State) -> DigitalResult:
-        """Исполняет подграф без наследования трассировки и изолирует сбои SQLite."""
+        """Исполняет подграф без наследования трассировки и изолирует сбои PostgreSQL."""
         try:
             with tracing_context(enabled=False, parent=False):
                 return self._graph.invoke(state)["outcome"]
-        except (OSError, sqlite3.Error):
+        except (OSError, PostgresError):
             return _result("digital_error", "Локальное хранилище цифрового рубля недоступно.", state["thread_id"])
 
     def _request(self, state: _State) -> _State:
@@ -457,7 +457,7 @@ class DigitalRuntime:
         now = self._clock()
         if action in MUTATING_ACTIONS:
             if not self._allow_drafts:
-                raise DigitalRejectedError("Для операций цифрового рубля настрой постоянное хранилище SQLite.")
+                raise DigitalRejectedError("Для операций цифрового рубля настрой постоянное хранилище PostgreSQL.")
             details, contract_hash = self._tools.prepare_details(intent, client_id=client_id, thread_id=thread_id)
             return self._draft(
                 action,
@@ -755,7 +755,7 @@ class DigitalRuntime:
         replace_pending: bool = True,
         tokens: tuple[str, ...] = (),
     ) -> DigitalResult:
-        """Сохраняет черновик с привязкой §13 в SQLite и возвращает данные согласования."""
+        """Сохраняет черновик с привязкой §13 в PostgreSQL и возвращает данные согласования."""
         if previous is None and replace_pending:
             previous = self._store.find(thread_id, client_id)
         operation = DigitalOperation(
@@ -894,7 +894,7 @@ class DigitalRuntime:
             )
         except DigitalRejectedError as error:
             self._store.finish(operation.operation_id, ("sending",), "rejected", {"reason": str(error)})
-        except (DigitalUncertainError, DigitalReadError, OSError, sqlite3.Error):
+        except (DigitalUncertainError, DigitalReadError, OSError, PostgresError):
             self._store.finish(operation.operation_id, ("sending",), "uncertain")
         return self._latest(operation)
 
@@ -1095,7 +1095,7 @@ def _operation_data(operation: DigitalOperation) -> dict[str, Any]:
 
 
 def _operation_result(operation: DigitalOperation) -> DigitalResult:
-    """Восстанавливает результат операции по её состоянию в SQLite."""
+    """Восстанавливает результат операции по её состоянию в PostgreSQL."""
     if operation.status == "draft":
         return _draft_result(operation)
     status, message = _RESULT_MESSAGES[operation.status]

@@ -112,7 +112,7 @@ def test_executor_limits_disclosure_to_permitted_field_and_owner() -> None:
     bob = PrivacyPrincipal("bob", PrivacyScope.DIALOG, "dialog")
     other = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "other")
     number = "5987654321098765"
-    with PrivacyEngine.ephemeral() as engine:
+    with PrivacyEngine.for_runtime() as engine:
         ctx = build_runtime_tool_context(owner_client_id="alice", privacy_engine=engine, digital_service=Directory())
         wallet = engine.tokenize_value(number, category=EntityCategory.WALLET, principal=alice)
         passport = engine.tokenize_value("1234 567890", category=EntityCategory.PASSPORT, principal=alice)
@@ -155,7 +155,7 @@ def test_analytics_rechecks_bank_access(change: str) -> None:
     from src.agent_runtime.tools.connections import ConnectionStatus
 
     service = FakeBankService()
-    store = AnalyticsStore(":memory:")
+    store = AnalyticsStore()
     try:
         ctx = build_runtime_tool_context(owner_client_id="client-1", bank_service=service, analytics_store=store)
         registry = ctx.connection_registry

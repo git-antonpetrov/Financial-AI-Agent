@@ -9,12 +9,11 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-import sqlite3
 import threading
 from typing import TYPE_CHECKING, Any
 
 from ..privacy.errors import PrivacyStorageError
-from ..shared import sqlite_utils
+from ..shared import postgres
 from .models import InvestOperation, InvestRejectedError, OperationState, TradingOrderResult, canonical_json
 
 if TYPE_CHECKING:
@@ -24,73 +23,24 @@ _ACTIVE_STATE_CIPHER: ContextVar[StateCipher | None] = ContextVar("_INVEST_ACTIV
 _DB_CIPHERS_GUARD = threading.Lock()
 _DB_CIPHERS: dict[int, StateCipher] = {}
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS invest_operations (
-    operation_id TEXT PRIMARY KEY,
-    client_id TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    draft_hash TEXT NOT NULL,
-    status TEXT NOT NULL,
-    payload TEXT NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS invest_pending_draft
-ON invest_operations(thread_id) WHERE status = 'draft';
-CREATE INDEX IF NOT EXISTS invest_thread_operations
-ON invest_operations(thread_id, client_id, draft_hash);
-CREATE TABLE IF NOT EXISTS invest_strategy_versions (
-    client_id TEXT NOT NULL,
-    strategy_id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    PRIMARY KEY (client_id, strategy_id, version)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS invest_single_active_strategy
-ON invest_strategy_versions(client_id, strategy_id) WHERE status = 'active';
-CREATE TABLE IF NOT EXISTS invest_trade_reservations (
-    order_id TEXT PRIMARY KEY,
-    client_id TEXT NOT NULL,
-    strategy_id TEXT NOT NULL,
-    operation_status TEXT NOT NULL,
-    reserved TEXT NOT NULL,
-    executed TEXT NOT NULL,
-    filled_quantity INTEGER NOT NULL DEFAULT 0
-);
-"""
-
 
 class InvestStore:
-    """Записывает согласия, факты отправки, стратегии и резервы в SQLite."""
+    """Записывает согласия, факты отправки, стратегии и резервы в PostgreSQL."""
 
-    def __init__(self, path: str | Path, *, state_cipher: StateCipher | None = None) -> None:
-        """Открывает локальный SQLite-журнал, настраивает шифрование и создаёт инвестиционные таблицы.
-
-        Аргументы:
-            path: Путь к файлу SQLite или ``:memory:``.
-            state_cipher: Необязательный шифратор ``StateCipher`` для защиты столбцов ``payload``.
-        """
+    def __init__(self, path: str | Path | None = None, *, state_cipher: StateCipher | None = None) -> None:
+        """Открывает соединение с мигрированной БД и привязывает шифратор доменного состояния."""
         self._lock = threading.RLock()
-        self._db_path = sqlite_utils._resolve_file_db_path(path)
-        self._state_cipher = (
-            state_cipher if state_cipher is not None else sqlite_utils.resolve_state_cipher(path)
-        )
-        self._db = sqlite_utils._open_sqlite(path)
+        path = postgres.state_locator() if path is None else path
+        self._db_path = path
+        self._state_cipher = state_cipher if state_cipher is not None else postgres.resolve_state_cipher(path)
+        self._db = postgres.open_postgres(path)
         self._closed = False
-        self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA synchronous=FULL")
-        try:
-            self._db.executescript(_SCHEMA)
-            sqlite_utils._restrict_sqlite_files(self._db_path)
-            with _DB_CIPHERS_GUARD:
-                _DB_CIPHERS[id(self._db)] = self._state_cipher
-        except BaseException:
-            self._db.close()
-            self._closed = True
-            raise
+        with _DB_CIPHERS_GUARD:
+            _DB_CIPHERS[id(self._db)] = self._state_cipher
 
     @property
-    def db_path(self) -> Path | None:
-        """Возвращает канонический путь к файлу SQLite либо ``None`` для БД в памяти."""
+    def db_path(self) -> str | Path:
+        """Возвращает идентификатор хранилища для привязки privacy к той же БД."""
         return self._db_path
 
     def close(self) -> None:
@@ -99,26 +49,20 @@ class InvestStore:
             if not self._closed:
                 with _DB_CIPHERS_GUARD:
                     _DB_CIPHERS.pop(id(self._db), None)
-                try:
-                    sqlite_utils._restrict_sqlite_files(self._db_path)
-                finally:
-                    self._db.close()
-                    self._closed = True
+                self._db.close()
+                self._closed = True
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
-        """Предоставляет одной записи исключительный доступ к изменяемым данным SQLite."""
-        token = _ACTIVE_STATE_CIPHER.set(self._state_cipher)
+    def transaction(self) -> Iterator[postgres.Connection]:
+        """Предоставляет одной записи исключительный доступ к изменяемым данным PostgreSQL."""
         with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
+            self._db.begin_write("operations")
+            token = _ACTIVE_STATE_CIPHER.set(self._state_cipher)
             try:
                 yield self._db
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._db.execute("COMMIT")
-                sqlite_utils._restrict_sqlite_files(self._db_path)
+                self._db.commit()
             except BaseException:
-                sqlite_utils._rollback_if_active(self._db)
-                sqlite_utils._restrict_sqlite_files(self._db_path)
+                postgres._rollback_if_active(self._db)
                 raise
             finally:
                 _ACTIVE_STATE_CIPHER.reset(token)
@@ -133,7 +77,8 @@ class InvestStore:
                     raise InvestRejectedError("Исходный черновик уже обработан.")
             try:
                 db.execute(
-                    "INSERT INTO invest_operations VALUES (?, ?, ?, ?, 'draft', ?)",
+                    "INSERT INTO invest_operations (operation_id, client_id, thread_id, draft_hash, status, payload) "
+                    "VALUES (%s, %s, %s, %s, 'draft', %s)",
                     (
                         operation.operation_id,
                         operation.client_id,
@@ -142,7 +87,7 @@ class InvestStore:
                         _encode_operation(operation, state_cipher=self._state_cipher),
                     ),
                 )
-            except sqlite3.IntegrityError:
+            except postgres.IntegrityError:
                 raise InvestRejectedError("В этом потоке уже ожидается подтверждение.") from None
 
     def get(self, operation_id: str) -> InvestOperation | None:
@@ -156,13 +101,13 @@ class InvestStore:
             if draft_hash is None:
                 row = self._db.execute(
                     "SELECT operation_id, client_id, payload FROM invest_operations "
-                    "WHERE thread_id=? AND client_id=? AND status='draft'",
+                    "WHERE thread_id=%s AND client_id=%s AND status='draft'",
                     (thread_id, client_id),
                 ).fetchone()
             else:
                 row = self._db.execute(
                     "SELECT operation_id, client_id, payload FROM invest_operations "
-                    "WHERE thread_id=? AND client_id=? AND draft_hash=?",
+                    "WHERE thread_id=%s AND client_id=%s AND draft_hash=%s",
                     (thread_id, client_id, draft_hash),
                 ).fetchone()
         return (
@@ -207,7 +152,7 @@ class InvestStore:
             )
 
     @staticmethod
-    def _reserve(db: sqlite3.Connection, operation: InvestOperation) -> None:
+    def _reserve(db: postgres.Connection, operation: InvestOperation) -> None:
         """Проверяет активность версии и остаток лимита внутри той же транзакции."""
         strategy = _get_strategy(db, operation.client_id, operation.details["strategy_id"])
         if not strategy or strategy["status"] != "active" or strategy["version"] != operation.details["version"]:
@@ -217,7 +162,9 @@ class InvestStore:
         if consumed + order_cost > Decimal(strategy["budget"]):
             raise InvestRejectedError("Недостаточно свободного бюджета стратегии.")
         db.execute(
-            "INSERT INTO invest_trade_reservations VALUES (?, ?, ?, 'sending', ?, '0', 0)",
+            "INSERT INTO invest_trade_reservations "
+            "(order_id, client_id, strategy_id, operation_status, reserved, executed, filled_quantity) "
+            "VALUES (%s, %s, %s, 'sending', %s, '0', 0)",
             (operation.operation_id, operation.client_id, strategy["strategy_id"], str(order_cost)),
         )
 
@@ -231,7 +178,7 @@ class InvestStore:
         with self._lock:
             rows = self._db.execute(
                 "SELECT strategy_id, version, payload, status FROM invest_strategy_versions "
-                "WHERE client_id=? ORDER BY strategy_id, version",
+                "WHERE client_id=%s ORDER BY strategy_id, version",
                 (client_id,),
             ).fetchall()
         return [
@@ -256,7 +203,8 @@ class InvestStore:
             if strategy["status"] not in ("active", "paused"):
                 raise InvestRejectedError("Эту версию стратегии больше нельзя приостановить.")
             db.execute(
-                "UPDATE invest_strategy_versions SET status='paused' WHERE client_id=? AND strategy_id=? AND version=?",
+                "UPDATE invest_strategy_versions SET status='paused' "
+                "WHERE client_id=%s AND strategy_id=%s AND version=%s",
                 (client_id, strategy_id, strategy["version"]),
             )
             return dict(strategy, status="paused")
@@ -275,8 +223,8 @@ class InvestStore:
                 if previous_version != details["version"] or not previous or previous["status"] != "paused":
                     raise InvestRejectedError("Версия стратегии или её состояние изменились.")
                 db.execute(
-                    "UPDATE invest_strategy_versions SET status='active' WHERE client_id=? AND strategy_id=? "
-                    "AND version=? AND status='paused'",
+                    "UPDATE invest_strategy_versions SET status='active' WHERE client_id=%s AND strategy_id=%s "
+                    "AND version=%s AND status='paused'",
                     (operation.client_id, details["strategy_id"], details["version"]),
                 )
             elif operation.action == "complete_strategy":
@@ -285,7 +233,7 @@ class InvestStore:
                 next_status = "completed"
                 db.execute(
                     "UPDATE invest_strategy_versions SET status='completed' "
-                    "WHERE client_id=? AND strategy_id=? AND version=?",
+                    "WHERE client_id=%s AND strategy_id=%s AND version=%s",
                     (operation.client_id, details["strategy_id"], details["version"]),
                 )
             else:
@@ -295,8 +243,8 @@ class InvestStore:
                     raise InvestRejectedError("Новый бюджет меньше суммы уже исполненных и зарезервированных покупок.")
                 if previous is not None:
                     db.execute(
-                        "UPDATE invest_strategy_versions SET status='superseded' WHERE client_id=? AND strategy_id=? "
-                        "AND version=?",
+                        "UPDATE invest_strategy_versions SET status='superseded' WHERE client_id=%s AND strategy_id=%s "
+                        "AND version=%s",
                         (operation.client_id, details["strategy_id"], previous_version),
                     )
                 encrypted_strategy = self._state_cipher.encrypt_text(
@@ -306,7 +254,8 @@ class InvestStore:
                     client_id=operation.client_id,
                 )
                 db.execute(
-                    "INSERT INTO invest_strategy_versions VALUES (?, ?, ?, 'active', ?)",
+                    "INSERT INTO invest_strategy_versions (client_id, strategy_id, version, status, payload) "
+                    "VALUES (%s, %s, %s, 'active', %s)",
                     (operation.client_id, details["strategy_id"], details["version"], encrypted_strategy),
                 )
             result = dict(details, status=next_status)
@@ -322,7 +271,7 @@ class InvestStore:
             source = _get_operation(db, order_id, state_cipher=self._state_cipher)
             previous = db.execute(
                 "SELECT operation_status, filled_quantity, executed FROM invest_trade_reservations "
-                "WHERE order_id=? AND client_id=?",
+                "WHERE order_id=%s AND client_id=%s",
                 (order_id, operation.client_id),
             ).fetchone()
             if (
@@ -359,8 +308,9 @@ class InvestStore:
             is_open = result.status in ("open", "partially_filled")
             reserved = (quantity - result.filled_quantity) * price if is_open else Decimal("0.00")
             if db.execute(
-                "UPDATE invest_trade_reservations SET operation_status=?, reserved=?, executed=?, filled_quantity=? "
-                "WHERE order_id=? AND filled_quantity<=?",
+                "UPDATE invest_trade_reservations SET operation_status=%s, reserved=%s, "
+                "executed=%s, filled_quantity=%s "
+                "WHERE order_id=%s AND filled_quantity<=%s",
                 (
                     result.status,
                     str(reserved),
@@ -409,7 +359,7 @@ class InvestStore:
             rows = self._db.execute(
                 "SELECT reservations.*, operations.status FROM invest_trade_reservations AS reservations "
                 "JOIN invest_operations AS operations ON reservations.order_id=operations.operation_id "
-                "WHERE reservations.client_id=? ORDER BY reservations.rowid",
+                "WHERE reservations.client_id=%s ORDER BY reservations.seq",
                 (client_id,),
             ).fetchall()
         return [{
@@ -420,7 +370,7 @@ class InvestStore:
         } for row in rows]
 
 
-def _resolve_conn_cipher(db: sqlite3.Connection, state_cipher: StateCipher | None) -> StateCipher:
+def _resolve_conn_cipher(db: postgres.Connection, state_cipher: StateCipher | None) -> StateCipher:
     """Возвращает явный либо привязанный к транзакции/соединению ``StateCipher``."""
     if state_cipher is not None:
         return state_cipher
@@ -431,7 +381,7 @@ def _resolve_conn_cipher(db: sqlite3.Connection, state_cipher: StateCipher | Non
         bound = _DB_CIPHERS.get(id(db))
     if bound is not None:
         return bound
-    raise PrivacyStorageError("Отсутствует шифратор состояния для соединения SQLite инвестиций.")
+    raise PrivacyStorageError("Отсутствует шифратор состояния для соединения PostgreSQL инвестиций.")
 
 
 def _encode_operation(operation: InvestOperation, *, state_cipher: StateCipher) -> str:
@@ -469,7 +419,7 @@ def _decode_operation(
 
 
 def _get_operation(
-    db: sqlite3.Connection,
+    db: postgres.Connection,
     operation_id: str,
     *,
     state_cipher: StateCipher | None = None,
@@ -477,7 +427,7 @@ def _get_operation(
     """Находит и расшифровывает инвестиционную операцию внутри текущей транзакции."""
     cipher = _resolve_conn_cipher(db, state_cipher)
     row = db.execute(
-        "SELECT operation_id, client_id, payload FROM invest_operations WHERE operation_id=?",
+        "SELECT operation_id, client_id, payload FROM invest_operations WHERE operation_id=%s",
         (operation_id,),
     ).fetchone()
     return (
@@ -493,7 +443,7 @@ def _get_operation(
 
 
 def _transition(
-    db: sqlite3.Connection,
+    db: postgres.Connection,
     operation_id: str,
     expected: tuple[OperationState, ...],
     status: OperationState,
@@ -502,21 +452,21 @@ def _transition(
     state_cipher: StateCipher | None = None,
     **changes: Any,
 ) -> bool:
-    """Применяет один допустимый переход к записи под блокировкой SQLite."""
+    """Применяет один допустимый переход к записи под блокировкой PostgreSQL."""
     cipher = _resolve_conn_cipher(db, state_cipher)
     operation = _get_operation(db, operation_id, state_cipher=cipher)
     if operation is None or operation.status not in expected:
         return False
     updated = replace(operation, status=status, result=result, **changes)
     db.execute(
-        "UPDATE invest_operations SET status=?, payload=? WHERE operation_id=?",
+        "UPDATE invest_operations SET status=%s, payload=%s WHERE operation_id=%s",
         (status, _encode_operation(updated, state_cipher=cipher), operation_id),
     )
     return True
 
 
 def _reject_unplaced_order(
-    db: sqlite3.Connection,
+    db: postgres.Connection,
     operation: InvestOperation,
     states: tuple[OperationState, ...],
     reason: str,
@@ -536,14 +486,10 @@ def _reject_unplaced_order(
     ):
         return False
     # Сохраняет резерв ранее подтверждённого поручения при чтении старой базы.
-    old_orders = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invest_paper_orders'")
-    if old_orders.fetchone() and db.execute(
-        "SELECT 1 FROM invest_paper_orders WHERE order_id=?", (current.operation_id,)
-    ).fetchone():
-        return False
     released = db.execute(
         "UPDATE invest_trade_reservations SET operation_status='rejected', reserved='0' "
-        "WHERE order_id=? AND client_id=? AND operation_status='sending' AND executed='0' AND filled_quantity=0",
+        "WHERE order_id=%s AND client_id=%s AND operation_status='sending' AND executed='0' "
+        "AND filled_quantity=0 AND NOT legacy_placed",
         (current.operation_id, current.client_id),
     )
     if released.rowcount != 1:
@@ -552,7 +498,7 @@ def _reject_unplaced_order(
 
 
 def _get_strategy(
-    db: sqlite3.Connection,
+    db: postgres.Connection,
     client_id: str,
     strategy_id: str,
     *,
@@ -562,7 +508,7 @@ def _get_strategy(
     cipher = _resolve_conn_cipher(db, state_cipher)
     row = db.execute(
         "SELECT strategy_id, version, payload, status FROM invest_strategy_versions "
-        "WHERE client_id=? AND strategy_id=? ORDER BY version DESC LIMIT 1",
+        "WHERE client_id=%s AND strategy_id=%s ORDER BY version DESC LIMIT 1",
         (client_id, strategy_id),
     ).fetchone()
     if row is None:
@@ -576,10 +522,10 @@ def _get_strategy(
     return dict(decrypted, status=row["status"])
 
 
-def _consumed_budget(db: sqlite3.Connection, client_id: str, strategy_id: str) -> Decimal:
-    """Суммирует исполнения и незакрытые резервы всех версий стратегии без округления SQLite."""
+def _consumed_budget(db: postgres.Connection, client_id: str, strategy_id: str) -> Decimal:
+    """Суммирует исполнения и незакрытые резервы всех версий стратегии без округления PostgreSQL."""
     rows = db.execute(
-        "SELECT reserved, executed FROM invest_trade_reservations WHERE client_id=? AND strategy_id=?",
+        "SELECT reserved, executed FROM invest_trade_reservations WHERE client_id=%s AND strategy_id=%s",
         (client_id, strategy_id),
     )
     return sum((Decimal(row["reserved"]) + Decimal(row["executed"]) for row in rows), Decimal(0))

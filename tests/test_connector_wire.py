@@ -69,7 +69,7 @@ def test_authorities_must_use_distinct_keys(monkeypatch: pytest.MonkeyPatch, tmp
     issuer = _key(Ed25519PrivateKey.generate())
     monkeypatch.setenv("AGENT_RUNTIME_ISSUER_KEY", issuer)
     monkeypatch.setenv("AGENT_RUNTIME_CONNECTOR_KEY", issuer)
-    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(tmp_path / "state.db"))
+    monkeypatch.setenv("TEST_RUNTIME_STATE", str(tmp_path / "state.db"))
     monkeypatch.setenv("AGENT_RUNTIME_CONNECTOR_DIR", str(tmp_path))
     with pytest.raises(ValueError, match="разные ключи"):
         ExternalGateway.from_env()
@@ -127,7 +127,7 @@ def test_closed_schema_and_runtime_policy() -> None:
 
 
 class GatewayFixture(ExternalGateway):
-    """Подменяет только доставку байтов. Проверка контракта и SQLite остаются штатными."""
+    """Подменяет только доставку байтов. Проверка контракта и PostgreSQL остаются штатными."""
 
     def __init__(self, root: Path, signer: Ed25519PrivateKey, *, writes: bool = True) -> None:
         """Устанавливает начальную конфигурацию и журнал отправленных команд."""
@@ -156,8 +156,11 @@ class GatewayFixture(ExternalGateway):
 def test_dynamic_pinning_and_persistent_rollback_prevention(tmp_path: Path) -> None:
     """Перечитывает разрешения перед отправкой, включая отзыв и воспроизведение после рестарта."""
     signer = Ed25519PrivateKey.generate()
-    assert not GatewayFixture(tmp_path, signer, writes=False).available("alice")
+    readonly = GatewayFixture(tmp_path, signer, writes=False)
+    assert not readonly.available("alice")
     api = GatewayFixture(tmp_path, signer)
+    # Ревизия должна остаться побайтно той же даже при смене секунды в expires_at.
+    api.catalogs["api"] = readonly.catalogs["api"]
     tool = api.available("alice")["other.plan"]
     assert not api.available("bob")
     api.catalogs["mcp"] = _signed(signer, _body(kind="mcp"))
@@ -247,7 +250,7 @@ def test_pending_decision_only_checks_current_connection(tmp_path: Path) -> None
     signer = Ed25519PrivateKey.generate()
     gateway = GatewayFixture(tmp_path, signer)
     principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "thread")
-    with PrivacyEngine.ephemeral() as privacy:
+    with PrivacyEngine.for_runtime() as privacy:
         runtime = DynamicRuntime(gateway, privacy, str(tmp_path / "state.db"))
         draft = runtime.run(
             gateway.available("alice")["other.plan"], principal=principal, arguments={"day": 2}, allowed_tokens=()
