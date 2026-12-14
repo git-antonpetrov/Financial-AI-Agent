@@ -70,6 +70,7 @@ class Jobs:
         capacity: int = 64,
         timeout: float = 300,
         enabled: bool = True,
+        process: jobs_worker.GramineWorker | None = None,
     ) -> None:
         """Задаёт базовый путь ключей, обработчик, лимиты активных задач и таймаут в секундах."""
         target = Path(path)
@@ -78,6 +79,9 @@ class Jobs:
         self._path = target
         self._key_path = Path(key_path) if key_path is not None else Path(f"{target}.jobs.key")
         self._execute = execute
+        if process is not None and workers != 1:
+            raise ValueError("Обработчик Gramine требует единственного владельца канала.")
+        self._process = process
         self._timeout = timeout
         self._capacity = capacity
         self._condition = Condition()
@@ -154,10 +158,19 @@ class Jobs:
             self._stop.set()
             self._condition.notify_all()
 
+    def _process_ready(self) -> bool:
+        """Переводит очередь в аварийный режим под блокировкой при потере дочернего PAL."""
+        if self._process is not None and not self._process.alive():
+            self._fail()
+            return False
+        return True
+
     def healthy(self) -> bool:
         """Проверяет обработчики и доступность таблиц сервиса."""
         with self._condition:
             if not self._started or self._stop.is_set():
+                return False
+            if not self._process_ready():
                 return False
             if not all(t.is_alive() for t in self._threads):
                 self._fail()
@@ -173,7 +186,7 @@ class Jobs:
     def _access(self) -> Iterator[postgres.Connection]:
         """Сериализует операции одного соединения и скрывает детали внутренних сбоев."""
         with self._condition:
-            if not self._started or self._stop.is_set() or not self._threads:
+            if not self._started or self._stop.is_set() or not self._threads or not self._process_ready():
                 raise JobError(503, "unavailable")
             try:
                 if self._db.in_transaction:
@@ -324,7 +337,7 @@ class Jobs:
         try:
             while not self._stop.is_set():
                 with self._condition:
-                    if self._stop.is_set():
+                    if self._stop.is_set() or not self._process_ready():
                         return
                     row = self._db.execute(
                         """WITH queued AS (
@@ -339,7 +352,10 @@ class Jobs:
                         continue
                 try:
                     params = json.loads(self._open(row, b"in"))
-                    status, error, raw = jobs_worker.run(self._execute, params, self._timeout, self._stop)
+                    if self._process is None:
+                        status, error, raw = jobs_worker.run(self._execute, params, self._timeout, self._stop)
+                    else:
+                        status, error, raw = self._process.run(params, self._timeout, self._stop)
                 except InvalidTag:
                     status, error, raw = "failed", "invalid_payload", None
                 safe_error = sanitize_log_text(error) if isinstance(error, str) else error
@@ -350,6 +366,8 @@ class Jobs:
                         "UPDATE job_tasks SET status=%s, error=%s, payload=%s WHERE task_id=%s",
                         (status, safe_error, result, row["task_id"]),
                     )
+                    if self._stop.is_set() or not self._process_ready():
+                        return
         except Exception:
             # Без записи окончательного статуса дальнейшее исполнение небезопасно.
             self._fail()

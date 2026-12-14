@@ -1,4 +1,4 @@
-"""Разрешает инструменты по подписанным снимкам и вызывает коннекторы по фиксированным Unix-сокетам."""
+"""Разрешает инструменты по подписанным снимкам и вызывает коннекторы через локальный транспорт."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from src.common.connector_wire import (
 )
 
 from .shared import postgres
+from .transport import CONNECTOR_PORTS, HOST, uses_loopback
 
 _LOG = logging.getLogger("agent_runtime.external")
 
@@ -63,6 +64,7 @@ class ExternalGateway:
         self._directory = directory
         self._writes = writes
         self._state = state
+        self._loopback = uses_loopback()
 
     @classmethod
     def from_env(cls) -> ExternalGateway | None:
@@ -87,17 +89,23 @@ class ExternalGateway:
         """Ограничивает размер, маршрут и время ответа, исключает редиректы и внешние прокси."""
         if kind not in KINDS or method not in ("list_tools", "execute", "get_status", "cancel"):
             raise ValueError("Неизвестный маршрут.")
-        socket = self._directory / kind / "connector.sock"
-        info = socket.lstat()
-        if not stat.S_ISSOCK(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
-            raise ValueError("Небезопасные разрешения сокета коннектора.")
-        transport = httpx.HTTPTransport(uds=str(socket), retries=0, trust_env=False)
+        if self._loopback:
+            # Нативный мост проверяет владельца и права UDS перед каждым подключением.
+            origin = f"http://{HOST}:{CONNECTOR_PORTS[kind]}"
+            transport = httpx.HTTPTransport(retries=0, trust_env=False)
+        else:
+            origin = "http://connector"
+            socket = self._directory / kind / "connector.sock"
+            info = socket.lstat()
+            if not stat.S_ISSOCK(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+                raise ValueError("Небезопасные разрешения сокета коннектора.")
+            transport = httpx.HTTPTransport(uds=str(socket), retries=0, trust_env=False)
         timeout = 3.0 if body is None else 15.0
         deadline = time.monotonic() + timeout
         headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
         with httpx.Client(transport=transport, trust_env=False, timeout=httpx.Timeout(timeout, connect=0.5)) as client:
             with client.stream(
-                "GET" if body is None else "POST", f"http://connector/v1/{method}", headers=headers, content=body
+                "GET" if body is None else "POST", f"{origin}/v1/{method}", headers=headers, content=body
             ) as response:
                 if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
                     raise ValueError("Коннектор не подтвердил запрос.")

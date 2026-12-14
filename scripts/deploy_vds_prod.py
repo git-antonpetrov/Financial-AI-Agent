@@ -500,6 +500,7 @@ CRITICAL_SERVICES = (
     "admin-server",
     "vector-worker",
     "caddy-server",
+    "vertex-egress",
     "agent-runtime",
 )
 SERVICE_ALIASES = {
@@ -512,6 +513,7 @@ SERVICE_ALIASES = {
     "vector-worker": "vector-worker",
     "caddy-server": "caddy",
     "caddy-ingress": "caddy",
+    "vertex-egress": "vertex-egress",
     "agent-runtime": "agent-runtime",
 }
 

@@ -74,7 +74,7 @@ def test_docker_compose_zero_trust_topology():
     with open(compose_path, "r", encoding="utf-8") as f:
         compose = yaml.safe_load(f)
 
-    # 1. Проверка 6 изолированных подсетей
+    # 1. Проверка подсетей
     networks = compose.get("networks", {})
     expected_networks = [
         "pki_net",
@@ -82,17 +82,16 @@ def test_docker_compose_zero_trust_topology():
         "admin_backend_net",
         "data_net",
         "agent_runtime_net",
+        "runtime_pg_net",
+        "vertex_net",
     ]
     for net in expected_networks:
         assert net in networks, f"Сеть {net} отсутствует в docker-compose.yml"
 
-    # Подсети pki_net и data_net должны быть изолированы от выхода в интернет (internal: true),
-    # а agent_runtime_net разрешает выход к внешним шлюзам/ADC без прямого доступа к БД и бэкенду.
+    # Ядро не имеет прямого выхода в интернет.
     assert networks["pki_net"].get("internal") is True, "pki_net должна иметь флаг internal: true"
     assert networks["data_net"].get("internal") is True, "data_net должна иметь флаг internal: true"
-    assert networks["agent_runtime_net"].get("internal") is not True, (
-        "agent_runtime_net не должна иметь internal: true (нужен доступ к внешним шлюзам)"
-    )
+    assert networks["agent_runtime_net"]["internal"] and networks["runtime_pg_net"]["internal"]
 
     services = compose.get("services", {})
 
@@ -122,7 +121,7 @@ def test_docker_compose_zero_trust_topology():
     assert pg_networks == ["data_net", "runtime_pg_net"]
     assert networks["runtime_pg_net"]["internal"] is True
 
-    # 4. Проверка исключительности публичной edge_net (только Caddy) и agent_runtime_net (только caddy + agent-runtime)
+    # 4. Проверка состава публичной и внутренней сетей
     runtime_net_services = []
     for svc_name, svc_conf in services.items():
         nets = svc_conf.get("networks", [])
@@ -135,7 +134,7 @@ def test_docker_compose_zero_trust_topology():
         if "agent_runtime_net" in nets:
             runtime_net_services.append(svc_name)
 
-    assert sorted(runtime_net_services) == ["agent-runtime", "caddy"]
+    assert sorted(runtime_net_services) == ["agent-runtime", "caddy", "vertex-egress"]
 
 
 
