@@ -624,9 +624,27 @@ def test_setup_vds_populates_runtime_defaults_and_rag_sha_without_worker_secrets
     assert _env_value(content, "RAG_CLIENT_CERT_SHA256") == sha_value
     assert _env_value(content, "AGENT_RUNTIME_STATE_DB") == "/app/var/agent_runtime.db"
     assert _env_value(content, "AGENT_RUNTIME_RAG_URL") == "https://admin-server.internal"
-    assert _env_value(content, "AGENT_RUNTIME_BANK_URL") == "https://simulation-api.internal"
-    assert _env_value(content, "AGENT_RUNTIME_INVEST_CLIENT_CERT") == "/app/certs/runtime_sim.crt"
-    assert _env_value(content, "AGENT_RUNTIME_DIGITAL_CLIENT_KEY") == "/app/certs/runtime_sim.key"
+    assert "AGENT_RUNTIME_BANK_URL=" not in content
+    assert "AGENT_RUNTIME_INVEST_CLIENT_CERT=" not in content
+    assert "AGENT_RUNTIME_DIGITAL_CLIENT_KEY=" not in content
+    passwords = [_env_value(content, key) for key in ("ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "POSTGRES_PASSWORD")]
+    assert all(passwords) and len(set(passwords)) == 3
+
+    # Имитирует обновление существующего окружения без выделенных паролей приложений.
+    added = ("ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "REDIS_VECTOR_PASSWORD")
+    env_file = tmp_path / ".env"
+    old = [line for line in content.splitlines() if line.partition("=")[0] not in added]
+    env_file.write_text("\n".join(old) + "\n", encoding="utf-8")
+    setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
+    migrated = env_file.read_text(encoding="utf-8")
+    for key in ("POSTGRES_PASSWORD", "REDIS_PASSWORD"):
+        assert _env_value(migrated, key) == _env_value(content, key)
+    keys = (*added, "POSTGRES_PASSWORD", "REDIS_PASSWORD")
+    values = [_env_value(migrated, key) for key in keys]
+    assert all(values) and len(set(values)) == len(keys)
+    setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
+    restarted = env_file.read_text(encoding="utf-8")
+    assert [_env_value(restarted, key) for key in keys] == values
 
 
 def test_luks_gate_accepts_non_root_open_mapper_via_sysfs(monkeypatch):

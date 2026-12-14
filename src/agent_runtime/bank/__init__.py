@@ -5,7 +5,6 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-from .http import HttpBankClient
 from .instructions import BANK_AGENT_INSTRUCTION
 from .models import (
     BANK_INTENT_JSON_SCHEMA,
@@ -111,7 +110,6 @@ __all__ = [
     "BankTransaction",
     "BankTransferResult",
     "BankTransferType",
-    "HttpBankClient",
     "InMemoryBankOperationStore",
     "PreparedBankAction",
     "SqliteBankOperationStore",

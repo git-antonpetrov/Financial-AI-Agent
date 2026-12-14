@@ -73,7 +73,6 @@ class CertificateIssuer:
     Эмитент X.509 сертификатов, подписанных доверенным Root CA.
 
     Управляет генерацией пар ключей сервисов и выпуском сертификатов для:
-    - Банковского шлюза (server + client auth, SAN dns/ip)
     - Сервера Администратора (server + client auth)
     - Клиента Администратора (client auth, mTLS)
     - Внутренней инфраструктуры (PostgreSQL, Redis, MinIO)

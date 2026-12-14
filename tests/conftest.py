@@ -68,47 +68,7 @@ _ca_key_pem = _ca_key.private_bytes(
     encryption_algorithm=serialization.NoEncryption(),
 ).decode("utf-8")
 
-# 2. Выпуск сертификата Банка (подписан Root CA)
-_bank_key = rsa.generate_private_key(65537, 2048, default_backend())
-_bank_subject = x509.Name([
-    x509.NameAttribute(NameOID.COUNTRY_NAME, "RU"),
-    x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Financial AI Simulation Bank"),
-    x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, "Bank Core Operations"),
-    x509.NameAttribute(NameOID.COMMON_NAME, "bank.simulation"),
-])
-_bank_cert = (
-    x509.CertificateBuilder()
-    .subject_name(_bank_subject)
-    .issuer_name(_ca_subject)
-    .public_key(_bank_key.public_key())
-    .serial_number(x509.random_serial_number())
-    .not_valid_before(_now - datetime.timedelta(days=1))
-    .not_valid_after(_now + datetime.timedelta(days=730))
-    .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-    .add_extension(
-        x509.KeyUsage(
-            digital_signature=True,
-            content_commitment=True,
-            key_encipherment=True,
-            data_encipherment=False,
-            key_agreement=False,
-            key_cert_sign=False,
-            crl_sign=False,
-            encipher_only=False,
-            decipher_only=False,
-        ),
-        critical=True,
-    )
-    .sign(_ca_key, hashes.SHA256(), default_backend())
-)
-_bank_cert_pem = _bank_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
-_bank_key_pem = _bank_key.private_bytes(
-    encoding=serialization.Encoding.PEM,
-    format=serialization.PrivateFormat.PKCS8,
-    encryption_algorithm=serialization.NoEncryption(),
-).decode("utf-8")
-
-# 3. Выпуск сертификата Admin Server (подписан Root CA)
+# 2. Выпуск сертификата Admin Server (подписан Root CA)
 _server_key = rsa.generate_private_key(65537, 2048, default_backend())
 _server_subject = x509.Name([
     x509.NameAttribute(NameOID.COUNTRY_NAME, "RU"),
@@ -151,60 +111,20 @@ _server_pub_pem = _server_key.public_key().public_bytes(
     format=serialization.PublicFormat.SubjectPublicKeyInfo,
 ).decode("utf-8")
 
-# 4. Выпуск тестовых ключей Анклава и Оракула (SEC-13)
-_enclave_key = rsa.generate_private_key(65537, 2048, default_backend())
-_enclave_key_pem = _enclave_key.private_bytes(
-    encoding=serialization.Encoding.PEM,
-    format=serialization.PrivateFormat.PKCS8,
-    encryption_algorithm=serialization.NoEncryption(),
-).decode("utf-8")
-_enclave_pub_pem = _enclave_key.public_key().public_bytes(
-    encoding=serialization.Encoding.PEM,
-    format=serialization.PublicFormat.SubjectPublicKeyInfo,
-).decode("utf-8")
-
-_oracle_key = rsa.generate_private_key(65537, 2048, default_backend())
-_oracle_key_pem = _oracle_key.private_bytes(
-    encoding=serialization.Encoding.PEM,
-    format=serialization.PrivateFormat.PKCS8,
-    encryption_algorithm=serialization.NoEncryption(),
-).decode("utf-8")
-_oracle_pub_pem = _oracle_key.public_key().public_bytes(
-    encoding=serialization.Encoding.PEM,
-    format=serialization.PublicFormat.SubjectPublicKeyInfo,
-).decode("utf-8")
-
-# 5. Сохранение сертификатов и ключей на диск для строгого Zero-Trust режима (требующего файлы)
-_certs_dir = Path(tempfile.gettempdir()) / "fin_ai_test_pki_certs"
-_certs_dir.mkdir(parents=True, exist_ok=True)
+# 3. Сохранение сертификатов и ключей на диск для строгого Zero-Trust режима (требующего файлы)
+_test_certs = tempfile.TemporaryDirectory(prefix="fin_ai_test_pki_")
+_certs_dir = Path(_test_certs.name)
 (_certs_dir / "ca.crt").write_text(_ca_cert_pem, encoding="utf-8")
 (_certs_dir / "ca.key").write_text(_ca_key_pem, encoding="utf-8")
-(_certs_dir / "bank.crt").write_text(_bank_cert_pem, encoding="utf-8")
-(_certs_dir / "bank.key").write_text(_bank_key_pem, encoding="utf-8")
 (_certs_dir / "admin_server.crt").write_text(_server_cert_pem, encoding="utf-8")
 (_certs_dir / "admin_server.key").write_text(_server_key_pem, encoding="utf-8")
-(_certs_dir / "enclave.pub").write_text(_enclave_pub_pem, encoding="utf-8")
-(_certs_dir / "enclave.key").write_text(_enclave_key_pem, encoding="utf-8")
-(_certs_dir / "oracle.pub").write_text(_oracle_pub_pem, encoding="utf-8")
-(_certs_dir / "oracle.key").write_text(_oracle_key_pem, encoding="utf-8")
 
 _DEFAULT_ENV = {
     "ROOT_CA_CERT_PATH": str(_certs_dir / "ca.crt"),
-    "BANK_CERT_PATH": str(_certs_dir / "bank.crt"),
-    "BANK_KEY_PATH": str(_certs_dir / "bank.key"),
-    "BANK_CERTS_DIR": str(_certs_dir),
     "JWT_PRIVATE_KEY_PATH": str(_certs_dir / "admin_server.key"),
     "JWT_PUBLIC_KEY_PATH": str(_certs_dir / "admin_server.crt"),
     "SERVER_CERT_PATH": str(_certs_dir / "admin_server.crt"),
     "SERVER_KEY_PATH": str(_certs_dir / "admin_server.key"),
-    "ENCLAVE_PUBLIC_KEY_PATH": str(_certs_dir / "enclave.pub"),
-    "ENCLAVE_PRIVATE_KEY_PATH": str(_certs_dir / "enclave.key"),
-    "ENCLAVE_PUBLIC_KEY_PEM": _enclave_pub_pem,
-    "ENCLAVE_PRIVATE_KEY_PEM": _enclave_key_pem,
-    "ORACLE_PUBLIC_KEY_PATH": str(_certs_dir / "oracle.pub"),
-    "ORACLE_PRIVATE_KEY_PATH": str(_certs_dir / "oracle.key"),
-    "ORACLE_PUBLIC_KEY_PEM": _oracle_pub_pem,
-    "ORACLE_PRIVATE_KEY_PEM": _oracle_key_pem,
     "JWT_PRIVATE_KEY": _server_key_pem,
     "JWT_PUBLIC_KEY": _server_pub_pem,
     "SERVER_CERT": _server_cert_pem,
@@ -220,9 +140,6 @@ _DEFAULT_ENV = {
     "FINANCIAL_AGENT_CERTS_CACHE_DIR": str(_certs_dir),
     "SSL_CERT_FILE": str(_certs_dir / "ca.crt"),
     "PROXY_INTERNAL_SECRET": "test-unit-proxy-secret-32b!",
-    "BANK_DATABASE_URL": "postgresql+asyncpg://financial_ai_agent:test_postgres_secret@postgres-db:5432/bank_db",
-    "INVEST_DATABASE_URL": "postgresql+asyncpg://financial_ai_agent:test_postgres_secret@postgres-db:5432/invest_db",
-    "RUBLE_DATABASE_URL": "postgresql+asyncpg://financial_ai_agent:test_postgres_secret@postgres-db:5432/ruble_db",
 }
 
 # Экспортируем в os.environ сразу при импорте conftest (до импорта любого теста)
@@ -291,35 +208,20 @@ def setup_test_crypto_environment_session():
     yield
 
 
+@pytest.fixture(scope="session")
+def pki_test_dir() -> Path:
+    """Возвращает временный каталог CA текущего запуска без обращения к окружению оператора."""
+    return _certs_dir
+
+
 @pytest.fixture(autouse=True)
 def setup_test_crypto_environment():
     """Автоматическая фикстура для поддержания базовых переменных окружения и изоляции тестов."""
     try:
         (_certs_dir / "ca.crt").write_text(_ca_cert_pem, encoding="utf-8")
         (_certs_dir / "ca.key").write_text(_ca_key_pem, encoding="utf-8")
-        (_certs_dir / "bank.crt").write_text(_bank_cert_pem, encoding="utf-8")
-        (_certs_dir / "bank.key").write_text(_bank_key_pem, encoding="utf-8")
         (_certs_dir / "admin_server.crt").write_text(_server_cert_pem, encoding="utf-8")
         (_certs_dir / "admin_server.key").write_text(_server_key_pem, encoding="utf-8")
-        (_certs_dir / "enclave.pub").write_text(_enclave_pub_pem, encoding="utf-8")
-        (_certs_dir / "enclave.key").write_text(_enclave_key_pem, encoding="utf-8")
-        (_certs_dir / "oracle.pub").write_text(_oracle_pub_pem, encoding="utf-8")
-        (_certs_dir / "oracle.key").write_text(_oracle_key_pem, encoding="utf-8")
-    except Exception:
-        pass
-    try:
-        from src.simulations.core.crypto.bank_ca import reset_bank_ca_for_tests
-        reset_bank_ca_for_tests()
-    except Exception:
-        pass
-    try:
-        from src.simulations.core.crypto.receipt_signer import reset_receipt_signer_for_tests
-        reset_receipt_signer_for_tests()
-    except Exception:
-        pass
-    try:
-        from src.simulations.core.crypto.chain_validator import reset_chain_validator_for_tests
-        reset_chain_validator_for_tests()
     except Exception:
         pass
     try:
@@ -330,16 +232,6 @@ def setup_test_crypto_environment():
         from src.admin_server.fastapi.security import set_trusted_root_ca, clear_admin_nonces_cache
         set_trusted_root_ca(_ca_cert_pem)
         clear_admin_nonces_cache()
-    except Exception:
-        pass
-    try:
-        from src.simulations.core.crypto.enclave_verifier import reset_enclave_verifier_for_tests
-        reset_enclave_verifier_for_tests()
-    except Exception:
-        pass
-    try:
-        from src.simulations.core.crypto.oracle_verifier import reset_oracle_verifier_for_tests
-        reset_oracle_verifier_for_tests()
     except Exception:
         pass
     yield
@@ -459,8 +351,6 @@ def setup_test_fastapi_db():
             "src.admin_server.fastapi.server",
             "db.database",
             "src.admin_server.fastapi.db.database",
-            "src.simulations.api.main",
-            "src.simulations.api.core.auth",
         ]:
             mod = sys.modules.get(mod_name)
             if mod:
@@ -470,8 +360,6 @@ def setup_test_fastapi_db():
                     setattr(mod, "async_session", _mock_async_session)
                 if hasattr(mod, "run_revocation_listener"):
                     setattr(mod, "run_revocation_listener", _mock_revocation_listener)
-                if hasattr(mod, "run_simulation_revocation_listener"):
-                    setattr(mod, "run_simulation_revocation_listener", _mock_revocation_listener)
                 if hasattr(mod, "minio_client") and not isinstance(getattr(mod, "minio_client"), MagicMock):
                     mock_minio = MagicMock()
                     mock_minio.bucket_exists.return_value = True
@@ -538,5 +426,3 @@ def pytest_runtest_call(item):
     duration = time.monotonic() - start_time
     if duration > timeout:
         raise TimeoutError(f"Test '{item.name}' exceeded timeout limit of {timeout}s (took {duration:.2f}s)")
-
-

@@ -12,10 +12,6 @@ from unittest.mock import MagicMock
 import google.auth
 import httpx
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from cryptography.x509.oid import NameOID
 
 import src.agent_runtime as agent_runtime
 from src.agent_runtime import (
@@ -24,131 +20,22 @@ from src.agent_runtime import (
     AnalyticsRuntime,
     AnalyticsStore,
     BankAccount,
-    BankAutoPayment,
-    BankCard,
-    BankCardActionResult,
-    BankServiceAmbiguousError,
     DigitalAdapterCapabilities,
     DigitalRuntime,
     DigitalStore,
-    HttpBankClient,
-    HttpInvestClient,
     InvestRuntime,
     InvestStore,
     ModelCallError,
-    PaperTradingAdapter,
     SqliteBankOperationStore,
     SqliteCheckpointSaver,
     Supervisor,
 )
-from src.agent_runtime.analytics.models import HttpAnalyticsInvestAdapter
-from src.agent_runtime.invest.models import InvestRejectedError
+from src.agent_runtime.analytics.models import ReadOnlyAnalyticsInvestAdapter
 from src.agent_runtime.shared import sqlite_utils
 from src.agent_runtime.shared.vertex import _TIMEOUT_SECONDS as VERTEX_TIMEOUT_SECONDS
 from src.agent_runtime.shared.vertex import VertexModel, VertexModelConfig
 
 _ORIG_HTTPX_CLIENT = httpx.Client
-
-
-def _build_bank_pki(tmp_path: Path, *, client_ou: str = "AI Autonomous Financial Agent", server_ou: str = "bank_service"):
-    """Создаёт временный набор самоподписанных сертификатов и TLS-контекст для проверки OU и подписи."""
-    import ssl
-
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    now = datetime.now(UTC)
-    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test-ca")])
-    ca_cert = (
-        x509.CertificateBuilder()
-        .subject_name(ca_name)
-        .issuer_name(ca_name)
-        .public_key(ca_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(hours=1))
-        .not_valid_after(now + timedelta(days=7))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(ca_key, hashes.SHA256())
-    )
-
-    def _issue(cn: str, ou: str) -> tuple[x509.Certificate, rsa.RSAPrivateKey]:
-        """Выпускает конечный сертификат с указанными CN и OU от имени тестового CA."""
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        subject = x509.Name(
-            [
-                x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Test"),
-                x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, ou),
-                x509.NameAttribute(NameOID.COMMON_NAME, cn),
-            ]
-        )
-        cert = (
-            x509.CertificateBuilder()
-            .subject_name(subject)
-            .issuer_name(ca_cert.subject)
-            .public_key(key.public_key())
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(now - timedelta(hours=1))
-            .not_valid_after(now + timedelta(days=7))
-            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .sign(ca_key, hashes.SHA256())
-        )
-        return cert, key
-
-    client_cert, client_key = _issue("agent-test", client_ou)
-    server_cert, server_key = _issue("simulation-api", server_ou)
-    ca_path = tmp_path / "ca.crt"
-    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
-    tls = ssl.create_default_context(cafile=str(ca_path))
-    tls.minimum_version = ssl.TLSVersion.TLSv1_3
-    return {
-        "ca_cert": ca_cert,
-        "client_cert": client_cert,
-        "client_key": client_key,
-        "server_cert": server_cert,
-        "server_key": server_key,
-        "tls": tls,
-    }
-
-
-def _sign_bank_receipt(
-    key: rsa.RSAPrivateKey,
-    *,
-    server_cert: x509.Certificate,
-    action: str,
-    request_nonce: str,
-    data: dict[str, Any],
-    status: str = "completed",
-) -> dict[str, Any]:
-    """Подписывает учебную квитанцию симуляции в формате ``ReceiptSigner``."""
-    receipt = {
-        "receipt_id": "rcpt-test-1",
-        "action": action,
-        "status": status,
-        "timestamp": datetime.now(UTC).isoformat(),
-        "request_nonce": request_nonce,
-        "data": data,
-    }
-    signature = key.sign(
-        json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-        padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
-        hashes.SHA256(),
-    )
-    import base64
-
-    return {
-        "receipt": receipt,
-        "signature": base64.b64encode(signature).decode("ascii"),
-        "bank_cert_pem": server_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8"),
-        "algorithm": "SHA256withRSA-PSS",
-    }
-
-
-def _byte_response(status_code: int, data: Any, headers: dict[str, str] | None = None) -> httpx.Response:
-    """Формирует потоковый JSON-ответ совместимый с ``read_limited_identity_body``."""
-    return httpx.Response(
-        status_code,
-        headers={"content-type": "application/json", **(headers or {})},
-        stream=httpx.ByteStream(json.dumps(data, ensure_ascii=False).encode("utf-8")),
-    )
 
 
 def _patch_httpx_transport(monkeypatch: pytest.MonkeyPatch, module: Any, handler: Any) -> None:
@@ -162,6 +49,7 @@ def _patch_httpx_transport(monkeypatch: pytest.MonkeyPatch, module: Any, handler
         return _ORIG_HTTPX_CLIENT(*args, **kwargs)
 
     monkeypatch.setattr(module.httpx, "Client", _client_factory)
+
 
 
 def test_vertex_model_uses_direct_google_endpoint_and_adc(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -259,7 +147,7 @@ def test_agent_runtime_exports_analytics_and_formats_instruments() -> None:
             """Возвращает пустой список ордеров."""
             return []
 
-    adapter = HttpAnalyticsInvestAdapter(_DummyClient(), invest_store=_DummyInvestStore())
+    adapter = ReadOnlyAnalyticsInvestAdapter(_DummyClient(), invest_store=_DummyInvestStore())
     state = adapter.get_local_state("client-1")
     assert [row["instrument"] for row in state["strategies"]] == ["SBER, GAZP", "LKOH"]
 
@@ -398,7 +286,7 @@ def test_supervisor_syncs_invest_digital_analytics_checkpoints_and_reconcile_loc
     dig_store = DigitalStore(db_path)
     an_store = AnalyticsStore(db_path)
     try:
-        invest_rt = InvestRuntime(_InvestServiceStub(), inv_store, _InvestModelStub(), trading=PaperTradingAdapter(inv_store))
+        invest_rt = InvestRuntime(_InvestServiceStub(), inv_store, _InvestModelStub())
         sup_inv = Supervisor(_RouteModel("invest"), invest_runtime=invest_rt, checkpointer=cp)
         paused_inv = sup_inv.run("Открой вклад", client_id="cl-1", thread_id="t-inv")
         assert paused_inv.status == "awaiting_confirmation"
@@ -488,239 +376,6 @@ def test_invest_store_restricts_sqlite_wal_files_and_digital_store_guards_owner(
         assert dig_store.get_dialog_context("th-owner-1", "client-a") == {"step": "confirm"}
     finally:
         dig_store.close()
-
-
-def test_bank_http_client_ou_validation_receipts_and_persistent_nonces(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Проверяет фильтр OU, квитанции мутаций/перевода и персистентные nonce при рестарте."""
-    import src.agent_runtime.bank.http as bank_http_mod
-
-    bad_client_pki = _build_bank_pki(tmp_path / "bad_c", client_ou="unknown_ou", server_ou="bank_service")
-    with pytest.raises(ValueError, match="банковскую роль"):
-        HttpBankClient(
-            "https://bank.example.test",
-            bad_client_pki["tls"],
-            client_certificate=bad_client_pki["client_cert"],
-            client_key=bad_client_pki["client_key"],
-            server_certificate=bad_client_pki["server_cert"],
-            trusted_cas=(bad_client_pki["ca_cert"],),
-        )
-
-    bad_server_pki = _build_bank_pki(tmp_path / "bad_s", client_ou="bank_operator", server_ou="wrong_server_ou")
-    with pytest.raises(ValueError, match="профилю OU"):
-        HttpBankClient(
-            "https://bank.example.test",
-            bad_server_pki["tls"],
-            client_certificate=bad_server_pki["client_cert"],
-            client_key=bad_server_pki["client_key"],
-            server_certificate=bad_server_pki["server_cert"],
-            trusted_cas=(bad_server_pki["ca_cert"],),
-        )
-
-    pki = _build_bank_pki(tmp_path / "ok", client_ou="AI Autonomous Financial Agent", server_ou="Bank Core Operations")
-    db_path = tmp_path / "bank_nonces.sqlite"
-    store1 = SqliteBankOperationStore(db_path)
-    first_nonces: list[str] = []
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        """Эмулирует ответы банка: потерянный таймаут и повтор с исходной квитанцией или подмену."""
-        req_nonce = request.headers["x-nonce"]
-        if request.url.path == "/bank/transfers":
-            signed = _sign_bank_receipt(
-                pki["server_key"],
-                server_cert=pki["server_cert"],
-                action="bank_transfer",
-                request_nonce=req_nonce,
-                data={
-                    "transaction_id": "tx-1",
-                    "from_account_id": "acc-1",
-                    "to_account_id": "acc-2",
-                    "transfer_type": "account",
-                    "destination": "40817810000000000002",
-                    "amount": "100.00",
-                    "idempotency_key": "wrong-key",
-                },
-            )
-            return _byte_response(
-                200,
-                {"status": "success", "transaction_id": "tx-1", "signed_receipt": signed},
-                {"X-Bank-Signature": signed["signature"]},
-            )
-        if request.url.path.endswith("/freeze"):
-            signed = _sign_bank_receipt(
-                pki["server_key"],
-                server_cert=pki["server_cert"],
-                action="bank_card_freeze",
-                request_nonce=req_nonce,
-                data={"card_id": "card-other", "status": "frozen"},
-            )
-            return _byte_response(
-                200,
-                {"status": "success", "message": "ok", "signed_receipt": signed},
-                {"X-Bank-Signature": signed["signature"]},
-            )
-        if request.url.path.endswith("/autopayments"):
-            signed = _sign_bank_receipt(
-                pki["server_key"],
-                server_cert=pki["server_cert"],
-                action="bank_autopayment_create",
-                request_nonce=req_nonce,
-                data={
-                    "autopayment_id": "ap-1",
-                    "account_id": "acc-1",
-                    "amount": "120.00",
-                    "recipient": "ЖКУ",
-                    "schedule": "monthly",
-                    "first_payment_date": "2026-12-10",
-                    "next_payment_date": "2026-12-10",
-                    "idempotency_key": "ap-key-1",
-                },
-            )
-            return _byte_response(
-                200,
-                {
-                    "id": "ap-1",
-                    "account_id": "acc-1",
-                    "amount": "120.00",
-                    "recipient": "ЖКУ",
-                    "schedule": "monthly",
-                    "first_payment_date": "2026-12-10",
-                    "next_payment_date": "2026-12-10",
-                    "is_active": True,
-                    "signed_receipt": signed,
-                },
-                {"X-Bank-Signature": signed["signature"]},
-            )
-        if request.url.path.endswith("/close"):
-            if not first_nonces:
-                first_nonces.append(req_nonce)
-                return _byte_response(503, {"detail": "временный сбой"})
-            signed = _sign_bank_receipt(
-                pki["server_key"],
-                server_cert=pki["server_cert"],
-                action="bank_account_close",
-                request_nonce=first_nonces[0],
-                data={"account_id": "acc-close", "status": "closed", "idempotency_key": "close-key-1"},
-            )
-            return _byte_response(
-                200,
-                {"status": "success", "signed_receipt": signed},
-                {"X-Bank-Signature": signed["signature"]},
-            )
-        return _byte_response(404, {"detail": "not found"})
-
-    _patch_httpx_transport(monkeypatch, bank_http_mod, _handler)
-    client1 = HttpBankClient(
-        "https://bank.example.test",
-        pki["tls"],
-        client_certificate=pki["client_cert"],
-        client_key=pki["client_key"],
-        server_certificate=pki["server_cert"],
-        trusted_cas=(pki["ca_cert"],),
-        nonce_store=store1,
-    )
-    with pytest.raises(BankServiceAmbiguousError):
-        client1.transfer(
-            from_account_id="acc-1",
-            amount=Decimal("100.00"),
-            transfer_type="account",
-            destination="40817810000000000002",
-            idempotency_key="tr-key-1",
-        )
-    with pytest.raises(BankServiceAmbiguousError):
-        client1.freeze_card("card-1")
-    ap = client1.create_autopayment(
-        account_id="acc-1",
-        amount=Decimal("120.00"),
-        recipient="ЖКУ",
-        schedule="monthly",
-        next_payment_date=datetime(2026, 12, 10, tzinfo=UTC).date(),
-        idempotency_key="ap-key-1",
-    )
-    assert isinstance(ap, BankAutoPayment) and ap.id == "ap-1"
-    with pytest.raises(BankServiceAmbiguousError):
-        client1.close_account("acc-close", idempotency_key="close-key-1", is_retry=False)
-    store1.close()
-
-    # Рестарт процесса с новым HttpBankClient и SqliteBankOperationStore на том же файле БД.
-    store2 = SqliteBankOperationStore(db_path)
-    try:
-        client2 = HttpBankClient(
-            "https://bank.example.test",
-            pki["tls"],
-            client_certificate=pki["client_cert"],
-            client_key=pki["client_key"],
-            server_certificate=pki["server_cert"],
-            trusted_cas=(pki["ca_cert"],),
-            nonce_store=store2,
-        )
-        res = client2.close_account("acc-close", idempotency_key="close-key-1", is_retry=True)
-        assert res.status == "closed" and res.receipt_verified is True
-        assert first_nonces[0] == res.signed_receipt["receipt"]["request_nonce"]
-    finally:
-        store2.close()
-
-    # Проверка BankCard/BankCardActionResult для card-методов с валидной квитанцией тоже не падает.
-    assert BankCard is not None and BankCardActionResult is not None
-
-
-def test_http_invest_client_maps_409_to_rejected_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Проверяет, что HTTP 409 при отправке инвестиций не оставляет операцию вечно в uncertain."""
-    import src.agent_runtime.invest.http as invest_http_mod
-
-    pki = _build_bank_pki(tmp_path / "inv", client_ou="invest_operator", server_ou="invest_service")
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        """Возвращает 409 при закрытии вклада и 200 для чтения портфеля."""
-        if request.url.path == "/invest/portfolio/cl-1":
-            return _byte_response(
-                200,
-                {
-                    "deposits": [
-                        {"id": "dep-1", "client_id": "cl-1", "status": "closed", "balance": "0.00"}
-                    ],
-                    "savings_accounts": [],
-                    "broker_accounts": [],
-                },
-            )
-        if request.url.path.endswith("/close"):
-            return _byte_response(409, {"detail": "Вклад уже закрыт"})
-        return _byte_response(404, {"detail": "not found"})
-
-    _patch_httpx_transport(monkeypatch, invest_http_mod, _handler)
-    client = HttpInvestClient(
-        "https://invest.example.test",
-        pki["tls"],
-        client_certificate=pki["client_cert"],
-        client_key=pki["client_key"],
-        server_certificate=pki["server_cert"],
-        trusted_cas=(pki["ca_cert"],),
-    )
-    store = InvestStore(tmp_path / "inv_rt.sqlite")
-    try:
-        from src.agent_runtime.invest.models import InvestOperation
-
-        op = InvestOperation(
-            operation_id="op-409-test",
-            thread_id="t-409",
-            client_id="cl-1",
-            action="close_deposit",
-            connection_id=client.connection_id,
-            draft_hash="h" * 64,
-            details={"product_id": "dep-1", "request": {"to_bank_account_id": "acc-1"}},
-            status="sending",
-            prepared_at=datetime.now(UTC),
-            expires_at=datetime.now(UTC) + timedelta(minutes=10),
-            sent_at=datetime.now(UTC),
-            nonce="nonce-409",
-        )
-        with pytest.raises(InvestRejectedError):
-            client.execute(op)
-    finally:
-        store.close()
 
 
 def test_supervisor_analytics_clears_active_op_and_reconcile_guards_newer_drafts(
@@ -1003,7 +658,7 @@ def test_supervisor_reconcile_digital_and_invest_clears_stale_bank_active_operat
 
         bank = FakeBankService()
         dig_rt = DigitalRuntime(_DigitalServiceStub(), dig_store, _DigitalModelStub(), author=_DigitalAuthorStub())
-        inv_rt = InvestRuntime(_InvestServiceStub(), inv_store, _InvestModelStub(), trading=PaperTradingAdapter(inv_store))
+        inv_rt = InvestRuntime(_InvestServiceStub(), inv_store, _InvestModelStub())
         model = _RouteModel("digital")
         sup = Supervisor(
             model,

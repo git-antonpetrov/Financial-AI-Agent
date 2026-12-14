@@ -8,11 +8,8 @@ import os
 from typing import Any
 
 from ..analytics.store import AnalyticsStore
-from ..bank.http import HttpBankClient
 from ..bank.models import BankService
-from ..digital.http import HttpDigitalClient
 from ..digital.models import DigitalAdapterCapabilities, DigitalService
-from ..invest.http import HttpInvestClient
 from ..invest.models import InvestService, TradingAdapter
 from ..invest.store import InvestStore
 from ..privacy.engine import PrivacyEngine
@@ -29,11 +26,10 @@ from .analytics import (
 )
 from .bank import BankProviderAdapter
 from .digital import DigitalProviderAdapter
-from .invest import InvestProviderAdapter, PaperInvestTradingAdapter, _default_capabilities
+from .invest import InvestProviderAdapter, TradingProviderAdapter, _default_capabilities
 
 _CLIENT_ID_ENV = "AGENT_RUNTIME_CLIENT_ID"
 _DEFAULT_OWNER_CLIENT_ID = "default-client"
-_INVEST_PAPER_ENABLED_ENV = "AGENT_RUNTIME_INVEST_PAPER_ENABLED"
 _RAG_PROVIDER_ENV = "AGENT_RUNTIME_RAG_PROVIDER"
 _BANK_READ_ONLY_ENV = "AGENT_RUNTIME_BANK_READ_ONLY"
 _INVEST_READ_ONLY_ENV = "AGENT_RUNTIME_INVEST_READ_ONLY"
@@ -56,7 +52,7 @@ class RuntimeToolContext:
     tool_executor: ToolExecutor
     bank_adapter: BankProviderAdapter | None = None
     invest_adapter: InvestProviderAdapter | None = None
-    paper_trading_adapter: PaperInvestTradingAdapter | None = None
+    trading_adapter: TradingProviderAdapter | None = None
     digital_adapter: DigitalProviderAdapter | None = None
     analytics_bank_adapter: AnalyticsBankSourceAdapter | None = None
     analytics_invest_adapter: AnalyticsInvestSourceAdapter | None = None
@@ -150,33 +146,10 @@ def resolve_rag_search(
     return client
 
 
-def resolve_invest_paper_enabled(
-    *,
-    has_invest_service: bool,
-    environ: Mapping[str, str] | None = None,
-) -> bool:
-    """Определяет, требуется ли локальный ``PaperTradingAdapter``.
-
-    Аргументы:
-        has_invest_service: Настроен ли основной инвестиционный провайдер.
-        environ: Необязательное отображение окружения процесса.
-
-    Возвращает:
-        ``True``, если учебный торговый адаптер должен быть подключён.
-
-    Вызывает:
-        ValueError: Флаг ``AGENT_RUNTIME_INVEST_PAPER_ENABLED`` имеет некорректное значение.
-    """
-    flag = parse_optional_bool_env(_INVEST_PAPER_ENABLED_ENV, default=None, environ=environ)
-    if has_invest_service:
-        return True if flag is None else flag
-    return bool(flag is True)
-
-
 def _resolve_connection_environment(
     service: Any,
     *,
-    default: ConnectionEnvironment = ConnectionEnvironment.SIMULATION,
+    default: ConnectionEnvironment = ConnectionEnvironment.CUSTOM,
 ) -> ConnectionEnvironment:
     """Безопасно извлекает среду подключения из сервиса или его карты возможностей."""
     if service is None:
@@ -231,20 +204,9 @@ def _build_bank_adapter(bank_service: BankService | BankProviderAdapter) -> Bank
     """Создаёт или возвращает готовый ``BankProviderAdapter`` для банковского сервиса."""
     if isinstance(bank_service, BankProviderAdapter):
         return bank_service
-    env = _resolve_connection_environment(bank_service, default=ConnectionEnvironment.SIMULATION)
-    provider_id = "simulation-bank" if env == ConnectionEnvironment.SIMULATION else "bank-service"
-    transport = TransportKind.HTTP_MTLS if isinstance(bank_service, HttpBankClient) else TransportKind.LOCAL_SQLITE
-    raw_currencies = getattr(bank_service, "supported_currencies", None)
-    if isinstance(bank_service, HttpBankClient):
-        supported_currencies: tuple[str, ...] = ("RUB",)
-    elif raw_currencies is not None:
-        supported_currencies = tuple(raw_currencies)
-    else:
-        supported_currencies = ()
+    supported_currencies = tuple(getattr(bank_service, "supported_currencies", None) or ())
     return BankProviderAdapter(
         bank_service,
-        provider_id=provider_id,
-        transport=transport,
         supported_currencies=supported_currencies,
     )
 
@@ -287,14 +249,6 @@ def build_runtime_tool_context(
         ValueError: Некорректный идентификатор владельца или опция окружения.
     """
     clean_owner = validate_identifier(owner_client_id, field_name="owner_client_id")
-    env_bank_ro = bool(parse_optional_bool_env(_BANK_READ_ONLY_ENV, default=False, environ=environ))
-    env_invest_ro = bool(parse_optional_bool_env(_INVEST_READ_ONLY_ENV, default=False, environ=environ))
-    env_digital_ro = bool(parse_optional_bool_env(_DIGITAL_READ_ONLY_ENV, default=False, environ=environ))
-
-    effective_bank_ro = bank_read_only or env_bank_ro
-    effective_invest_ro = invest_read_only or env_invest_ro
-    effective_digital_ro = digital_read_only or env_digital_ro
-
     tool_registry = build_default_tool_registry(freeze=True)
     connection_registry = ConnectionRegistry()
     adapter_registry = AdapterRegistry()
@@ -308,7 +262,10 @@ def build_runtime_tool_context(
     bank_adapter: BankProviderAdapter | None = None
     if bank_service is not None:
         bank_adapter = _build_bank_adapter(bank_service)
-        resolved_bank_ro = effective_bank_ro or is_read_only_capabilities(bank_adapter.capabilities)
+        resolved_bank_ro = (
+            bank_read_only or is_read_only_capabilities(bank_adapter.capabilities)
+            or bool(parse_optional_bool_env(_BANK_READ_ONLY_ENV, environ=environ))
+        )
         bank_origin = connection_registry.register(
             bank_adapter.build_trusted_connection(
                 owner_client_id=clean_owner,
@@ -318,11 +275,12 @@ def build_runtime_tool_context(
         adapter_registry.register(bank_adapter)
 
     invest_adapter: InvestProviderAdapter | None = None
-    paper_trading_adapter: PaperInvestTradingAdapter | None = None
+    trading_adapter: TradingProviderAdapter | None = None
     if invest_service is not None or trading is not None:
+        effective_invest_ro = invest_read_only or bool(parse_optional_bool_env(_INVEST_READ_ONLY_ENV, environ=environ))
         invest_env = _resolve_connection_environment(
             invest_service,
-            default=ConnectionEnvironment.SIMULATION if invest_service is not None else ConnectionEnvironment.LOCAL,
+            default=ConnectionEnvironment.CUSTOM if invest_service is not None else ConnectionEnvironment.LOCAL,
         )
         invest_caps = _resolve_invest_capabilities(
             invest_service,
@@ -332,19 +290,12 @@ def build_runtime_tool_context(
         )
         resolved_invest_ro = effective_invest_ro or invest_caps.read_only
         if invest_service is not None:
-            invest_provider = (
-                "simulation-invest" if invest_env == ConnectionEnvironment.SIMULATION else "invest-provider"
-            )
-            invest_transport = (
-                TransportKind.HTTP_MTLS if isinstance(invest_service, HttpInvestClient) else TransportKind.LOCAL_SQLITE
-            )
             invest_adapter = InvestProviderAdapter(
                 service=invest_service,
                 trading=trading,
                 store=invest_store,
-                provider_id=invest_provider,
                 environment=invest_env,
-                transport=invest_transport,
+                transport=TransportKind.LOCAL_SQLITE,
                 capabilities=invest_caps,
             )
             invest_origin = connection_registry.register(
@@ -356,28 +307,31 @@ def build_runtime_tool_context(
             adapter_registry.register(invest_adapter)
 
         if trading is not None and (invest_adapter is None or trading.connection_id != invest_adapter.connection_id):
-            paper_trading_adapter = PaperInvestTradingAdapter(
+            trading_adapter = TradingProviderAdapter(
                 trading,
                 store=invest_store,
                 connection_id=trading.connection_id,
-                environment=ConnectionEnvironment.SIMULATION,
+                environment=ConnectionEnvironment.CUSTOM,
                 capabilities=_resolve_invest_capabilities(
                     None, trading, invest_store, read_only=resolved_invest_ro,
                 ),
             )
             connection_registry.register(
-                paper_trading_adapter.build_trusted_connection(
+                trading_adapter.build_trusted_connection(
                     owner_client_id=clean_owner,
                     read_only=resolved_invest_ro,
                 )
             )
-            adapter_registry.register(paper_trading_adapter)
+            adapter_registry.register(trading_adapter)
             if invest_adapter is None:
-                invest_adapter = paper_trading_adapter
+                invest_adapter = trading_adapter
 
     digital_adapter: DigitalProviderAdapter | None = None
     if digital_service is not None:
-        digital_env = _resolve_connection_environment(digital_service, default=ConnectionEnvironment.SIMULATION)
+        effective_digital_ro = digital_read_only or bool(
+            parse_optional_bool_env(_DIGITAL_READ_ONLY_ENV, environ=environ)
+        )
+        digital_env = _resolve_connection_environment(digital_service, default=ConnectionEnvironment.CUSTOM)
         raw_digital_caps = getattr(digital_service, "capabilities", None)
         if isinstance(raw_digital_caps, DigitalAdapterCapabilities):
             digital_caps = (
@@ -388,17 +342,10 @@ def build_runtime_tool_context(
         else:
             digital_caps = DigitalAdapterCapabilities(read_only=effective_digital_ro)
         resolved_digital_ro = effective_digital_ro or is_read_only_capabilities(digital_caps)
-        digital_provider = (
-            "simulation-digital" if digital_env == ConnectionEnvironment.SIMULATION else "digital-provider"
-        )
-        digital_transport = (
-            TransportKind.HTTP_MTLS if isinstance(digital_service, HttpDigitalClient) else TransportKind.LOCAL_SQLITE
-        )
         digital_adapter = DigitalProviderAdapter(
             digital_service,
-            provider_id=digital_provider,
             environment=digital_env,
-            transport=digital_transport,
+            transport=TransportKind.LOCAL_SQLITE,
             capabilities=digital_caps,
         )
         digital_origin = connection_registry.register(
@@ -426,9 +373,7 @@ def build_runtime_tool_context(
             analytics_bank_adapter = AnalyticsBankSourceAdapter(
                 raw_bank,  # type: ignore[arg-type]
                 origin=(connection_registry, bank_origin),
-                transport=(
-                    TransportKind.HTTP_MTLS if isinstance(raw_bank, HttpBankClient) else TransportKind.LOCAL_SQLITE
-                ),
+                transport=TransportKind.LOCAL_SQLITE,
             )
             connection_registry.register(
                 analytics_bank_adapter.build_trusted_connection(owner_client_id=clean_owner, read_only=True)
@@ -440,11 +385,7 @@ def build_runtime_tool_context(
                 invest_service,  # type: ignore[arg-type]
                 invest_store=invest_store,
                 origin=(connection_registry, invest_origin),
-                transport=(
-                    TransportKind.HTTP_MTLS
-                    if isinstance(invest_service, HttpInvestClient)
-                    else TransportKind.LOCAL_SQLITE
-                ),
+                transport=TransportKind.LOCAL_SQLITE,
             )
             connection_registry.register(
                 analytics_invest_adapter.build_trusted_connection(owner_client_id=clean_owner, read_only=True)
@@ -455,11 +396,7 @@ def build_runtime_tool_context(
             analytics_digital_adapter = AnalyticsDigitalSourceAdapter(
                 digital_service,  # type: ignore[arg-type]
                 origin=(connection_registry, digital_origin),
-                transport=(
-                    TransportKind.HTTP_MTLS
-                    if isinstance(digital_service, HttpDigitalClient)
-                    else TransportKind.LOCAL_SQLITE
-                ),
+                transport=TransportKind.LOCAL_SQLITE,
             )
             connection_registry.register(
                 analytics_digital_adapter.build_trusted_connection(owner_client_id=clean_owner, read_only=True)
@@ -474,7 +411,7 @@ def build_runtime_tool_context(
         tool_executor=tool_executor,
         bank_adapter=bank_adapter,
         invest_adapter=invest_adapter,
-        paper_trading_adapter=paper_trading_adapter,
+        trading_adapter=trading_adapter,
         digital_adapter=digital_adapter,
         analytics_bank_adapter=analytics_bank_adapter,
         analytics_invest_adapter=analytics_invest_adapter,
@@ -487,7 +424,6 @@ __all__ = [
     "RuntimeToolContext",
     "build_runtime_tool_context",
     "parse_optional_bool_env",
-    "resolve_invest_paper_enabled",
     "resolve_owner_client_id",
     "resolve_rag_search",
 ]

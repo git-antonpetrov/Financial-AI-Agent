@@ -1,0 +1,14 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "financial-postgres",
+      "Group": "Servers",
+      "Host": "postgres-db",
+      "Port": 5432,
+      "MaintenanceDB": "financial_agent",
+      "Username": "admin_app",
+      "SSLMode": "verify-full",
+      "SSLRootCert": "/certs/ca.crt"
+    }
+  }
+}

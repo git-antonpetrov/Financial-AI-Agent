@@ -1,12 +1,12 @@
 """
 tests/e2e/test_tier3_combinations.py
 Tier 3: Cross-Feature Interactions and Integration Combinations.
-Tests the interplay across PKI, Ingress, Auth, RBAC, Financial Engine, EOD, and Audit Logging.
+Tests the interplay across PKI, Ingress, Auth, RBAC, Smart Contracts, and Audit Logging.
 """
 
 import asyncio
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -29,19 +29,8 @@ from src.admin_server.fastapi.security import (
     require_permission,
     require_role,
 )
-from src.simulations.api.routers.bank import TransferRequest, transfer_money
-from src.simulations.core.crypto.chain_validator import X509ChainValidator
-from src.simulations.db.bank.db.models import Account, AutoPayment, IdempotencyRecord
-from src.simulations.smart_contracts.dsl.context import ContractContext
-from src.simulations.smart_contracts.sandbox.executor import SmartContractSandbox
-from src.simulations.workers.bank_eod.tasks import process_auto_payments
-
-
-def make_async_cm(session):
-    cm = MagicMock()
-    cm.__aenter__.return_value = session
-    cm.__aexit__.return_value = None
-    return cm
+from src.common.smart_contracts.context import ContractContext
+from src.common.smart_contracts.sandbox import SmartContractSandbox
 
 
 # -----------------------------------------------------------------------------
@@ -114,156 +103,6 @@ def test_auth_jwt_proxy_secret_and_rbac_matrix():
 
     asyncio.run(_test_auditor())
 
-
-# -----------------------------------------------------------------------------
-# 2. PKI Chain Validation + Bank Transfer with Idempotency Replay
-# -----------------------------------------------------------------------------
-def test_pki_validation_and_idempotent_transfer_flow(pki_ca_authority, cert_factory, tmp_path, monkeypatch):
-    """
-    Tier 3 Combination: PKI Mutual TLS Validation + Bank Transfer Idempotency Flow.
-    Validates client certificate authenticity, executes transfer, and verifies exactly-once idempotency cache.
-    """
-    # 1. PKI validation of client certificate
-    ca_pem = pki_ca_authority["cert_pem"]
-    ca_file = tmp_path / "ca.crt"
-    ca_file.write_text(ca_pem, encoding="utf-8")
-
-    client_cert = cert_factory("bank-client-app.internal", is_client=True)
-    client_file = tmp_path / "client.crt"
-    client_file.write_text(client_cert["cert_pem"], encoding="utf-8")
-
-    validator = X509ChainValidator(ca_cert_path=str(ca_file))
-    is_valid, msg = validator.validate_certificate_chain(str(client_file))
-    assert is_valid is True, f"PKI chain validation failed: {msg}"
-
-    # 2. Bank transfer execution with X-Idempotency-Key
-    async def _test():
-        acc_sender = Account(
-            id="acc_sender_3",
-            account_number="40817810000000000003",
-            client_id="client_3",
-            balance=Decimal("20000.00"),
-            currency="RUB",
-            status="active",
-        )
-        acc_receiver = Account(
-            id="acc_receiver_3",
-            account_number="40817810000000000004",
-            client_id="client_4",
-            balance=Decimal("5000.00"),
-            currency="RUB",
-            status="active",
-        )
-
-        idempotency_store = {}
-        added_records = []
-
-        session = AsyncMock()
-
-        async def mock_scalar(query):
-            query_str = str(query).lower()
-            if "idempotency_record" in query_str:
-                return idempotency_store.get("idemp-tier3-flow-key")
-            if "transaction" in query_str:
-                return None
-            if "account" in query_str:
-                return acc_receiver
-            return None
-
-        def mock_add(entity):
-            added_records.append(entity)
-            if isinstance(entity, IdempotencyRecord):
-                idempotency_store[entity.key] = entity
-
-        session.scalar = AsyncMock(side_effect=mock_scalar)
-        session.add = MagicMock(side_effect=mock_add)
-        res_mock = MagicMock()
-        res_mock.scalars.return_value.all.return_value = [acc_sender, acc_receiver]
-        session.execute = AsyncMock(return_value=res_mock)
-        session.commit = AsyncMock()
-
-        monkeypatch.setattr("src.simulations.api.routers.bank.get_db", lambda: make_async_cm(session))
-
-        req = TransferRequest(
-            from_account_id="acc_sender_3",
-            amount=Decimal("4000.00"),
-            transfer_type="account",
-            destination="40817810000000000004",
-            idempotency_key="idemp-tier3-flow-key",
-            description="Tier 3 integration transfer",
-        )
-
-        # First execution -> Performs transfer, debits balance, stores idempotency record
-        result1 = await transfer_money(req)
-        assert result1["status"] == "success"
-        assert acc_sender.balance == Decimal("16000.00")
-        assert acc_receiver.balance == Decimal("9000.00")
-        assert "signed_receipt" in result1
-        assert "idemp-tier3-flow-key" in idempotency_store
-
-        # Second execution with identical idempotency key -> Returns cached response, no extra debit
-        result2 = await transfer_money(req)
-        assert result2["status"] == "success"
-        assert result2["transaction_id"] == result1["transaction_id"]
-        # Balances must NOT be debited a second time
-        assert acc_sender.balance == Decimal("16000.00")
-        assert acc_receiver.balance == Decimal("9000.00")
-
-    asyncio.run(_test())
-
-
-# -----------------------------------------------------------------------------
-# 3. Bank Transfer & EOD Batch Reconciliation Combination
-# -----------------------------------------------------------------------------
-def test_bank_transfer_and_eod_batch_reconciliation(monkeypatch):
-    """
-    Tier 3 Combination: Financial Transfers + EOD Batch Worker with Fault Isolation.
-    Verifies that scheduled payments execute under EOD and savepoint isolation prevents batch failure.
-    """
-    async def _test():
-        today = date(2026, 10, 21)
-        acc_payer = Account(
-            id="acc_payer_eod",
-            account_number="40817810000000000010",
-            client_id="client_eod_1",
-            balance=Decimal("10000.00"),
-            currency="RUB",
-            status="active",
-        )
-        auto_pay = AutoPayment(
-            id="ap_1",
-            account_id="acc_payer_eod",
-            recipient="Utility Provider LLC",
-            amount=Decimal("2500.00"),
-            next_payment_date=today,
-            schedule="monthly",
-            account=acc_payer,
-            is_active=True,
-        )
-
-        session = AsyncMock()
-        session.add = MagicMock()
-        nested_cm = MagicMock()
-        nested_cm.__aenter__ = AsyncMock(return_value=None)
-        nested_cm.__aexit__ = AsyncMock(return_value=None)
-        session.begin_nested = MagicMock(return_value=nested_cm)
-        session.get = AsyncMock(return_value=acc_payer)
-        # Mocking auto-payment query
-        res_mock = MagicMock()
-        res_mock.scalars.return_value.all.return_value = [auto_pay]
-        session.execute = AsyncMock(return_value=res_mock)
-        session.commit = AsyncMock()
-
-        # Execute EOD auto payment processing
-        await process_auto_payments(session, today)
-
-        # Balance debited by 2500.00
-        assert acc_payer.balance == Decimal("7500.00")
-        # Payment date advanced by 1 month
-        assert auto_pay.next_payment_date > today
-        assert session.commit.called is True
-
-    asyncio.run(_test())
 
 
 # -----------------------------------------------------------------------------

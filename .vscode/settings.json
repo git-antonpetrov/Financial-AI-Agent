@@ -8,8 +8,6 @@
     "${workspaceFolder}/src/admin_server/fastapi",
     "${workspaceFolder}/src/admin_server",
     "${workspaceFolder}/src/admin_client/backend",
-    "${workspaceFolder}/src/simulations",
-    "${workspaceFolder}/src/simulations/api",
     "${workspaceFolder}/src/pki"
   ],
   "python.autoComplete.extraPaths": [
@@ -18,8 +16,6 @@
     "${workspaceFolder}/src/admin_server/fastapi",
     "${workspaceFolder}/src/admin_server",
     "${workspaceFolder}/src/admin_client/backend",
-    "${workspaceFolder}/src/simulations",
-    "${workspaceFolder}/src/simulations/api",
     "${workspaceFolder}/src/pki"
   ],
   "python.analysis.diagnosticSeverityOverrides": {

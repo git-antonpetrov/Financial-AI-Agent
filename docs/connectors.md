@@ -6,7 +6,7 @@ Supervisor получает доступные пользователю инст
 
 ## Запуск
 
-1. Подготовь [локальную среду](local.md) и задай в окружении Compose `AGENT_RUNTIME_CONNECTOR_KEY` — открытый ключ Ed25519, 32 байта в стандартном Base64. Для подписи каталогов нужна отдельная пара ключей, отличная от ключей издателя запросов API. Пустая настройка отключает обнаружение. Оставь `AGENT_RUNTIME_CONNECTOR_WRITES=false` для режима чтения. Отключи старые провайдеры по [инструкции](tools.md), если они не нужны.
+1. Подготовь [локальную среду](local.md) и задай в окружении Compose `AGENT_RUNTIME_CONNECTOR_KEY` — открытый ключ Ed25519, 32 байта в стандартном Base64. Для подписания каталогов нужна отдельная пара ключей, отличная от ключей издателя запросов API. Пустая настройка отключает обнаружение. Оставь `AGENT_RUNTIME_CONNECTOR_WRITES=false` для режима чтения.
 2. Создай директории `.secrets/connectors/api`, `browser` и `mcp` под общим родителем `.secrets/connectors`. В каждой публикуется только свой `catalog.json`. На Linux обеспечь чтение для UID 10001. Публикатор создаёт новый файл с приватными правами при каждой замене. Публикуй от соответствующего UID или обеспечь права при отдельной доставке. Закрытый ключ и исходники каталогов оставь вне монтируемых директорий.
 3. Запусти ядро. При отсутствии доступных каталогов список внешних инструментов пуст. Коннекторы можно запустить позже, по отдельности или вместе.
 
@@ -21,15 +21,15 @@ docker compose --profile connectors up -d --build connector-api connector-browse
 
 ## Публикация
 
-Пример исходного файла для временного API-драйвера. Замени учебного владельца на разрешённый идентификатор, установи ближайший срок действия в секундах Unix вместо 0 и выбери ревизию выше предыдущей в этом канале.
+Пример контракта внешнего драйвера API. Драйвер `example` в поставку не входит. Перед подписанием проверь владельца и привязку провайдера, установи ближайший срок действия в секундах Unix вместо 0 и выбери ревизию выше предыдущей в этом канале.
 
 ```json
 {
   "protocol": 1, "kind": "api", "revision": 1, "expires_at": 0,
   "tools": [{
-    "tool_id": "simulation.wallet", "version": 1, "domain": "digital",
-    "description": "Получить остаток цифровых рублей", "effect": "read",
-    "connection_id": "training", "provider_id": "simulation", "owners": ["demo"],
+    "tool_id": "example.balance", "version": 1, "domain": "bank",
+    "description": "Получить остаток на счёте", "effect": "read",
+    "connection_id": "primary", "provider_id": "example", "owners": ["demo"],
     "input_schema": {"type": "object", "properties": {}, "additionalProperties": false},
     "output_schema": {
       "type": "object", "properties": {"balance": {"type": "string"}},
@@ -67,15 +67,7 @@ python -m scripts.sign_connector_catalog api /private/api.json --key-file /priva
 
 Чтение не допускает раскрытия реквизитов. Запись требует явного включения, права владельца, `supports_status: true` и подтверждения конкретного проекта в течение пяти минут. Аналитика доступна только для чтения. Поле `disclose` сопоставляет разрешённые строковые поля верхнего уровня с категориями privacy. Отмена требует `supports_cancel: true` и отдельного подтверждения. Журнал операций и контроль отправки сохраняются между заданиями. Повторное одобрение отправленной операции служит для сверки статуса.
 
-## Временная симуляция и проверка
-
-Для действующей учебной среды с Caddy подготовь в `.secrets/connectors/simulation-certs` только `ca.crt`, `bank.crt`, `runtime_sim.crt` и `runtime_sim.key` для mTLS и запусти дополнительный драйвер.
-
-```sh
-docker compose -f docker-compose.yml -f src/connectors/compose.simulation.yml --profile connectors up -d --build connector-api simulation-driver
-```
-
-Драйвер `simulation` принимает пустые аргументы. Доступны `simulation.accounts` (bank, массив accounts с balance и currency), `simulation.portfolio` (invest, количества deposits, savings_accounts и broker_accounts) и `simulation.wallet` (digital, balance). Остальные старые сценарии остаются в [статическом реестре](tools.md).
+## Проверка без внешнего поставщика
 
 Воспроизводимая проверка требует Docker с Linux-контейнерами и Python с зависимостями проекта.
 

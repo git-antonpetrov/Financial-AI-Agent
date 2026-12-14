@@ -50,21 +50,6 @@ _AGENT_RUNTIME_DEFAULTS: dict[str, str] = {
     "AGENT_RUNTIME_RAG_CLIENT_CERT": "/app/certs/rag_runtime.crt",
     "AGENT_RUNTIME_RAG_CLIENT_KEY": "/app/certs/rag_runtime.key",
     "AGENT_RUNTIME_RAG_SERVER_CERT": "/app/certs/admin_server.crt",
-    "AGENT_RUNTIME_BANK_URL": "https://simulation-api.internal",
-    "AGENT_RUNTIME_BANK_CA": "/app/certs/ca.crt",
-    "AGENT_RUNTIME_BANK_CLIENT_CERT": "/app/certs/runtime_sim.crt",
-    "AGENT_RUNTIME_BANK_CLIENT_KEY": "/app/certs/runtime_sim.key",
-    "AGENT_RUNTIME_BANK_SERVER_CERT": "/app/certs/bank.crt",
-    "AGENT_RUNTIME_INVEST_URL": "https://simulation-api.internal",
-    "AGENT_RUNTIME_INVEST_CA": "/app/certs/ca.crt",
-    "AGENT_RUNTIME_INVEST_CLIENT_CERT": "/app/certs/runtime_sim.crt",
-    "AGENT_RUNTIME_INVEST_CLIENT_KEY": "/app/certs/runtime_sim.key",
-    "AGENT_RUNTIME_INVEST_SERVER_CERT": "/app/certs/bank.crt",
-    "AGENT_RUNTIME_DIGITAL_URL": "https://simulation-api.internal",
-    "AGENT_RUNTIME_DIGITAL_CA": "/app/certs/ca.crt",
-    "AGENT_RUNTIME_DIGITAL_CLIENT_CERT": "/app/certs/runtime_sim.crt",
-    "AGENT_RUNTIME_DIGITAL_CLIENT_KEY": "/app/certs/runtime_sim.key",
-    "AGENT_RUNTIME_DIGITAL_SERVER_CERT": "/app/certs/bank.crt",
 }
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -423,10 +408,10 @@ def setup_vds(
     # 4. Пароли инфраструктурных сервисов
     placeholders = {
         "POSTGRES_PASSWORD": ("change_this_strong_password_in_production", lambda: secrets.token_urlsafe(24)),
-        "BANK_DB_PASSWORD": ("change_this_bank_db_password", lambda: secrets.token_hex(24)),
-        "INVEST_DB_PASSWORD": ("change_this_invest_db_password", lambda: secrets.token_hex(24)),
-        "DIGITAL_DB_PASSWORD": ("change_this_digital_db_password", lambda: secrets.token_hex(24)),
+        "ADMIN_DB_PASSWORD": ("change_this_admin_db_password", lambda: secrets.token_hex(24)),
+        "VECTOR_DB_PASSWORD": ("change_this_vector_db_password", lambda: secrets.token_hex(24)),
         "REDIS_PASSWORD": ("change_this_redis_password", lambda: secrets.token_urlsafe(24)),
+        "REDIS_VECTOR_PASSWORD": ("change_this_redis_vector_password", lambda: secrets.token_urlsafe(24)),
         "PGADMIN_DEFAULT_PASSWORD": ("change_this_pgadmin_password", lambda: secrets.token_urlsafe(24)),
         "MINIO_ACCESS_KEY": ("minio_access_key_placeholder", lambda: secrets.token_hex(12)),
         "MINIO_SECRET_KEY": ("minio_secret_key_placeholder", lambda: secrets.token_urlsafe(32)),
@@ -435,8 +420,6 @@ def setup_vds(
         "AGENT_BANK_BOOTSTRAP_TOKEN": ("bootstrap_token_bank_agent_secret", lambda: secrets.token_urlsafe(32)),
         "AGENT_INVEST_BOOTSTRAP_TOKEN": ("bootstrap_token_invest_agent_secret", lambda: secrets.token_urlsafe(32)),
         "AGENT_MAIN_BOOTSTRAP_TOKEN": ("bootstrap_token_main_agent_secret", lambda: secrets.token_urlsafe(32)),
-        "ORACLE_BOOTSTRAP_TOKEN": ("bootstrap_token_oracle_secret", lambda: secrets.token_urlsafe(32)),
-        "AGENT_ORACLE_BOOTSTRAP_TOKEN": ("bootstrap_token_oracle_agent_secret", lambda: secrets.token_urlsafe(32)),
         "PROXY_INTERNAL_SECRET": ("change_this_proxy_internal_secret", lambda: secrets.token_urlsafe(32)),
         "CONTENTAI_PASSWORD": ("contentai_password", lambda: secrets.token_urlsafe(24)),
     }

@@ -24,15 +24,14 @@
 
     # Субъект сертификата в CEL имеет тип pkix.Name. Приведение string()
     # в Caddy 2.11 не имеет перегрузки и обрывает любой запрос пустым 500.
-    # Replacer вызывает String() и кладёт DN в заголовок, по которому
-    # публичный вход узнаёт сертификат банка.
+    # Replacer вызывает String() и кладёт DN в заголовок, для блокировки прежних служебных сертификатов.
     route {
         request_body @device_renewal {
             max_size 64KB
         }
         request_header X-Edge-Client-Subject {tls_client_subject}
 
-        @bank_client header_regexp X-Edge-Client-Subject bank_service|bank_operator|bank-simulation
+        @retired_client header_regexp X-Edge-Client-Subject bank_service|bank_operator|bank-simulation|agent-runtime-sim
 
         header {
             Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
@@ -43,7 +42,7 @@
             -Server
         }
 
-        abort @bank_client
+        abort @retired_client
 
         # header_up удаляет поле после записи, поэтому маска там стирает
         # уже проверенные значения. Подделку снимает request_header.
@@ -76,73 +75,9 @@
     }
 }
 
-# Внутренний банковский контур слушает адреса 10.90.20.10, 10.90.30.10 и 10.90.40.10.
-simulation-api.internal, bank-service.internal {
-    bind 10.90.20.10 10.90.30.10 10.90.40.10
-
-    tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key {
-        protocols tls1.3
-        client_auth {
-            mode {$CADDY_CLIENT_AUTH_MODE:require_and_verify}
-            trusted_ca_cert_file /etc/caddy/certs/ca.crt
-        }
-    }
-
-    # Шлюз моста принадлежит docker-proxy, потому что прокси хоста выходит в контейнер с этого адреса.
-    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.30.1 10.90.40.1
-    @outside not remote_ip 10.90.20.0/24 10.90.30.0/24 10.90.40.0/24
-
-    route {
-        header {
-            Strict-Transport-Security "max-age=31536000; includeSubDomains"
-            X-Content-Type-Options "nosniff"
-            X-Frame-Options "DENY"
-            -Server
-        }
-
-        abort @docker_proxy
-        abort @outside
-
-        # Снимает заголовки, которые выставляет сам Caddy.
-        # X-Agent-Cert, X-Enclave-Cert, X-Cert и X-Signature клиента внутреннего имени сохраняет.
-        # Шифрует последний переход сертификатом банка: SAN содержит simulation-api,
-        # а доверие берётся из корневого сертификата платформы.
-        # Передаёт серийный номер клиентского сертификата, чтобы шлюз сверил его со списком отзыва.
-        # Поддельные заголовки сертификата снимаются до записи проверенных значений.
-        request_header -X-Client-Cert-*
-        request_header -X-Proxy-Secret
-
-        reverse_proxy https://simulation-api:8002 {
-            header_up Host {host}
-            header_up X-Real-IP {remote_host}
-            header_up X-Forwarded-For {remote_host}
-            header_up X-Forwarded-Proto https
-            header_up X-Proxy-Secret "{$PROXY_INTERNAL_SECRET}"
-            # Плейсхолдера статуса проверки нет: непроверенный сертификат
-            # обрывается на рукопожатии require_and_verify и сюда не доходит.
-            header_up X-Client-Cert-Verify SUCCESS
-            header_up X-Client-Cert-Subject {tls_client_subject}
-            header_up X-Client-Cert-Issuer {tls_client_issuer}
-            header_up X-Client-Cert-Serial {tls_client_serial}
-            header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}
-
-            transport http {
-                tls
-                tls_server_name simulation-api
-                tls_trust_pool file {
-                    pem_file /etc/caddy/certs/ca.crt
-                }
-                response_header_timeout 180s
-                read_timeout 180s
-                write_timeout 180s
-            }
-        }
-    }
-}
-
-# Внутренний контур администратора слушает те же адреса сетей Docker.
+# Внутренний контур администратора слушает адреса сетей управления и рантайма.
 admin-server.internal {
-    bind 10.90.20.10 10.90.30.10 10.90.40.10
+    bind 10.90.20.10 10.90.40.10
 
     tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key {
         protocols tls1.3
@@ -152,8 +87,8 @@ admin-server.internal {
         }
     }
 
-    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.30.1 10.90.40.1
-    @outside not remote_ip 10.90.20.0/24 10.90.30.0/24 10.90.40.0/24
+    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.40.1
+    @outside not remote_ip 10.90.20.0/24 10.90.40.0/24
 
     route {
         header {

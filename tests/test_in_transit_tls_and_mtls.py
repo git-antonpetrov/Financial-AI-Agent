@@ -32,11 +32,7 @@ from server import app
 # ------------------------------------------------------------------------------
 
 def test_docker_compose_network_microsegmentation():
-    """
-    Проверяет, что Docker Compose реализует 5 сегментированных сетей:
-    pki_net (internal: true), edge_net (ingress, только caddy), admin_backend_net, data_net (internal: true), simulation_net.
-    Проверяет строгую изоляцию Caddy, БД и сервисов управления и симуляций.
-    """
+    """Проверяет изоляцию хранилищ, PKI и публичного контура."""
     compose_path = Path(__file__).parent.parent / "docker-compose.yml"
     assert compose_path.exists(), "docker-compose.yml не найден"
 
@@ -46,12 +42,10 @@ def test_docker_compose_network_microsegmentation():
     assert "networks" in compose, "В docker-compose.yml должна быть секция 'networks'"
     networks = compose["networks"]
 
-    # 1. Проверяем наличие всех 5 сетей
     assert "pki_net" in networks, "Сеть pki_net отсутствует"
     assert "edge_net" in networks, "Сеть edge_net отсутствует"
     assert "admin_backend_net" in networks, "Сеть admin_backend_net отсутствует"
     assert "data_net" in networks, "Сеть data_net отсутствует"
-    assert "simulation_net" in networks, "Сеть simulation_net отсутствует"
 
     # 2. Сети pki_net и data_net должны иметь internal: true для изоляции от внешнего интернета
     assert networks["pki_net"].get("internal") is True, "Сеть pki_net должна быть помечена как 'internal: true'"
@@ -59,14 +53,12 @@ def test_docker_compose_network_microsegmentation():
 
     services = compose["services"]
 
-    # 3. Caddy — единственный сервис в публичной edge_net, также связывает admin_backend_net и simulation_net
     assert "caddy" in services
     caddy_nets = services["caddy"].get("networks", [])
     if isinstance(caddy_nets, dict):
         caddy_nets = list(caddy_nets.keys())
     assert "edge_net" in caddy_nets, "Caddy должен быть подключен к edge_net"
     assert "admin_backend_net" in caddy_nets, "Caddy должен маршрутизировать admin_backend_net"
-    assert "simulation_net" in caddy_nets, "Caddy должен маршрутизировать simulation_net"
     assert "data_net" not in caddy_nets, "Caddy не должен иметь доступа к data_net"
     assert "pki_net" not in caddy_nets, "Caddy не должен иметь доступа к pki_net"
 
@@ -78,24 +70,11 @@ def test_docker_compose_network_microsegmentation():
         if s_name != "caddy":
             assert "edge_net" not in s_nets, f"Сервис {s_name} не должен иметь доступа к публичной edge_net"
 
-    # 4. Воркеры симуляций изолированы: подключены к simulation_net и data_net (для БД), не имеют доступа к redis/minio/chroma
-    simulation_services = ["simulation-api", "bank-worker", "invest-worker", "digital-worker", "simulations-seeder"]
-    for s_name in simulation_services:
-        assert s_name in services, f"Сервис {s_name} отсутствует в docker-compose.yml"
-        s_nets = services[s_name].get("networks", [])
-        if isinstance(s_nets, dict):
-            s_nets = list(s_nets.keys())
-        assert "simulation_net" in s_nets, f"{s_name} должен быть в simulation_net"
-        assert "admin_backend_net" not in s_nets, f"{s_name} не должен иметь доступа к admin_backend_net"
-        assert "edge_net" not in s_nets, f"{s_name} не должен иметь доступа к edge_net"
-
-    # 5. Хранилища minio и chromadb подключены к data_net и изолированы от simulation_net
     assert services["minio"].get("networks") == ["data_net"]
     assert services["chromadb"].get("networks") == ["data_net"]
 
-    # 6. Redis доступен контуру управления и шлюзу симуляции для канала отзыва
-    redis_nets = services["redis"].get("networks", [])
-    assert set(redis_nets) == {"admin_backend_net", "simulation_net"}
+
+    assert services["redis"].get("networks") == ["data_net"]
 
     # 7. PostgreSQL подключен исключительно к изолированной data_net
     assert services["postgres-db"].get("networks") == ["data_net"], "PostgreSQL должен быть строго в data_net (internal: true)"
@@ -388,26 +367,6 @@ def test_zero_trust_pki_dockerfile_and_bootstrap_exist():
     assert "/export/redis_certs" in dockerfile
     assert "/export/minio_certs" in dockerfile
     assert bootstrap_py.exists(), "src/pki/bootstrap_pki.py должен существовать"
-    api_dockerfile = (root_dir / "src" / "simulations" / "api" / "Dockerfile").read_text(encoding="utf-8")
-    assert 'src.simulations.api.serve' in api_dockerfile
-
-
-def test_simulation_gateway_tls_is_1_3_only():
-    """Проверяет, что контекст шлюза симуляции не опускается ниже TLS 1.3."""
-    import ssl
-
-    from src.simulations.api.serve import restrict_to_tls_13, tls_material
-
-    context = restrict_to_tls_13(ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))
-    assert context.minimum_version == ssl.TLSVersion.TLSv1_3
-    try:
-        tls_material()
-    except SystemExit as error:
-        assert "не найден" in str(error)
-    else:
-        certificate, key = tls_material()
-        assert certificate
-        assert key
 
 
 def test_pki_bootstrap_in_transit_certificates(tmp_path, monkeypatch):
@@ -415,7 +374,6 @@ def test_pki_bootstrap_in_transit_certificates(tmp_path, monkeypatch):
     Проверяет корректность генерации полного комплекта сертификатов сервисов
     через центральный Zero-Trust PKI bootstrap engine (src.pki.bootstrap_pki).
     """
-    monkeypatch.delenv("BANK_CERTS_DIR", raising=False)
     monkeypatch.delenv("ADMIN_CERTS_DIR", raising=False)
     monkeypatch.delenv("ADMIN_CLIENT_CERTS_DIR", raising=False)
     monkeypatch.delenv("CA_PUBLIC_DIR", raising=False)
@@ -443,4 +401,3 @@ def test_pki_bootstrap_in_transit_certificates(tmp_path, monkeypatch):
     assert "postgres" in manifest["services"]
     assert "redis" in manifest["services"]
     assert "minio" in manifest["services"]
-

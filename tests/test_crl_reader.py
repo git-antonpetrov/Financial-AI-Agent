@@ -1,18 +1,18 @@
 """Проверяет чтение подписанного списка отзыва и отказ шлюза по серийному номеру."""
 
 import datetime
-import json
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
+
+from src.admin_server.fastapi.security import _reject_revoked_client_certificate
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from starlette.requests import Request
 
 from src.common.crl import client_serial_is_revoked, parse_serial_number
-from src.simulations.api.main import rejected_revoked_client
 
 
 def _identity(common_name: str) -> x509.Name:
@@ -70,26 +70,6 @@ def _material(tmp_path: Path, serials: list[int], forged: bool = False) -> tuple
     return crl_path, ca_path
 
 
-def _request(serial: str | None) -> Request:
-    """Собирает запрос шлюза с серийным номером клиентского сертификата."""
-    headers = []
-    if serial is not None:
-        headers.append((b"x-client-cert-serial", serial.encode("utf-8")))
-    return Request(
-        {
-            "type": "http",
-            "method": "GET",
-            "url": "http://testserver/bank/accounts",
-            "headers": headers,
-        }
-    )
-
-
-def _detail(response) -> str:
-    """Возвращает текст отказа из JSON-ответа шлюза."""
-    return json.loads(response.body.decode("utf-8"))["detail"]
-
-
 def test_parse_serial_number_reads_decimal_hex_and_rejects_garbage():
     """Проверяет десятичную и шестнадцатеричную запись номера и отказ на пустой строке."""
     assert parse_serial_number("  ") == set()
@@ -133,34 +113,24 @@ def test_client_serial_is_revoked_requires_crl_and_ca_files(tmp_path: Path):
         )
 
 
-def test_gateway_blocks_revoked_hex_serial_and_allows_unknown(tmp_path: Path, monkeypatch):
-    """Проверяет ответ 401 для отозванного hex-номера и пропуск неизвестного номера."""
+
+def test_admin_rejects_revoked_certificate(tmp_path: Path, monkeypatch):
+    """Проверяет отзыв по серийному номеру в запросе к административному API."""
     crl_path, ca_path = _material(tmp_path, [10])
     monkeypatch.setenv("CRL_PATH", str(crl_path))
     monkeypatch.setenv("ROOT_CA_CERT_PATH", str(ca_path))
-    monkeypatch.setenv("STRICT_SECURITY", "true")
-
-    revoked = rejected_revoked_client(_request("0A"))
-    assert revoked is not None
-    assert revoked.status_code == 401
-    assert _detail(revoked) == "Клиентский сертификат отозван"
-    assert rejected_revoked_client(_request("11")) is None
-    assert rejected_revoked_client(_request(None)) is None
+    with pytest.raises(HTTPException) as error:
+        _reject_revoked_client_certificate({"serial": "0A", "verified": True}, require_crl=True)
+    assert error.value.status_code == 401
+    _reject_revoked_client_certificate({"serial": "11", "verified": True}, require_crl=True)
 
 
-def test_gateway_fails_closed_on_forged_or_missing_crl(tmp_path: Path, monkeypatch):
-    """Проверяет ответ 503, если список подделан или файл списка отсутствует."""
+@pytest.mark.parametrize("missing", [True, False])
+def test_admin_rejects_invalid_crl(tmp_path: Path, monkeypatch, missing: bool):
+    """Проверяет отказ административного API при подделке и отсутствии CRL."""
     crl_path, ca_path = _material(tmp_path, [10], forged=True)
-    monkeypatch.setenv("CRL_PATH", str(crl_path))
+    monkeypatch.setenv("CRL_PATH", str(tmp_path / "missing.crl" if missing else crl_path))
     monkeypatch.setenv("ROOT_CA_CERT_PATH", str(ca_path))
-    monkeypatch.setenv("STRICT_SECURITY", "true")
-    forged = rejected_revoked_client(_request("10"))
-    assert forged is not None
-    assert forged.status_code == 503
-    assert _detail(forged) == "Список отзыва сертификатов недействителен"
-
-    monkeypatch.setenv("CRL_PATH", str(tmp_path / "missing.crl"))
-    missing = rejected_revoked_client(_request("10"))
-    assert missing is not None
-    assert missing.status_code == 503
-    assert _detail(missing) == "Список отзыва сертификатов недоступен"
+    with pytest.raises(HTTPException) as error:
+        _reject_revoked_client_certificate({"serial": "10", "verified": True}, require_crl=True)
+    assert error.value.status_code == 503

@@ -99,10 +99,10 @@ def test_cert_issuer_service_certificate(tmp_path: Path):
     ca_cert, _ = engine.ensure_initialized()
     issuer = CertificateIssuer(engine)
 
-    bank_cert, bank_key = issuer.issue_certificate(
-        common_name="bank-simulation",
-        role="bank_service",
-        san_dns_names=["bank-simulation", "simulation-api.internal", "localhost"],
+    service_cert, service_key = issuer.issue_certificate(
+        common_name="postgres-db",
+        role="database",
+        san_dns_names=["postgres-db", "financial-postgres", "localhost"],
         san_ip_addresses=["127.0.0.1"],
         validity_days=365,
         key_size=2048,
@@ -110,21 +110,21 @@ def test_cert_issuer_service_certificate(tmp_path: Path):
         is_client=True,
     )
 
-    assert bank_cert.serial_number == 2
-    assert bank_cert.issuer == ca_cert.subject
+    assert service_cert.serial_number == 2
+    assert service_cert.issuer == ca_cert.subject
 
     # Проверка расширения SAN
-    san_ext = bank_cert.extensions.get_extension_for_oid(x509.ExtensionOID.SUBJECT_ALTERNATIVE_NAME).value
+    san_ext = service_cert.extensions.get_extension_for_oid(x509.ExtensionOID.SUBJECT_ALTERNATIVE_NAME).value
     dns_names = san_ext.get_values_for_type(x509.DNSName)
-    assert "bank-simulation" in dns_names
-    assert "simulation-api.internal" in dns_names
+    assert "postgres-db" in dns_names
+    assert "financial-postgres" in dns_names
 
     # Математическая проверка подписи сертификата банка публичным ключом Root CA
     ca_cert.public_key().verify(
-        bank_cert.signature,
-        bank_cert.tbs_certificate_bytes,
+        service_cert.signature,
+        service_cert.tbs_certificate_bytes,
         padding.PKCS1v15(),
-        bank_cert.signature_hash_algorithm,
+        service_cert.signature_hash_algorithm,
     )
 
 
@@ -177,8 +177,7 @@ def test_bootstrap_pki_full_flow(tmp_path: Path, monkeypatch):
     )
 
     assert (export_dir / "ca.crt").exists()
-    assert (export_dir / "bank.crt").exists()
-    assert (export_dir / "bank.key").exists()
+    assert not (export_dir / "bank.crt").exists()
     assert (export_dir / "admin_server.crt").exists()
     assert (export_dir / "admin_server.key").exists()
     assert not (export_dir / "admin_client.crt").exists()
@@ -198,7 +197,7 @@ def test_bootstrap_pki_full_flow(tmp_path: Path, monkeypatch):
 
     # Загружаем ca.crt и проверяем, что все сервисные сертификаты подписаны им
     root_cert = x509.load_pem_x509_certificate((export_dir / "ca.crt").read_bytes())
-    for svc_name in ["bank", "admin_server", "postgres", "redis", "minio"]:
+    for svc_name in ["admin_server", "postgres", "redis", "minio"]:
         svc_cert = x509.load_pem_x509_certificate((export_dir / f"{svc_name}.crt").read_bytes())
         root_cert.public_key().verify(
             svc_cert.signature,

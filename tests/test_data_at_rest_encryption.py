@@ -29,8 +29,8 @@ for k in list(sys.modules.keys()):
         if isinstance(sys.modules[k], MagicMock):
             del sys.modules[k]
 
-# Изоляция зависимостей окружения
-for mod in ["redis", "litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chromadb.config", "langchain_text_splitters"]:
+# Клиент Redis подменяется в фикстуре. Модуль redis.exceptions нужен индексатору при импорте.
+for mod in ["litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chromadb.config", "langchain_text_splitters"]:
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 
@@ -320,16 +320,14 @@ def test_validate_production_env_requires_data_encryption_key():
                 os.environ.pop(k, None)
 
 
-def test_upload_document_passes_minio_sse():
+def test_upload_document_passes_minio_sse(pki_test_dir: Path) -> None:
     """Проверяет передачу параметра sse в minio_client.put_object при выгрузке документа в /api/v1/rag/documents."""
     import sys
     import time
     import uuid
     import json
     import base64
-    import tempfile
     import datetime
-    from pathlib import Path
     from unittest.mock import MagicMock, patch
     from cryptography import x509
     from cryptography.x509.oid import NameOID
@@ -340,9 +338,8 @@ def test_upload_document_passes_minio_sse():
     from server import app, minio_client
     from security import compute_rag_canonical_digest, set_trusted_root_ca
 
-    certs_dir = Path(tempfile.gettempdir()) / "fin_ai_test_pki_certs"
-    ca_pem = (certs_dir / "ca.crt").read_text(encoding="utf-8")
-    ca_key = serialization.load_pem_private_key((certs_dir / "ca.key").read_bytes(), password=None)
+    ca_pem = (pki_test_dir / "ca.crt").read_text(encoding="utf-8")
+    ca_key = serialization.load_pem_private_key((pki_test_dir / "ca.key").read_bytes(), password=None)
     ca_cert = x509.load_pem_x509_certificate(ca_pem.encode("utf-8"))
     set_trusted_root_ca(ca_pem)
     try:

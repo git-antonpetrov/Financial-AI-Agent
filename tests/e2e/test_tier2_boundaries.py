@@ -9,11 +9,10 @@ import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import jwt
 import pytest
-from pydantic import ValidationError
 
 from src.admin_server.fastapi.rbac import Role
 from src.admin_server.fastapi.security import (
@@ -23,6 +22,7 @@ from src.admin_server.fastapi.security import (
     generate_totp_secret,
     verify_mtls_client_identity,
     verify_totp_code,
+    validate_x509_certificate_chain,
 )
 from src.admin_server.fastapi.db.audit import (
     GENESIS_HASH,
@@ -34,67 +34,23 @@ from src.admin_server.vectors.chroma_envelope import (
     decrypt_chroma_chunk,
     encrypt_chroma_chunk,
 )
-from src.simulations.api.routers.bank import TransferRequest, transfer_money
-from src.simulations.core.crypto.chain_validator import X509ChainValidator
-from src.simulations.db.bank.db.models import Account
-from src.simulations.smart_contracts.dsl.context import ContractContext
-from src.simulations.smart_contracts.sandbox.executor import SmartContractSandbox
-from tests.e2e.test_tier1_features import make_async_cm
+from src.common.smart_contracts.context import ContractContext
+from src.common.smart_contracts.sandbox import SmartContractSandbox
 
 
 # -----------------------------------------------------------------------------
 # 1. PKI Boundary & Negative Validation
 # -----------------------------------------------------------------------------
-def test_pki_expired_certificate_rejection(pki_ca_authority, cert_factory, tmp_path):
-    """
-    Tier 2 Boundary: PKI Lifetime Enforcement.
-    Verifies that certificates past their validity lifetime are strictly rejected.
-    """
-    ca_file = tmp_path / "ca.crt"
-    ca_file.write_text(pki_ca_authority["cert_pem"], encoding="utf-8")
-    validator = X509ChainValidator(ca_cert_path=str(ca_file))
-
-    leaf = cert_factory("client-expired", is_client=True)
-    future_time = datetime.now(timezone.utc) + timedelta(days=5000)
-    valid, msg = validator.validate_certificate_lifetime(leaf["cert"], at_time=future_time)
-    assert valid is False
-    assert len(msg) > 0
-
-
-def test_pki_untrusted_self_signed_rejection(pki_ca_authority, cert_factory, tmp_path):
-    """
-    Tier 2 Boundary: PKI Untrusted Issuer Rejection.
-    Verifies that self-signed certificates with untrusted roots fail chain validation.
-    """
-    ca_file = tmp_path / "ca.crt"
-    ca_file.write_text(pki_ca_authority["cert_pem"], encoding="utf-8")
-    validator = X509ChainValidator(ca_cert_path=str(ca_file))
-
-    untrusted = cert_factory("attacker-self-signed", is_client=True, self_signed=True)
-    untrusted_file = tmp_path / "untrusted.crt"
-    untrusted_file.write_text(untrusted["cert_pem"], encoding="utf-8")
-
-    valid, msg = validator.validate_certificate_chain(str(untrusted_file))
-    assert valid is False
-    assert len(msg) > 0
-
-
-def test_pki_leaf_as_ca_rejection(pki_ca_authority, cert_factory, tmp_path):
-    """
-    Tier 2 Boundary: Basic Constraints Violation Rejection.
-    Verifies that an end-entity leaf attempting to claim BasicConstraints CA=True is rejected.
-    """
-    ca_file = tmp_path / "ca.crt"
-    ca_file.write_text(pki_ca_authority["cert_pem"], encoding="utf-8")
-    validator = X509ChainValidator(ca_cert_path=str(ca_file))
-
-    fake_ca = cert_factory("malicious-leaf-as-ca", is_client=True, is_ca=True)
-    fake_ca_file = tmp_path / "fake_ca.crt"
-    fake_ca_file.write_text(fake_ca["cert_pem"], encoding="utf-8")
-
-    valid, msg = validator.validate_certificate_chain(str(fake_ca_file))
-    assert valid is False
-    assert len(msg) > 0
+@pytest.mark.parametrize("reason", ["expired", "self_signed", "leaf_is_ca"])
+def test_pki_rejects_invalid_leaf(pki_ca_authority, cert_factory, reason):
+    """Проверяет отказ текущего сервера при нарушении срока, доверия или роли сертификата."""
+    leaf = cert_factory("client.test", is_client=True, self_signed=reason == "self_signed", is_ca=reason == "leaf_is_ca")
+    check_time = datetime.now(timezone.utc) + timedelta(days=5000 if reason == "expired" else 0)
+    with pytest.raises(HTTPException) as error:
+        validate_x509_certificate_chain(
+            leaf["cert_pem"], root_ca_input=pki_ca_authority["cert_pem"], at_time=check_time,
+        )
+    assert error.value.status_code == 401
 
 
 # -----------------------------------------------------------------------------
@@ -202,118 +158,6 @@ def test_audit_hash_chain_tamper_detection():
     res = asyncio.run(verify_audit_chain(MockDbSession()))
     assert res["is_valid"] is False
     assert res["broken_record_id"] == 2
-
-
-# -----------------------------------------------------------------------------
-# 4. Banking Simulation Invariants & Boundaries
-# -----------------------------------------------------------------------------
-def test_banking_transfer_overdraft_rejection(monkeypatch):
-    """
-    Tier 2 Boundary: Account Overdraft Rejection.
-    Verifies that transfer amounts exceeding account balance raise HTTPException 400.
-    """
-    async def _test():
-        acc_sender = Account(
-            id="acc_1",
-            account_number="40817810000000000001",
-            client_id="client_1",
-            balance=Decimal("100.00"),
-            currency="RUB",
-            status="active",
-        )
-        acc_receiver = Account(
-            id="acc_2",
-            account_number="40817810000000000002",
-            client_id="client_2",
-            balance=Decimal("500.00"),
-            currency="RUB",
-            status="active",
-        )
-
-        session = AsyncMock()
-        session.scalar = AsyncMock(return_value=acc_receiver)
-        res_mock = MagicMock()
-        res_mock.scalars.return_value.all.return_value = [acc_sender, acc_receiver]
-        session.execute = AsyncMock(return_value=res_mock)
-
-        monkeypatch.setattr("src.simulations.api.routers.bank.get_db", lambda: make_async_cm(session))
-
-        req = TransferRequest(
-            from_account_id="acc_1",
-            amount=Decimal("50000.00"),
-            transfer_type="account",
-            destination="40817810000000000002",
-            idempotency_key="idem-test",
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await transfer_money(req)
-        assert exc_info.value.status_code == 400
-        assert "Недостаточно средств" in exc_info.value.detail
-
-    asyncio.run(_test())
-
-
-def test_banking_transfer_negative_or_zero_amount():
-    """
-    Tier 2 Boundary: Non-Positive Amount Validation.
-    Verifies that zero or negative transfer amounts are rejected by Pydantic / router.
-    """
-    with pytest.raises((HTTPException, ValidationError)):
-        TransferRequest(
-            from_account_id="acc_1",
-            amount=Decimal("0.00"),
-            transfer_type="account",
-            destination="40817810000000000002",
-            idempotency_key="idem-test",
-        )
-
-    with pytest.raises((HTTPException, ValidationError)):
-        TransferRequest(
-            from_account_id="acc_1",
-            amount=Decimal("-150.00"),
-            transfer_type="account",
-            destination="40817810000000000002",
-            idempotency_key="idem-test",
-        )
-
-
-def test_banking_transfer_same_account_rejection(monkeypatch):
-    """
-    Tier 2 Boundary: Self-Transfer Rejection.
-    Verifies that transferring money to the same source account raises HTTPException 400.
-    """
-    async def _test():
-        acc_sender = Account(
-            id="acc_1",
-            account_number="40817810000000000001",
-            client_id="client_1",
-            balance=Decimal("1000.00"),
-            currency="RUB",
-            status="active",
-        )
-
-        session = AsyncMock()
-        session.scalar = AsyncMock(return_value=acc_sender)
-        res_mock = MagicMock()
-        res_mock.scalars.return_value.all.return_value = [acc_sender]
-        session.execute = AsyncMock(return_value=res_mock)
-
-        monkeypatch.setattr("src.simulations.api.routers.bank.get_db", lambda: make_async_cm(session))
-
-        req = TransferRequest(
-            from_account_id="acc_1",
-            amount=Decimal("100.00"),
-            transfer_type="account",
-            destination="40817810000000000001",
-            idempotency_key="idem-test",
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await transfer_money(req)
-        assert exc_info.value.status_code == 400
-
-    asyncio.run(_test())
 
 
 # -----------------------------------------------------------------------------

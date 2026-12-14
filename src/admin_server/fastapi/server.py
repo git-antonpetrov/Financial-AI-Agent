@@ -17,7 +17,7 @@ import urllib3
 # pyrefly: ignore [missing-import]
 import redis
 from db import audit, crud, schemas
-from db.database import Base, async_session, engine, get_db, validate_database_env
+from db.database import Base, async_session, engine, get_db, grant_vector_access, validate_database_env
 from minio import Minio
 from security import (
     ROLE_DESCRIPTIONS,
@@ -174,6 +174,7 @@ def _rag_completion_options(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Проверяет конфигурацию и готовит таблицы с правами индексатора до начала обработки запросов."""
     # Валидация обязательных настроек перед стартом сервера
     settings.validate_production_env()
     validate_database_env()
@@ -189,6 +190,7 @@ async def lifespan(app: FastAPI):
     # Инициализация таблиц БД
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await grant_vector_access(conn)
         log_info("Database", "Database tables created/verified")
 
     # Загрузка персистентных настроек безопасности из БД (если не заданы через .env)

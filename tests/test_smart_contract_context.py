@@ -11,8 +11,8 @@ from src.common.smart_contracts import (
     SandboxExecutionError as CommonSandboxExecutionError,
     SmartContractSandbox as CommonSmartContractSandbox,
 )
-from src.simulations.smart_contracts.dsl.context import ContractContext
-from src.simulations.smart_contracts.sandbox.executor import (
+from src.common.smart_contracts.context import ContractContext
+from src.common.smart_contracts.sandbox import (
     SandboxExecutionError,
     SmartContractSandbox,
 )

@@ -1,3 +1,5 @@
+"""Индексирует документы из отдельной очереди Redis и обновляет их статус в PostgreSQL."""
+
 import datetime
 import hashlib
 import json
@@ -108,7 +110,7 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL_NAME", "vertex_ai/gemini-embedding-
 
 # База данных
 DB_HOST = os.getenv("DB_HOST", "postgres-db")
-POSTGRES_USER = os.getenv("POSTGRES_USER", "financial_ai_agent")
+POSTGRES_USER = os.getenv("POSTGRES_USER", "vector_app")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD")
 if not POSTGRES_PASSWORD:
     log_error(
@@ -135,7 +137,9 @@ except ImportError:
     from common.redis_factory import open_redis_or_none, redis_connection_kwargs
 
 def _open_queue_client() -> Redis | None:
-    """Открывает Redis с запасом времени на ответ после ожидания задачи на сервере."""
+    """Открывает очередь от имени индексатора без перехода на учётную запись администратора."""
+    if not REDIS_PASSWORD:
+        return None
     options = redis_connection_kwargs(
         REDIS_HOST,
         REDIS_PORT,
@@ -143,6 +147,7 @@ def _open_queue_client() -> Redis | None:
         use_ssl=REDIS_SSL,
         ca_file=REDIS_SSL_CA,
     )
+    options["username"] = "vector_app"
     options["socket_timeout"] = _QUEUE_WAIT_SECONDS + _QUEUE_REPLY_MARGIN_SECONDS
     return open_redis_or_none(**options)
 
@@ -701,8 +706,10 @@ def fetch_task_reliable() -> str | None:
     return redis_client.brpoplpush(QUEUE_NAME, PROCESSING_QUEUE_NAME, timeout=_QUEUE_WAIT_SECONDS)
 
 
-def main():
-    """Запускает основной цикл воркера обработки документов."""
+def main() -> None:
+    """Запускает обработку документов только при успешной аутентификации индексатора в Redis."""
+    if redis_client is None:
+        raise RuntimeError("Нет доступа к очереди Redis от имени vector_app.")
     init_resources()
     log_success("Запуск воркера", f"Воркер запущен и слушает Redis ({QUEUE_NAME})...")
     recover_abandoned_tasks()

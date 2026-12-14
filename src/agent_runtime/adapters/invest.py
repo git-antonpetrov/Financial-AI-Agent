@@ -13,7 +13,6 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from ..invest.http import HttpInvestClient
 from ..invest.models import (
     InvestClarification,
     InvestConfirmationError,
@@ -318,10 +317,10 @@ class InvestProviderAdapter:
         )
         if transport is not None:
             self._transport = transport
-        elif isinstance(service, HttpInvestClient) or service is not None:
+        elif service is not None:
             self._transport = TransportKind.HTTP_MTLS
         elif trading is not None:
-            self._transport = TransportKind.PAPER_ENGINE
+            self._transport = TransportKind.OFFICIAL_API
         else:
             self._transport = TransportKind.LOCAL_SQLITE
         self._capabilities = (
@@ -1406,65 +1405,18 @@ class InvestProviderAdapter:
         )
 
 
-class SimulationInvestAdapter(InvestProviderAdapter):
-    """Специализированный адаптер учебной инвестиционной ветки поверх ``HttpInvestClient``."""
-
-    def __init__(
-        self,
-        service: InvestService,
-        *,
-        trading: TradingAdapter | None = None,
-        store: InvestStore | None = None,
-        provider_id: str = "simulation-invest",
-        connection_id: str | None = None,
-    ) -> None:
-        """Инициализирует адаптер учебной инвестиционной симуляции с явными возможностями."""
-        caps = _default_capabilities(service, trading, store, close_broker_supported=False)
-        super().__init__(
-            service=service,
-            trading=trading,
-            store=store,
-            provider_id=provider_id,
-            connection_id=connection_id,
-            environment=ConnectionEnvironment.SIMULATION,
-            transport=TransportKind.HTTP_MTLS,
-            capabilities=caps,
-        )
-
-    @classmethod
-    def from_env(
-        cls,
-        *,
-        trading: TradingAdapter | None = None,
-        store: InvestStore | None = None,
-        provider_id: str = "simulation-invest",
-        connection_id: str | None = None,
-    ) -> "SimulationInvestAdapter | None":
-        """Создаёт ``SimulationInvestAdapter`` из переменных окружения или возвращает ``None``."""
-        client = HttpInvestClient.from_env()
-        if client is None:
-            return None
-        return cls(
-            client,
-            trading=trading,
-            store=store,
-            provider_id=provider_id,
-            connection_id=connection_id,
-        )
-
-
-class PaperInvestTradingAdapter(InvestProviderAdapter):
-    """Оборачивает произвольный ``TradingAdapter`` или ``PaperTradingAdapter`` без привязки к HTTP."""
+class TradingProviderAdapter(InvestProviderAdapter):
+    """Оборачивает произвольный ``TradingAdapter`` без привязки к HTTP."""
 
     def __init__(
         self,
         trading: TradingAdapter,
         *,
         store: InvestStore | None = None,
-        provider_id: str = "paper-trading",
+        provider_id: str = "trading-provider",
         connection_id: str | None = None,
-        environment: ConnectionEnvironment = ConnectionEnvironment.SIMULATION,
-        transport: TransportKind = TransportKind.PAPER_ENGINE,
+        environment: ConnectionEnvironment = ConnectionEnvironment.CUSTOM,
+        transport: TransportKind = TransportKind.OFFICIAL_API,
         capabilities: InvestAdapterCapabilities | None = None,
     ) -> None:
         """Инициализирует торговый адаптер поверх любого контракта ``TradingAdapter``."""
@@ -1483,8 +1435,7 @@ class PaperInvestTradingAdapter(InvestProviderAdapter):
 
 __all__ = [
     "InvestProviderAdapter",
-    "PaperInvestTradingAdapter",
-    "SimulationInvestAdapter",
+    "TradingProviderAdapter",
     "translate_invest_error_to_tool_error",
     "translate_tool_error_to_invest_error",
 ]

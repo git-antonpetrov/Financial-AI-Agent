@@ -11,7 +11,6 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from ..digital.http import HttpDigitalClient
 from ..digital.models import (
     MUTATING_ACTIONS,
     DigitalAdapterCapabilities,
@@ -189,7 +188,7 @@ def _resolve_digital_environment(
     if candidate is None:
         candidate = getattr(service, "environment", None) or getattr(capabilities, "environment", None)
     if candidate is None:
-        return ConnectionEnvironment.SIMULATION
+        return ConnectionEnvironment.CUSTOM
     if isinstance(candidate, ConnectionEnvironment):
         return candidate
     return ConnectionEnvironment(str(candidate).strip().lower())
@@ -266,11 +265,7 @@ class DigitalProviderAdapter:
         raw_caps = capabilities if capabilities is not None else getattr(service, "capabilities", None)
         self._capabilities = raw_caps if raw_caps is not None else DigitalAdapterCapabilities()
         self._environment = _resolve_digital_environment(environment, service, self._capabilities)
-        self._transport = (
-            transport
-            if transport is not None
-            else (TransportKind.HTTP_MTLS if isinstance(service, HttpDigitalClient) else TransportKind.LOCAL_SQLITE)
-        )
+        self._transport = transport if transport is not None else TransportKind.LOCAL_SQLITE
 
     @property
     def provider_id(self) -> str:
@@ -862,43 +857,8 @@ class DigitalProviderAdapter:
         )
 
 
-class SimulationDigitalAdapter(DigitalProviderAdapter):
-    """Специализированный адаптер учебной ветки цифрового рубля поверх ``HttpDigitalClient``."""
-
-    def __init__(
-        self,
-        service: DigitalService,
-        *,
-        provider_id: str = "simulation-digital",
-        connection_id: str | None = None,
-    ) -> None:
-        """Инициализирует адаптер учебной симуляции цифрового рубля."""
-        super().__init__(
-            service,
-            provider_id=provider_id,
-            connection_id=connection_id,
-            environment=ConnectionEnvironment.SIMULATION,
-            transport=TransportKind.HTTP_MTLS,
-            capabilities=getattr(service, "capabilities", None) or DigitalAdapterCapabilities(),
-        )
-
-    @classmethod
-    def from_env(
-        cls,
-        *,
-        provider_id: str = "simulation-digital",
-        connection_id: str | None = None,
-    ) -> "SimulationDigitalAdapter | None":
-        """Создаёт ``SimulationDigitalAdapter`` из переменных окружения или возвращает ``None``."""
-        client = HttpDigitalClient.from_env()
-        if client is None:
-            return None
-        return cls(client, provider_id=provider_id, connection_id=connection_id)
-
-
 __all__ = [
     "DigitalProviderAdapter",
-    "SimulationDigitalAdapter",
     "translate_digital_error_to_tool_error",
     "translate_tool_error_to_digital_error",
 ]

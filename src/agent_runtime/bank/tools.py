@@ -241,7 +241,7 @@ class BankToolSession:
         kwargs["supported_autopayment_schedules"] = tuple(data.supported_autopayment_schedules)
         self._capabilities_cache = BankAdapterCapabilities(**kwargs)
         self._connection_id_cache = res.connection_id
-        raw_env = str(data.environment or "simulation").strip()
+        raw_env = str(data.environment or "custom").strip()
         if raw_env not in ("simulation", "real", "local", "custom"):
             raw_env = "custom"
         self._environment_cache = raw_env  # type: ignore[assignment]
@@ -822,7 +822,7 @@ def compute_draft_hash(
         client_id: Идентификатор владельца операции.
         action: Имя банковского действия из ``BANK_TOOL_REGISTRY``.
         connection_id: Идентификатор подключения к банку.
-        environment: Среда выполнения (``simulation`` или ``real``).
+        environment: Среда подключения, включая исторические записи учебного сервиса.
         execution_params: Нормализованные параметры выполнения мутации.
         provider_id: Доверенный провайдер исходного подключения.
         operation_id: Идентификатор черновика. Пропускается для проверки старых записей.

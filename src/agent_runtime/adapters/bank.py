@@ -10,7 +10,6 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from ..bank.http import HttpBankClient
 from ..bank.models import (
     BANK_TOOL_REGISTRY,
     BankAdapterCapabilities,
@@ -169,12 +168,8 @@ class BankProviderAdapter:
         self._provider_id = validate_identifier(provider_id, field_name="provider_id")
         resolved_conn = connection_id if connection_id is not None else service.connection_id
         self._connection_id = validate_identifier(resolved_conn, field_name="connection_id")
-        self._environment = ConnectionEnvironment(getattr(service, "environment", "simulation"))
-        self._transport = (
-            transport
-            if transport is not None
-            else (TransportKind.HTTP_MTLS if isinstance(service, HttpBankClient) else TransportKind.LOCAL_SQLITE)
-        )
+        self._environment = ConnectionEnvironment(getattr(service, "environment", "custom"))
+        self._transport = transport if transport is not None else TransportKind.LOCAL_SQLITE
         self._supported_currencies = frozenset(supported_currencies)
 
     @property
@@ -708,44 +703,8 @@ class BankProviderAdapter:
         )
 
 
-class SimulationBankAdapter(BankProviderAdapter):
-    """Специализированный адаптер учебной банковской симуляции поверх ``HttpBankClient``."""
-
-    def __init__(
-        self,
-        service: BankService,
-        *,
-        provider_id: str = "simulation-bank",
-        connection_id: str | None = None,
-    ) -> None:
-        """Проверяет учебную среду и регистрирует банковский сервис симуляции."""
-        if service.environment != "simulation":
-            raise ValueError("SimulationBankAdapter допускает только сервис со средой simulation.")
-        super().__init__(
-            service,
-            provider_id=provider_id,
-            connection_id=connection_id,
-            transport=TransportKind.HTTP_MTLS,
-            supported_currencies=("RUB",),
-        )
-
-    @classmethod
-    def from_env(
-        cls,
-        *,
-        provider_id: str = "simulation-bank",
-        connection_id: str | None = None,
-    ) -> "SimulationBankAdapter | None":
-        """Создаёт ``SimulationBankAdapter`` из переменных окружения или возвращает ``None``."""
-        client = HttpBankClient.from_env()
-        if client is None:
-            return None
-        return cls(client, provider_id=provider_id, connection_id=connection_id)
-
-
 __all__ = [
     "BankProviderAdapter",
-    "SimulationBankAdapter",
     "translate_bank_error_to_tool_error",
     "translate_tool_error_to_bank_error",
 ]

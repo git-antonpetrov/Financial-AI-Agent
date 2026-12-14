@@ -133,7 +133,6 @@ def _certificate_subject_matches(
 # uid:gid процессов, которые читают ключ со своего тома.
 # Совпадают с useradd в образах сервисов и с пользователями официальных образов.
 KEY_OWNER_BY_DIRECTORY = {
-    "BANK_CERTS_DIR": (10001, 10001),
     "ADMIN_CERTS_DIR": (10001, 10001),
     "AGENT_RUNTIME_CERTS_DIR": (10001, 10001),
     "EDGE_CERTS_DIR": (0, 0),
@@ -169,8 +168,6 @@ def assign_private_key_owner(root: Path, uid: int, gid: int) -> None:
 
 # Соответствие имени сервиса его изолированному каталогу и путям в целевом томе.
 _SPEC_ISOLATED_TARGETS: dict[str, tuple[str, str, str, str | None]] = {
-    "enclave-ca": ("ENCLAVE_CERTS_DIR", "enclave_certs", "enclave_ca.crt", None),
-    "bank": ("BANK_CERTS_DIR", "bank_certs", "bank.crt", "bank.key"),
     "admin-server": ("ADMIN_CERTS_DIR", "admin_certs", "admin_server.crt", "admin_server.key"),
     "caddy": ("EDGE_CERTS_DIR", "edge_certs", "caddy.crt", "caddy.key"),
     "admin-client": ("ADMIN_CLIENT_CERTS_DIR", "admin_client_certs", "admin_client.crt", "admin_client.key"),
@@ -183,7 +180,6 @@ _SPEC_ISOLATED_TARGETS: dict[str, tuple[str, str, str, str | None]] = {
         "caddy_internal.crt",
         "caddy_internal.key",
     ),
-    "runtime-sim": ("AGENT_RUNTIME_CERTS_DIR", "agent_runtime_certs", "runtime_sim.crt", "runtime_sim.key"),
     "rag-runtime": ("AGENT_RUNTIME_CERTS_DIR", "agent_runtime_certs", "rag_runtime.crt", "rag_runtime.key"),
 }
 
@@ -294,33 +290,36 @@ def _public_keys_match(cert: x509.Certificate, private_key_path: Path) -> bool:
     return cert_pub == key_pub
 
 
-def _has_matching_enclave_public_key(cert: x509.Certificate, export_path: Path) -> bool:
-    """Проверяет наличие ``enclave_public.pem``, совпадающего с ключом сертификата анклава."""
-    expected_pub = cert.public_key().public_bytes(
-        encoding=serialization.Encoding.DER,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
-    candidates = [
-        export_path / "enclave_certs" / "enclave_public.pem",
-        export_path / "enclave_public.pem",
-    ]
-    enclave_dir = os.getenv("ENCLAVE_CERTS_DIR", "").strip()
-    if enclave_dir:
-        candidates.append(Path(enclave_dir).resolve() / "enclave_public.pem")
-    for pub_path in candidates:
-        if not pub_path.is_file():
-            continue
-        try:
-            loaded_pub = serialization.load_pem_public_key(pub_path.read_bytes())
-            loaded_der = loaded_pub.public_bytes(
-                encoding=serialization.Encoding.DER,
-                format=serialization.PublicFormat.SubjectPublicKeyInfo,
-            )
-            if loaded_der == expected_pub:
-                return True
-        except (ValueError, TypeError, OSError):
-            continue
-    return False
+def _legacy_rag_pair(spec: dict[str, Any], root_cert: x509.Certificate) -> tuple[Path, Path] | None:
+    """Проверяет старую пару RAG только до заполнения выделенного тома рантайма."""
+    legacy = os.getenv("LEGACY_RUNTIME_CERTS_DIR", "").strip()
+    current = os.getenv("AGENT_RUNTIME_CERTS_DIR", "").strip()
+    if spec["name"] != "rag-runtime" or not legacy or not current:
+        return None
+    destination = Path(current)
+    target = destination / "rag_runtime.crt", destination / "rag_runtime.key"
+    if any(path.is_symlink() or (path.exists() and not path.is_file()) for path in target):
+        raise ValueError("Недопустимый тип файла RAG в выделенном томе.")
+    if all(path.is_file() for path in target):
+        return None
+    old = Path(legacy)
+    if not any(old.iterdir()):
+        if any(path.exists() for path in target):
+            raise ValueError("Неполная пара RAG без исходных материалов для восстановления.")
+        return None
+    cert_file, key_file = old / "rag_runtime.crt", old / "rag_runtime.key"
+    if not cert_file.is_file() or not key_file.is_file() or cert_file.is_symlink() or key_file.is_symlink():
+        raise ValueError("Неполный комплект сертификата RAG в прежнем томе.")
+    certificate = x509.load_pem_x509_certificate(cert_file.read_bytes())
+    certificate.verify_directly_issued_by(root_cert)
+    if not _certificate_subject_matches(certificate, spec["cn"], spec["role"]) or not _public_keys_match(
+        certificate, key_file
+    ):
+        raise ValueError("Сертификат и ключ RAG прежнего тома не прошли проверку.")
+    for existing, original in zip(target, (cert_file, key_file), strict=True):
+        if existing.exists() and existing.read_bytes() != original.read_bytes():
+            raise ValueError("Конфликт материалов RAG при возобновлении переноса.")
+    return cert_file, key_file
 
 
 def _find_reusable_material(
@@ -329,9 +328,12 @@ def _find_reusable_material(
     export_path: Path,
     revoked_serials: set[int],
     now: datetime.datetime,
+    legacy: tuple[Path, Path] | None = None,
 ) -> tuple[x509.Certificate, Path, Path | None] | None:
     """Ищет действующий сертификат и парный ключевой материал, пригодные без перевыпуска."""
-    for cert_candidate in _candidate_cert_paths(spec, export_path):
+    certificates = [legacy[0]] if legacy else _candidate_cert_paths(spec, export_path)
+    keys = [legacy[1]] if legacy else _candidate_key_paths(spec, export_path)
+    for cert_candidate in certificates:
         if not cert_candidate.is_file():
             continue
         try:
@@ -353,11 +355,7 @@ def _find_reusable_material(
             and _certificate_subject_matches(existing_cert, spec["cn"], spec["role"])
         ):
             continue
-        if spec["name"] == "enclave-ca":
-            if _has_matching_enclave_public_key(existing_cert, export_path):
-                return existing_cert, cert_candidate, None
-            continue
-        for key_candidate in _candidate_key_paths(spec, export_path):
+        for key_candidate in keys:
             if key_candidate.is_file() and _public_keys_match(existing_cert, key_candidate):
                 return existing_cert, cert_candidate, key_candidate
     return None
@@ -470,40 +468,6 @@ def bootstrap_pki(
 
     # Спецификация сертификатов узлов платформы
     specs = [
-        # 0. Промежуточный УЦ анклава (Enclave Intermediate CA - 3-уровневая иерархия X.509)
-        {
-            "name": "enclave-ca",
-            "cert_filename": "enclave_ca.crt",
-            "key_filename": "enclave_ca.key",
-            "cn": "enclave-intermediate-ca",
-            "role": "Enclave Intermediate CA",
-            "san_dns": ["enclave-ca.internal", "localhost"],
-            "san_ip": ["127.0.0.1"],
-            "is_server": True,
-            "is_client": True,
-            "is_ca": True,
-            "key_size": 4096,
-            "validity_days": 90,
-        },
-        # 1. Банковский шлюз (Simulation API)
-        {
-            "name": "bank",
-            "cert_filename": "bank.crt",
-            "key_filename": "bank.key",
-            "cn": "bank-simulation",
-            "role": "bank_service",
-            "san_dns": [
-                "bank-simulation",
-                "bank-service.internal",
-                "simulation-api",
-                "simulation-api.internal",
-                "localhost",
-            ],
-            "san_ip": ["127.0.0.1"],
-            "is_server": True,
-            "is_client": True,
-            "validity_days": 365,
-        },
         # 2. Сервер Администратора (Admin Server)
         {
             "name": "admin-server",
@@ -604,26 +568,11 @@ def bootstrap_pki(
             "cn": "caddy-internal",
             "role": "internal_proxy",
             "san_dns": [
-                "simulation-api.internal",
-                "bank-service.internal",
                 "admin-server.internal",
             ],
             "san_ip": [],
             "is_server": True,
             "is_client": False,
-            "validity_days": 365,
-        },
-        # 8. Клиентский сертификат рантайма агента для шлюза симуляций
-        {
-            "name": "runtime-sim",
-            "cert_filename": "runtime_sim.crt",
-            "key_filename": "runtime_sim.key",
-            "cn": "agent-runtime-sim",
-            "role": "AI Autonomous Financial Agent",
-            "san_dns": ["agent-runtime-sim", "localhost"],
-            "san_ip": ["127.0.0.1"],
-            "is_server": False,
-            "is_client": True,
             "validity_days": 365,
         },
         # 9. Отдельный клиентский сертификат рантайма агента только для чтения RAG
@@ -641,6 +590,9 @@ def bootstrap_pki(
         },
     ]
 
+    # Проверяет прерванный перенос до выпуска и отзыва любых сервисных сертификатов.
+    rag_spec = next(spec for spec in specs if spec["name"] == "rag-runtime")
+    legacy_rag = None if force else _legacy_rag_pair(rag_spec, root_cert)
     isolate_keys = os.getenv("ISOLATE_PRIVATE_KEYS", "false").lower() in ("true", "1")
     env_revoke_serials = _parse_revoke_serials_env()
     revoked_serials = (
@@ -657,7 +609,9 @@ def bootstrap_pki(
         key_file = export_path / spec["key_filename"]
 
         if not force:
-            reusable = _find_reusable_material(spec, root_cert, export_path, revoked_serials, now)
+            reusable = _find_reusable_material(
+                spec, root_cert, export_path, revoked_serials, now, legacy_rag if spec is rag_spec else None,
+            )
             if reusable is not None:
                 existing_cert, matched_cert_path, matched_key_path = reusable
                 _copy_file_if_different(matched_cert_path, cert_file)
@@ -692,11 +646,7 @@ def bootstrap_pki(
         issuer.save_cert_and_key(cert, key, cert_file, key_file)
         if previous_serial is not None and previous_serial != cert.serial_number:
             ca_engine.revoke_serial(previous_serial)
-        if spec["name"] == "enclave-ca" and key_file.exists():
-            key_file.unlink()
-            resolved_keys[spec["name"]] = None
-        else:
-            resolved_keys[spec["name"]] = key_file
+        resolved_keys[spec["name"]] = key_file
         fp = get_cert_fingerprint(cert)
         print(f"  [+] {spec['name']:<14} Выпущен новый сертификат (Serial: {cert.serial_number}, FP: {fp[:17]}...)")
 
@@ -754,16 +704,6 @@ def bootstrap_pki(
     _copy_file_if_different(export_path / "ca.crl", ca_public_dir / "ca.crl")
     _copy_file_if_different(export_path / "rag_runtime.sha256", ca_public_dir / "rag_runtime.sha256")
 
-    # bank_certs: сертификаты банковского сервиса и публичный CA
-    bank_dir = export_path / "bank_certs"
-    bank_dir.mkdir(parents=True, exist_ok=True)
-    bank_key_src = resolved_keys["bank"]
-    assert bank_key_src is not None
-    _copy_file_if_different(export_path / "ca.crt", bank_dir / "ca.crt")
-    _copy_file_if_different(export_path / "ca.crl", bank_dir / "ca.crl")
-    _copy_file_if_different(export_path / "bank.crt", bank_dir / "bank.crt")
-    _copy_file_if_different(bank_key_src, bank_dir / "bank.key")
-
     # admin_certs: сертификаты сервера администратора и отпечаток RAG клиента (БЕЗ admin_client.key!)
     admin_dir = export_path / "admin_certs"
     admin_dir.mkdir(parents=True, exist_ok=True)
@@ -796,30 +736,12 @@ def bootstrap_pki(
     # agent_runtime_certs: клиентские ключи рантайма и только открытые сертификаты серверов.
     agent_runtime_dir = export_path / "agent_runtime_certs"
     agent_runtime_dir.mkdir(parents=True, exist_ok=True)
-    runtime_sim_key_src = resolved_keys["runtime-sim"]
     rag_runtime_key_src = resolved_keys["rag-runtime"]
-    assert runtime_sim_key_src is not None and rag_runtime_key_src is not None
+    assert rag_runtime_key_src is not None
     _copy_file_if_different(export_path / "ca.crt", agent_runtime_dir / "ca.crt")
-    _copy_file_if_different(export_path / "bank.crt", agent_runtime_dir / "bank.crt")
     _copy_file_if_different(export_path / "admin_server.crt", agent_runtime_dir / "admin_server.crt")
-    _copy_file_if_different(export_path / "runtime_sim.crt", agent_runtime_dir / "runtime_sim.crt")
-    _copy_file_if_different(runtime_sim_key_src, agent_runtime_dir / "runtime_sim.key")
     _copy_file_if_different(export_path / "rag_runtime.crt", agent_runtime_dir / "rag_runtime.crt")
     _copy_file_if_different(rag_runtime_key_src, agent_runtime_dir / "rag_runtime.key")
-
-    # enclave_certs: изолированное хранилище ключей промежуточного УЦ Анклава
-    enclave_dir = export_path / "enclave_certs"
-    enclave_dir.mkdir(parents=True, exist_ok=True)
-    _copy_file_if_different(export_path / "ca.crt", enclave_dir / "ca.crt")
-    _copy_file_if_different(export_path / "enclave_ca.crt", enclave_dir / "enclave_ca.crt")
-    enclave_certificate = x509.load_pem_x509_certificate((export_path / "enclave_ca.crt").read_bytes())
-    enclave_public = enclave_certificate.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
-    enclave_pub_path = enclave_dir / "enclave_public.pem"
-    if not enclave_pub_path.is_file() or enclave_pub_path.read_bytes() != enclave_public:
-        enclave_pub_path.write_bytes(enclave_public)
 
     # postgres_certs: изолированное хранилище ключей и сертификатов PostgreSQL (SEC-02)
     postgres_dir = export_path / "postgres_certs"
@@ -869,8 +791,6 @@ def bootstrap_pki(
     # Копирование в выделенные целевые тома из переменных окружения
     dedicated_mounts = {
         "CA_PUBLIC_DIR": (ca_public_dir, ["ca.crt", "ca.crl", "rag_runtime.sha256"]),
-        "BANK_CERTS_DIR": (bank_dir, ["ca.crt", "ca.crl", "bank.crt", "bank.key"]),
-        "ENCLAVE_CERTS_DIR": (enclave_dir, ["ca.crt", "enclave_ca.crt", "enclave_public.pem"]),
         "ADMIN_CERTS_DIR": (
             admin_dir,
             ["ca.crt", "ca.crl", "admin_server.crt", "admin_server.key", "rag_runtime.sha256"],
@@ -887,10 +807,7 @@ def bootstrap_pki(
             agent_runtime_dir,
             [
                 "ca.crt",
-                "bank.crt",
                 "admin_server.crt",
-                "runtime_sim.crt",
-                "runtime_sim.key",
                 "rag_runtime.crt",
                 "rag_runtime.key",
             ],
@@ -943,19 +860,14 @@ def bootstrap_pki(
                 assign_private_key_owner(Path(dedicated_path), owner[0], owner[1])
 
     # Изоляция закрытых ключей от общего корня раздела certs_data в Docker (SEC-02: Zero-Trust Key Isolation)
-    # Закрытые ключи сервисов доступны исключительно через специализированные изолированные тома:
-    # bank_certs, admin_certs, enclave_certs, admin_client_certs.
     if isolate_keys:
         for f_to_remove in [
             "admin_client.key",
             "client.key",
-            "enclave_ca.key",
-            "bank.key",
             "admin_server.key",
             "server.key",
             "caddy.key",
             "caddy_internal.key",
-            "runtime_sim.key",
             "rag_runtime.key",
             "postgres.key",
             "redis.key",

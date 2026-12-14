@@ -9,7 +9,7 @@ import json
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
@@ -20,6 +20,7 @@ from src.admin_server.fastapi.security import (
     decode_access_token,
     generate_totp_secret,
     verify_totp_code,
+    validate_x509_certificate_chain,
 )
 from src.admin_server.fastapi.db.audit import (
     GENESIS_HASH,
@@ -32,23 +33,10 @@ from src.admin_server.vectors.chroma_envelope import (
     encrypt_chroma_chunk,
     is_encrypted_chunk,
 )
-from src.simulations.api.routers.bank import TransferRequest, transfer_money
-from src.simulations.core.crypto.chain_validator import X509ChainValidator
-from src.simulations.db.bank.db.models import Account
-from src.simulations.smart_contracts.dsl.context import ContractContext
-from src.simulations.smart_contracts.sandbox.executor import SmartContractSandbox
+from src.common.smart_contracts.context import ContractContext
+from src.common.smart_contracts.sandbox import SmartContractSandbox
 
 
-def make_async_cm(session):
-    if not hasattr(session, "add") or isinstance(session.add, AsyncMock):
-        session.add = MagicMock()
-    if hasattr(session, "scalar") and isinstance(session.scalar, AsyncMock):
-        if isinstance(session.scalar.return_value, AsyncMock):
-            session.scalar.return_value = None
-    cm = MagicMock()
-    cm.__aenter__.return_value = session
-    cm.__aexit__.return_value = None
-    return cm
 
 
 # -----------------------------------------------------------------------------
@@ -64,7 +52,7 @@ def test_pki_root_ca_and_leaf_validation(pki_ca_authority, cert_factory, tmp_pat
     assert bc.ca is True
     assert bc.path_length == 2
 
-    leaf = cert_factory("admin-client.simulation", is_client=True)
+    leaf = cert_factory("admin-client.test", is_client=True)
     leaf_cert = leaf["cert"]
     leaf_bc = leaf_cert.extensions.get_extension_for_oid(x509.ExtensionOID.BASIC_CONSTRAINTS).value
     assert leaf_bc.ca is False
@@ -72,14 +60,8 @@ def test_pki_root_ca_and_leaf_validation(pki_ca_authority, cert_factory, tmp_pat
     leaf_eku = leaf_cert.extensions.get_extension_for_oid(x509.ExtensionOID.EXTENDED_KEY_USAGE).value
     assert ExtendedKeyUsageOID.CLIENT_AUTH in leaf_eku
 
-    ca_file = tmp_path / "ca.crt"
-    leaf_file = tmp_path / "leaf.crt"
-    ca_file.write_text(pki_ca_authority["cert_pem"], encoding="utf-8")
-    leaf_file.write_text(leaf["cert_pem"], encoding="utf-8")
-
-    validator = X509ChainValidator(ca_cert_path=str(ca_file))
-    valid, msg = validator.validate_certificate_chain(str(leaf_file))
-    assert valid is True, f"Chain validation failed: {msg}"
+    verified, _ = validate_x509_certificate_chain(leaf["cert_pem"], root_ca_input=pki_ca_authority["cert_pem"])
+    assert verified.serial_number == leaf_cert.serial_number
 
 
 # -----------------------------------------------------------------------------
@@ -172,7 +154,7 @@ def test_audit_hash_chaining_integrity():
     h1 = compute_audit_hash(ts_str, "admin", "127.0.0.1", "INIT", "core", "SUCCESS", details1_str, GENESIS_HASH)
     entry1 = MockAuditEntry(1, GENESIS_HASH, now, "admin", "INIT", "SUCCESS", details1_str, h1)
 
-    details2_str = json.dumps({"target": "bank_service"})
+    details2_str = json.dumps({"target": "vector-worker"})
     h2 = compute_audit_hash(ts_str, "operator", "127.0.0.1", "CONFIG_UPDATE", "core", "SUCCESS", details2_str, h1)
     entry2 = MockAuditEntry(2, h1, now, "operator", "CONFIG_UPDATE", "SUCCESS", details2_str, h2)
 
@@ -210,60 +192,6 @@ def test_caddyfile_ingress_invariants():
     assert "Strict-Transport-Security" in content
 
 
-# -----------------------------------------------------------------------------
-# 6. Banking Simulation Engine
-# -----------------------------------------------------------------------------
-def test_bank_transfer_nominal_execution(monkeypatch):
-    """
-    Tier 1 Feature: Banking Simulation Transfer Router.
-    Verifies successful transfer, balance updates, and signed bank receipt generation.
-    """
-    async def _test():
-        acc_sender = Account(
-            id="acc_1",
-            account_number="40817810000000000001",
-            client_id="client_1",
-            balance=Decimal("10000.00"),
-            currency="RUB",
-            status="active",
-        )
-        acc_receiver = Account(
-            id="acc_2",
-            account_number="40817810000000000002",
-            client_id="client_2",
-            balance=Decimal("2000.00"),
-            currency="RUB",
-            status="active",
-        )
-
-        session = AsyncMock()
-        session.scalar = AsyncMock(return_value=acc_receiver)
-        res_mock = MagicMock()
-        res_mock.scalars.return_value.all.return_value = [acc_sender, acc_receiver]
-        session.execute = AsyncMock(return_value=res_mock)
-        session.commit = AsyncMock()
-
-        monkeypatch.setattr("src.simulations.api.routers.bank.get_db", lambda: make_async_cm(session))
-
-        req = TransferRequest(
-            from_account_id="acc_1",
-            amount=Decimal("1500.00"),
-            transfer_type="account",
-            destination="40817810000000000002",
-            description="E2E test transfer",
-            idempotency_key="idem-test",
-        )
-
-        result = await transfer_money(req)
-
-        assert result["status"] == "success"
-        assert acc_sender.balance == Decimal("8500.00")
-        assert acc_receiver.balance == Decimal("3500.00")
-        assert "signed_receipt" in result
-        assert result["signed_receipt"]["receipt"]["action"] == "bank_transfer"
-        assert result["signed_receipt"]["signature"] is not None
-
-    asyncio.run(_test())
 
 
 # -----------------------------------------------------------------------------

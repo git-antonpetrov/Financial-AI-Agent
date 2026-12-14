@@ -67,7 +67,6 @@ class TransportKind(str, Enum):
 
     HTTP_MTLS = "http_mtls"
     LOCAL_SQLITE = "local_sqlite"
-    PAPER_ENGINE = "paper_engine"
     OFFICIAL_API = "official_api"
     MCP = "mcp"
     BROWSER = "browser"

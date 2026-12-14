@@ -119,7 +119,7 @@ def _resolve_environment(
             return ConnectionEnvironment(raw.strip().lower())
         except ValueError:
             return ConnectionEnvironment.CUSTOM
-    return ConnectionEnvironment.SIMULATION if service is not None else ConnectionEnvironment.LOCAL
+    return ConnectionEnvironment.CUSTOM if service is not None else ConnectionEnvironment.LOCAL
 
 
 def _raise_digital_error_from_tool_result(result: ToolExecutionResult, *, is_read: bool) -> NoReturn:

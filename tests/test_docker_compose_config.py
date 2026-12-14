@@ -7,36 +7,39 @@ import pytest
 import yaml
 
 
-def test_docker_compose_simulations_seeder_profile():
-    """
-    Проверяет, что сервис simulations-seeder изолирован профилем 'seed',
-    чтобы не запускаться автоматически и не перезаписывать данные БД при каждом docker compose up.
-    """
-    compose_path = Path(__file__).parent.parent / "docker-compose.yml"
-    assert compose_path.exists(), "docker-compose.yml не найден в корне проекта"
-
-    with open(compose_path, "r", encoding="utf-8") as f:
-        compose_data = yaml.safe_load(f)
-
-    assert "services" in compose_data
-    services = compose_data["services"]
-
-    # 1. Проверяем наличие simulations-seeder
-    assert "simulations-seeder" in services
-    seeder = services["simulations-seeder"]
-
-    # 2. Проверяем наличие профиля 'seed'
-    assert "profiles" in seeder, "simulations-seeder должен иметь секцию 'profiles'"
-    assert "seed" in seeder["profiles"], "simulations-seeder должен иметь профиль 'seed'"
-
-    # 3. Проверяем, что рабочие сервисы НЕ зависят от seeder
-    worker_services = ["bank-worker", "invest-worker", "digital-worker", "simulation-api"]
-    for s_name in worker_services:
-        if s_name in services:
-            deps = services[s_name].get("depends_on", [])
-            if isinstance(deps, dict):
-                deps = list(deps.keys())
-            assert "simulations-seeder" not in deps, f"Сервис {s_name} не должен зависеть от simulations-seeder"
+def test_storage_services_and_application_roles() -> None:
+    """Проверяет изоляцию хранилищ и передачу только собственных паролей прикладным ролям."""
+    root = Path(__file__).parent.parent
+    compose = yaml.safe_load((root / "docker-compose.yml").read_text("utf-8"))
+    services = compose["services"]
+    retired = {"bank-worker", "digital-worker", "invest-worker", "simulation-api", "simulations-seeder"}
+    assert retired.isdisjoint(services)
+    assert "simulation_net" not in compose["networks"]
+    for service in ("postgres-db", "minio", "redis", "chromadb", "pgadmin"):
+        assert services[service]["networks"] == ["data_net"]
+    for name, role, password in (
+        ("admin-server", "admin_app", "ADMIN_DB_PASSWORD"),
+        ("vector-worker", "vector_app", "VECTOR_DB_PASSWORD"),
+    ):
+        env = dict(item.split("=", 1) for item in services[name]["environment"])
+        assert env["POSTGRES_USER"] == role
+        assert env["POSTGRES_PASSWORD"] == "${" + password + ":?" + password + " is required}"
+        assert {"MINIO_KMS_SECRET_KEY", "ROOT_CA_PASSPHRASE", "POSTGRES_SUPERUSER"}.isdisjoint(env)
+        assert "env_file" not in services[name]
+        assert env["POSTGRES_SSLMODE"] == "verify-full"
+        for flag in ("MINIO_SECURE", "REDIS_SSL", "CHROMA_ENVELOPE_ENCRYPTION_ENABLED", "MINIO_SSE_ENABLED"):
+            assert env[flag] == "true"
+        assert env["CHROMA_ENVELOPE_KEY"] == "${CHROMA_ENVELOPE_KEY:-}"
+        if name == "vector-worker":
+            assert env["REDIS_PASSWORD"] == "${REDIS_VECTOR_PASSWORD:?REDIS_VECTOR_PASSWORD is required}"
+        else:
+            assert "REDIS_VECTOR_PASSWORD" not in env["REDIS_PASSWORD"]
+    assert services["vector-worker"]["depends_on"]["admin-server"]["condition"] == "service_healthy"
+    assert "agent_runtime_certs:/legacy-runtime:ro" in services["root-ca"]["volumes"]
+    for name, service in services.items():
+        if name != "root-ca":
+            assert not any(v.startswith("agent_runtime_certs:") for v in service.get("volumes", []))
+    assert "agent_runtime_rag_certs:/app/certs:ro" in services["agent-runtime"]["volumes"]
 
 
 def test_docker_compose_zero_trust_in_transit_encryption():
@@ -45,7 +48,7 @@ def test_docker_compose_zero_trust_in_transit_encryption():
     1. postgres-db запускается с ssl=on и примонтированными сертификатами;
     2. redis запускается с --tls-port 6379, --port 0 и сертификатами;
     3. minio монтирует certs/minio в /root/.minio/certs;
-    4. admin-server, vector-worker, simulation-api монтируют /certs и имеют включенный TLS.
+    4. admin-server, vector-worker монтируют /certs и имеют включенный TLS.
     """
     compose_path = Path(__file__).parent.parent / "docker-compose.yml"
     with open(compose_path, "r", encoding="utf-8") as f:
@@ -65,10 +68,13 @@ def test_docker_compose_zero_trust_in_transit_encryption():
 
     # 2. Redis
     redis_svc = services["redis"]
-    redis_cmd = redis_svc.get("command", "")
+    redis_cmd = " ".join(redis_svc["command"])
     assert "--tls-port 6379" in redis_cmd
     assert "--tls-protocols TLSv1.3" in redis_cmd
     assert "--port 0" in redis_cmd
+    assert "user vector_app reset on" in redis_cmd
+    assert "~document_tasks ~document_tasks_processing -@all +ping +rpoplpush +blmove +brpoplpush +lrem" in redis_cmd
+    assert "--requirepass" not in redis_cmd
     assert "--tls-cert-file /certs/redis.crt" in redis_cmd
     assert any("redis_certs:/certs:ro" in v or "certs_data:/certs:ro" in v for v in redis_svc.get("volumes", []))
 
@@ -81,12 +87,9 @@ def test_docker_compose_zero_trust_in_transit_encryption():
     admin_vols = services["admin-server"].get("volumes", [])
     assert any("admin_certs:/certs:ro" in v for v in admin_vols), "admin-server должен монтировать admin_certs:/certs:ro"
 
-    svc_vols = services["simulation-api"].get("volumes", [])
-    assert any("bank_certs:/certs:ro" in v for v in svc_vols), "simulation-api должен монтировать bank_certs:/certs:ro"
     assert "CRL_PATH=/certs/ca.crl" in services["admin-server"].get("environment", [])
-    assert "CRL_PATH=/certs/ca.crl" in services["simulation-api"].get("environment", [])
 
-    for s_name in ["vector-worker", "invest-worker", "digital-worker", "bank-worker"]:
+    for s_name in ["vector-worker"]:
         svc_vols = services[s_name].get("volumes", [])
         assert any("ca_public:/certs:ro" in v for v in svc_vols), f"{s_name} должен монтировать ca_public:/certs:ro"
 
@@ -118,10 +121,10 @@ def test_docker_compose_root_ca_service_and_pki_network():
     assert "certs_data" in compose_data.get("volumes", {})
 
 
-def test_docker_compose_six_isolated_networks():
+def test_docker_compose_five_isolated_networks():
     """
-    Проверяет сетевую топологию Defense-in-Depth / Zero-Trust (6 подсетей):
-    - Наличие pki_net, edge_net, admin_backend_net, data_net, simulation_net, agent_runtime_net;
+    Проверяет сетевую топологию Defense-in-Depth / Zero-Trust (5 подсетей):
+    - Наличие pki_net, edge_net, admin_backend_net, data_net, agent_runtime_net;
     - Строгая изоляция: pki_net и data_net имеют флаг internal: true;
     - Изоляция Root CA: ни один другой сервис не подключен к pki_net;
     - Сеть agent_runtime_net обеспечивает выход к Vertex AI и содержит только caddy и agent-runtime.
@@ -136,7 +139,6 @@ def test_docker_compose_six_isolated_networks():
         "edge_net",
         "admin_backend_net",
         "data_net",
-        "simulation_net",
         "agent_runtime_net",
     }
     for net_name in required_nets:
@@ -190,7 +192,7 @@ def test_docker_compose_caddy_and_volumes_configuration():
         caddy_nets = list(caddy_nets.keys())
     assert "edge_net" in caddy_nets
     assert "admin_backend_net" in caddy_nets
-    assert "simulation_net" in caddy_nets
+    assert "simulation_net" not in caddy_nets
     assert "agent_runtime_net" in caddy_nets
     assert "data_net" not in caddy_nets
     assert "pki_net" not in caddy_nets
@@ -208,7 +210,7 @@ def test_docker_compose_caddy_and_volumes_configuration():
     vols = compose_data.get("volumes", {})
     for vol in [
         "root_ca_data", "postgres_data", "redis_data", "chroma_data", "minio_data",
-        "caddy_data", "caddy_config", "ca_public", "admin_certs", "bank_certs",
+        "caddy_data", "caddy_config", "ca_public", "admin_certs",
         "caddy_internal_certs", "agent_runtime_certs", "agent_runtime_data",
     ]:
         assert vol in vols, f"Том {vol} должен быть объявлен в volumes"
@@ -248,7 +250,7 @@ def test_docker_compose_root_ca_race_condition_protection():
     services = compose_data["services"]
     dependent_on_ca = [
         "postgres-db", "redis", "minio", "admin-server", "vector-worker",
-        "simulation-api", "bank-worker", "invest-worker", "digital-worker", "caddy",
+        "caddy",
         "agent-runtime",
     ]
     for s_name in dependent_on_ca:
@@ -282,7 +284,6 @@ def test_docker_compose_admin_client_key_isolation():
     """
     SEC-02: Проверяет, что закрытый ключ супер-администратора (admin_client.key)
     НЕ монтируется в прикладные сервисы платформы.
-    Сервисы simulation-api, workers, seeder получают только ca.crt или свои сервисные сертификаты.
     """
     compose_path = Path(__file__).parent.parent / "docker-compose.yml"
     with open(compose_path, "r", encoding="utf-8") as f:
@@ -290,8 +291,7 @@ def test_docker_compose_admin_client_key_isolation():
 
     services = compose_data["services"]
     app_services = [
-        "simulation-api", "bank-worker", "invest-worker", "digital-worker",
-        "simulations-seeder", "admin-server", "vector-worker", "caddy", "agent-runtime",
+        "admin-server", "vector-worker", "caddy", "agent-runtime",
     ]
     for s_name in app_services:
         vols = services[s_name].get("volumes", [])
@@ -349,12 +349,7 @@ def test_vector_worker_does_not_receive_proxy_secret():
 
     admin_env = services["admin-server"]["environment"]
     assert any("PROXY_INTERNAL_SECRET" in item for item in admin_env)
-    assert "env_file" in services["admin-server"]
-
-    simulation_env = services["simulation-api"]["environment"]
-    assert any("PROXY_INTERNAL_SECRET" in item for item in simulation_env)
-    assert "simulation_net" in services["redis"]["networks"]
-    assert "simulation_net" in services["simulation-api"]["networks"]
+    assert "env_file" not in services["admin-server"]
 
 
 def test_caddy_mounts_platform_cert_on_docker_addresses():
@@ -378,17 +373,14 @@ def test_caddy_mounts_platform_cert_on_docker_addresses():
 
     assert caddy["networks"]["edge_net"]["ipv4_address"] == "10.90.10.10"
     assert caddy["networks"]["admin_backend_net"]["ipv4_address"] == "10.90.20.10"
-    assert caddy["networks"]["simulation_net"]["ipv4_address"] == "10.90.30.10"
     assert caddy["networks"]["agent_runtime_net"]["ipv4_address"] == "10.90.40.10"
     edge_priority = caddy["networks"]["edge_net"]["gw_priority"]
     assert edge_priority > caddy["networks"]["admin_backend_net"]["gw_priority"]
-    assert edge_priority > caddy["networks"]["simulation_net"]["gw_priority"]
     assert edge_priority > caddy["networks"]["agent_runtime_net"]["gw_priority"]
 
     networks = compose_data["networks"]
     assert networks["edge_net"]["ipam"]["config"][0]["gateway"] == "10.90.10.1"
     assert networks["admin_backend_net"]["ipam"]["config"][0]["gateway"] == "10.90.20.1"
-    assert networks["simulation_net"]["ipam"]["config"][0]["gateway"] == "10.90.30.1"
     assert networks["agent_runtime_net"]["ipam"]["config"][0]["gateway"] == "10.90.40.1"
 
 
@@ -429,10 +421,10 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
         "connector_api_socket:/app/connectors/api:ro",
         "connector_mcp_socket:/app/connectors/mcp:ro",
         "connector_browser_socket:/app/connectors/browser:ro",
-        "agent_runtime_certs:/app/certs:ro",
+        "agent_runtime_rag_certs:/app/certs:ro",
         "./data:/app/data:ro",
     ]
-    assert "simulation-api" in services
+    assert "simulation-api" not in services
     assert runtime["depends_on"]["root-ca"]["condition"] == "service_completed_successfully"
     assert runtime["depends_on"]["caddy"]["condition"] == "service_healthy"
     assert runtime["depends_on"]["admin-server"]["condition"] == "service_healthy"
@@ -458,25 +450,6 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
         "AGENT_RUNTIME_RAG_CLIENT_CERT=",
         "AGENT_RUNTIME_RAG_CLIENT_KEY=",
         "AGENT_RUNTIME_RAG_SERVER_CERT=",
-        "AGENT_RUNTIME_BANK_PROVIDER=",
-        "AGENT_RUNTIME_BANK_URL=",
-        "AGENT_RUNTIME_BANK_CA=",
-        "AGENT_RUNTIME_BANK_CLIENT_CERT=",
-        "AGENT_RUNTIME_BANK_CLIENT_KEY=",
-        "AGENT_RUNTIME_BANK_SERVER_CERT=",
-        "AGENT_RUNTIME_INVEST_PROVIDER=",
-        "AGENT_RUNTIME_INVEST_URL=",
-        "AGENT_RUNTIME_INVEST_CA=",
-        "AGENT_RUNTIME_INVEST_CLIENT_CERT=",
-        "AGENT_RUNTIME_INVEST_CLIENT_KEY=",
-        "AGENT_RUNTIME_INVEST_SERVER_CERT=",
-        "AGENT_RUNTIME_INVEST_PAPER_ENABLED=",
-        "AGENT_RUNTIME_DIGITAL_PROVIDER=",
-        "AGENT_RUNTIME_DIGITAL_URL=",
-        "AGENT_RUNTIME_DIGITAL_CA=",
-        "AGENT_RUNTIME_DIGITAL_CLIENT_CERT=",
-        "AGENT_RUNTIME_DIGITAL_CLIENT_KEY=",
-        "AGENT_RUNTIME_DIGITAL_SERVER_CERT=",
         "GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json",
         "VERTEX_PROJECT=",
         "VERTEX_LOCATION=",
@@ -486,26 +459,14 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
         assert any(item.startswith(prefix) for item in runtime_env), prefix
 
     assert "AGENT_RUNTIME_RAG_PROVIDER=${AGENT_RUNTIME_RAG_PROVIDER:-}" in runtime_env
-    for domain in ("BANK", "INVEST", "DIGITAL"):
-        for suffix in ("PROVIDER", "READ_ONLY", "URL", "CA", "CLIENT_CERT", "CLIENT_KEY", "SERVER_CERT"):
-            var_name = f"AGENT_RUNTIME_{domain}_{suffix}"
-            expected_entry = f"{var_name}=${{{var_name}:-}}"
-            assert expected_entry in runtime_env, expected_entry
-    assert "AGENT_RUNTIME_INVEST_PAPER_ENABLED=${AGENT_RUNTIME_INVEST_PAPER_ENABLED:-}" in runtime_env
-
-    sim_env_items = [
-        item for item in runtime_env
-        if item.startswith(("AGENT_RUNTIME_BANK_", "AGENT_RUNTIME_INVEST_", "AGENT_RUNTIME_DIGITAL_"))
-    ]
-    assert sim_env_items
-    for item in sim_env_items:
-        assert "simulation-api.internal" not in item
-        assert "runtime_sim" not in item
-        assert "/app/certs/" not in item
+    assert not any(
+        item.startswith(("AGENT_RUNTIME_BANK_", "AGENT_RUNTIME_INVEST_", "AGENT_RUNTIME_DIGITAL_"))
+        for item in runtime_env
+    )
 
     pg_test = " ".join(str(part) for part in services["postgres-db"]["healthcheck"]["test"])
     assert "/var/run/postgresql/.app_roles_ready" in pg_test
-    assert "pg_isready" in pg_test
+    assert "PGSSLMODE=verify-full" in pg_test and "psql -h" in pg_test.replace("-X ", "")
 
     assert services["minio"]["image"] == "${MINIO_IMAGE:-elestio/minio:latest}"
 
@@ -540,15 +501,15 @@ def test_vertex_services_use_adc_and_public_tls_roots():
 
 
 def test_docker_compose_passes_admin_domains_and_cors_origins():
-    """Проверяет передачу настраиваемых доменов в PKI, Caddy и оба API."""
+    """Проверяет передачу настраиваемых доменов в PKI, Caddy и API."""
     compose_path = Path(__file__).parent.parent / "docker-compose.yml"
     services = yaml.safe_load(compose_path.read_text(encoding="utf-8"))["services"]
 
-    for name in ("root-ca", "admin-server", "simulation-api", "caddy"):
+    for name in ("root-ca", "admin-server", "caddy"):
         environment = services[name]["environment"]
         assert "ADMIN_DOMAIN=${ADMIN_DOMAIN:-admin.fin-ai-agent.ru}" in environment
         assert "ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}" in environment
-        if name in {"admin-server", "simulation-api"}:
+        if name == "admin-server":
             assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}" in environment
 
 
@@ -570,36 +531,19 @@ def test_env_example_has_no_duplicate_keys() -> None:
     assert "EMBEDDING_MODEL_NAME=gemini-embedding-2" not in content.splitlines()
     for stage3_key in (
         "AGENT_RUNTIME_RAG_PROVIDER",
-        "AGENT_RUNTIME_BANK_PROVIDER",
-        "AGENT_RUNTIME_BANK_READ_ONLY",
-        "AGENT_RUNTIME_INVEST_PROVIDER",
-        "AGENT_RUNTIME_INVEST_READ_ONLY",
-        "AGENT_RUNTIME_INVEST_PAPER_ENABLED",
-        "AGENT_RUNTIME_DIGITAL_PROVIDER",
-        "AGENT_RUNTIME_DIGITAL_READ_ONLY",
+        "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "AGENT_RUNTIME_CONNECTOR_KEY",
     ):
         assert stage3_key in seen, f"Отсутствует ключ Stage 3: {stage3_key}"
 
 
 def test_docker_compose_env_files_optional_without_physical_dotenv() -> None:
-    """Проверяет необязательность .env в env_file и наличие всех обязательных ссылок в .env.example."""
+    """Проверяет отсутствие env_file и наличие всех обязательных ссылок в .env.example."""
     root = Path(__file__).parent.parent
     compose_text = (root / "docker-compose.yml").read_text(encoding="utf-8")
     compose_data = yaml.safe_load(compose_text)
     services = compose_data["services"]
 
-    admin_env_file = services["admin-server"]["env_file"]
-    assert admin_env_file == [{"path": ".env", "required": False}]
-
-    for svc_name, svc_conf in services.items():
-        if "env_file" not in svc_conf:
-            continue
-        env_files = svc_conf["env_file"]
-        assert isinstance(env_files, list), f"{svc_name}: env_file должен быть списком"
-        for entry in env_files:
-            assert isinstance(entry, dict), f"{svc_name}: запись env_file должна быть объектом с required: false"
-            if entry.get("path") == ".env":
-                assert entry.get("required") is False, f"{svc_name}: .env должен иметь required: false"
+    assert not any("env_file" in service for service in services.values())
 
     env_keys = {
         line.split("=", 1)[0].strip()

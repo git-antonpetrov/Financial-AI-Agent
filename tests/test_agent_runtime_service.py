@@ -157,6 +157,8 @@ def test_worker_failure_stops_http_server(issuer: Ed25519PrivateKey) -> None:
 
 def _bank_execution(**kwargs: object) -> dict:
     """Исполняет банковский граф с отдельным счётчиком обращений к учебному инструменту."""
+    from functools import partial
+    from src.agent_runtime.adapters.wiring import build_runtime_tool_context
     from tests.test_agent_runtime_bank import FakeBankService, StubBankModel
 
     class RecordingBank(FakeBankService):
@@ -182,7 +184,10 @@ def _bank_execution(**kwargs: object) -> dict:
     })
     with (
         patch.object(execution, "VertexModel", return_value=StubBankModel(intent)),
-        patch.object(execution.HttpBankClient, "from_env", return_value=RecordingBank(client_id="alice")),
+        patch.object(
+            execution, "build_runtime_tool_context",
+            partial(build_runtime_tool_context, bank_service=RecordingBank(client_id="alice")),
+        ),
     ):
         return execution.execute(**kwargs)
 
