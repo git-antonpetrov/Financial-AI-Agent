@@ -425,10 +425,6 @@ def setup_vds(
         "MINIO_ACCESS_KEY": ("minio_access_key_placeholder", lambda: secrets.token_hex(12)),
         "MINIO_SECRET_KEY": ("minio_secret_key_placeholder", lambda: secrets.token_urlsafe(32)),
         "CHROMA_AUTH_TOKEN": ("chroma_token_secret_placeholder", lambda: secrets.token_urlsafe(24)),
-        "AGENT_DIGITAL_BOOTSTRAP_TOKEN": ("bootstrap_token_digital_agent_secret", lambda: secrets.token_urlsafe(32)),
-        "AGENT_BANK_BOOTSTRAP_TOKEN": ("bootstrap_token_bank_agent_secret", lambda: secrets.token_urlsafe(32)),
-        "AGENT_INVEST_BOOTSTRAP_TOKEN": ("bootstrap_token_invest_agent_secret", lambda: secrets.token_urlsafe(32)),
-        "AGENT_MAIN_BOOTSTRAP_TOKEN": ("bootstrap_token_main_agent_secret", lambda: secrets.token_urlsafe(32)),
         "PROXY_INTERNAL_SECRET": ("change_this_proxy_internal_secret", lambda: secrets.token_urlsafe(32)),
         "CONTENTAI_PASSWORD": ("contentai_password", lambda: secrets.token_urlsafe(24)),
     }

@@ -103,3 +103,11 @@ def test_public_site_presents_platform_certificate_and_rejects_bank_client():
     assert "header_up -X-Edge-Client-Subject" in content
     assert "string({http.request.tls.client.subject})" not in content
     assert "abort @retired_client" in content
+
+
+def test_runtime_reports_and_topics_are_internal() -> None:
+    """Ограничивает доступ к служебным операциям внутренним входом Caddy."""
+    edge, internal = load_caddyfile().split("admin-server.internal {", 1)
+    assert "@runtime_internal path_regexp (?i)^/+api/+v1/+rag/+(runtime-report|requests)/*$" in edge
+    assert edge.index("respond @runtime_internal 404") < edge.index("reverse_proxy admin-server")
+    assert "@runtime_internal" not in internal

@@ -91,14 +91,45 @@ class _Link(_Record):
     port: int = Field(ge=1, le=65535)
     connections: int = Field(ge=1, le=65535)
     expected: bool
+    source_container: _Name | None = None
+    target_container: _Name | None = None
+    source_network: _Name | None = None
+    target_network: _Name | None = None
 
 
 class _Event(_Record):
-    """Принимает только классификацию события без исходного текста."""
+    """Принимает классификацию и безопасные фрагменты известных сообщений."""
 
     at: AwareDatetime
     service: _Name
     level: Literal["info", "warning", "error"]
+    message: Literal[
+        "IP changed from [redacted] to [redacted] by [redacted]/dns",
+        "Server [redacted] is DOWN",
+        "Server [redacted] is UP",
+        "Backend [redacted] has no server available",
+        "Application startup complete",
+        "Application shutdown complete",
+        "Database system is ready to accept connections",
+        "Ready to accept connections",
+        "Certificate verify failed",
+        "TLS handshake error",
+        "TLS failure",
+        "Authentication failed",
+        "Permission denied",
+        "Connection refused",
+        "Connection reset by peer",
+        "Connection timed out",
+        "Too many connections",
+        "No space left on device",
+        "Out of memory",
+        "Checkpoint complete",
+        "Checkpoint starting",
+        "Background saving terminated with success",
+        "DB saved on disk",
+        "Server started",
+        "Shutting down",
+    ] | None = None
     category: Literal[
         "startup", "shutdown", "health", "auth", "tls", "connection",
         "timeout", "failure", "warning", "activity",
@@ -114,6 +145,22 @@ class _Enclave(_Record):
     no_new_privileges: bool
     cap_drop_all: bool
     seccomp: bool
+    manifest_verified: bool | None = None
+    manifest_sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")] | None = None
+    allowed_connections: list[Annotated[str, Field(pattern=(
+        r"^(?:postgres-db:5432|admin-server\.internal:443|oauth2\.googleapis\.com:443|"
+        r"(?:[a-z0-9-]{1,32}-)?aiplatform\.googleapis\.com:443|127\.0\.0\.1:1700[0-3])$"
+    ))]] = Field(default_factory=list, max_length=12)
+
+    @model_validator(mode="after")
+    def validate_manifest(self) -> Self:
+        """Показывает каналы только для проверенного манифеста запущенного процесса."""
+        if self.manifest_verified:
+            if self.mode != "gramine-direct" or not self.manifest_sha256 or not self.allowed_connections:
+                raise ValueError("Неполная проверка манифеста")
+        elif self.manifest_sha256 or self.allowed_connections:
+            raise ValueError("Не подтверждён манифест")
+        return self
 
 
 class Snapshot(_Record):
@@ -147,7 +194,21 @@ class Snapshot(_Record):
             raise ValueError("Счётчик неопознанных сокетов не соответствует доступности TCP")
         if any(link.source not in running or link.target not in running for link in self.links):
             raise ValueError("Связь с отсутствующим или остановленным сервисом")
-        if len({(link.source, link.target, link.port) for link in self.links}) != len(self.links):
+        instances = {item.container: item for item in self.services if item.state == "running"}
+        pairs = set()
+        for link in self.links:
+            endpoints = (link.source_container, link.target_container, link.source_network, link.target_network)
+            if any(endpoints):
+                source = instances.get(link.source_container)
+                target = instances.get(link.target_container)
+                if (
+                    not source or not target or source == target
+                    or source.service != link.source or target.service != link.target
+                    or link.source_network not in source.networks or link.target_network not in target.networks
+                ):
+                    raise ValueError("Нет подтверждённой сетевой привязки соединения")
+            pairs.add((link.source, link.target, link.port, *endpoints))
+        if len(pairs) != len(self.links):
             raise ValueError("Дублирование направления TCP")
         observed = {item.service for item in self.services if item.logs_available}
         if any(event.service not in observed for event in self.events):

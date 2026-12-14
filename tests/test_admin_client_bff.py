@@ -331,7 +331,7 @@ def test_remote_admin_client_transparent_rtr():
             return mock_resp_200
 
     with patch.object(client.session, "request", side_effect=mock_request):
-        resp = client.request("GET", "/api/agents")
+        resp = client.request("GET", "/api/agent-requests")
         assert resp.status_code == 200
         assert client.access_token == "new_fresh_access_token"
         assert client.refresh_token == "new_fresh_refresh_token"
@@ -356,7 +356,7 @@ def test_remote_admin_client_session_expiration():
 
     with patch.object(client.session, "request", side_effect=mock_request):
         with pytest.raises(SessionExpiredError):
-            client.request("GET", "/api/agents")
+            client.request("GET", "/api/agent-requests")
 
         # Сессия должна быть сброшена
         assert client.is_authenticated() is False
@@ -398,7 +398,7 @@ def test_frontend_zero_trust_strict_static_analysis():
     )
     for forbidden in ("new HttpClient", "access_token", "refresh_token", "contentai_password", "/api/config/contentai"):
         assert forbidden not in screens
-    for endpoint in ("auth/login", "auth/status", "agents", "agent-requests", "process"):
+    for endpoint in ("auth/login", "auth/status", "monitoring", "agent-requests", "process"):
         assert f"/api/local/{endpoint}" in screens
     assert "http://127.0.0.1:{port}/" in transport
     assert "X-Local-Secret" in transport and "?secret=" not in transport

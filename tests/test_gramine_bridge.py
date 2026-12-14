@@ -1,6 +1,7 @@
 """Проверяет ограничения нативного моста между UDS и процессом Gramine."""
 
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 import socket
@@ -10,7 +11,37 @@ import sys
 import pytest
 import yaml
 
+from src.agent_runtime import probe
 from src.agent_runtime.enclave import bridge
+
+
+def test_health_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сверяет объявленные каналы и обнаруживает изменение даже в списке доверенных файлов."""
+    template = Path(bridge.__file__).with_name("runtime.manifest").read_bytes()
+    manifest = tmp_path / "runtime.manifest"
+    start = tmp_path / "start"
+    monkeypatch.setattr(probe, "_MANIFEST", manifest)
+    monkeypatch.setattr(probe, "_START_HASH", start)
+    monkeypatch.setenv("VERTEX_LOCATION", "global")
+    manifest.write_bytes(template + b"\nsgx.trusted_files = []\n")
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    start.write_text(digest, encoding="ascii")
+    assert probe._manifest_report() == {
+        "verified": True, "sha256": digest,
+        "connections": [
+            "postgres-db:5432", "admin-server.internal:443", "oauth2.googleapis.com:443",
+            "aiplatform.googleapis.com:443", "127.0.0.1:17000", "127.0.0.1:17001",
+            "127.0.0.1:17002", "127.0.0.1:17003",
+        ],
+    }
+    monkeypatch.setenv("VERTEX_LOCATION", "us-east1")
+    assert "us-east1-aiplatform.googleapis.com:443" in probe._manifest_report()["connections"]
+    manifest.write_bytes(template + b"\nsgx.trusted_files = [\"file:/tmp\"]\n")
+    assert probe._manifest_report() == {"verified": False}
+    manifest.write_bytes(template.replace(b"postgres-db:5432", b"unexpected:5432"))
+    start.write_text(hashlib.sha256(manifest.read_bytes()).hexdigest(), encoding="ascii")
+    with pytest.raises(ValueError, match="Неизвестный канал"):
+        probe._manifest_report()
 
 
 def test_compose_bounds_gramine() -> None:

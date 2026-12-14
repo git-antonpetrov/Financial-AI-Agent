@@ -35,7 +35,6 @@ from security import (
     create_access_token,
     decode_access_token,
     get_current_admin,
-    verify_agent_jwt,
     encrypt_data_at_rest,
     decrypt_data_at_rest,
     derive_key,
@@ -142,9 +141,6 @@ def test_sec10_strict_security_forbids_default_passwords():
         ("DATA_ENCRYPTION_KEY", "0123456789abcdef" * 4),
         ("MINIO_KMS_SECRET_KEY", "financial-kms-key:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="),
         ("ADMIN_TOTP_SECRET", "JBSWY3DPEHPK3PXP"),
-        ("AGENT_BANK_BOOTSTRAP_TOKEN", "bootstrap_token_bank_agent_secret"),
-        ("AGENT_ORACLE_BOOTSTRAP_TOKEN", "bootstrap_token_oracle_agent_secret"),
-        ("ORACLE_BOOTSTRAP_TOKEN", "bootstrap_token_oracle_secret"),
     ],
 )
 def test_sec10_strict_security_rejects_example_placeholders(name, value):
@@ -170,12 +166,6 @@ def test_sec10_strict_security_rejects_example_placeholders(name, value):
         "MINIO_ACCESS_KEY": "unit-minio-access",
         "MINIO_SECRET_KEY": "unit-minio-secret",
         "CHROMA_AUTH_TOKEN": "unit-chroma-token",
-        "AGENT_DIGITAL_BOOTSTRAP_TOKEN": "unit-bootstrap-digital",
-        "AGENT_BANK_BOOTSTRAP_TOKEN": "unit-bootstrap-bank",
-        "AGENT_INVEST_BOOTSTRAP_TOKEN": "unit-bootstrap-invest",
-        "AGENT_MAIN_BOOTSTRAP_TOKEN": "unit-bootstrap-main",
-        "ORACLE_BOOTSTRAP_TOKEN": "unit-bootstrap-oracle",
-        "AGENT_ORACLE_BOOTSTRAP_TOKEN": "unit-bootstrap-oracle-agent",
     }
     env[name] = value
     with patch.dict(os.environ, env):
@@ -268,9 +258,6 @@ def test_sec16_jwt_decode_requires_exp():
     tok = jwt.encode(payload_no_exp, settings.PRIVATE_KEY, algorithm=settings.ALGORITHM)
     with pytest.raises(jwt.MissingRequiredClaimError):
         decode_access_token(tok)
-
-    # Для токенов агентов токен без exp также возвращает None
-    assert verify_agent_jwt(tok, settings.PUBLIC_KEY) is None
 
 
 # --- SEC-26: Деривация ключей derive_key (PBKDF2 / HKDF / SHA-256) ---

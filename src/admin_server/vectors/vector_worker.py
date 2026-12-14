@@ -7,6 +7,8 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
+
 import chromadb
 import urllib3
 import yaml
@@ -350,6 +352,15 @@ def mark_document_repealed(short_name: str, agent_name: str, message: str = ""):
             pool.putconn(conn, close=True)
 
 
+def _record_progress() -> None:
+    """Обновляет время ответа Redis или обработки пакета в tmpfs контейнера."""
+    try:
+        Path("/run/vector-health/progress").touch()
+    except OSError:
+        # При недоступности метки Docker покажет сбой. Взятую задачу надо обработать.
+        pass
+
+
 def get_embeddings_google(texts: list[str]) -> list[list[float]]:
     """
     Отправляет батч текстов к Vertex AI (через прокси) для получения эмбеддингов.
@@ -597,6 +608,7 @@ def process_task(task: dict):
                     )
 
                     embeddings = get_embeddings_google(batch_chunks)
+                    _record_progress()
                     ids = [f"{short_name}_chunk_{i + j}" for j in range(len(batch_chunks))]
                     metadatas = [metadata.copy() for _ in batch_chunks]
 
@@ -718,6 +730,7 @@ def main() -> None:
         try:
             # Атомарное получение задачи с помещением в PROCESSING_QUEUE_NAME
             message_json = fetch_task_reliable()
+            _record_progress()
             if not message_json:
                 continue
 

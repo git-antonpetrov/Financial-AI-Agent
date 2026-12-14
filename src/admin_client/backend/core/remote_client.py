@@ -478,52 +478,22 @@ class RemoteAdminClient:
             break
         raise RemoteClientError("Сервер не вернул отчёт")
 
-    # --- МЕТОДЫ УПРАВЛЕНИЯ АГЕНТАМИ ---
-
-    def get_agents(self) -> list[dict[str, Any]]:
-        """Возвращает список всех зарегистрированных агентов системы."""
-        resp = self.request("GET", "/api/agents")
-        resp.raise_for_status()
-        return resp.json()
-
-    def suspend_agent(self, agent_name: str) -> dict[str, Any]:
-        """Приостанавливает операции указанного агента."""
-        resp = self.request("POST", f"/api/agents/{agent_name}/suspend")
-        resp.raise_for_status()
-        return resp.json()
-
-    def reactivate_agent(self, agent_name: str) -> dict[str, Any]:
-        """Возобновляет работу приостановленного агента."""
-        resp = self.request("POST", f"/api/agents/{agent_name}/reactivate")
-        resp.raise_for_status()
-        return resp.json()
-
-    def revoke_agent(self, agent_name: str, kid: str | None = None, reason: str = "Compromised") -> dict[str, Any]:
-        """Отзывает криптографический ключ агента (Instant Revocation)."""
-        resp = self.request(
-            "POST",
-            f"/api/agents/{agent_name}/revoke",
-            json={"agent_name": agent_name, "kid": kid, "reason": reason},
-        )
-        resp.raise_for_status()
-        return resp.json()
-
     # --- МЕТОДЫ УПРАВЛЕНИЯ ЗАЯВКАМИ НА ДОКУМЕНТЫ ---
 
     def get_agent_requests(self) -> list[dict[str, Any]]:
-        """Возвращает список заявок на нормативные документы от агентов."""
+        """Возвращает список заявок на нормативные документы от ядра."""
         resp = self.request("GET", "/api/agent-requests")
         resp.raise_for_status()
         return resp.json()
 
     def approve_agent_requests(self, request_ids: list[int]) -> dict[str, Any]:
-        """Одобряет выбранные заявки агентов на документы."""
+        """Одобряет выбранные заявки на пополнение RAG."""
         resp = self.request("POST", "/api/agent-requests/approve", json={"request_ids": request_ids})
         resp.raise_for_status()
         return resp.json()
 
     def reject_agent_requests(self, request_ids: list[int]) -> dict[str, Any]:
-        """Отклоняет выбранные заявки агентов."""
+        """Отклоняет выбранные заявки на пополнение RAG."""
         resp = self.request("POST", "/api/agent-requests/reject", json={"request_ids": request_ids})
         resp.raise_for_status()
         return resp.json()
@@ -544,28 +514,6 @@ class RemoteAdminClient:
         with self._lock:
             self._contentai_cache = cfg
         return cfg
-
-    # --- МЕТОДЫ УПРАВЛЕНИЯ КЛЮЧАМИ АГЕНТОВ ---
-
-    def get_agent_keys(self, agent_name: str) -> list[dict[str, Any]]:
-        """Возвращает историю и текущее состояние публичных ключей агента."""
-        resp = self.request("GET", f"/api/agents/{agent_name}/keys")
-        resp.raise_for_status()
-        return resp.json()
-
-    def rotate_agent_key(self, agent_name: str, new_public_key: str, ttl_days: int = 90) -> dict[str, Any]:
-        """Выполняет принудительную ротацию публичного ключа агента."""
-        resp = self.request(
-            "POST",
-            f"/api/agents/{agent_name}/rotate",
-            json={
-                "agent_name": agent_name,
-                "new_public_key": new_public_key,
-                "ttl_days": ttl_days,
-            },
-        )
-        resp.raise_for_status()
-        return resp.json()
 
     # --- МЕТОДЫ АУДИТА И КРИПТОГРАФИЧЕСКОГО КОНТРОЛЯ ЦЕЛОСТНОСТИ ---
 

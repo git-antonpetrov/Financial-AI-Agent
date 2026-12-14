@@ -293,45 +293,22 @@ def test_local_auth_login_and_status():
         mock_logout.assert_called_once()
 
 
-def test_local_agent_endpoints_unauthorized_and_authorized():
-    """Проверяет эндпоинты управления агентами и заявками через BFF."""
+def test_local_request_endpoints_unauthorized_and_authorized():
+    """Проверяет эндпоинты управления заявками через BFF."""
     from fastapi.testclient import TestClient
     import main
 
     client = TestClient(main.app, headers={"X-Local-Secret": IPC_SECRET})
 
-    # 1. Запрос к агентам без авторизации возвращает 401
+    # 1. Запрос списка заявок без авторизации возвращает 401
     with patch.object(main.remote_client, "is_authenticated", return_value=False):
-        res_unauth = client.get("/api/local/agents")
+        res_unauth = client.get("/api/local/agent-requests")
         assert res_unauth.status_code == 401
         assert "not authenticated" in res_unauth.text
 
     # 2. Авторизованные вызовы
     with patch.object(main.remote_client, "is_authenticated", return_value=True):
-        # Список агентов
-        with patch.object(main.remote_client, "get_agents", return_value=[{"name": "bank", "status": "active"}]):
-            res_agents = client.get("/api/local/agents")
-            assert res_agents.status_code == 200
-            assert res_agents.json() == [{"name": "bank", "status": "active"}]
-
-        # Suspend
-        with patch.object(main.remote_client, "suspend_agent", return_value={"status": "suspended"}):
-            res_suspend = client.post("/api/local/agents/bank/suspend")
-            assert res_suspend.status_code == 200
-            assert res_suspend.json()["status"] == "suspended"
-
-        # Reactivate
-        with patch.object(main.remote_client, "reactivate_agent", return_value={"status": "active"}):
-            res_reactivate = client.post("/api/local/agents/bank/reactivate")
-            assert res_reactivate.status_code == 200
-            assert res_reactivate.json()["status"] == "active"
-
-        # Revoke
-        with patch.object(main.remote_client, "revoke_agent", return_value={"status": "revoked"}):
-            res_revoke = client.post("/api/local/agents/bank/revoke", json={"reason": "Compromised"})
-            assert res_revoke.status_code == 200
-            assert res_revoke.json()["status"] == "revoked"
-
+        assert client.get("/api/local/agents").status_code == 404
         # Agent requests
         with patch.object(main.remote_client, "get_agent_requests", return_value=[{"id": 1, "agent": "invest"}]):
             res_reqs = client.get("/api/local/agent-requests")

@@ -3,6 +3,12 @@
 import hashlib
 import json
 
+REPORT_PATH = "/api/v1/rag/runtime-report"
+REQUEST_PATH = "/api/v1/rag/requests"
+TOPICS = ("115-ФЗ", "152-ФЗ", "161-ФЗ", "353-ФЗ", "395-1", "39-ФЗ", "177-ФЗ", "259-ФЗ")
+SUBGRAPHS = ("rag", "bank", "invest", "digital", "analytics")
+
+
 _PROTOCOL = "rag-read-v1"
 
 

@@ -216,7 +216,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Перестраивает общую навигацию и область открытого раздела.</summary>
     private void Render()
     {
-        connectionText = workCount = null;
+        connectionText = null;
         if (warning.Parent is Panel oldPanel) oldPanel.Children.Remove(warning);
         var layout = new DockPanel();
         var language = Btn(T("EN", "RU"), () =>
@@ -267,11 +267,12 @@ public sealed partial class MainWindow : Window
             Section.Resources or Section.Services or Section.Network or Section.Logs or Section.Checks or Section.Enclave
                 => (SectionTitle(section), MonitoringHint(section), MonitoringPanel(section)),
             Section.Catalog => (SectionTitle(section), T("Документы в базе и история поступления заявок на индексацию и удаление.", "Documents and the history of indexing and deletion requests."), CatalogPage()),
-            Section.Documents => (SectionTitle(section), T("Выбери коллекцию агента и добавь документы в базу знаний.", "Choose an agent collection and add files to the knowledge base."), DocumentsPage()),
+            Section.Documents => (SectionTitle(section), T("Выбери коллекцию и добавь документы в базу знаний.", "Choose a collection and add files to the knowledge base."), DocumentsPage()),
             Section.Requests => (SectionTitle(section), T("Проверь обоснования и прикрепи документы перед одобрением.", "Review the requests and attach documents to approve them."), RequestsPage()),
             _ => (SectionTitle(section), T("Последние действия и проверка целостности журнала.", "Recent actions and verification of the audit chain."), AuditPage())
         };
-        var heading = Stack(LabelText(title, 32), LabelText(subtitle, 16, "Muted"));
+        var heading = subtitle.Length == 0 ? Stack(LabelText(title, 32))
+            : Stack(LabelText(title, 32), LabelText(subtitle, 16, "Muted"));
         heading.Margin = new Thickness(0, 0, 0, 14);
         var body = Stack(heading, page);
         body.Margin = new Thickness(0, 0, 14, 12);
@@ -292,7 +293,7 @@ public sealed partial class MainWindow : Window
         Section.Enclave => T("Анклав", "Enclave"),
         Section.Catalog => T("База знаний", "Knowledge base"),
         Section.Documents => T("Загрузка в RAG", "Load to RAG"),
-        Section.Requests => T("Заявки агентов", "Agent requests"),
+        Section.Requests => T("Заявки RAG", "RAG requests"),
         _ => T("Журнал аудита", "Audit trail")
     };
 
@@ -324,7 +325,6 @@ public sealed partial class MainWindow : Window
         AddItem("M10 1V5M5 5H15Q18 5 18 8V15Q18 18 15 18H5Q2 18 2 15V8Q2 5 5 5M0 10V13M20 10V13M7 10V12M13 10V12M8 15H12", Section.Requests);
         Group(T("Управление", "Administration"));
         AddItem("M4 2H16V18H4ZM7 6H13M7 10H13M7 14H11", Section.Audit);
-        AddAction("M8 10A6 6 0 1 1 12 13L9 16H6V19H1V17ZM15 6H15.5", T("Ключи и статус", "Keys and status"), ShowAgentsAsync);
         AddAction("M10 1L18 4V9Q18 15 10 20Q2 15 2 9V4ZM6 10L9 13L14 7", T("Сертификат", "Certificate"), ShowEnrollmentAsync);
         sidebar.Children.Add(new ScrollViewer { Content = menu, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         return new Border

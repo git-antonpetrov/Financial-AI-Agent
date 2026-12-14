@@ -131,8 +131,8 @@ def test_observed_tcp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, version: 
     monkeypatch.setattr(collector, "_PROC", tmp_path)
     first, second, other = ("10.1.0.1", "10.1.0.2", "192.0.2.1") if version == 4 else ("fd00::1", "fd00::2", "2001:db8::1")
     rows = [
-        dict(service="agent-runtime", id="a", pid=10, state="running", networks=[["x", first, "", "id-1"]]),
-        dict(service="caddy", id="b", pid=20, state="running", networks=[["x", second, "", "id-2"]]),
+        dict(service="agent-runtime", id="a", container="/core", pid=10, state="running", networks=[["x", first, "", "id-1"]]),
+        dict(service="caddy", id="b", container="/edge", pid=20, state="running", networks=[["x", second, "", "id-2"]]),
     ]
     protocol = "tcp" if version == 4 else "tcp6"
     a = _endpoint(first, 51920)
@@ -147,7 +147,10 @@ def test_observed_tcp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, version: 
     peer = _endpoint(f"::ffff:{first}", 51920) if version == 4 else a
     own = _endpoint(f"::ffff:{second}", 443) if version == 4 else b
     _table(tmp_path, 20, [listen, f"1: {own} {peer} 01"], "tcp6")
-    expected = dict(source="agent-runtime", target="caddy", port=443, connections=1, expected=True)
+    expected = dict(
+        source="agent-runtime", target="caddy", port=443, connections=1, expected=True,
+        source_container="core", target_container="edge", source_network="x", target_network="x",
+    )
     assert collector._tcp(rows) == ("ok", [expected], 1)
     rows[0]["service"] = "novel"
     assert collector._tcp(rows) == ("ok", [dict(expected, source="novel", expected=False)], 1)
@@ -234,3 +237,41 @@ def test_host_samples(monkeypatch: pytest.MonkeyPatch) -> None:
     assert host["rx_bps"] == 50 and host["tx_bps"] == 25
     assert host["uptime_seconds"] == 150
     assert collector._host(8, None, (500, 350))["rx_bps"] is None
+
+
+def test_log_message_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отбрасывает параметры и неизвестные строки на хосте и повторно проверяет текст в API."""
+    prefix = b"2026-12-14T08:00:00.111111111Z "
+    logs = (
+        prefix + b"[WARNING] IP changed from 10.0.0.1 to 10.0.0.2 by private-test/dns\n"
+        + prefix + b"custom warning token=private-test"
+    )
+    monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
+    events = collector._events("vertex-egress", "a" * 64)
+    assert events[0]["message"] == "IP changed from [redacted] to [redacted] by [redacted]/dns"
+    assert events[1]["message"] is None
+    assert "private-test" not in str(events) and "10.0.0." not in str(events)
+    for _, message in collector._MESSAGES:
+        snapshot._Event.model_validate_json(json.dumps(dict(events[0], message=message)))
+    with pytest.raises(ValueError):
+        snapshot._Event.model_validate_json(json.dumps(dict(events[0], message="private-test")))
+
+
+def test_manifest_evidence() -> None:
+    """Отклоняет устаревшую пробу, вывод другого запуска и неизвестный канал."""
+    now = datetime.now(UTC)
+    assert collector._docker_time("2026-12-14T12:30:00.123456001Z").microsecond == 123456
+    report = {"verified": True, "sha256": "a" * 64, "connections": ["postgres-db:5432"]}
+    row = {"started": (now - timedelta(minutes=2)).isoformat()}
+
+    def inspect(stamp: datetime, payload: dict) -> dict:
+        """Повторяет формат Go-шаблона Docker inspect."""
+        row["probes"] = [[stamp.isoformat(), json.dumps(payload)], None]
+        return collector._manifest(row)
+
+    assert inspect(now, report)["allowed_connections"] == report["connections"]
+    assert inspect(now, {"verified": False}) == {"manifest_verified": False}
+    assert not inspect(now, dict(report, connections=["private-test:443"]))
+    assert not inspect(now - timedelta(seconds=50), report)
+    row["started"] = (now + timedelta(seconds=1)).isoformat()
+    assert not inspect(now, report)

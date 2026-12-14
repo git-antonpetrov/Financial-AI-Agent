@@ -54,7 +54,7 @@ internal static class Program
         password.Password = "example";
         Click(window, "Подключиться");
         if (!stub.LoggedIn || !stub.Renewed) throw new InvalidOperationException("Login or renewal failed");
-        Expect(window, "Активные агенты в реестре");
+        Expect(window, "Активные диалоги");
         Expect(window, "●  Подключено");
         TestHealthLegend(window);
         Capture(window, output, "home");
@@ -68,16 +68,17 @@ internal static class Program
         Expect(window, "●  Подключено");
         Click(window, "Свернуть меню");
         Click(window, "Загрузка в RAG");
-        TestHealthLegend(window);
+        if (Descendants(window).OfType<Button>().Any(b => AutomationProperties.GetName(b) == "Пояснение к индикаторам"))
+            throw new InvalidOperationException("Compact sidebar kept the info icon");
         Capture(window, output, "compact");
         Click(window, "Развернуть меню");
         Click(window, "Назад");
-        Expect(window, "Активные агенты в реестре");
+        Expect(window, "Активные диалоги");
         Click(window, "Загрузка в RAG");
-        Click(window, "Банковский агент");
+        Click(window, "Банк");
         Capture(window, output, "documents");
         TestQueue(window, stub, output);
-        Click(window, "Заявки агентов");
+        Click(window, "Заявки RAG");
         TestRequestCountAlignment(window, "Выбрано 0");
         Capture(window, output, "requests");
         var original = window.Width;
@@ -97,10 +98,10 @@ internal static class Program
         Expect(window, "admin   ·   LOGIN");
         Capture(window, output, "audit");
         Click(window, "Finance AI");
-        Expect(window, "Активные агенты в реестре");
+        Expect(window, "Активные диалоги");
         Click(window, "Назад");
         Click(window, "Домой");
-        Expect(window, "Активные агенты в реестре");
+        Expect(window, "Активные диалоги");
         Click(window, "Выйти");
         Expect(window, "Вход администратора");
         if (stub.LoggedIn || Descendants(window).OfType<PasswordBox>().Single().Password.Length != 0)
@@ -113,7 +114,7 @@ internal static class Program
         Expect(window, "Запущено контейнеров   2 / 3");
         Expect(window, "Соединений TCP вне схемы   2");
         Expect(window, "Сбои   0");
-        Expect(window, "Замечания проверок   2");
+        Expect(window, "Замечания проверок   3");
         Click(window, "Ресурсы");
         Expect(window, "Сетевой трафик");
         Expect(window, "6 GiB / 8 GiB");
@@ -126,13 +127,11 @@ internal static class Program
         Capture(window, output, "containers");
         Click(window, "Сети и связи");
         Expect(window, "172.18.0.0/16");
-        Expect(window, "TCP  443");
-        Expect(window, "Соединений   2");
-        Expect(window, "Вне схемы");
-        Expect(window, "Во всём проекте TCP-сокетов с неопознанной стороной   3");
-        Expect(window, "Нарушение");
-        Expect(window, "Подтверждено");
-        Expect(window, "Нет наблюдений");
+        Expect(window, "gateway-1");
+        if (!HasArrow()) throw new InvalidOperationException("Observed connection missing");
+
+        bool HasArrow() => Descendants(window).OfType<System.Windows.Shapes.Path>()
+            .Any(x => AutomationProperties.GetName(x) == "agent-runtime → gateway-1");
         Capture(window, output, "network");
         foreach (var (state, message) in new[]
         {
@@ -146,17 +145,21 @@ internal static class Program
             stub.ReportState = state;
             Click(window, "Обновить");
             Expect(window, message);
-            if (state != "partial" && Descendants(window).OfType<TextBlock>().Any(x => x.Text == "TCP  443"))
+            if (state != "partial" && HasArrow())
                 throw new InvalidOperationException("Unobserved connection retained");
         }
         stub.ReportState = "ok";
         Click(window, "Логи контейнеров");
         Expect(window, "startup");
+        Descendants(window).OfType<Expander>().Single().IsExpanded = true;
+        Pump(window);
+        Expect(window, "Runtime started");
         Capture(window, output, "logs");
         Click(window, "error");
         Expect(window, "Нет записей");
         Click(window, "Анклав");
         Expect(window, "Gramine Direct");
+        Expect(window, "test-channel");
         Capture(window, output, "enclave");
         stub.ReportState = "stale";
         Click(window, "Обновить");
@@ -164,11 +167,14 @@ internal static class Program
             throw new InvalidOperationException("Stale snapshot presented as current");
         if (Descendants(window).OfType<TextBlock>().Any(x => x.Text == "Gramine Direct"))
             throw new InvalidOperationException("Stale process status retained");
-        Expect(window, "Запрос проверен");
+
         stub.ReportState = "unavailable";
         Click(window, "Проверки");
         Expect(window, "Снимок хоста недоступен");
         Expect(window, "Скоро истекает");
+        Expect(window, "RAG · доступ к каталогу");
+        Expect(window, "Нарушение");
+        Expect(window, "Подтверждено");
         Capture(window, output, "checks");
         stub.ReportState = "forbidden";
         Click(window, "Обновить");
@@ -178,7 +184,7 @@ internal static class Program
         stub.ReportState = "ok";
         Click(window, "База знаний");
         Expect(window, "Нормативный акт");
-        Expect(window, "#3   ·   Главный агент   ·   Акт");
+        Expect(window, "#3   ·   Основная   ·   Акт");
         var search = Descendants(window).OfType<TextBox>().Single(x => x.IsVisible);
         search.Text = string.Concat(Enumerable.Repeat("Тарифы", 15));
         Capture(window, output, "catalog");
@@ -416,9 +422,6 @@ internal static class Program
                         "reason":"Изменение регламента","receipt_id":"sample"}]}
                         """;
                     break;
-                case "GET /api/local/agents":
-                    result = """[{"name":"bank","status":"active"}]""";
-                    break;
                 case "GET /api/local/agent-requests":
                     result = """
                         [{"id":5,"agent_name":"bank","status":"pending",
@@ -473,7 +476,7 @@ internal static class Program
         {
             string tcp = status switch { "unknown" => "unavailable", "partial" => "partial", _ => "ok" };
             string links = status is "empty" or "unknown" ? "[]" :
-                """[{"source":"agent-runtime","target":"gateway","port":443,"connections":2,"expected":false}]""";
+                """[{"source":"agent-runtime","target":"gateway","port":443,"connections":2,"expected":false,"source_container":"agent-runtime","target_container":"gateway-1","source_network":"agent_runtime_net","target_network":"agent_runtime_net"}]""";
             var sample = $$"""
                 {"version":{{(status == "legacy" ? 1 : 2)}},"captured_at":"2026-12-12T10:00:00Z",
                 "host":{"cpu_percent":12,"cpu_count":4,"memory_used":6442450944,"memory_total":8589934592,
@@ -487,17 +490,20 @@ internal static class Program
                 "restarts":0,"networks":[],"logs_available":false}],
                 "networks":[{"name":"agent_runtime_net","internal":true,"subnets":["172.18.0.0/16"]}],
                 "tcp_status":"{{tcp}}","unattributed_tcp":{{(status == "unknown" ? "null" : "3")}},"links":{{links}},
-                "events":[{"service":"agent-runtime","at":"2026-12-12T10:00:00Z","level":"info","category":"startup"}],
+                "events":[{"service":"agent-runtime","at":"2026-12-12T10:00:00Z","level":"info","category":"startup","message":"Runtime started"}],
                 "enclave":{"mode":"gramine-direct","read_only":true,"privileged":false,"no_new_privileges":true,
-                "cap_drop_all":true,"seccomp":true},
+                "manifest_verified":true,"manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","allowed_connections":["test-channel"],"cap_drop_all":true,"seccomp":true},
                 "history":[{"at":"2026-12-12T10:00:00Z","rx_bps":12345,"tx_bps":6123,"cpu_percent":12,"memory_used":6442450944}]}
                 """;
             string outcome = status is "stale" or "unavailable" ? status : "ok";
             string rag = status == "stale"
-                ? """{"name":"RAG · mTLS + signature","status":"ok","latency_ms":null,"checked_at":"2026-12-12T10:01:50Z"}"""
-                : """{"name":"RAG · mTLS + signature","status":"unavailable","latency_ms":null,"checked_at":null}""";
+                ? """{"name":"RAG","status":"ok","latency_ms":null,"checked_at":"2026-12-12T10:01:50Z"}"""
+                : """{"name":"RAG","status":"unavailable","latency_ms":null,"checked_at":null}""";
             return $$"""
                 {"status":"{{outcome}}","snapshot":{{(outcome == "ok" ? sample : "null")}},
+                "core":{"checked_at":"2026-12-12T10:00:00Z","healthy":true,"authorized_api":false,"started_at":"2026-12-12T09:50:00Z",
+                "active_dialogs":3,"running":1,"queued":0,"processed":22,"errors":1,"average_ms":34.5,
+                "subgraphs":[{"name":"bank","processed":12,"errors":0,"average_ms":12.7}]},
                 "certificates":[{"name":"Root CA","status":"expiring","expires_at":"2026-12-26T00:00:00Z"}],
                 "checks":[{"name":"PostgreSQL · TLS (pg_stat_ssl)","status":"ok","latency_ms":2,"checked_at":"2026-12-12T10:00:02Z"},
                 {"name":"Redis · TLS","status":"violation","latency_ms":null,"checked_at":"2026-12-12T10:00:03Z"},{{rag}}]}

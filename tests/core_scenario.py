@@ -92,10 +92,44 @@ def _persisted_task(stack: CoreStack, thread: str, expected: int) -> str:
     return str(UUID(ids[-1]))
 
 
+def _check_missing_document(stack: CoreStack, api: _ComposeClient) -> None:
+    """Проверяет создание одной тематической заявки без передачи текста диалога в административную БД."""
+    thread = api.request("/v1/dialogs", "dialogs:create")["thread_id"]
+    message = f"Найди opalquartz 115-ФЗ, моя почта {_EMAIL}"
+    for _ in range(2):
+        result = api.task(thread, message)
+        assert result["status"] == "rag_no_results" and result["route"] == "rag"
+    query = """
+import asyncio, json
+from sqlalchemy import select
+from db.database import async_session, engine
+from db.models import AgentRequest
+
+async def read_requests():
+    '''Считывает только реквизиты заявок из одноразовой базы.'''
+    async with async_session() as session:
+        rows = await session.scalars(select(AgentRequest))
+        print(json.dumps([[
+            row.agent_name, row.status, row.document_name_ru, row.document_name_en,
+            row.justification_ru, row.justification_en,
+        ] for row in rows]))
+    await engine.dispose()
+
+asyncio.run(read_requests())
+"""
+    data = stack.compose("exec", "-T", "admin-server", "python", "-c", query)
+    request, = json.loads(data)
+    assert request[:2] == ["main", "pending"] and "115-ФЗ" in request[2]
+    text = " ".join(request)
+    assert all(value not in text for value in ("opalquartz", _EMAIL, "[EMAIL_", thread))
+    print("PASS authenticated RAG request, deduplication and privacy", flush=True)
+
+
 def run_scenario(stack: CoreStack) -> None:
-    """Проводит две задачи одного владельца через Gramine с перезапуском между ними."""
-    hit = _seed_corpus(stack)
+    """Проверяет пополнение пустого корпуса и поиск документа до и после перезапуска ядра."""
     api = _ComposeClient(stack)
+    _check_missing_document(stack, api)
+    hit = _seed_corpus(stack)
     create = api.sign("client-1", "/v1/dialogs", "dialogs:create", expected=201)
     thread = api.batch([create])[0]["thread_id"]
     replay = (*create[:4], 401)
@@ -121,7 +155,7 @@ def run_scenario(stack: CoreStack) -> None:
     assert second["thread_id"] == thread and second["status"] == "rag_results", second["status"]
     assert second["hits"] == [hit] and _persisted_task(stack, thread, 2) != task_id
     traces = stack.compose("logs", "--no-log-prefix", "vertex-fixture")
-    assert "oauth ok" in traces and traces.count("vertex rag ok") == 2 and "rejected" not in traces
+    assert "oauth ok" in traces and traces.count("vertex rag ok") == 4 and "rejected" not in traces
     assert _EMAIL not in json.dumps([first, second], ensure_ascii=False)
     assert _EMAIL not in stack.compose("logs", "agent-runtime", "admin-server", "vertex-fixture", "vertex-egress")
     print("PASS restart, previous result, continued dialog, private OAuth/Vertex requests", flush=True)

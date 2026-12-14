@@ -67,7 +67,7 @@ def test_monitoring_permissions_and_snapshot(monkeypatch, tmp_path: Path) -> Non
     client = TestClient(app)
     path = tmp_path / "snapshot.json"
     monkeypatch.setattr(snapshot, "_SNAPSHOT_PATH", path)
-    monkeypatch.setattr(app.state, "rag_verified_at", None, raising=False)
+    monkeypatch.setattr(app.state, "runtime_report", None, raising=False)
     probe = AsyncMock(return_value=([], []))
     monkeypatch.setattr(dashboard, "diagnostics", probe)
     url = "/api/monitoring"
@@ -87,7 +87,9 @@ def test_monitoring_permissions_and_snapshot(monkeypatch, tmp_path: Path) -> Non
     assert result.json()["snapshot"]["events"][0]["category"] == "timeout"
     assert result.json()["snapshot"]["tcp_status"] == "partial"
     assert result.json()["snapshot"]["unattributed_tcp"] == 3
-    assert result.json()["snapshot"]["links"] == data["links"]
+    assert result.json()["snapshot"]["links"] == [data["links"][0] | {
+        "source_container": None, "target_container": None, "source_network": None, "target_network": None,
+    }]
     data["captured_at"] = data["history"][0]["at"] = (datetime.now(UTC) - timedelta(minutes=3)).isoformat()
     path.write_text(json.dumps(data))
     stale = client.get(url, headers=_headers("superadmin")).json()
@@ -97,7 +99,7 @@ def test_monitoring_permissions_and_snapshot(monkeypatch, tmp_path: Path) -> Non
         path.write_text(invalid)
         assert client.get(url, headers=headers).json() == {
             "status": "unavailable", "snapshot": None, "certificates": [],
-            "checks": [{"name": "RAG · mTLS + signature", "status": "unavailable", "checked_at": None,
+            "core": None, "checks": [{"name": "RAG", "status": "unavailable", "checked_at": None,
                         "latency_ms": None}],
         }
 

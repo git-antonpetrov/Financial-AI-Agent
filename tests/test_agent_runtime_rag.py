@@ -582,3 +582,25 @@ def test_rag_configuration_strips_env_and_validates_client_certificate(
     )
     with pytest.raises(ValueError, match="Клиентский сертификат поиска не соответствует закрытому ключу"):
         HttpRagSearch.from_env()
+
+
+def test_http_missing_law_forwards_only_fixed_topic(
+    monkeypatch: pytest.MonkeyPatch, client_key: rsa.RSAPrivateKey, receipt_key: rsa.RSAPrivateKey,
+) -> None:
+    """Отделяет отсутствие результатов от заявки с ограниченным набором полей."""
+    topics = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        """Проверяет подлинность и отсутствие исходного запроса в заявке."""
+        _assert_request_signature(request, client_key)
+        if request.url.path == "/api/v1/rag/search":
+            return _json_reply(request, receipt_key, {"hits": []})
+        assert request.url.path == "/api/v1/rag/requests"
+        topics.append(json.loads(request.content))
+        return _json_reply(request, receipt_key, {"ok": True})
+
+    _mock_http_client(monkeypatch, handle)
+    client = _client(client_key, receipt_key)
+    assert not client.search("Найди opalquartz 115-ФЗ, [EMAIL_1]")
+    assert not client.search("Найди opalquartz 1115-ФЗ")
+    assert topics == [{"topic": "115-ФЗ"}]

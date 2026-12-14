@@ -18,6 +18,7 @@ from .execution import execute, install_privacy_log_filter, validate_configurati
 from .jobs import JobError, Jobs
 from .jobs_worker import GramineWorker
 from .privacy import PrivacyError, PrivacyKeyError, PrivacyStorageError
+from .rag.http import HttpRagSearch
 from .service_auth import Principal, RequestVerifier
 from .shared import postgres
 from .shared.models import validate_identifier
@@ -97,6 +98,24 @@ async def _authorize(request: Request, scope: str, *, payload: bool = False) -> 
     return principal, body
 
 
+def _report(jobs: Jobs) -> None:
+    """Перечитывает клиентские сертификаты после возможного обновления."""
+    client = HttpRagSearch.from_env()
+    if client is not None:
+        client.report(jobs.metrics())
+
+
+async def _report_loop(jobs: Jobs) -> None:
+    """Проверяет RAG независимо от наличия ключа выдачи пользовательских токенов."""
+    while True:
+        try:
+            await asyncio.to_thread(_report, jobs)
+        except Exception:
+            # Недоступность мониторинга не должна останавливать обработку заданий.
+            pass
+        await asyncio.sleep(30)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Проверяет конфигурацию и открывает единую очередь. При остановке завершает её работников."""
@@ -116,9 +135,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.jobs = jobs
     jobs.start()
+    reporter = asyncio.create_task(_report_loop(jobs))
     try:
         yield
     finally:
+        reporter.cancel()
+        await asyncio.gather(reporter, return_exceptions=True)
         jobs.close()
         # Uvicorn повторно направляет SIGTERM после окончания lifespan.
         if app.state.worker is not None:

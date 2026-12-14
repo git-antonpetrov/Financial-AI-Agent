@@ -113,17 +113,17 @@ def test_rbac_roles_and_permissions_matrix():
     auditor_perms = get_permissions_for_role(Role.AUDITOR)
 
     assert Permission.DOCUMENTS_DELETE in superadmin_perms
-    assert Permission.KEYS_REVOKE in superadmin_perms
+    assert Permission.SECURITY_MANAGE in superadmin_perms
     assert Permission.AUDIT_READ in superadmin_perms
 
     assert Permission.DOCUMENTS_READ in operator_perms
     assert Permission.SECURITY_MANAGE not in operator_perms
-    assert Permission.KEYS_REVOKE not in operator_perms
+    assert Permission.MONITORING_READ not in operator_perms
 
     assert Permission.AUDIT_READ in auditor_perms
     assert Permission.AUDIT_VERIFY in auditor_perms
     assert Permission.DOCUMENTS_WRITE not in auditor_perms
-    assert Permission.KEYS_ROTATE not in auditor_perms
+    assert Permission.REQUESTS_MANAGE not in auditor_perms
 
 
 # -----------------------------------------------------------------------------

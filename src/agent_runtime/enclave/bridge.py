@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack, suppress
 from functools import partial
+import hashlib
 import os
 from pathlib import Path
 import signal
@@ -111,6 +112,10 @@ async def _run() -> int:
         public = Relay(None)
         await stack.enter_async_context(await asyncio.start_unix_server(public.handle, _API))
         _API.chmod(0o600)
+        # /tmp моста находится вне частной tmpfs LibOS. Корневой слой образа доступен только для чтения.
+        with Path("/app/runtime.manifest").open("rb") as manifest:
+            digest = hashlib.file_digest(manifest, "sha256").hexdigest()
+        Path("/tmp/runtime.manifest.sha256").write_text(digest, encoding="ascii")
         process = await asyncio.create_subprocess_exec(_GRAMINE, "runtime", cwd="/app")
         loop = asyncio.get_running_loop()
         for signum in (signal.SIGTERM, signal.SIGINT):

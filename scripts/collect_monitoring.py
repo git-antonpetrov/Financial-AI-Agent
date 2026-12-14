@@ -35,7 +35,7 @@ _EXPECTED_TCP = {
     )),
 }
 
-# Docker форматирует только нужные поля. Не запрашивает окружение, вывод healthcheck и параметры запуска.
+# Docker форматирует только нужные поля. Вывод проб нужен только для моста Gramine.
 _CONTAINER = """{
     "id":{{json .Id}},
     "project":{{json (index .Config.Labels "com.docker.compose.project")}},
@@ -44,6 +44,9 @@ _CONTAINER = """{
     "state":{{json .State.Status}},
     "exit_code":{{.State.ExitCode}},
     "health":{{if index .State "Health"}}{{json .State.Health.Status}}{{else}}"none"{{end}},
+    "probes":[{{if eq (index .Config.Labels "com.docker.compose.service") "agent-runtime"}}
+        {{if index .State "Health"}}{{range .State.Health.Log}}
+        [{{json .Start}},{{json .Output}}],{{end}}{{end}}{{end}}null],
     "restarts":{{.RestartCount}},
     "pid":{{.State.Pid}},
     "started":{{json .State.StartedAt}},
@@ -108,8 +111,38 @@ def _inspect(project: str, resource: str, template: str) -> list[dict]:
     return records
 
 
+# Возвращаем только постоянный фрагмент совпавшей строки, без адресов, имён и параметров.
+_MESSAGES = (
+    (rb"ip changed from \S+ to \S+ by \S+/dns", "IP changed from [redacted] to [redacted] by [redacted]/dns"),
+    (rb"server \S+ is down", "Server [redacted] is DOWN"),
+    (rb"server \S+ is up", "Server [redacted] is UP"),
+    (rb"has no server available", "Backend [redacted] has no server available"),
+    (rb"application startup complete", "Application startup complete"),
+    (rb"application shutdown complete", "Application shutdown complete"),
+    (rb"database system is ready to accept connections", "Database system is ready to accept connections"),
+    (rb"ready to accept connections", "Ready to accept connections"),
+    (rb"certificate verify failed", "Certificate verify failed"),
+    (rb"tls handshake error", "TLS handshake error"),
+    (rb"tls failure", "TLS failure"),
+    (rb"authentication failed", "Authentication failed"),
+    (rb"permission denied", "Permission denied"),
+    (rb"connection refused", "Connection refused"),
+    (rb"connection reset by peer", "Connection reset by peer"),
+    (rb"connection timed out", "Connection timed out"),
+    (rb"too many connections", "Too many connections"),
+    (rb"no space left on device", "No space left on device"),
+    (rb"out of memory", "Out of memory"),
+    (rb"checkpoint complete", "Checkpoint complete"),
+    (rb"checkpoint starting", "Checkpoint starting"),
+    (rb"background saving terminated with success", "Background saving terminated with success"),
+    (rb"db saved on disk", "DB saved on disk"),
+    (rb"server started", "Server started"),
+    (rb"shutting down", "Shutting down"),
+)
+
+
 def _events(service: str, identifier: str) -> list[dict]:
-    """Оставляет от строки Docker только метку времени, известный сервис, уровень и категорию."""
+    """Выбирает метаданные события и безопасный текст из закрытого словаря."""
     events = []
     logs = _docker("logs", "--timestamps", "--tail", "20", identifier, logs=True)
     for line in logs.splitlines()[:20]:
@@ -128,7 +161,11 @@ def _events(service: str, identifier: str) -> list[dict]:
             if re.search(pattern, message):
                 category = code
                 break
-        events.append({"at": at.isoformat(), "service": service, "level": level, "category": category})
+        fragment = next((text for pattern, text in _MESSAGES if re.search(pattern, message)), None)
+        events.append({
+            "at": at.isoformat(), "service": service, "level": level, "category": category,
+            "message": fragment,
+        })
     return events
 
 
@@ -194,12 +231,14 @@ def _listening(endpoint: _Address, listeners: set[_Address]) -> bool:
     )
 
 
-def _tcp(rows: list[dict]) -> tuple[str, list[dict], int | None]:
+def _tcp(rows: list[dict], names: dict[str, str] | None = None) -> tuple[str, list[dict], int | None]:
     """Сверяет обе стороны соединения и определяет направление только по слушателю."""
     if sys.platform != "linux":
         return "unavailable", [], None
     owners: dict[_IP, str] = {}
     peers: dict[str, str] = {}
+    containers: dict[str, str] = {}
+    networks: dict[_IP, str] = {}
     established: set[_Flow] = set()
     listening: dict[str, set[_Address]] = {}
     complete = True
@@ -216,6 +255,12 @@ def _tcp(rows: list[dict]) -> tuple[str, list[dict], int | None]:
                 return "unavailable", [], None
             owners[address] = identifier
         peers[identifier] = row["service"]
+        containers[identifier] = row["container"].removeprefix("/")
+        for entry in row["networks"]:
+            if entry and entry[3]:
+                for ip in entry[1:3]:
+                    if ip:
+                        networks[ip_address(ip)] = names.get(entry[0], "external") if names is not None else entry[0]
         try:
             flows, listeners, read_both = _sockets(row["pid"], addresses)
         except (IndexError, ValueError, OSError):
@@ -227,7 +272,7 @@ def _tcp(rows: list[dict]) -> tuple[str, list[dict], int | None]:
     if not listening:
         return "unavailable", [], None
 
-    counts: Counter[tuple[str, str, int]] = Counter()
+    counts: Counter[tuple[str, str, str, str, int]] = Counter()
     unattributed = 0
     for own, remote in established:
         source = owners[own[0]]
@@ -245,11 +290,15 @@ def _tcp(rows: list[dict]) -> tuple[str, list[dict], int | None]:
         if local_listener == remote_listener:
             complete = False
         elif remote_listener:
-            counts[peers[source], peers[target], remote[1]] += 1
+            counts[source, target, networks[own[0]], networks[remote[0]], remote[1]] += 1
     links = [
-        {"source": source, "target": target, "port": port, "connections": count,
-         "expected": (source, target, port) in _EXPECTED_TCP}
-        for (source, target, port), count in sorted(counts.items())
+        {
+            "source": peers[source], "target": peers[target], "port": port, "connections": count,
+            "source_container": containers[source], "target_container": containers[target],
+            "source_network": source_net, "target_network": target_net,
+            "expected": (peers[source], peers[target], port) in _EXPECTED_TCP,
+        }
+        for (source, target, source_net, target_net, port), count in sorted(counts.items())
     ]
     return ("ok" if complete and len(links) <= 1024 else "partial"), links[:1024], unattributed
 
@@ -286,11 +335,59 @@ def _direct_loader(row: dict) -> bool:
     )
 
 
+_CHANNEL = re.compile(
+    r"(?:postgres-db:5432|admin-server\.internal:443|oauth2\.googleapis\.com:443|"
+    r"(?:[a-z0-9-]{1,32}-)?aiplatform\.googleapis\.com:443|127\.0\.0\.1:1700[0-3])"
+)
+
+
+def _docker_time(value: str) -> datetime:
+    """Сводит RFC3339Nano Docker к точности fromisoformat Python 3.10."""
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)", value)
+    if not match:
+        raise ValueError("Неверная метка времени Docker")
+    stamp, fraction, zone = match.groups()
+    micros = (fraction or "")[:6].ljust(6, "0")
+    return datetime.fromisoformat(f"{stamp}.{micros}{zone.replace('Z', '+00:00')}")
+
+
+def _manifest(row: dict) -> dict:
+    """Читает только последнюю проверку текущего запуска, не передаёт вывод Docker."""
+    probes = row.get("probes", [])[:-1]
+    if not probes:
+        return {}
+    stamp, output = probes[-1]
+    try:
+        when = _docker_time(stamp)
+        if when < _docker_time(row["started"]) or not (
+            timedelta() <= datetime.now(timezone.utc) - when <= timedelta(seconds=45)
+        ):
+            return {}
+        report = json.loads(output)
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    if not isinstance(report, dict):
+        return {}
+    if report.get("verified") is False:
+        return {"manifest_verified": False}
+    digest, channels = report.get("sha256"), report.get("connections")
+    if (
+        report.get("verified") is not True or not isinstance(digest, str)
+        or not re.fullmatch("[0-9a-f]{64}", digest)
+        or not isinstance(channels, list) or not 1 <= len(channels) <= 12
+        or any(not isinstance(item, str) or not _CHANNEL.fullmatch(item) for item in channels)
+    ):
+        return {}
+    return {"manifest_verified": True, "manifest_sha256": digest, "allowed_connections": channels}
+
+
 def _enclave(row: dict) -> dict:
     """Определяет настройки изоляции Docker, не делает выводов об аппаратной аттестации."""
     options = row["security"] or []
+    direct = _direct_loader(row)
     return {
-        "mode": "gramine-direct" if _direct_loader(row) else "unknown",
+        **(_manifest(row) if direct else {}),
+        "mode": "gramine-direct" if direct else "unknown",
         "read_only": row["read_only"],
         "privileged": row["privileged"],
         "cap_drop_all": "ALL" in (row["drops"] or []),
@@ -333,7 +430,7 @@ def _topology(project: str) -> dict:
         })
     runtimes = [row for row in rows if row["service"] == "agent-runtime" and row["state"] == "running"]
     enclave = _enclave(runtimes[0]) if len(runtimes) == 1 else None
-    status, links, unattributed = _tcp(rows)
+    status, links, unattributed = _tcp(rows, names)
     if _identity(rows) != _identity(_inspect(project, "container", _CONTAINER)):
         raise ValueError("Контейнеры изменились во время сбора")
     return {

@@ -6,7 +6,10 @@ namespace FinancialAdmin;
 public sealed partial class MainWindow
 {
     /// <summary>Разделяет снимок хоста и проверки, выполненные API при чтении.</summary>
-    private sealed record Report(string Status, Snapshot? Snapshot, Certificate[] Certificates, ConnectionCheck[] Checks);
+    private sealed record Report(string Status, Snapshot? Snapshot, Certificate[] Certificates, ConnectionCheck[] Checks, CoreMetrics? Core = null);
+    private sealed record CoreMetrics(string CheckedAt, bool Healthy, bool AuthorizedApi, string StartedAt,
+        int ActiveDialogs, int Running, int Queued, long Processed, long Errors, double? AverageMs, Subgraph[] Subgraphs);
+    private sealed record Subgraph(string Name, long Processed, long Errors, double? AverageMs);
     /// <summary>Описывает срез состояния платформы.</summary>
     private sealed record Snapshot(int Version, string CapturedAt, HostMetrics Host, ContainerInfo[] Services,
         Network[] Networks, string TcpStatus, int? UnattributedTcp, Link[] Links, LogEvent[] Events,
@@ -22,18 +25,20 @@ public sealed partial class MainWindow
     /// <summary>Описывает изоляцию сети согласно Docker.</summary>
     private sealed record Network(string Name, bool Internal, string[] Subnets);
     /// <summary>Описывает установленные TCP-соединения между службами в момент замера.</summary>
-    private sealed record Link(string Source, string Target, int Port, int Connections, bool Expected);
+    private sealed record Link(string Source, string Target, int Port, int Connections, bool Expected,
+        string? SourceContainer = null, string? TargetContainer = null, string? SourceNetwork = null, string? TargetNetwork = null);
     /// <summary>Содержит категорию события, исключая исходный текст.</summary>
-    private sealed record LogEvent(string At, string Service, string Level, string Category);
+    private sealed record LogEvent(string At, string Service, string Level, string Category, string? Message = null);
     /// <summary>Описывает наблюдаемые настройки контейнера ядра.</summary>
     private sealed record Isolation(string Mode, bool ReadOnly, bool Privileged, bool NoNewPrivileges,
-        bool CapDropAll, bool Seccomp);
+        bool CapDropAll, bool Seccomp, bool? ManifestVerified = null, string? ManifestSha256 = null,
+        string[]? AllowedConnections = null);
     /// <summary>Хранит результат проверки срока сертификата.</summary>
     private sealed record Certificate(string Name, string Status, string? ExpiresAt);
     /// <summary>Различает исходящую проверку API и наблюдение подписанного запроса от ядра.</summary>
     private sealed record ConnectionCheck(string Name, string Status, double? LatencyMs, string? CheckedAt)
     {
-        public bool IsRag => Name == "RAG · mTLS + signature";
+        public bool IsRag => Name == "RAG";
     }
 
     /// <summary>Уточняет источник и границы показателей на выбранной странице.</summary>
@@ -41,12 +46,11 @@ public sealed partial class MainWindow
     {
         Section.Resources => T("Загрузка хоста и трафик по последним замерам.", "Host load and traffic over recent samples."),
         Section.Services => T("Состояние контейнеров проекта по данным Docker.", "Project container states reported by Docker."),
-        Section.Network => T("Соединения между сервисами проекта, проверки API и подсети Docker.",
-            "Connections between project services, API probes and Docker networks."),
+        Section.Network => T("Стрелки показывают TCP-соединения в момент замера.", "Arrows show TCP connections at sample time."),
         Section.Logs => T("Уровни и категории определены приблизительно по ключевым словам. Исходные строки остаются на хосте.",
             "Levels and categories are estimated from keywords. Raw log lines stay on the host."),
         Section.Checks => T("Соединения административного сервера и сроки действия сертификатов.", "Admin server connections and certificate lifetimes."),
-        _ => T("Режим запуска и ограничения контейнера ядра. Это не аппаратная аттестация.", "Runtime mode and container restrictions. No hardware attestation.")
+        _ => T("Режим запуска и ограничения контейнера ядра.", "Runtime mode and container restrictions.")
     };
 
     /// <summary>Опрашивает API только на видимой странице, исключая наложение запросов и ответы после выхода.</summary>
@@ -96,8 +100,8 @@ public sealed partial class MainWindow
                     Section.Checks => ChecksView(report),
                     Section.Network => NetworkView(report),
                     Section.Enclave => EnclaveView(report),
+                    Section.Home => CoreView(report),
                     _ when current == null => null,
-                    Section.Home => SummaryView(current, report),
                     Section.Resources => ResourceView(current),
                     Section.Services => ServicesView(current),
                     Section.Logs => FilteredLogs(),
@@ -125,10 +129,12 @@ public sealed partial class MainWindow
     /// <summary>Отбрасывает несовместимую версию, пустые элементы и противоречивый статус.</summary>
     private static void ValidateReport(Report report)
     {
+        if (report.Core is { } core && (!DateTimeOffset.TryParse(core.CheckedAt, out _)
+            || !DateTimeOffset.TryParse(core.StartedAt, out _) || core.Subgraphs == null
+            || core.Subgraphs.Any(g => g == null || string.IsNullOrWhiteSpace(g.Name)))) throw new JsonException();
         if (report.Certificates.Any(x => x == null || x.Status != "unavailable" && !DateTimeOffset.TryParse(x.ExpiresAt, out _))
             || report.Checks.Any(x => x == null || x.Status is not ("ok" or "unavailable" or "violation")
-                || (x.IsRag && x.Status == "unavailable"
-                    ? x.CheckedAt != null : !DateTimeOffset.TryParse(x.CheckedAt, out _)))) throw new JsonException();
+                || (x.CheckedAt == null ? !x.IsRag || x.Status == "ok" : !DateTimeOffset.TryParse(x.CheckedAt, out _)))) throw new JsonException();
         if (report.Status is "unavailable" or "stale" && report.Snapshot == null) return;
         if (report.Status != "ok" || report.Snapshot is not { Version: 2 } s
             || !DateTimeOffset.TryParse(s.CapturedAt, out _)

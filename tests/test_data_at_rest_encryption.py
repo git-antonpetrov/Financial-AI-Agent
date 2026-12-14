@@ -295,8 +295,6 @@ def test_validate_production_env_requires_data_encryption_key():
     # Сохраняем исходное окружение
     saved_env = {k: os.environ.get(k) for k in [
         "JWT_PRIVATE_KEY", "JWT_PRIVATE_KEY_PATH", "ADMIN_TOTP_SECRET",
-        "AGENT_DIGITAL_BOOTSTRAP_TOKEN", "AGENT_BANK_BOOTSTRAP_TOKEN",
-        "AGENT_INVEST_BOOTSTRAP_TOKEN", "AGENT_MAIN_BOOTSTRAP_TOKEN",
         "DATA_ENCRYPTION_KEY"
     ]}
 
@@ -304,8 +302,6 @@ def test_validate_production_env_requires_data_encryption_key():
         # Устанавливаем все ключи кроме DATA_ENCRYPTION_KEY
         os.environ["JWT_PRIVATE_KEY"] = settings.PRIVATE_KEY
         os.environ["ADMIN_TOTP_SECRET"] = "JBSWY3DPEHPK3PXP"
-        for a in ["DIGITAL", "BANK", "INVEST", "MAIN"]:
-            os.environ[f"AGENT_{a}_BOOTSTRAP_TOKEN"] = "token"
         os.environ.pop("DATA_ENCRYPTION_KEY", None)
         settings.DATA_ENCRYPTION_KEY = ""
 

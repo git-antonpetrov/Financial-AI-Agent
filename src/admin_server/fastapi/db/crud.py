@@ -1,14 +1,12 @@
-import hashlib
 import inspect
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy.orm import selectinload
 
 from . import models
 
@@ -442,299 +440,21 @@ async def mark_document_repealed(
 
 
 async def get_agent_requests(db: AsyncSession, skip: int = 0, limit: int = 50) -> list[models.AgentRequest]:
-    """Возвращает список заявок агентов с пагинацией."""
+    """Возвращает список заявок RAG с пагинацией."""
     result = await db.execute(
         select(models.AgentRequest).order_by(models.AgentRequest.created_at.desc()).offset(skip).limit(limit)
     )
     return result.scalars().all()
 
 
-async def create_agent_request(
-    db: AsyncSession,
-    agent_name: str,
-    document_name_ru: str,
-    document_name_en: str,
-    justification_ru: str,
-    justification_en: str,
-) -> models.AgentRequest:
-    """Создает новую заявку от агента на добавление документа."""
-    db_req = models.AgentRequest(
-        agent_name=agent_name,
-        document_name_ru=document_name_ru,
-        document_name_en=document_name_en,
-        justification_ru=justification_ru,
-        justification_en=justification_en,
-        status="pending",
-    )
-    db.add(db_req)
-    await db.commit()
-    await db.refresh(db_req)
-    return db_req
-
-
 async def update_agent_request_status(db: AsyncSession, request_ids: list[int], status: str):
-    """Обновляет статус пакета заявок агентов по их идентификаторам."""
+    """Обновляет статус пакета заявок RAG по их идентификаторам."""
     query = select(models.AgentRequest).where(models.AgentRequest.id.in_(request_ids))
     result = await db.execute(query)
     requests = result.scalars().all()
     for req in requests:
         req.status = status
     await db.commit()
-
-
-async def get_agent(db: AsyncSession, agent_name: str, include_keys: bool = False) -> models.Agent | None:
-    """Возвращает данные зарегистрированного агента по его имени."""
-    stmt = select(models.Agent).where(models.Agent.name == agent_name)
-    if include_keys:
-        stmt = stmt.options(selectinload(models.Agent.keys))
-    result = await db.execute(stmt)
-    return result.scalars().first()
-
-
-async def get_active_agent_key(db: AsyncSession, agent_name: str, kid: str | None = None) -> models.AgentKey | None:
-    """
-    Возвращает активный, не отозванный и не просроченный ключ агента.
-    Если указан kid, ищет конкретный ключ; иначе возвращает актуальный активный ключ.
-    """
-    agent = await get_agent(db, agent_name)
-    if not agent or agent.status != "active":
-        return None
-
-    query = select(models.AgentKey).where(
-        models.AgentKey.agent_id == agent.id,
-        models.AgentKey.is_revoked.is_(False),
-        models.AgentKey.status == "active",
-    )
-    if kid:
-        query = query.where(models.AgentKey.kid == kid)
-    else:
-        query = query.order_by(models.AgentKey.created_at.desc())
-
-    result = await db.execute(query)
-    key = result.scalars().first()
-    if not key:
-        return None
-
-    # Проверка истечения срока действия ключа (TTL)
-    now = datetime.now(UTC)
-    key_exp = key.expires_at
-    if key_exp.tzinfo is None:
-        key_exp = key_exp.replace(tzinfo=UTC)
-
-    if now > key_exp:
-        key.status = "expired"
-        if agent.public_key == key.public_key:
-            agent.public_key = None
-        await db.commit()
-        return None
-
-    return key
-
-
-async def get_agent_key_by_kid(db: AsyncSession, kid: str) -> models.AgentKey | None:
-    """Извлекает ключ агента по его уникальному идентификатору (kid)."""
-    query = select(models.AgentKey).where(models.AgentKey.kid == kid)
-    result = await db.execute(query)
-    return result.scalars().first()
-
-
-async def register_agent(
-    db: AsyncSession,
-    agent_name: str,
-    public_key: str,
-    ttl_days: int = 1,
-    private_key: bytearray | memoryview | bytes | str | Any = None,
-) -> models.Agent:
-    """Регистрирует нового агента или выполняет ротацию ключа для уже существующего."""
-    if not public_key.strip().startswith("-----BEGIN"):
-        raise ValueError("Public key must be in PEM format (starting with -----BEGIN...)")
-
-    # Зануление конфиденциального буфера закрытого ключа при регистрации (NIST SP 800-88)
-    if private_key is not None:
-        zeroize_private_key_material(private_key)
-
-    agent = await get_agent(db, agent_name)
-    now = datetime.now(UTC)
-    expires_at = now + timedelta(days=ttl_days)
-    kid = f"{agent_name}-{hashlib.sha256(public_key.strip().encode('utf-8')).hexdigest()[:12]}"
-
-    if agent:
-        # Плавная ротация ключа: переводим старые активные ключи в статус superseded
-        old_keys_query = select(models.AgentKey).where(
-            models.AgentKey.agent_id == agent.id,
-            models.AgentKey.status == "active",
-            models.AgentKey.is_revoked.is_(False),
-        )
-        old_keys_res = await db.execute(old_keys_query)
-        for old_k in old_keys_res.scalars().all():
-            old_k.status = "superseded"
-
-        agent.public_key = public_key
-        if agent.status != "suspended":
-            agent.status = "active"
-        new_key = models.AgentKey(
-            agent_id=agent.id,
-            kid=kid,
-            public_key=public_key,
-            status="active",
-            is_revoked=False,
-            created_at=now,
-            expires_at=expires_at,
-        )
-        db.add(new_key)
-    else:
-        agent = models.Agent(name=agent_name, status="active", public_key=public_key)
-        db.add(agent)
-        await db.flush()
-
-        new_key = models.AgentKey(
-            agent_id=agent.id,
-            kid=kid,
-            public_key=public_key,
-            status="active",
-            is_revoked=False,
-            created_at=now,
-            expires_at=expires_at,
-        )
-        db.add(new_key)
-
-    await db.commit()
-    await db.refresh(agent)
-    return agent
-
-
-async def rotate_agent_key(
-    db: AsyncSession,
-    agent_name: str,
-    new_public_key: str,
-    ttl_days: int = 1,
-    old_private_key: bytearray | memoryview | bytes | str | Any = None,
-    private_key: bytearray | memoryview | bytes | str | Any = None,
-) -> tuple[models.Agent, models.AgentKey]:
-    """Выполняет плановую ротацию ключа агента с архивацией предыдущего."""
-    if not new_public_key.strip().startswith("-----BEGIN"):
-        raise ValueError("Public key must be in PEM format (starting with -----BEGIN...)")
-
-    agent = await get_agent(db, agent_name)
-    if not agent:
-        raise ValueError(f"Agent {agent_name} not found")
-
-    now = datetime.now(UTC)
-    expires_at = now + timedelta(days=ttl_days)
-    kid = f"{agent_name}-{hashlib.sha256(new_public_key.strip().encode('utf-8')).hexdigest()[:12]}"
-
-    old_keys_query = select(models.AgentKey).where(
-        models.AgentKey.agent_id == agent.id,
-        models.AgentKey.status == "active",
-        models.AgentKey.is_revoked.is_(False),
-    )
-    old_keys_res = await db.execute(old_keys_query)
-    for old_k in old_keys_res.scalars().all():
-        old_k.status = "superseded"
-
-    # Зануление конфиденциального буфера закрытого ключа в памяти (NIST SP 800-88)
-    # Зануляет именно байты приватного ключа, а не копию публичного ключа!
-    priv_target = old_private_key if old_private_key is not None else private_key
-    if priv_target is not None:
-        zeroize_private_key_material(priv_target)
-
-    agent.public_key = new_public_key
-    if agent.status != "suspended":
-        agent.status = "active"
-    new_key = models.AgentKey(
-        agent_id=agent.id,
-        kid=kid,
-        public_key=new_public_key,
-        status="active",
-        is_revoked=False,
-        created_at=now,
-        expires_at=expires_at,
-    )
-    db.add(new_key)
-    await db.commit()
-    await db.refresh(agent)
-    await db.refresh(new_key)
-    return agent, new_key
-
-
-
-async def revoke_agent_key(
-    db: AsyncSession,
-    agent_name: str,
-    kid: str | None = None,
-    reason: str = "Compromised",
-) -> list[models.AgentKey]:
-    """Отзывает конкретный или все активные ключи агента."""
-    agent = await get_agent(db, agent_name)
-    if not agent:
-        raise ValueError(f"Agent {agent_name} not found")
-
-    query = select(models.AgentKey).where(
-        models.AgentKey.agent_id == agent.id,
-        models.AgentKey.is_revoked.is_(False),
-    )
-    if kid:
-        query = query.where(models.AgentKey.kid == kid)
-    else:
-        query = query.where(models.AgentKey.status == "active")
-
-    result = await db.execute(query)
-    keys_to_revoke = result.scalars().all()
-    if not keys_to_revoke:
-        raise ValueError(f"No active unrevoked keys found for agent {agent_name}")
-
-    now = datetime.now(UTC)
-    for k in keys_to_revoke:
-        k.is_revoked = True
-        k.status = "revoked"
-        k.revoked_at = now
-        k.revocation_reason = reason
-        if agent.public_key == k.public_key:
-            agent.public_key = None
-
-    await db.commit()
-    return keys_to_revoke
-
-
-async def suspend_agent(db: AsyncSession, agent_name: str) -> models.Agent:
-    """Аварийная приостановка активности агента (Emergency Kill Switch)."""
-    agent = await get_agent(db, agent_name)
-    if not agent:
-        raise ValueError(f"Agent {agent_name} not found")
-    agent.status = "suspended"
-    await db.commit()
-    await db.refresh(agent)
-    return agent
-
-
-async def reactivate_agent(db: AsyncSession, agent_name: str) -> models.Agent:
-    """Возобновление активности ранее приостановленного агента."""
-    agent = await get_agent(db, agent_name)
-    if not agent:
-        raise ValueError(f"Agent {agent_name} not found")
-    agent.status = "active"
-    await db.commit()
-    await db.refresh(agent)
-    return agent
-
-
-async def list_all_agents(db: AsyncSession) -> list[models.Agent]:
-    """Возвращает список всех зарегистрированных агентов с их ключами."""
-    query = select(models.Agent).options(selectinload(models.Agent.keys)).order_by(models.Agent.id)
-    result = await db.execute(query)
-    return result.scalars().all()
-
-
-async def list_agent_keys(db: AsyncSession, agent_name: str) -> list[models.AgentKey]:
-    """Возвращает историю всех ключей агента."""
-    agent = await get_agent(db, agent_name)
-    if not agent:
-        return []
-    query = (
-        select(models.AgentKey).where(models.AgentKey.agent_id == agent.id).order_by(models.AgentKey.created_at.desc())
-    )
-    result = await db.execute(query)
-    return result.scalars().all()
 
 
 async def get_system_setting(db: AsyncSession, key: str) -> str | None:

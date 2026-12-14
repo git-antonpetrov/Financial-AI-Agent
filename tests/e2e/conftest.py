@@ -320,10 +320,6 @@ def configure_e2e_environment(pki_ca_authority, cert_factory, monkeypatch, tmp_p
         "PROXY_INTERNAL_SECRET": "test-e2e-proxy-secret-token-32b!",
         "ADMIN_PASSWORD": "TestAdminPassword123!",
         "ADMIN_TOTP_SECRET": "JBSWY3DPEHPK3PXP",
-        "AGENT_MAIN_BOOTSTRAP_TOKEN": "test-main-token",
-        "AGENT_BANK_BOOTSTRAP_TOKEN": "test-bank-token",
-        "AGENT_INVEST_BOOTSTRAP_TOKEN": "test-invest-token",
-        "AGENT_DIGITAL_BOOTSTRAP_TOKEN": "test-digital-token",
     }
     for k, v in env_overrides.items():
         monkeypatch.setenv(k, v)

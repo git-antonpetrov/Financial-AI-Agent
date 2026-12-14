@@ -28,8 +28,8 @@ public sealed partial class MainWindow
         var host = snapshot.Host;
         int running = snapshot.Services.Count(s => s.State == "running");
         int unhealthy = snapshot.Services.Count(ServiceFault);
-        int issues = report.Checks.Count(c => !c.IsRag && c.Status != "ok") + report.Certificates.Count(c => c.Status != "valid");
-        var issueCount = report.Checks.All(c => c.IsRag) || report.Certificates.Length == 0 ? "—" : issues.ToString();
+        int issues = report.Checks.Count(c => c.Status != "ok") + report.Certificates.Count(c => c.Status != "valid");
+        var issueCount = report.Checks.Length == 0 || report.Certificates.Length == 0 ? "—" : issues.ToString();
         var metrics = new UniformGrid { Columns = 3, Rows = 1, Margin = new Thickness(-8, 0, -8, 0) };
         metrics.Children.Add(Gauge("CPU", host.CpuPercent));
         metrics.Children.Add(Gauge(T("Память", "Memory"), Ratio(host.MemoryUsed, host.MemoryTotal)));

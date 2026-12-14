@@ -60,10 +60,6 @@ from src.admin_client.backend.core.crypto.signer import ZeroTrustClientSigner
 from security import (
     settings,
     sign_server_receipt,
-    revoke_agent_key_in_redis,
-    is_agent_key_revoked_in_redis,
-    unrevoke_agent_key_in_redis,
-    _revoked_certs_memory,
 )
 from src.admin_client.backend import main
 import contextlib
@@ -212,37 +208,6 @@ def test_server_keys_and_cert_loading_from_file_and_endpoint(pki_setup, tmp_path
     assert data["fingerprint"].startswith("sha256:")
 
 
-def test_agent_key_revocation_and_unrevocation_sync():
-    """Проверяет мгновенный отзыв в памяти, в Redis и снятие блокировки при реактивации."""
-    agent = "bank-service-test"
-    kid = "bank-test-kid-101"
-
-    mock_redis = MagicMock()
-    mock_redis.exists.return_value = 1
-
-    # До отзыва
-    unrevoke_agent_key_in_redis(agent, kid, redis_conn=mock_redis)
-    _revoked_certs_memory.discard(f"agent:{agent}")
-    _revoked_certs_memory.discard(f"agent_key:{kid}")
-
-    # 1. Отзыв ключа
-    revoke_agent_key_in_redis(agent, kid, redis_conn=mock_redis)
-    assert f"agent:{agent}" in _revoked_certs_memory
-    assert f"agent_key:{kid}" in _revoked_certs_memory
-    assert is_agent_key_revoked_in_redis(agent, kid) is True
-
-    # Проверяем публикацию в канал security:revocations
-    mock_redis.publish.assert_any_call("security:revocations", f"agent:{agent}")
-    mock_redis.publish.assert_any_call("security:revocations", f"agent_key:{kid}")
-
-    # 2. Снятие блокировки (Реактивация)
-    unrevoke_agent_key_in_redis(agent, kid, redis_conn=mock_redis)
-    assert f"agent:{agent}" not in _revoked_certs_memory
-    assert f"agent_key:{kid}" not in _revoked_certs_memory
-    mock_redis.delete.assert_any_call(f"revoked:agent:{agent}")
-    mock_redis.publish.assert_any_call("security:revocations", f"unrevoked:agent:{agent}")
-
-
 def test_receipt_verification_with_server_cert_and_root_ca(pki_setup):
     """Проверяет криптографическую проверку квитанции сервера через сертификат сервера и Root CA."""
     signer = ZeroTrustClientSigner(
@@ -359,25 +324,6 @@ def test_admin_client_bff_new_endpoints():
     test_client = TestClient(main.app, headers={"X-Local-Secret": "unit-ipc-secret"})
 
     with patch.object(main.remote_client, "is_authenticated", return_value=True):
-        # 1. GET /api/local/agents/{name}/keys
-        mock_keys = [{"kid": "k1", "status": "active", "is_revoked": False, "fingerprint": "sha256:1111"}]
-        with patch.object(main.remote_client, "get_agent_keys", return_value=mock_keys) as mock_get_keys:
-            res = test_client.get("/api/local/agents/bank/keys")
-            assert res.status_code == 200
-            assert res.json() == mock_keys
-            mock_get_keys.assert_called_once_with("bank")
-
-        # 2. POST /api/local/agents/{name}/rotate
-        mock_rotate_resp = {"status": "success", "agent_name": "bank", "key_id": "new-kid-2"}
-        with patch.object(main.remote_client, "rotate_agent_key", return_value=mock_rotate_resp) as mock_rot:
-            res = test_client.post(
-                "/api/local/agents/bank/rotate",
-                json={"new_public_key": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----", "ttl_days": 60}
-            )
-            assert res.status_code == 200
-            assert res.json() == mock_rotate_resp
-            mock_rot.assert_called_once_with("bank", "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----", 60)
-
         # 3. GET /api/local/audit/logs
         mock_audit_logs = {"items": [{"id": 1, "action": "AUTH_LOGIN", "status": "SUCCESS"}], "total": 1}
         with patch.object(main.remote_client, "get_audit_logs", return_value=mock_audit_logs) as mock_logs:
@@ -955,6 +901,5 @@ def test_cors_middleware_allows_agent_and_enclave_headers():
     allowed = [h.lower() for h in cors_middleware.kwargs.get("allow_headers", [])]
     assert "x-agent-cert" in allowed
     assert "x-enclave-cert" in allowed
-
 
 

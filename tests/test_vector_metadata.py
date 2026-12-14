@@ -154,3 +154,16 @@ def test_process_task_deletes_minio_file_on_success(monkeypatch):
 
     # Файл должен удаляться только после успешного выполнения
     vector_worker.minio_client.remove_object.assert_called_once_with("docs", "bank/delete_list.txt")
+
+
+def test_progress_heartbeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет путь метки здоровья и обработку отказа tmpfs без потери задания."""
+    from src.admin_server.vectors import vector_worker as worker
+
+    path = MagicMock()
+    monkeypatch.setattr(worker, "Path", path)
+    worker._record_progress()
+    path.assert_called_once_with("/run/vector-health/progress")
+    path.return_value.touch.assert_called_once_with()
+    path.return_value.touch.side_effect = OSError
+    worker._record_progress()

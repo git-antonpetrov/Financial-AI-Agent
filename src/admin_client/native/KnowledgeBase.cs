@@ -28,10 +28,10 @@ public sealed partial class MainWindow
         var pages = new Border();
         var filters = new Border();
         var tabs = new Border();
-        var criteria = T("Имя, агент или хеш", "Name, agent or hash");
+        var criteria = T("Имя, коллекция или хеш", "Name, collection or hash");
         var search = new TextBox { MaxLength = 100, ToolTip = criteria };
         AutomationProperties.SetName(search, criteria);
-        var find = new Border();
+        var find = new Border { Margin = new Thickness(12, 0, 0, 0) };
         var explanation = LabelText(T(
             "Здесь показан приём в очередь. Итоговый статус смотри в каталоге. Отмена исключает документ из поиска.",
             "These events confirm queue acceptance. Check the catalog for final status. Repealed documents are excluded from search."), 13, "Muted");
