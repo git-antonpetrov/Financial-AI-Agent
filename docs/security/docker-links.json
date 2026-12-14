@@ -1,0 +1,22 @@
+[
+  {"from":"caddy","to":"admin-server","network":"admin_backend_net","port":8000,"protocol":"HTTP","ru":"Внутренний HTTP, служебный секрет","en":"Internal HTTP, service secret"},
+  {"from":"agent-runtime","to":"caddy","network":"agent_runtime_net","port":443,"protocol":"HTTPS","ru":"mTLS, далее подписанный запрос RAG","en":"mTLS, then signed RAG request"},
+  {"from":"agent-runtime","to":"vertex-egress","network":"agent_runtime_net","port":443,"protocol":"TLS","ru":"Передача TLS через шлюз по SNI","en":"TLS passthrough over the SNI gateway"},
+  {"from":"agent-runtime","to":"postgres-db","network":"runtime_pg_net","port":5432,"protocol":"PostgreSQL / TLS","ru":"Проверка CA и имени сервера, роль runtime_app","en":"CA and hostname verification, runtime_app role"},
+  {"from":"admin-server","to":"postgres-db","network":"data_net","port":5432,"protocol":"PostgreSQL / TLS","ru":"Проверка CA и имени сервера","en":"CA and hostname verification"},
+  {"from":"vector-worker","to":"postgres-db","network":"data_net","port":5432,"protocol":"PostgreSQL / TLS","ru":"Проверка CA и имени сервера","en":"CA and hostname verification"},
+  {"from":"pgadmin","to":"postgres-db","network":"data_net","port":5432,"protocol":"PostgreSQL / TLS","ru":"Проверка CA и имени сервера","en":"CA and hostname verification"},
+  {"from":"admin-server","to":"redis","network":"data_net","port":6379,"protocol":"Redis / TLS","ru":"TLS и аутентификация Redis","en":"TLS and Redis authentication"},
+  {"from":"vector-worker","to":"redis","network":"data_net","port":6379,"protocol":"Redis / TLS","ru":"TLS и аутентификация Redis","en":"TLS and Redis authentication"},
+  {"from":"admin-server","to":"minio","network":"data_net","port":9000,"protocol":"S3 / HTTPS","ru":"HTTPS и подпись запроса S3","en":"HTTPS and signed S3 request"},
+  {"from":"vector-worker","to":"minio","network":"data_net","port":9000,"protocol":"S3 / HTTPS","ru":"HTTPS и подпись запроса S3","en":"HTTPS and signed S3 request"},
+  {"from":"admin-server","to":"chromadb","network":"data_net","port":8000,"protocol":"HTTP","ru":"Внутренний HTTP, токен и прикладное шифрование чанков","en":"Internal HTTP, token, application-encrypted chunks"},
+  {"from":"vector-worker","to":"chromadb","network":"data_net","port":8000,"protocol":"HTTP","ru":"Внутренний HTTP, токен и прикладное шифрование чанков","en":"Internal HTTP, token, application-encrypted chunks"},
+  {"from":"admin-server","to":"admin-device-renewal","network":null,"port":null,"protocol":"Unix socket","ru":"Приватный Unix-сокет продления сертификатов","en":"Private Unix socket for certificate renewal"},
+  {"from":"agent-runtime","to":"connector-api","network":null,"port":null,"protocol":"Unix socket","ru":"Выделенный Unix-сокет API-коннектора","en":"Dedicated API connector Unix socket"},
+  {"from":"agent-runtime","to":"connector-browser","network":null,"port":null,"protocol":"Unix socket","ru":"Выделенный Unix-сокет браузерного коннектора","en":"Dedicated browser connector Unix socket"},
+  {"from":"agent-runtime","to":"connector-mcp","network":null,"port":null,"protocol":"Unix socket","ru":"Выделенный Unix-сокет MCP-коннектора","en":"Dedicated MCP connector Unix socket"},
+  {"from":"outside","to":"caddy","network":"edge_net","port":443,"protocol":"HTTPS / mTLS","ru":"Публичный административный вход; закрытые маршруты RAG недоступны","en":"Public admin ingress; internal RAG routes are not exposed","boundary":"ingress","label_ru":"Внешний клиент","label_en":"External client"},
+  {"from":"vertex-egress","to":"google-oauth","network":"vertex_net","port":443,"protocol":"TLS / SNI","ru":"Передача TLS к oauth2.googleapis.com","en":"TLS passthrough to oauth2.googleapis.com","boundary":"egress","label_ru":"Google OAuth","label_en":"Google OAuth"},
+  {"from":"vertex-egress","to":"google-vertex","network":"vertex_net","port":443,"protocol":"TLS / SNI","ru":"Передача TLS к глобальному или настроенному региональному Vertex AI","en":"TLS passthrough to the global or configured regional Vertex AI endpoint","boundary":"egress","label_ru":"Vertex AI","label_en":"Vertex AI"}
+]

@@ -1,0 +1,291 @@
+using System.Windows.Shapes;
+using Path = System.Windows.Shapes.Path;
+
+namespace FinancialAdmin;
+
+public sealed partial class MainWindow
+{
+    private const double Column = 430;
+    private const double SingleWidth = 376;
+    private const double ContainerWidth = 327;
+    private const double Header = 47;
+    private const double CardHeight = 51;
+    private const double CardStep = 76;
+    private static readonly Brush EnclaveInk = new SolidColorBrush(Color.FromRgb(180, 168, 225));
+    private static readonly Brush AliasInk = new SolidColorBrush(Color.FromRgb(112, 144, 153));
+
+    /// <summary>Группирует настоящий снимок по ролям: вход, ядро, выход и хранилища.</summary>
+    private Canvas DrawNetworkMap(MapTopology map, bool enclave)
+    {
+        var canvas = new Canvas { Width = 4 * Column + 4, Background = Ink("Bg"), SnapsToDevicePixels = true };
+        var positions = new Dictionary<MapNode, Rect>();
+        var byName = map.Zones.ToDictionary(zone => zone.Name ?? "_isolated", StringComparer.Ordinal);
+        byName.Remove(OutsideNetwork, out var external);
+        var ingress = external?.Nodes.Where(node => node.Ingress).OrderBy(node => node.Info.Service).ToArray() ?? [];
+        var egress = external?.Nodes.Where(node => !node.Ingress).OrderBy(node => node.Info.Service).ToArray() ?? [];
+        int exteriorRows = Math.Max((ingress.Length + 1) / 2, (egress.Length + 1) / 2);
+        double laneTop = exteriorRows == 0 ? 60 : 133 + (exteriorRows - 1) * 66;
+        var bottoms = new[] { laneTop, laneTop, laneTop, laneTop };
+        var regions = new List<(MapZone Zone, Rect Box)>();
+
+        AddLane("edge_net", 0);
+        AddLane("admin_backend_net", 0);
+        AddLane("agent_runtime_net", 1);
+        AddLane("runtime_pg_net", 1);
+        AddLane("vertex_net", 2);
+        AddLane("pki_net", 3);
+        AddLane("_isolated", 0);
+
+        if (byName.Remove("data_net", out var data))
+        {
+            double dataTop = Math.Max(bottoms[2], bottoms[3]);
+            double bottom = AddZone(data, 24 + 2 * Column, dataTop, SingleWidth + Column, true);
+            bottoms[2] = bottoms[3] = bottom;
+        }
+        foreach (var zone in byName.Values.OrderBy(zone => zone.Name, StringComparer.Ordinal))
+        {
+            int index = Array.IndexOf(bottoms, bottoms.Min());
+            bottoms[index] = AddZone(zone, 24 + index * Column, bottoms[index], SingleWidth);
+        }
+        foreach (var (zone, box) in regions) DrawZone(canvas, zone, box, enclave);
+        AddExterior(ingress, 24);
+        AddExterior(egress, 24 + 2 * Column);
+        canvas.Height = bottoms.Max() - 24;
+        canvas.Width = Math.Max(2 * Column, Math.Max(regions.Max(region => region.Box.Right),
+            positions.Values.Select(box => box.Right).DefaultIfEmpty().Max()) + 36);
+        var obstacles = positions.Values.ToArray();
+        var routes = new MapRouting(obstacles, canvas.Width, canvas.Height, regions.Select(region => region.Box).ToArray());
+        int lane = 0;
+
+        foreach (var group in positions.Keys.Where(node => !node.External && node.Info.State == "running")
+                     .GroupBy(node => node.Info.Container, StringComparer.Ordinal))
+        {
+            var interfaces = group.OrderBy(node => AliasOrder(node.Network)).ToArray();
+            for (int index = 1; index < interfaces.Length; index++)
+            {
+                var from = interfaces[index - 1];
+                var to = interfaces[index];
+                DrawLine(canvas, null,
+                    routes.Route(positions[from], positions[to], lane++, false),
+                    T("Интерфейсы одного контейнера: ", "Interfaces of the same container: ") + from.Info.Container);
+            }
+        }
+
+        var routed = map.Routes.OrderByDescending(route => route.Observed > 0).Select(edge =>
+        {
+            bool storage = edge.From.Network == "data_net" && edge.To.Network == "data_net";
+            return (Edge: edge, Points: routes.Route(positions[edge.From], positions[edge.To], lane++, storage));
+        }).ToArray();
+        foreach (var (edge, points) in routed.Reverse()) DrawLine(canvas, edge, points, RouteDetail(edge));
+        foreach (var (node, box) in positions) DrawNode(canvas, node, box, enclave);
+        return canvas;
+
+        void AddExterior(MapNode[] nodes, double left)
+        {
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                bool single = nodes.Length == 1;
+                double x = left + (single ? 22 : i % 2 * 193);
+                positions[nodes[i]] = new(x, 20 + i / 2 * 66, single ? 287 : 185, CardHeight);
+            }
+        }
+
+        void AddLane(string name, int index)
+        {
+            if (byName.Remove(name, out var zone))
+                bottoms[index] = AddZone(zone, 24 + index * Column, bottoms[index], SingleWidth);
+        }
+
+        double AddZone(MapZone zone, double left, double top, double width, bool twoRanks = false)
+        {
+            MapNode[] sources = twoRanks
+                ? zone.Nodes.Where(node => map.Routes.Any(edge => edge.From == node)).ToArray()
+                : zone.Nodes;
+            MapNode[] targets = twoRanks ? zone.Nodes.Except(sources).ToArray() : [];
+            double height = Header + Math.Max(1, Math.Max(sources.Length, targets.Length)) * CardStep + 3;
+            var rect = new Rect(left, top, width, height);
+            regions.Add((zone, rect));
+            for (int i = 0; i < sources.Length; i++)
+            {
+                double stagger = twoRanks ? 0 : i % 2 * 12;
+                double y = top + Header + i * CardStep + (twoRanks && targets.Length > sources.Length ? 22 : 0);
+                positions[sources[i]] = new(left + 20 + stagger, y, ContainerWidth, CardHeight);
+            }
+            for (int i = 0; i < targets.Length; i++)
+                positions[targets[i]] = new(rect.Right - ContainerWidth - 20, top + Header + i * CardStep, ContainerWidth, CardHeight);
+            return rect.Bottom + 75;
+        }
+    }
+
+    /// <summary>Соединяет интерфейсы без стрелок в порядке от границы к внутренним сервисам.</summary>
+    private static int AliasOrder(string? network) => network switch
+    {
+        "edge_net" => 0, "admin_backend_net" => 1, "agent_runtime_net" => 2, "runtime_pg_net" => 3,
+        "vertex_net" => 3, "data_net" => 4, _ => 5
+    };
+
+    /// <summary>Выносит название и статус над рамкой сетевой зоны.</summary>
+    private void DrawZone(Canvas canvas, MapZone zone, Rect box, bool enclave)
+    {
+        Brush tone = zone.Name switch
+        {
+            "agent_runtime_net" or "runtime_pg_net" when enclave => EnclaveInk,
+            "edge_net" or "vertex_net" => AliasInk,
+            _ => Ink("Line")
+        };
+        var frame = new Border
+        {
+            Width = box.Width, Height = box.Height, BorderBrush = tone, BorderThickness = new Thickness(1),
+            Background = Ink("Panel"), CornerRadius = new CornerRadius(12)
+        };
+        Place(canvas, frame, box.TopLeft);
+        string title = zone.Name ?? T("Контейнеры без IP-сети", "Containers without an IP network");
+        string status = zone.Name switch
+        {
+            "edge_net" => T("ВХОД", "INGRESS"),
+            "vertex_net" => T("ВЫХОД", "EGRESS"),
+            "agent_runtime_net" or "runtime_pg_net" when enclave => T("ВНУТРЕННЯЯ · ЯДРО", "INTERNAL · RUNTIME"),
+            _ when zone.Docker?.Internal == true => T("ВНУТРЕННЯЯ", "INTERNAL"),
+            _ when zone.Docker is not null => T("МОСТ", "BRIDGE"),
+            _ => T("ИЗОЛЯЦИЯ", "ISOLATED")
+        };
+        var heading = new DockPanel { LastChildFill = false, Width = box.Width - 3 };
+        heading.Children.Add(MapLabel(title, box.Width - 160, 16, true));
+        var badge = LabelText(status, 10, "Muted", true);
+        badge.Foreground = tone == Ink("Line") ? Ink("Muted") : tone;
+        badge.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(badge, Dock.Right);
+        heading.Children.Add(badge);
+        Place(canvas, heading, new(box.Left + 1, box.Top - 28));
+        if (zone.Docker is { Subnets.Length: > 0 } network)
+            Place(canvas, MapLabel(string.Join("  ·  ", network.Subnets), box.Width - 34, 12, false),
+                new(box.Left + 20, box.Top + 12));
+        if (zone.Nodes.Length == 0)
+            Place(canvas, LabelText(T("Нет контейнеров в снимке", "No containers in snapshot"), 13, "Muted"),
+                new(box.Left + 20, box.Top + Header));
+    }
+
+    /// <summary>Показывает имя и статус контейнера справа вверху, выделяя только контейнер ядра.</summary>
+    private void DrawNode(Canvas canvas, MapNode node, Rect box, bool enclave)
+    {
+        bool runtime = enclave && node.Info.Service == "agent-runtime";
+        bool issuer = node.Network == "pki_net" && node.Info.Service == "root-ca";
+        var body = new Grid();
+        body.ColumnDefinitions.Add(new ColumnDefinition());
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        string title = node.External ? T(node.LabelRu ?? node.Info.Service, node.LabelEn ?? node.Info.Service)
+            : node.Info.Service;
+        var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var name = LabelText(title, 14, "Text", true);
+        name.TextWrapping = TextWrapping.NoWrap;
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        names.Children.Add(name);
+        if (runtime || issuer || !node.External && node.Info.Container != node.Info.Service)
+        {
+            string detail = runtime ? T("Анклав · Gramine Direct", "Enclave · Gramine Direct")
+                : issuer ? T("Выпуск сертификатов", "Certificate issuance")
+                : node.Info.Container;
+            var subtitle = LabelText(detail, 11, "Muted");
+            subtitle.TextWrapping = TextWrapping.NoWrap;
+            subtitle.TextTrimming = TextTrimming.CharacterEllipsis;
+            if (runtime) subtitle.Foreground = EnclaveInk;
+            names.Children.Add(subtitle);
+        }
+        body.Children.Add(names);
+        if (node.External)
+        {
+            names.HorizontalAlignment = HorizontalAlignment.Center;
+            name.TextAlignment = TextAlignment.Center;
+        }
+        else
+        {
+            var status = issuer && node.Info.State == "missing" ? Badge(T("Нет в снимке", "Not in snapshot"))
+                : issuer && node.Info is { State: "exited", ExitCode: 0 }
+                    ? Badge(T("Не запущен", "Stopped"))
+                    : StateBadge(node.Info);
+            status.VerticalAlignment = VerticalAlignment.Center;
+            status.HorizontalAlignment = HorizontalAlignment.Right;
+            status.Margin = new Thickness(8, 0, 0, 0);
+            Grid.SetColumn(status, 1);
+            body.Children.Add(status);
+        }
+        var card = new Border
+        {
+            Child = body, Width = box.Width, Height = box.Height, Padding = node.External ? new Thickness(10, 5, 10, 5) : new Thickness(11, 5, 9, 5),
+            Background = Ink(node.External ? "Panel" : "Surface"),
+            BorderBrush = runtime ? EnclaveInk : node.External ? AliasInk : Ink("Line"),
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7),
+            ToolTip = node.External ? null : node.Info.Container + "  ·  " + string.Join(", ", node.Info.Networks)
+        };
+        card.MouseEnter += (_, _) => HighlightRoutes(canvas, node.Info.Container);
+        card.MouseLeave += (_, _) => HighlightRoutes(canvas, null);
+        Place(canvas, card, box.TopLeft);
+    }
+
+    /// <summary>Рисует независимые пути наблюдений, справочных каналов и общих интерфейсов.</summary>
+    private static void DrawLine(Canvas canvas, MapRoute? edge, Point[] points, string detail)
+    {
+        Point tip = points[^1];
+        Vector forward = tip - points[^2];
+        if (forward.Length < 1) return;
+        forward.Normalize();
+        Point tail = tip - forward * 8;
+        var figure = new PathFigure { StartPoint = points[0], IsClosed = false };
+        figure.Segments.Add(new PolyLineSegment(edge is null ? points.Skip(1) : points.Skip(1).SkipLast(1).Append(tail), true));
+        var geometry = new PathGeometry([figure]);
+        var hit = new Path { Data = geometry, Stroke = Brushes.Transparent, StrokeThickness = 11, ToolTip = detail, Tag = edge };
+        var line = new Path
+        {
+            Data = geometry, Stroke = edge is null ? AliasInk : Ink(RouteTone(edge)),
+            StrokeThickness = edge is { Observed: > 0 } ? 2.2 : 1.45,
+            StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false, Tag = edge,
+            Opacity = edge is null ? .55 : 1
+        };
+        if (edge is null) line.StrokeDashArray = [1, 4];
+        else if (edge.Observed == 0) line.StrokeDashArray = [5, 3];
+        if (edge is not null)
+            System.Windows.Automation.AutomationProperties.SetName(line, edge.From.Info.Container + " → " + edge.To.Info.Container);
+        hit.MouseEnter += (_, _) => { line.StrokeThickness += 1.4; line.Opacity = 1; };
+        hit.MouseLeave += (_, _) =>
+        {
+            line.StrokeThickness = edge is { Observed: > 0 } ? 2.2 : 1.45;
+            line.Opacity = edge is null ? .55 : 1;
+        };
+        canvas.Children.Add(hit);
+        canvas.Children.Add(line);
+        if (edge is null) return;
+        var wing = new Vector(-forward.Y, forward.X) * 4;
+        canvas.Children.Add(new Polygon { Fill = line.Stroke, IsHitTestVisible = false, Tag = edge,
+            Points = [tip, tail + wing, tail - wing] });
+    }
+
+    /// <summary>Выделяет все связанные интерфейсы и стрелки при наведении на контейнер.</summary>
+    private static void HighlightRoutes(Canvas canvas, string? container)
+    {
+        foreach (var shape in canvas.Children.OfType<Shape>())
+        {
+            if (shape.IsHitTestVisible || shape.Tag is not MapRoute route) continue;
+            bool related = container is null || route.From.Info.Container == container || route.To.Info.Container == container;
+            shape.Opacity = related ? 1 : .18;
+        }
+    }
+
+    /// <summary>Удерживает заголовки в пределах отведённой ширины.</summary>
+    private static TextBlock MapLabel(string title, double width, int size, bool bold)
+    {
+        var label = LabelText(title, size, bold ? "Text" : "Muted", bold);
+        label.MaxWidth = width;
+        label.TextWrapping = TextWrapping.NoWrap;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        label.ToolTip = title;
+        return label;
+    }
+
+    /// <summary>Размещает элемент по координатам единого полотна.</summary>
+    private static void Place(Canvas canvas, FrameworkElement element, Point at)
+    {
+        Canvas.SetLeft(element, at.X);
+        Canvas.SetTop(element, at.Y);
+        canvas.Children.Add(element);
+    }
+}

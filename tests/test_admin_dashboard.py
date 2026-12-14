@@ -114,11 +114,48 @@ def test_monitoring_permissions_and_snapshot(monkeypatch, tmp_path: Path) -> Non
     for invalid in [json.dumps(data), "x" * (512 * 1024 + 1), "{", json.dumps(_sample()).replace("50.25", "NaN")]:
         path.write_text(invalid)
         assert client.get(url, headers=headers).json() == {
+            "network_catalog": None,
             "status": "unavailable", "snapshot": None, "certificates": [],
             "core": None, "checks": [{"name": "RAG", "status": "unavailable", "checked_at": None,
                         "latency_ms": None}],
         }
 
+
+def test_network_catalog_is_read_only_and_reloaded(monkeypatch, tmp_path: Path) -> None:
+    """Перечитывает правку оператора без рестарта и сохраняет TCP при сбое справочника."""
+    from routers import dashboard, network_catalog, snapshot
+    from server import app
+
+    live = tmp_path / "network-links.json"
+    seed = tmp_path / "seed.json"
+    sample = tmp_path / "snapshot.json"
+    monkeypatch.setattr(network_catalog, "LIVE_CATALOG", live)
+    monkeypatch.setattr(network_catalog, "SEED_CATALOG", seed)
+    monkeypatch.setattr(snapshot, "_SNAPSHOT_PATH", sample)
+    monkeypatch.setattr(dashboard, "diagnostics", AsyncMock(return_value=([], [])))
+    route = {"from": "agent-runtime", "to": "new-service", "network": "agent_runtime_net", "port": 8443,
+             "protocol": "HTTPS", "ru": "TLS по настройке", "en": "Configured TLS"}
+    recorded = _sample()
+    recorded["links"][0].update(source_container="agent-runtime", target_container="test-new-1",
+                               source_network="agent_runtime_net", target_network="agent_runtime_net")
+    sample.write_text(json.dumps(recorded), encoding="utf-8")
+    seed.write_text("[]", encoding="utf-8")
+    client = TestClient(app)
+    url = "/api/monitoring"
+    headers = _headers("auditor")
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=_headers("operator")).status_code == 403
+    assert client.get(url, headers=headers).json()["network_catalog"] == []
+    live.write_text(json.dumps([route]), encoding="utf-8")
+    report = client.get(url, headers=headers).json()
+    assert report["network_catalog"][0]["from"] == "agent-runtime"
+    assert report["snapshot"]["links"][0]["expected"] is True
+    for invalid in ["?", json.dumps([route, route]), json.dumps([route | {"unknown": "hidden"}]),
+                    json.dumps([route | {"port": "8443"}]), " " * (48 * 1024 + 1)]:
+        live.write_text(invalid, encoding="utf-8")
+        report = client.get(url, headers=headers).json()
+        assert report["status"] == "ok" and report["network_catalog"] is None
+        assert report["snapshot"]["links"][0]["port"] == 8443
 
 @pytest.mark.parametrize("fields,expected", [
     ({}, None), ({"memory_total": None}, None), ({"memory_total": 2048}, None),

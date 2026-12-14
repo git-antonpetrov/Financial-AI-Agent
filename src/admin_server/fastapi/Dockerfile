@@ -19,6 +19,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY --chown=appuser:appuser src/common /app/src/common
 COPY --chown=appuser:appuser src/admin_server/core /app/core
 COPY --chown=appuser:appuser src/admin_server/fastapi /app
+COPY docs/security/docker-links.json /app/share/docker-links.json
 
 # Настройка путей импорта
 ENV PYTHONPATH=/app:/app/src

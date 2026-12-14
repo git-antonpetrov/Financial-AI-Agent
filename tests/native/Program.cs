@@ -55,6 +55,8 @@ internal static class Program
         Click(window, "Подключиться");
         if (!stub.LoggedIn || !stub.Renewed) throw new InvalidOperationException("Login or renewal failed");
         Expect(window, "Активные диалоги");
+        foreach (string name in new[] { "RAG", "Bank", "Invest", "Digital", "Analytics" })
+            Expect(window, name);
         Expect(window, "●  Подключено");
         TestHealthLegend(window);
         Capture(window, output, "home");
@@ -124,6 +126,9 @@ internal static class Program
         Click(window, "Контейнеры");
         Expect(window, "exited (0)");
         Expect(window, "running  ·  healthy");
+        var containerStatus = Descendants(window).OfType<TextBlock>().First(block => block.Text == "running  ·  healthy");
+        if (!HasOuterScroll(containerStatus))
+            throw new InvalidOperationException("The container list lost page scrolling");
         Capture(window, output, "containers");
         Click(window, "Сети и связи");
         Expect(window, "172.18.0.0/16");
@@ -148,6 +153,25 @@ internal static class Program
             if (state != "partial" && HasArrow())
                 throw new InvalidOperationException("Unobserved connection retained");
         }
+        stub.ReportState = "topology";
+        Click(window, "Обновить");
+        TestTopology(window, output, original);
+        stub.ReportState = "topology";
+        stub.HideIngressFromCatalog = true;
+        Click(window, "Обновить");
+        if (Descendants(window).OfType<System.Windows.Shapes.Path>()
+            .Any(path => AutomationProperties.GetName(path) == "outside → caddy-server"))
+            throw new InvalidOperationException("The desktop retained a catalog route removed by the server");
+        stub.HideIngressFromCatalog = false;
+        stub.ReportState = "new-network";
+        Click(window, "Обновить");
+        Expect(window, "Справочник недоступен");
+        Expect(window, "user_services_net");
+        Expect(window, "user-api");
+        Expect(window, "user-db");
+        if (!Descendants(window).OfType<System.Windows.Shapes.Path>()
+            .Any(path => AutomationProperties.GetName(path) == "user-api → user-db" && path.StrokeDashArray.Count == 0))
+            throw new InvalidOperationException("An observed route in a newly added subnet is missing");
         stub.ReportState = "ok";
         Click(window, "Логи контейнеров");
         Expect(window, "startup");
@@ -297,6 +321,97 @@ internal static class Program
         }).GetAwaiter().GetResult();
     }
 
+    /// <summary>Проверяет фактические и справочные маршруты, статусы, фильтр и масштаб общей карты.</summary>
+    private static void TestTopology(Window window, string? output, double originalWidth)
+    {
+        var board = Descendants(window).OfType<ScrollViewer>()
+            .Single(x => AutomationProperties.GetName(x) == "Карта Docker");
+        if (HasOuterScroll(board))
+            throw new InvalidOperationException("The network page can still scroll independently of the map");
+        var canvas = (Canvas)board.Content;
+        var scale = (ScaleTransform)canvas.LayoutTransform;
+        if (scale.ScaleX >= 1 || canvas.Width * scale.ScaleX > board.ViewportWidth + 1
+            || canvas.Height * scale.ScaleX > board.ViewportHeight + 1)
+            throw new InvalidOperationException("Map does not open at overview scale");
+        Click(window, "Исходный масштаб");
+        if (scale.ScaleX != 1) throw new InvalidOperationException("Actual size did not set 100 percent");
+        var strokes = canvas.Children.OfType<System.Windows.Shapes.Path>()
+            .Where(x => !string.IsNullOrEmpty(AutomationProperties.GetName(x))).ToArray();
+        System.Windows.Shapes.Path Edge(string name) => strokes.Single(x => AutomationProperties.GetName(x) == name);
+        var live = Edge("agent-runtime → caddy-server");
+        var documented = Edge("caddy-server → admin-server");
+        var socket = Edge("admin-server → admin-device-renewal");
+        var ingress = Edge("outside → caddy-server");
+        var egressOauth = Edge("vertex-egress-1 → google-oauth");
+        var egressVertex = Edge("vertex-egress-1 → google-vertex");
+        if (ingress.StrokeDashArray.Count == 0 || egressOauth.StrokeDashArray.Count == 0 || egressVertex.StrokeDashArray.Count == 0)
+            throw new InvalidOperationException("Documented external boundaries are marked as observed");
+        Expect(window, "Анклав · Gramine Direct");
+        Expect(window, "Выпуск сертификатов");
+        Expect(window, "Не запущен");
+        if (canvas.Width / canvas.Height is < 1.65 or > 2.15)
+            throw new InvalidOperationException("Map arrangement is no longer widescreen");
+        if (live.StrokeDashArray.Count != 0 || documented.StrokeDashArray.Count == 0 || socket.StrokeDashArray.Count == 0)
+            throw new InvalidOperationException("Network observation and reference were conflated");
+        if (strokes.Any(x => AutomationProperties.GetName(x) == "redis-server → chromadb-server")
+            || strokes.Any(x => AutomationProperties.GetName(x).Contains("optional-connector")))
+            throw new InvalidOperationException("Map inferred undocumented or stopped connection");
+        if (canvas.Width <= board.ViewportWidth || canvas.Height <= board.ViewportHeight)
+            throw new InvalidOperationException("Map cannot be explored at native scale");
+        Expect(window, "running  ·  healthy");
+        Expect(window, "running  ·  unhealthy");
+        Expect(window, "exited (0)");
+        var filter = Descendants(window).OfType<CheckBox>().Single(x => x.Content as string == "Только замеченные");
+        filter.IsChecked = true;
+        Pump(window);
+        if (live.Visibility != Visibility.Visible || documented.Visibility != Visibility.Collapsed
+            || socket.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Observed filter has incorrect scope");
+        Click(window, "Обновить");
+        if (Descendants(window).OfType<CheckBox>().Single(x => x.Content as string == "Только замеченные").IsChecked != true)
+            throw new InvalidOperationException("Map filter was reset on refresh");
+        board = Descendants(window).OfType<ScrollViewer>().Single(x => AutomationProperties.GetName(x) == "Карта Docker");
+        canvas = (Canvas)board.Content;
+        if (((ScaleTransform)canvas.LayoutTransform).ScaleX != 1)
+            throw new InvalidOperationException("Refresh reset the manually selected scale");
+        filter = Descendants(window).OfType<CheckBox>().Single(x => x.Content as string == "Только замеченные");
+        filter.IsChecked = false;
+        window.Width = Math.Max(1500, originalWidth);
+        window.Height = 980;
+        Pump(window);
+        Capture(window, output, "docker-map-native");
+        Click(window, "Показать всю карту");
+        board = Descendants(window).OfType<ScrollViewer>().Single(x => AutomationProperties.GetName(x) == "Карта Docker");
+        canvas = (Canvas)board.Content;
+        scale = (ScaleTransform)canvas.LayoutTransform;
+        if (scale.ScaleX >= 1) throw new InvalidOperationException("Map didn't fit the viewport");
+        Capture(window, output, "docker-map-fit");
+        if (board.HorizontalScrollBarVisibility != ScrollBarVisibility.Hidden
+            || board.VerticalScrollBarVisibility != ScrollBarVisibility.Hidden)
+            throw new InvalidOperationException("Map viewport displays scroll bars");
+        if (Descendants(window).OfType<Button>().Any(button => AutomationProperties.GetName(button) == "Увеличить масштаб")
+            || Descendants(window).OfType<Expander>().Any()
+            || Descendants(window).OfType<TextBlock>().Any(block => block.Text.StartsWith("Перетащи карту")))
+            throw new InvalidOperationException("Map retains removed interface elements");
+        Click(window, "Исходный масштаб");
+        if (scale.ScaleX != 1) throw new InvalidOperationException("Actual size did not restore scale");
+        board.ScrollToHorizontalOffset(50);
+        board.ScrollToVerticalOffset(50);
+        Pump(window);
+        if (board.HorizontalOffset <= 0 || board.VerticalOffset <= 0)
+            throw new InvalidOperationException("The map lost its own panning viewport");
+        window.Height = 790;
+        window.Width = originalWidth;
+    }
+
+    /// <summary>Проверяет, можно ли прокрутить надстройку вокруг виджета.</summary>
+    private static bool HasOuterScroll(DependencyObject widget)
+    {
+        for (var parent = VisualTreeHelper.GetParent(widget); parent != null; parent = VisualTreeHelper.GetParent(parent))
+            if (parent is ScrollViewer) return true;
+        return false;
+    }
+
     /// <summary>Завершает отложенную компоновку после замены содержимого страницы.</summary>
     private static void Pump(Window window)
     {
@@ -363,6 +478,7 @@ internal static class Program
         public bool Disconnected { get; set; }
         public bool LongRequest { get; set; }
         public string ReportState { get; set; } = "ok";
+        public bool HideIngressFromCatalog { get; set; }
         public int UploadCount { get; private set; }
         public TaskCompletionSource Complete { get; } = new();
 
@@ -397,7 +513,7 @@ internal static class Program
                     break;
                 case "GET /api/local/monitoring":
                     if (ReportState == "forbidden") return new HttpResponseMessage(HttpStatusCode.Forbidden);
-                    result = ReportJson(ReportState);
+                    result = ReportJson(ReportState, HideIngressFromCatalog);
                     break;
                 case "GET /api/local/documents?limit=20&offset=0":
                     result = """
@@ -471,12 +587,85 @@ internal static class Program
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result) };
         }
 
+        /// <summary>Формирует синтетический Compose-проект с несколькими интерфейсами и Unix-сокетом.</summary>
+        private static string TopologySnapshot(string payload)
+        {
+            var sample = System.Text.Json.Nodes.JsonNode.Parse(payload)!;
+            sample["networks"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                [{"name":"edge_net","internal":false,"subnets":["10.90.10.0/24"]},
+                 {"name":"admin_backend_net","internal":false,"subnets":["10.90.20.0/24"]},
+                 {"name":"agent_runtime_net","internal":true,"subnets":["10.90.40.0/24"]},
+                 {"name":"runtime_pg_net","internal":true,"subnets":["10.90.50.0/24"]},
+                 {"name":"data_net","internal":true,"subnets":["172.19.0.0/16"]},
+                 {"name":"vertex_net","internal":false,"subnets":["172.21.0.0/16"]},
+                 {"name":"pki_net","internal":true,"subnets":["172.22.0.0/16"]}]
+                """);
+            sample["services"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                [{"service":"agent-runtime","container":"agent-runtime","state":"running","health":"healthy",
+                  "networks":["agent_runtime_net","runtime_pg_net"]},
+                 {"service":"caddy","container":"caddy-server","state":"running","health":"healthy",
+                  "networks":["edge_net","admin_backend_net","agent_runtime_net"]},
+                 {"service":"admin-server","container":"admin-server","state":"running","health":"healthy",
+                  "networks":["admin_backend_net","data_net"]},
+                 {"service":"vector-worker","container":"vector-worker","state":"running","health":"healthy",
+                  "networks":["admin_backend_net","data_net"]},
+                 {"service":"postgres-db","container":"financial-postgres","state":"running","health":"healthy",
+                  "networks":["runtime_pg_net","data_net"]},
+                 {"service":"vertex-egress","container":"vertex-egress-1","state":"running","health":"none",
+                  "networks":["agent_runtime_net","vertex_net"]},
+                 {"service":"redis","container":"redis-server","state":"running","health":"unhealthy","networks":["data_net"]},
+                 {"service":"chromadb","container":"chromadb-server","state":"running","health":"healthy","networks":["data_net"]},
+                 {"service":"admin-device-renewal","container":"admin-device-renewal","state":"running","health":"none","networks":[]},
+                 {"service":"connector-api","container":"optional-connector","state":"exited","exit_code":0,"health":"none","networks":[]},
+                 {"service":"root-ca","container":"root-ca-service","state":"exited","exit_code":0,"health":"none","networks":[]}]
+                """);
+            foreach (var service in sample["services"]!.AsArray())
+            {
+                service!["restarts"] = 0;
+                service["logs_available"] = false;
+            }
+            sample["links"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                [{"source":"agent-runtime","target":"caddy","port":443,"connections":2,"expected":true,
+                  "source_container":"agent-runtime","target_container":"caddy-server",
+                  "source_network":"agent_runtime_net","target_network":"agent_runtime_net"}]
+                """);
+            return sample.ToJsonString();
+        }
+
+        /// <summary>Добавляет неизвестную клиенту подсеть, два контейнера и одно наблюдаемое соединение.</summary>
+        private static string NewNetworkSnapshot(string payload)
+        {
+            var sample = System.Text.Json.Nodes.JsonNode.Parse(payload)!;
+            sample["networks"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""
+                {"name":"user_services_net","internal":true,"subnets":["172.25.0.0/16"]}
+                """));
+            foreach (string service in new[] { "user-api", "user-db" })
+                sample["services"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse($$"""
+                    {"service":"{{service}}","container":"{{service}}","state":"running","health":"healthy",
+                     "networks":["user_services_net"],"restarts":0,"logs_available":false}
+                    """));
+            sample["links"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""
+                {"source":"user-api","target":"user-db","port":5432,"connections":1,"expected":false,
+                 "source_container":"user-api","target_container":"user-db",
+                 "source_network":"user_services_net","target_network":"user_services_net"}
+                """));
+            return sample.ToJsonString();
+        }
+
         /// <summary>Формирует тестовые наблюдения v2 и случаи, в которых показ связей запрещён.</summary>
-        private static string ReportJson(string status)
+        private static string ReportJson(string status, bool hideIngress)
         {
             string tcp = status switch { "unknown" => "unavailable", "partial" => "partial", _ => "ok" };
             string links = status is "empty" or "unknown" ? "[]" :
                 """[{"source":"agent-runtime","target":"gateway","port":443,"connections":2,"expected":false,"source_container":"agent-runtime","target_container":"gateway-1","source_network":"agent_runtime_net","target_network":"agent_runtime_net"}]""";
+            string catalog = "null";
+            if (status == "topology")
+            {
+                var entries = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "docker-links.json")))!.AsArray();
+                if (hideIngress)
+                    entries.Remove(entries.Single(edge => (string?)edge?["boundary"] == "ingress"));
+                catalog = entries.ToJsonString();
+            }
             var sample = $$"""
                 {"version":{{(status == "legacy" ? 1 : 2)}},"captured_at":"2026-12-12T10:00:00Z",
                 "host":{"cpu_percent":12,"cpu_count":4,"memory_used":6442450944,"memory_total":8589934592,
@@ -495,15 +684,21 @@ internal static class Program
                 "manifest_verified":true,"manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","allowed_connections":["test-channel"],"cap_drop_all":true,"seccomp":true},
                 "history":[{"at":"2026-12-12T10:00:00Z","rx_bps":12345,"tx_bps":6123,"cpu_percent":12,"memory_used":6442450944}]}
                 """;
+            if (status == "topology") sample = TopologySnapshot(sample);
+            if (status == "new-network") sample = NewNetworkSnapshot(sample);
             string outcome = status is "stale" or "unavailable" ? status : "ok";
             string rag = status == "stale"
                 ? """{"name":"RAG","status":"ok","latency_ms":null,"checked_at":"2026-12-12T10:01:50Z"}"""
                 : """{"name":"RAG","status":"unavailable","latency_ms":null,"checked_at":null}""";
             return $$"""
-                {"status":"{{outcome}}","snapshot":{{(outcome == "ok" ? sample : "null")}},
+                {"status":"{{outcome}}","snapshot":{{(outcome == "ok" ? sample : "null")}},"network_catalog":{{catalog}},
                 "core":{"checked_at":"2026-12-12T10:00:00Z","healthy":true,"authorized_api":false,"started_at":"2026-12-12T09:50:00Z",
                 "active_dialogs":3,"running":1,"queued":0,"processed":22,"errors":1,"average_ms":34.5,
-                "subgraphs":[{"name":"bank","processed":12,"errors":0,"average_ms":12.7}]},
+                "subgraphs":[{"name":"rag","processed":0,"errors":0,"average_ms":null},
+                {"name":"bank","processed":12,"errors":0,"average_ms":12.7},
+                {"name":"invest","processed":0,"errors":0,"average_ms":null},
+                {"name":"digital","processed":0,"errors":0,"average_ms":null},
+                {"name":"analytics","processed":0,"errors":0,"average_ms":null}]},
                 "certificates":[{"name":"Root CA","status":"expiring","expires_at":"2026-12-26T00:00:00Z"}],
                 "checks":[{"name":"PostgreSQL · TLS (pg_stat_ssl)","status":"ok","latency_ms":2,"checked_at":"2026-12-12T10:00:02Z"},
                 {"name":"Redis · TLS","status":"violation","latency_ms":null,"checked_at":"2026-12-12T10:00:03Z"},{{rag}}]}

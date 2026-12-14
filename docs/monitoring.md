@@ -19,7 +19,7 @@ fd = os.open(".monitoring", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 try:
     for name in os.listdir(fd):
         entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if name != "snapshot.json" or not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+        if name not in {"snapshot.json", "network-links.json"} or not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
             raise SystemExit("Неожиданное содержимое .monitoring")
     os.fchown(fd, 0, 10001)
     os.fchmod(fd, 0o750)
@@ -54,6 +54,8 @@ systemctl status "financial-monitoring@${project}.timer"
 [Таймер](../scripts/systemd/financial-monitoring@.timer) запускает [службу](../scripts/systemd/financial-monitoring@.service) каждые 30 секунд при наличии сокета Docker и каталога снимков. Служба не запускает Docker и не открывает зашифрованный диск. Отключение выполняет `systemctl disable --now "financial-monitoring@${project}.timer"`. Сам скрипт, каталог развёртывания и Docker CLI должны оставаться под исключительным контролем оператора хоста. Доступ к сокету Docker даёт широкие полномочия, ограничения systemd не превращают сокет в канал только для чтения.
 
 ## Что показывает карта сети
+
+Карта показывает фактические сети и отдельно отмечает справочные связи. Обозначения и описание подсетей: [Сети и локальные каналы](security/network.md#как-читать-нативную-карту-docker).
 
 Версия снимка 2 несовместима с проектными стрелками версии 1. Обнови API, сборщик и клиент совместно. Пока новый снимок не готов, панель не показывает старую карту. Независимые проверки API доступны и без хостовых данных.
 
