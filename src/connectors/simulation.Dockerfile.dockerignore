@@ -1,0 +1,6 @@
+**
+!src/common/**
+!src/agent_runtime/**
+!src/connectors/*.py
+**/__pycache__/
+**/*.pyc

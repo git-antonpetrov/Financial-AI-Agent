@@ -1,3 +1,23 @@
+x-connector: &connector
+  profiles: ["connectors"]
+  build:
+    context: .
+    dockerfile: src/connectors/Dockerfile
+  user: "10001:10001"
+  read_only: true
+  network_mode: none
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  mem_limit: 256m
+  cpus: 0.5
+  pids_limit: 48
+  healthcheck:
+    test: ["CMD", "python", "-m", "src.connectors.probe"]
+    interval: 15s
+    timeout: 5s
+    retries: 3
+
 services:
 
   root-ca:
@@ -677,6 +697,37 @@ services:
     cpus: 1.0
     pids_limit: 100
 
+  connector-api:
+    <<: *connector
+    environment:
+      - CONNECTOR_KIND=api
+      - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
+    volumes:
+      - connector_api_socket:/app/run
+      - connector_api_drivers:/app/drivers:ro
+      - ./.secrets/connectors/api:/app/catalog:ro
+
+  connector-browser:
+    <<: *connector
+    environment:
+      - CONNECTOR_KIND=browser
+      - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
+      - CONNECTOR_BROWSER_ORIGINS=${CONNECTOR_BROWSER_ORIGINS:-}
+    volumes:
+      - connector_browser_socket:/app/run
+      - connector_browser_drivers:/app/drivers:ro
+      - ./.secrets/connectors/browser:/app/catalog:ro
+
+  connector-mcp:
+    <<: *connector
+    environment:
+      - CONNECTOR_KIND=mcp
+      - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
+    volumes:
+      - connector_mcp_socket:/app/run
+      - connector_mcp_drivers:/app/drivers:ro
+      - ./.secrets/connectors/mcp:/app/catalog:ro
+
   agent-runtime:
     build:
       context: .
@@ -702,6 +753,9 @@ services:
     environment:
       - AGENT_RUNTIME_CLIENT_ID=${AGENT_RUNTIME_CLIENT_ID:-}
       - AGENT_RUNTIME_ISSUER_KEY=${AGENT_RUNTIME_ISSUER_KEY:-}
+      - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
+      - AGENT_RUNTIME_CONNECTOR_DIR=/app/connectors
+      - AGENT_RUNTIME_CONNECTOR_WRITES=${AGENT_RUNTIME_CONNECTOR_WRITES:-false}
       - AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key
       - AGENT_RUNTIME_PRIVACY_KEY_FILE=/app/jobs-key/privacy.key
       - AGENT_RUNTIME_SOCKET=/app/run/runtime.sock
@@ -742,6 +796,9 @@ services:
       - agent_runtime_data:/app/var
       - agent_runtime_socket:/app/run
       - agent_runtime_jobs_key:/app/jobs-key
+      - connector_api_socket:/app/connectors/api:ro
+      - connector_mcp_socket:/app/connectors/mcp:ro
+      - connector_browser_socket:/app/connectors/browser:ro
       - agent_runtime_certs:/app/certs:ro
       - ./data:/app/data:ro
     healthcheck:
@@ -838,3 +895,9 @@ volumes:
   agent_runtime_data:
   agent_runtime_socket:
   agent_runtime_jobs_key:
+  connector_api_socket:
+  connector_mcp_socket:
+  connector_browser_socket:
+  connector_api_drivers:
+  connector_mcp_drivers:
+  connector_browser_drivers:

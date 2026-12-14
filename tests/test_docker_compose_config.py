@@ -426,6 +426,9 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
         "agent_runtime_data:/app/var",
         "agent_runtime_socket:/app/run",
         "agent_runtime_jobs_key:/app/jobs-key",
+        "connector_api_socket:/app/connectors/api:ro",
+        "connector_mcp_socket:/app/connectors/mcp:ro",
+        "connector_browser_socket:/app/connectors/browser:ro",
         "agent_runtime_certs:/app/certs:ro",
         "./data:/app/data:ro",
     ]
@@ -443,6 +446,9 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     expected_prefixes = (
         "AGENT_RUNTIME_CLIENT_ID=",
         "AGENT_RUNTIME_ISSUER_KEY=",
+        "AGENT_RUNTIME_CONNECTOR_KEY=",
+        "AGENT_RUNTIME_CONNECTOR_DIR=/app/connectors",
+        "AGENT_RUNTIME_CONNECTOR_WRITES=${AGENT_RUNTIME_CONNECTOR_WRITES:-false}",
         "AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key",
         "AGENT_RUNTIME_PRIVACY_KEY_FILE=/app/jobs-key/privacy.key",
         "AGENT_RUNTIME_SOCKET=/app/run/runtime.sock",

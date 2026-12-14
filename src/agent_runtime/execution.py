@@ -25,6 +25,8 @@ from .digital.graph import DigitalRuntime
 from .digital.http import HttpDigitalClient
 from .digital.models import DigitalService
 from .digital.store import DigitalStore
+from .dynamic import DynamicRuntime
+from .external import ExternalGateway
 from .invest.graph import InvestRuntime
 from .invest.http import HttpInvestClient
 from .invest.models import InvestService, TradingAdapter
@@ -137,7 +139,7 @@ def execute(
                 draft_hash=draft_hash,
             )
         payload = asdict(result)
-        for branch in ("invest", "digital", "analytics"):
+        for branch in ("invest", "digital", "analytics", "external"):
             if result.route != branch:
                 payload.pop(f"{branch}_data")
         return payload
@@ -160,6 +162,12 @@ def _open_supervisor(
     stores.callback(privacy_engine.close)
     state_cipher = privacy_engine.state_cipher
     owner_client_id = resolve_owner_client_id(client_id)
+    gateway = ExternalGateway.from_env()
+    dynamic = None
+    if gateway is not None:
+        if not raw_path or raw_path == ":memory:":
+            raise ValueError("Для внешних инструментов необходим постоянный журнал рантайма.")
+        dynamic = DynamicRuntime(gateway, privacy_engine, raw_path)
 
     rag_search = None if decision else resolve_rag_search(HttpRagSearch.from_env)
     bank_service = HttpBankClient.from_env()
@@ -191,6 +199,7 @@ def _open_supervisor(
     )
     return Supervisor(
         model,
+        dynamic_runtime=dynamic,
         rag_search=rag_search,
         invest_runtime=_open_invest_runtime(
             invest_service,

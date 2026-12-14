@@ -13,6 +13,9 @@ RUN groupadd -g 10001 appuser && \
 COPY src/agent_runtime/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
+# Подготавливает приватные каталоги томов UDS даже при запуске ядра до коннекторов.
+RUN install -d -o 10001 -g 10001 -m 0700 /app/connectors/api /app/connectors/browser /app/connectors/mcp
+
 # Копирует только общую библиотеку и пакет рантайма.
 COPY --chown=10001:10001 src/common /app/src/common
 COPY --chown=10001:10001 src/agent_runtime /app/src/agent_runtime
