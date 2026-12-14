@@ -11,28 +11,12 @@
 """
 
 import os
-import sys
 import yaml
 import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-# Предварительный импорт fastapi до любых модификаций sys.path
-
-# Настройка путей для импорта
-sys.path.insert(0, os.path.abspath("src/admin_server"))
-sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
-sys.path.insert(0, os.path.abspath("src/admin_server/vectors"))
-
-# Обязательные переменные окружения
-os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
-
-# Изоляция зависимостей окружения
-for mod in ["redis", "litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chromadb.config"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-from vectors.chroma_envelope import (
+from src.admin_server.vectors.chroma_envelope import (
     is_envelope_encryption_enabled,
     encrypt_chroma_chunk,
     decrypt_chroma_chunk,
@@ -252,22 +236,25 @@ def test_associated_data_aead_binding():
         decrypt_chroma_chunk(encrypted, key=key, aad="wrong_doc_id")
 
 
-def test_vector_worker_stores_only_encrypted_chunks():
+def test_vector_worker_stores_only_encrypted_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Интеграционный тест: гарантирует, что vector_worker при добавлении в ChromaDB
     передает в collection.add строго зашифрованные чанки (Envelope Encryption).
     """
-    from vectors import vector_worker
+    # При первом импорте воркер инициализирует клиентов Redis и ChromaDB.
+    monkeypatch.delenv("REDIS_PASSWORD", raising=False)
+    monkeypatch.setattr("chromadb.HttpClient", MagicMock(return_value=None))
+    from src.admin_server.vectors import vector_worker
 
-    # Мокируем зависимости
-    mock_collection = MagicMock()
-    vector_worker.chroma_client.get_or_create_collection.return_value = mock_collection
-    vector_worker.get_embeddings_google = MagicMock(return_value=[[0.1] * 768])
-    vector_worker.update_document_status = MagicMock()
-    if hasattr(vector_worker.RecursiveCharacterTextSplitter, "return_value"):
-        vector_worker.RecursiveCharacterTextSplitter.return_value.split_text.return_value = [
-            "Запрещается выдача необеспеченных кредитов свыше 100 млн рублей."
-        ]
+    chroma = MagicMock()
+    mock_collection = chroma.get_or_create_collection.return_value
+    monkeypatch.setattr(vector_worker, "chroma_client", chroma)
+    monkeypatch.setattr(vector_worker, "get_embeddings_google", MagicMock(return_value=[[0.1] * 768]))
+    monkeypatch.setattr(vector_worker, "update_document_status", MagicMock())
+    if isinstance(vector_worker.RecursiveCharacterTextSplitter, MagicMock):
+        splitter = MagicMock()
+        splitter.return_value.split_text.side_effect = lambda text: [text]
+        monkeypatch.setattr(vector_worker, "RecursiveCharacterTextSplitter", splitter)
 
     mock_resp = MagicMock()
     mock_resp.read.return_value = """---
@@ -278,8 +265,9 @@ title: "Внутренняя кредитная политика банка"
 # Раздел 1. Максимальные лимиты риска.
 Запрещается выдача необеспеченных кредитов свыше 100 млн рублей.
 """.encode("utf-8")
-    vector_worker.minio_client = MagicMock()
-    vector_worker.minio_client.get_object.return_value = mock_resp
+    minio = MagicMock()
+    minio.get_object.return_value = mock_resp
+    monkeypatch.setattr(vector_worker, "minio_client", minio)
 
     task = {
         "agent": "bank",
@@ -290,10 +278,12 @@ title: "Внутренняя кредитная политика банка"
     }
 
     test_key = "a" * 64
-    with patch.dict(os.environ, {"CHROMA_ENVELOPE_ENCRYPTION_ENABLED": "true", "DATA_ENCRYPTION_KEY": test_key}, clear=False):
-        vector_worker.process_task(task)
+    monkeypatch.setenv("CHROMA_ENVELOPE_ENCRYPTION_ENABLED", "true")
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", test_key)
+    vector_worker.process_task(task)
 
     # Проверяем вызов collection.add
+    chroma.get_or_create_collection.assert_called_once_with(name="knowledge-bank")
     mock_collection.add.assert_called_once()
     _, add_kwargs = mock_collection.add.call_args
 
