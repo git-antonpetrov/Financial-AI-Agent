@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import json
@@ -23,15 +24,38 @@ else:
     from smoke_storage import Cluster, certificates
 
 _ROOT = Path(__file__).resolve().parents[1]
+_GRAMINE_OPTIONS = (
+    "--init",
+    "--security-opt",
+    "seccomp=./src/agent_runtime/enclave/seccomp.json",
+    "--memory",
+    "2048m",
+    "--cpus",
+    "2",
+    "--pids-limit",
+    "100",
+)
 # Клиент обращается через UDS. JWT и тело передаются по stdin, а не в командной строке.
 _REQUEST = """
 import httpx, json, sys
-method, path, token, body = json.load(sys.stdin)
-with httpx.Client(transport=httpx.HTTPTransport(uds='/app/run/runtime.sock'), base_url='http://runtime') as client:
-    response = client.request(method, path, content=body.encode(), headers={
-        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-    response.raise_for_status()
-    print(response.text)
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+calls = json.load(sys.stdin)
+barrier = Barrier(len(calls), timeout=10)
+
+def send(call):
+    method, path, token, body, expected = call
+    with httpx.Client(transport=httpx.HTTPTransport(uds='/app/run/runtime.sock'), base_url='http://runtime', timeout=20) as client:
+        barrier.wait()
+        response = client.request(method, path, content=body.encode(), headers={
+            'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        if response.status_code != expected:
+            raise RuntimeError(f"Unexpected HTTP {response.status_code}, expected {expected}")
+        return response.json()
+
+with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+    print(json.dumps(list(pool.map(send, calls))))
 """
 
 
@@ -61,13 +85,15 @@ class RuntimeClient:
         self.container = container
         self.signer = signer
 
-    def request(self, path: str, scope: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def sign(
+        self, owner: str, path: str, scope: str, payload: dict[str, Any] | None = None, *, expected: int = 200
+    ) -> tuple[str, str, str, str, int]:
         """Связывает подпись с методом, путём и точным телом HTTP-запроса."""
         method = "GET" if scope == "tasks:read" else "POST"
         body = json.dumps(payload) if payload is not None else ""
         now = int(time.time())
         claims = {
-            "sub": "client-1",
+            "sub": owner,
             "iss": "user-server",
             "aud": "agent-runtime",
             "iat": now,
@@ -80,6 +106,10 @@ class RuntimeClient:
             "body_sha256": hashlib.sha256(body.encode()).hexdigest(),
         }
         token = jwt.encode(claims, self.signer, algorithm="EdDSA")
+        return method, path, token, body, expected
+
+    def batch(self, calls: list[tuple[str, str, str, str, int]]) -> list[dict[str, Any]]:
+        """Одновременно открывает независимые соединения из клиентского контейнера."""
         return json.loads(
             docker(
                 "exec",
@@ -88,40 +118,69 @@ class RuntimeClient:
                 "python",
                 "-c",
                 _REQUEST,
-                data=json.dumps([method, path, token, body]).encode(),
+                data=json.dumps(calls).encode(),
             )
         )
+
+    def request(self, path: str, scope: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Отправляет одиночный запрос владельца тестовых инструментов."""
+        expected = {"dialogs:create": 201, "messages:send": 202, "tasks:read": 200}[scope]
+        return self.batch([self.sign("client-1", path, scope, payload, expected=expected)])[0]
 
     def task(self, thread: str, message: str) -> dict[str, Any]:
         """Ожидает завершения задания с ограничением времени и возвращает ответ графа."""
         receipt = self.request(f"/v1/dialogs/{thread}/messages", "messages:send", {"message": message})
-        until = time.monotonic() + 60
+        until = time.monotonic() + 150
         while time.monotonic() < until:
             task = self.request("/v1/tasks/" + receipt["task_id"], "tasks:read")
             if task["status"] not in {"queued", "running"}:
                 assert task["result"] is not None, task["error"]
                 return task["result"]
             time.sleep(0.25)
-        raise TimeoutError("Задание не завершено за 60 секунд.")
+        raise TimeoutError("Задание не завершено за 150 секунд.")
+
+
+_CORE_STATUS = """
+from pathlib import Path
+listeners = {17000, 17001, 17002, 17003}
+for entry in Path('/proc/net/tcp').read_text().splitlines()[1:]:
+    fields = entry.split()
+    address, port = fields[1].split(':')
+    if fields[3] == '0A' and int(port, 16) in listeners:
+        assert address == '0100007F' and fields[7] == '10001'
+        listeners.remove(int(port, 16))
+assert not listeners
+pal = sorted(int(p.name) for p in Path('/proc').glob('[0-9]*')
+             if (p / 'exe').exists() and (p / 'exe').readlink().name == 'libpal.so')
+assert pal
+print(*pal)
+"""
 
 
 def identity(container: str) -> str:
-    """Фиксирует идентификатор, образ, PID и время старта для обнаружения перезапуска."""
-    return docker("inspect", "--format", "{{.Id}} {{.Image}} {{.State.Pid}} {{.State.StartedAt}}", container)
+    """Проверяет loopback и фиксирует идентификаторы контейнера и загрузчика Gramine."""
+    limits = docker(
+        "inspect",
+        "--format",
+        "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.State.Running}} {{.State.OOMKilled}} {{.RestartCount}}",
+        container,
+    )
+    assert limits == "2000000000 2147483648 true false 0", limits
+    metadata = docker("inspect", "--format", "{{.Id}} {{.Image}} {{.State.Pid}} {{.State.StartedAt}}", container)
+    return metadata + " PAL=" + docker("exec", container, "python", "-I", "-B", "-c", _CORE_STATUS)
 
 
-# Только тестовый образ получает этот файл через read-only bind при запуске.
+# Только дочерний тестовый образ включает имитацию ответа Vertex в свой список SHA-256.
 _MODEL = """
 import json
 from types import SimpleNamespace
-from src.agent_runtime.shared.vertex import VertexModel
 
 def offline(self, client, instruction, message, **kwargs):
     try:
         tools = json.loads(message)["tools"]
     except (ValueError, KeyError, TypeError):
         tools = []
-    reply = {"route": "answer", "text": "Empty"}
+    reply = {"route": "answer", "text": message if message.startswith("probe-") else "Empty"}
     if tools:
         selected, = tools
         reply = {"route": "external", "tool_id": selected["tool_id"],
@@ -221,13 +280,14 @@ def publish(
 def wait_socket(container: str, path: str) -> None:
     """Ждёт UDS нового процесса и прекращает проверку при его аварийной остановке."""
     code = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(1); s.connect(sys.argv[1])"
-    deadline = time.monotonic() + 45
+    probe = ["/app/src/agent_runtime/probe.py"] if path == "/app/run/runtime.sock" else ["-c", code, path]
+    deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         if docker("inspect", "--format", "{{.State.Running}}", container) != "true":
             raise RuntimeError(f"Процесс {container[:12]} остановился")
         if (
             subprocess.run(
-                ["docker", "exec", container, "python", "-c", code, path], stderr=subprocess.DEVNULL, timeout=5
+                ["docker", "exec", container, "python", *probe], stderr=subprocess.DEVNULL, timeout=6
             ).returncode
             == 0
         ):
@@ -236,15 +296,119 @@ def wait_socket(container: str, path: str) -> None:
     raise TimeoutError(path)
 
 
+def verify_tamper_rejection(base: Path, options: tuple[str, ...]) -> None:
+    """Проверяет отказ загрузчика при подмене модуля API без изменения манифеста."""
+    changed = base / "changed.py"
+    changed.write_text("print('unexpected_execution')\n", encoding="utf-8")
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            *options,
+            *_GRAMINE_OPTIONS,
+            "--mount",
+            f"type=bind,src={changed},dst=/app/src/agent_runtime/service.py,readonly",
+            "--entrypoint",
+            "/usr/bin/gramine-direct",
+            "faa-runtime-smoke:local",
+            "runtime",
+        ],
+        cwd=_ROOT,
+        capture_output=True,
+        timeout=90,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and b"unexpected_execution" not in output
+    assert b"No module named src.agent_runtime.service" in output
+    print("PASS rejected modified service", flush=True)
+
+
+def verify_owners(api: RuntimeClient, core: str, initial: str) -> None:
+    """Проверяет три волны независимых владельцев и отказ при обращении к чужим данным."""
+    owners = [f"client-{i}" for i in range(1, 6)]
+    dialogs = api.batch([api.sign(owner, "/v1/dialogs", "dialogs:create", expected=201) for owner in owners])
+    threads = [item["thread_id"] for item in dialogs]
+    assert len(set(threads)) == len(owners)
+    pairs = list(zip(owners, threads, strict=True))
+    forbidden = api.batch(
+        [
+            api.sign(
+                owners[i - 1], f"/v1/dialogs/{thread}/messages", "messages:send", {"message": "foreign"}, expected=404
+            )
+            for i, thread in enumerate(threads)
+        ]
+    )
+    assert forbidden == [{"detail": "not_found"}] * len(owners)
+    seen = set()
+    for wave in ("first", "second", "third"):
+        markers = [f"probe-{wave}-{name}" for name in ("amber", "blue", "green", "red", "violet")]
+        started = time.monotonic()
+        receipts = api.batch(
+            [
+                api.sign(
+                    owner, f"/v1/dialogs/{thread}/messages", "messages:send", {"message": markers[i]}, expected=202
+                )
+                for i, (owner, thread) in enumerate(pairs)
+            ]
+        )
+        accepted = time.monotonic()
+        pending = {}
+        for index, item in enumerate(receipts):
+            assert item["thread_id"] == threads[index] and item["task_id"] not in seen
+            seen.add(item["task_id"])
+            pending[index] = item["task_id"]
+        while pending:
+            assert time.monotonic() - started < 150, "Очередь не завершила пять заданий вовремя."
+            states = api.batch(
+                [api.sign(owners[i], f"/v1/tasks/{task_id}", "tasks:read") for i, task_id in pending.items()]
+            )
+            for i, state in zip(list(pending), states, strict=True):
+                assert state["thread_id"] == threads[i] and state["task_id"] == pending[i]
+                if state["status"] in ("queued", "running"):
+                    continue
+                assert state["status"] == "succeeded", state["error"]
+                result = state["result"]
+                assert result["thread_id"] == threads[i] and result["status"] == "answer"
+                assert result["model_text"] == markers[i]
+                del pending[i]
+            if pending:
+                time.sleep(0.25)
+        elapsed = time.monotonic() - started
+        denied = api.batch(
+            [
+                api.sign(owners[i - 1], "/v1/tasks/" + item["task_id"], "tasks:read", expected=404)
+                for i, item in enumerate(receipts)
+            ]
+        )
+        assert denied == [{"detail": "not_found"}] * len(owners)
+        assert identity(core) == initial
+        print(f"PASS 5 owners {wave} accepted={accepted - started:.3f}s completed={elapsed:.3f}s", flush=True)
+
+
 def main() -> None:
     """Проверяет один и тот же образ и процесс на протяжении полного цикла инструмента."""
     with ExitStack() as stack:
         base = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        model = base / "sitecustomize.py"
-        model.write_text(_MODEL, encoding="utf-8")
+        model = base / "vertex.py"
+        module = "src/agent_runtime/shared/vertex.py"
+        model.write_text((_ROOT / module).read_text(encoding="utf-8") + "\n" + _MODEL, encoding="utf-8")
         approval, issuer = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
         verify = "AGENT_RUNTIME_CONNECTOR_KEY=" + public_key(approval)
-        runtime = docker("image", "inspect", "--format", "{{.Id}}", "faa-runtime-smoke:local")
+        (base / "Dockerfile").write_text(
+            "FROM faa-runtime-smoke:local\n"
+            "USER root\n"
+            f"COPY vertex.py /app/{module}\n"
+            "RUN python -I -B /app/src/agent_runtime/enclave/build_manifest.py\n"
+            "USER 10001:10001\n",
+            encoding="utf-8",
+        )
+        tag = "faa-offline-" + uuid4().hex + ":local"
+        docker("build", "-q", "--network", "none", "-t", tag, str(base))
+        stack.callback(docker, "image", "rm", tag)
+        runtime = docker("image", "inspect", "--format", "{{.Id}}", tag)
         connector = docker("image", "inspect", "--format", "{{.Id}}", "faa-connector-smoke:local")
 
         def new_volume() -> str:
@@ -268,8 +432,9 @@ def main() -> None:
             "--security-opt",
             "no-new-privileges",
             "--tmpfs",
-            "/tmp:rw,noexec,nosuid",
+            "/tmp:rw,noexec,nosuid,size=64m",
         )
+        verify_tamper_rejection(base, common)
 
         def start(*args: str, core_network: bool = False) -> str:
             """Привязывает очистку к уникальному ID только что созданного контейнера."""
@@ -297,24 +462,35 @@ def main() -> None:
             "AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key",
             "AGENT_RUNTIME_PRIVACY_KEY_FILE=/app/jobs-key/privacy.key",
         ]
+        api_socket = new_volume()
         core = start(
+            *_GRAMINE_OPTIONS,
             *(arg for entry in env for arg in ("-e", entry)),
-            *(
-                arg
-                for folder in ("run", "jobs-key")
-                for arg in ("--tmpfs", f"/app/{folder}:uid=10001,gid=10001,mode=0700")
-            ),
+            "--tmpfs",
+            "/app/jobs-key:uid=10001,gid=10001,mode=0700",
+            "-v",
+            f"{api_socket}:/app/run",
             *(arg for kind, (volume, _) in channels.items() for arg in ("-v", f"{volume}:/app/connectors/{kind}:ro")),
-            "--mount",
-            f"type=bind,src={model},dst=/app/sitecustomize.py,readonly",
             "--mount",
             f"type=bind,src={certs / 'ca.crt'},dst=/app/certs/ca.crt,readonly",
             runtime,
             core_network=True,
         )
+
+        def diagnostics() -> None:
+            """Записывает причину отказа и расход памяти изолированной проверки."""
+            state = docker("inspect", "--format", "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}", core)
+            print("Runtime state (running/exit/oom):", state, flush=True)
+
+        stack.callback(diagnostics)
         wait_socket(core, "/app/run/runtime.sock")
         initial = identity(core)
-        api = RuntimeClient(core, issuer)
+        # Выносит клиентов из cgroup измеряемого ядра. Доступен только том UDS.
+        caller = start(
+            "-v", f"{api_socket}:/app/run:ro", "--entrypoint", "python", runtime, "-c", "import signal; signal.pause()"
+        )
+        api = RuntimeClient(caller, issuer)
+        verify_owners(api, core, initial)
         thread = api.request("/v1/dialogs", "dialogs:create")["thread_id"]
 
         def check(expected: str | None, message: str = "Проверь доступный инструмент") -> None:
@@ -329,7 +505,14 @@ def main() -> None:
             assert identity(core) == initial
             print("PASS", expected or "empty", flush=True)
 
-        check(None)
+        parallel = api.request("/v1/dialogs", "dialogs:create")["thread_id"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = [pool.submit(api.task, item, "Проверь доступный инструмент") for item in (thread, parallel)]
+            for task in tasks:
+                result = task.result()
+                assert result["status"] == "answer" and result["model_text"] == "Empty", result
+        assert identity(core) == initial
+        print("PASS parallel dialogs", flush=True)
         for kind, (sockets, drivers) in channels.items():
             catalog = base / kind
             catalog.mkdir()
@@ -380,6 +563,15 @@ def main() -> None:
             events = docker("exec", driver, "python", "-c", "print(open('/tmp/events').read())")
             assert events.splitlines() == [f"{tool} Alpha", f"{tool} Beta"]
             print("PASS", tool, initial)
+        print("PASS no restart", identity(core), flush=True)
+        peak = "from pathlib import Path; p=Path('/sys/fs/cgroup/memory.peak'); print(p.read_text() if p.is_file() else '-')"
+        print("Memory peak:", docker("exec", core, "python", "-I", "-c", peak), flush=True)
+        docker("stop", "--time", "30", core)
+        exit_code = docker("inspect", "--format", "{{.State.ExitCode}}", core)
+        assert exit_code in {"0", "143"}, exit_code
+        logs = subprocess.run(["docker", "logs", core], capture_output=True, timeout=10, check=True)
+        assert b"Application shutdown complete." in logs.stdout + logs.stderr
+        print("PASS graceful shutdown", exit_code, flush=True)
 
 
 if __name__ == "__main__":

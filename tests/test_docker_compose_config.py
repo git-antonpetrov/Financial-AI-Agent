@@ -141,14 +141,8 @@ def test_docker_compose_root_ca_service_and_pki_network():
     assert "certs_data" in compose_data.get("volumes", {})
 
 
-def test_docker_compose_six_isolated_networks():
-    """
-    Проверяет сетевую топологию Defense-in-Depth / Zero-Trust (6 подсетей):
-    - Наличие pki_net, edge_net, admin_backend_net, data_net, agent_runtime_net, runtime_pg_net;
-    - Строгая изоляция: pki_net, runtime_pg_net и data_net имеют флаг internal: true;
-    - Изоляция Root CA: ни один другой сервис не подключен к pki_net;
-    - Сеть agent_runtime_net обеспечивает выход к Vertex AI и содержит только caddy и agent-runtime.
-    """
+def test_docker_compose_isolated_networks():
+    """Проверяет изоляцию хранилищ, центра сертификации и выхода ядра к Vertex AI."""
     compose_path = Path(__file__).parent.parent / "docker-compose.yml"
     with open(compose_path, "r", encoding="utf-8") as f:
         compose_data = yaml.safe_load(f)
@@ -160,6 +154,8 @@ def test_docker_compose_six_isolated_networks():
         "admin_backend_net",
         "data_net",
         "agent_runtime_net",
+        "runtime_pg_net",
+        "vertex_net",
     }
     for net_name in required_nets:
         assert net_name in networks, f"Сеть {net_name} отсутствует в docker-compose.yml"
@@ -167,9 +163,7 @@ def test_docker_compose_six_isolated_networks():
     # Проверка флагов internal: true
     assert networks["pki_net"].get("internal") is True, "pki_net должна быть строго изолирована (internal: true)"
     assert networks["data_net"].get("internal") is True, "data_net должна быть строго изолирована (internal: true)"
-    assert networks["agent_runtime_net"].get("internal") is not True, (
-        "agent_runtime_net не должна иметь internal: true (нужен доступ к внешним шлюзам)"
-    )
+    assert networks["agent_runtime_net"]["internal"] is True
 
     # Проверка изоляции Root CA и сети agent_runtime_net
     services = compose_data["services"]
@@ -185,7 +179,23 @@ def test_docker_compose_six_isolated_networks():
         if "agent_runtime_net" in svc_nets:
             runtime_net_services.append(svc_name)
 
-    assert sorted(runtime_net_services) == ["agent-runtime", "caddy"]
+    assert sorted(runtime_net_services) == ["agent-runtime", "caddy", "vertex-egress"]
+    assert [k for k, v in services.items() if "vertex_net" in v.get("networks", [])] == ["vertex-egress"]
+    gateway = services["vertex-egress"]
+    assert set(gateway["networks"]) == {"vertex_net", "agent_runtime_net"}
+    assert not gateway.get("ports") and not gateway.get("env_file")
+    assert set(gateway["environment"]) == {"VERTEX_LOCATION"}
+    assert gateway["volumes"] == ["./src/vertex_egress/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    assert gateway["read_only"] and gateway["cap_drop"] == ["ALL"]
+    assert not gateway.get("privileged")
+    runtime = services["agent-runtime"]
+    assert all(networks[net]["internal"] for net in runtime["networks"])
+    assert runtime["depends_on"]["vertex-egress"]["condition"] == "service_healthy"
+    assert set(runtime["extra_hosts"]) == {
+        "oauth2.googleapis.com=10.90.40.20",
+        "aiplatform.googleapis.com=10.90.40.20",
+        "${VERTEX_LOCATION:-global}-aiplatform.googleapis.com=10.90.40.20",
+    }
 
 
 def test_docker_compose_caddy_and_volumes_configuration():
@@ -520,7 +530,11 @@ def test_vertex_services_use_adc_and_public_tls_roots():
         assert blocked_variables.isdisjoint(env_keys), service_name
         assert "GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json" in environment
         assert "./data:/app/data:ro" in service["volumes"], service_name
-        assert any(not networks[network].get("internal", False) for network in service["networks"])
+        if service_name == "agent-runtime":
+            assert all(networks[network]["internal"] for network in service["networks"])
+            assert not networks["vertex_net"].get("internal", False)
+        else:
+            assert any(not networks[network].get("internal", False) for network in service["networks"])
 
     vector_env = services["vector-worker"]["environment"]
     assert "EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}" in vector_env

@@ -46,6 +46,17 @@ jobs:
           unset POSTGRES_PASSWORD
           python -m pytest
 
+      - name: Build the Gramine Direct core and connector images
+        run: |
+          docker build -t faa-runtime-smoke:local -t faa-direct-check:local -f src/agent_runtime/Dockerfile .
+          docker build -t faa-connector-smoke:local -f src/connectors/Dockerfile .
+
+      - name: Verify Gramine Direct, TLS egress and signed connector updates
+        timeout-minutes: 20
+        run: |
+          python tests/smoke_vertex_egress.py
+          python tests/smoke_dynamic.py
+
   build-desktop:
     name: Windows desktop client
     runs-on: windows-latest

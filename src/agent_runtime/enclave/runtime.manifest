@@ -1,0 +1,70 @@
+# Прямой запуск на Linux. У аппаратного режима SGX отдельный процесс подписания и аттестации.
+loader.entrypoint.uri = "file:/usr/lib/x86_64-linux-gnu/gramine/libsysdb.so"
+libos.entrypoint = "/usr/local/bin/python3.11"
+loader.argv = ["/usr/local/bin/python3.11", "-B", "-s", "-m", "src.agent_runtime.service"]
+loader.uid = 10001
+loader.gid = 10001
+loader.log_level = "error"
+
+loader.env.LD_LIBRARY_PATH = "/lib:/usr/local/lib:/lib/x86_64-linux-gnu"
+loader.env.PYTHONPATH = "/app"
+loader.env.PYTHONUNBUFFERED = "1"
+loader.env.PYTHONUTF8 = "1"
+loader.env.LANG = "C.UTF-8"
+loader.env.HOME = "/app"
+loader.env.AGENT_RUNTIME_TRANSPORT = "loopback"
+loader.env.AGENT_RUNTIME_CLIENT_ID.passthrough = true
+loader.env.AGENT_RUNTIME_ISSUER_KEY.passthrough = true
+loader.env.AGENT_RUNTIME_CONNECTOR_KEY.passthrough = true
+loader.env.AGENT_RUNTIME_CONNECTOR_DIR.passthrough = true
+loader.env.AGENT_RUNTIME_CONNECTOR_WRITES.passthrough = true
+loader.env.AGENT_RUNTIME_JOBS_KEY_FILE.passthrough = true
+loader.env.AGENT_RUNTIME_PRIVACY_KEY_FILE.passthrough = true
+loader.env.AGENT_RUNTIME_DB_HOST.passthrough = true
+loader.env.AGENT_RUNTIME_DB_PORT.passthrough = true
+loader.env.AGENT_RUNTIME_DB_NAME.passthrough = true
+loader.env.AGENT_RUNTIME_DB_USER.passthrough = true
+loader.env.AGENT_RUNTIME_DB_PASSWORD.passthrough = true
+loader.env.AGENT_RUNTIME_DB_CA.passthrough = true
+loader.env.AGENT_RUNTIME_LEGACY_STATE.passthrough = true
+loader.env.AGENT_RUNTIME_RAG_PROVIDER.passthrough = true
+loader.env.AGENT_RUNTIME_RAG_URL.passthrough = true
+loader.env.AGENT_RUNTIME_RAG_CA.passthrough = true
+loader.env.AGENT_RUNTIME_RAG_CLIENT_CERT.passthrough = true
+loader.env.AGENT_RUNTIME_RAG_CLIENT_KEY.passthrough = true
+loader.env.AGENT_RUNTIME_RAG_SERVER_CERT.passthrough = true
+loader.env.GOOGLE_APPLICATION_CREDENTIALS.passthrough = true
+loader.env.VERTEX_PROJECT.passthrough = true
+loader.env.VERTEX_LOCATION.passthrough = true
+loader.env.MAIN_MODEL_NAME.passthrough = true
+
+sys.stack.size = "8M"
+sys.enable_sigterm_injection = true
+sys.brk.max_size = "64M"
+sys.enable_extra_runtime_domain_names_conf = true
+fs.start_dir = "/app"
+fs.root.uri = "file:/app/empty"
+fs.mounts = [
+    { path = "/lib", uri = "file:/usr/lib/x86_64-linux-gnu/gramine/runtime/glibc" },
+    { path = "/lib64", uri = "file:/usr/lib/x86_64-linux-gnu/gramine/runtime/glibc" },
+    { path = "/lib/x86_64-linux-gnu", uri = "file:/usr/lib/x86_64-linux-gnu" },
+    { path = "/usr/local/lib", uri = "file:/usr/local/lib" },
+    { path = "/usr/local/bin/python3.11", uri = "file:/usr/local/bin/python3.11" },
+    { path = "/etc/hosts", uri = "file:/etc/hosts" },
+    { path = "/etc/ssl/certs/ca-certificates.crt", uri = "file:/etc/ssl/certs/ca-certificates.crt" },
+    { path = "/app/src", uri = "file:/app/src" },
+    { path = "/app/jobs-key", uri = "file:/app/jobs-key" },
+    { path = "/app/certs", uri = "file:/app/certs" },
+    # При отсутствии ADC каталог остаётся пустым. Доступ к содержимому ограничен ниже одним файлом.
+    { path = "/app/data", uri = "file:/app/data" },
+    { path = "/legacy-state", uri = "file:/legacy-state" },
+    { path = "/tmp", type = "tmpfs" },
+]
+
+sgx.allowed_files = [
+    "file:/etc/hosts",
+    "file:/app/jobs-key/",
+    "file:/app/certs/",
+    "file:/app/data/gcp-service-account.json",
+    "file:/legacy-state/",
+]

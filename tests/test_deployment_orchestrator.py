@@ -738,6 +738,11 @@ def test_critical_services_and_sync_rag_client_cert_sha256(tmp_path, monkeypatch
 
     assert "agent-runtime" in deploy_mod.CRITICAL_SERVICES
     assert deploy_mod.SERVICE_ALIASES["agent-runtime"] == "agent-runtime"
+    assert "vertex-egress" in deploy_mod.CRITICAL_SERVICES
+    assert deploy_mod.SERVICE_ALIASES["vertex-egress"] == "vertex-egress"
+    assert not deploy_mod.deployment_succeeded(
+        {"agent-runtime": "health:healthy", "vertex-egress": "health:unhealthy"}, edge_ok=True
+    )
 
     env_path = tmp_path / ".env"
     old_sha = "1" * 64

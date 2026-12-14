@@ -1,8 +1,8 @@
-"""Предоставляет внутренний HTTP API рантайма через Unix-сокет без сетевого слушателя."""
+"""Предоставляет внутренний HTTP API через Unix-сокет или локальный мост контейнера."""
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -16,11 +16,13 @@ import uvicorn
 
 from .execution import execute, install_privacy_log_filter, validate_configuration
 from .jobs import JobError, Jobs
+from .jobs_worker import GramineWorker
 from .privacy import PrivacyError, PrivacyKeyError, PrivacyStorageError
 from .service_auth import Principal, RequestVerifier
 from .shared import postgres
 from .shared.models import validate_identifier
 from .supervisor import MAX_MESSAGE_LENGTH
+from .transport import API_PORT, HOST, uses_loopback
 
 _MAX_BODY = 64 * 1024
 
@@ -104,19 +106,30 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     validate_configuration(require_model=bool(key))
     verifier = RequestVerifier(path, key)
     app.state.verifier = verifier
-    jobs = Jobs(path, execute, key_path=os.environ["AGENT_RUNTIME_JOBS_KEY_FILE"], enabled=verifier.enabled)
+    if uses_loopback() and verifier.enabled and app.state.worker is None:
+        raise RuntimeError("Для очереди Gramine требуется заранее запущенный процесс.")
+    # В Gramine один поток владеет каналом постоянного дочернего процесса.
+    jobs = Jobs(
+        path, execute, key_path=os.environ["AGENT_RUNTIME_JOBS_KEY_FILE"],
+        workers=1 if uses_loopback() else 2, enabled=verifier.enabled,
+        process=app.state.worker,
+    )
     app.state.jobs = jobs
     jobs.start()
     try:
         yield
     finally:
         jobs.close()
+        # Uvicorn повторно направляет SIGTERM после окончания lifespan.
+        if app.state.worker is not None:
+            app.state.worker.close()
 
 
-def _create_app() -> FastAPI:
+def _create_app(worker: GramineWorker | None = None) -> FastAPI:
     """Собирает API без схемы, отладочных страниц и перенаправлений."""
     install_privacy_log_filter()
     app = FastAPI(openapi_url=None, redirect_slashes=False, lifespan=_lifespan)
+    app.state.worker = worker
 
     @app.exception_handler(JobError)
     async def job_error(request: Request, error: JobError) -> JSONResponse:
@@ -209,11 +222,18 @@ class RuntimeServer(uvicorn.Server):
         return jobs.failed or await super().on_tick(counter)
 
 
-def main() -> None:
-    """Слушает только закрытый Unix-сокет. Блокировка исключает подмену сокета вторым экземпляром."""
+@contextmanager
+def _listener() -> Iterator[socket.socket]:
+    """Открывает сокет внутри контейнера. Второй экземпляр не может заменить работающий сокет."""
+    if uses_loopback():
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind((HOST, API_PORT))
+            yield listener
+        return
+
     import fcntl
 
-    os.umask(0o077)
     path = Path(os.environ["AGENT_RUNTIME_SOCKET"])
     with path.with_suffix(".lock").open("a") as lock, socket.socket(socket.AF_UNIX) as listener:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -221,16 +241,26 @@ def main() -> None:
             path.unlink()
         listener.bind(str(path))
         try:
-            config = uvicorn.Config(
-                _create_app(), access_log=False, proxy_headers=False, server_header=False, ws="none",
-                limit_concurrency=32, timeout_keep_alive=5, timeout_graceful_shutdown=10, lifespan="on",
-            )
-            server = RuntimeServer(config)
-            server.run(sockets=[listener])
-            if not server.started or config.app.state.jobs.failed:
-                raise SystemExit(1)
+            yield listener
         finally:
             path.unlink(missing_ok=True)
+
+
+def main() -> None:
+    """Запускает один экземпляр подписанного API на выделенном локальном сокете."""
+    os.umask(0o077)
+    start_worker = uses_loopback() and bool(os.environ.get("AGENT_RUNTIME_ISSUER_KEY"))
+    worker = closing(GramineWorker(execute)) if start_worker else nullcontext()
+    with worker as process, _listener() as listener:
+        config = uvicorn.Config(
+            _create_app(process), access_log=False, proxy_headers=False, server_header=False, ws="none",
+            limit_concurrency=32, timeout_keep_alive=0 if uses_loopback() else 5,
+            timeout_graceful_shutdown=10, lifespan="on",
+        )
+        server = RuntimeServer(config)
+        server.run(sockets=[listener])
+        if not server.started or config.app.state.jobs.failed:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

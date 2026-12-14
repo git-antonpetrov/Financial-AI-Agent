@@ -6,6 +6,8 @@
 | `src/agent_runtime/external.py`, `dynamic.py` | Обнаружение подписанных возможностей, проверка, подтверждения и журнал внешних операций |
 | `src/connectors` | [API, Browser и MCP](connectors.md). Протокол описан в `src/common/connector_wire.py` |
 | `src/storage/postgres` | [Инициализация и миграция БД](storage.md), роли, pg_hba и регистрация сервера pgAdmin |
+| `src/agent_runtime/enclave` | Манифест и сборка [Gramine Direct](gramine.md), seccomp и мост Unix-сокетов |
+| `src/vertex_egress` | Передача TLS к разрешённым узлам Vertex AI и OAuth |
 | `src/caddy` | Публичный mTLS-вход и внутренние маршруты RAG |
 | `src/pki` | Выпуск сертификатов и отдельный сервис продления для рабочих станций |
 | `src/common` | Код, который подключают несколько сервисов: журнал, клиент Redis, разбор CRL, клиент LLM, мелкие криптографические помощники, параметры TLS для asyncpg и общий пакет `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |

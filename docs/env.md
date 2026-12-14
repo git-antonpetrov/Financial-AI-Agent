@@ -20,7 +20,7 @@
 | `RAG_DATA_REASONING_EFFORT` | Уровень рассуждения модели RAG. Для Gemini 4 Hydrogen доступны `low`, `medium`, `high` и `xhigh` |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP. Compose задаёт его как `/app/data/gcp-service-account.json` для `agent-runtime`, `admin-server` и `vector-worker` |
 
-Вызовы моделей идут напрямую в Vertex AI через LiteLLM и Google Application Default Credentials (ADC).
+Клиенты используют LiteLLM и Google Application Default Credentials (ADC). Для ядра Compose направляет TLS к Google через [vertex-egress](gramine.md). При изменении VERTEX_LOCATION пересоздай шлюз и agent-runtime вместе.
 
 ### Настройки поиска по базе знаний
 
@@ -42,7 +42,7 @@ CLI читает настройки из окружения процесса. Д
 | --- | --- |
 | `AGENT_RUNTIME_CLIENT_ID` | В окружении CLI и `execution.py`. Необязательный владелец контекста инструментов по умолчанию: `resolve_owner_client_id` в `adapters/wiring.py` и `execution.py` подставляет его в `ConnectionRegistry` при отсутствии явного аргумента `client_id` (включая проверку конфигурации при старте и CLI без `--client-id`, иначе используется `default-client`); для подписанных HTTP-запросов [внутреннего API](runtime-api.md) клиент передаётся из JWT `sub` |
 | `AGENT_RUNTIME_ISSUER_KEY` | Публичный ключ Ed25519 пользовательского сервера (Base64 от 32 байт). При пустом значении [API рантайма](runtime-api.md) закрыт, CLI доступен |
-| `AGENT_RUNTIME_SOCKET` | Unix-сокет внутреннего HTTP. В Compose задан путь `/app/run/runtime.sock` |
+| `AGENT_RUNTIME_SOCKET` | Unix-сокет внутреннего HTTP. В Compose мост использует фиксированный путь `/app/run/runtime.sock` |
 | `AGENT_RUNTIME_JOBS_KEY_FILE` | Файл ключа очереди. В Compose задан путь `/app/jobs-key/jobs.key` в отдельном постоянном томе |
 | `AGENT_RUNTIME_PRIVACY_KEY_FILE` | Файл ключа шифрования ПДн и состояний рантайма. В `docker-compose.yml` задан `/app/jobs-key/privacy.key` в томе `agent_runtime_jobs_key`. Права файла 0600. Восстанавливай исходный ключ для существующей базы. |
 | `AGENT_RUNTIME_DB_HOST`, `AGENT_RUNTIME_DB_PORT`, `AGENT_RUNTIME_DB_NAME`, `AGENT_RUNTIME_DB_USER`, `AGENT_RUNTIME_DB_PASSWORD`, `AGENT_RUNTIME_DB_CA` | Compose задаёт postgres-db:5432, runtime_db, runtime_app, пароль из RUNTIME_DB_PASSWORD и /app/certs/ca.crt для verify-full. |
