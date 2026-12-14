@@ -1,4 +1,4 @@
-"""Загружает и нормализует учебные данные для аналитических снимков."""
+"""Загружает и нормализует данные подключённых источников для аналитических снимков."""
 
 from __future__ import annotations
 
@@ -33,12 +33,15 @@ _LINK_FIELDS = (
 
 @dataclass(frozen=True, slots=True)
 class SourceSnapshot:
-    """Содержит нормализованные данные, фактические границы истории и известные пробелы."""
+    """Содержит нормализованные данные, фактические границы истории и метаданные источника."""
 
     payload: dict[str, Any]
     history_from: datetime | None = None
     history_to: datetime | None = None
     gaps: tuple[str, ...] = ()
+    source_connection_id: str | None = None
+    provider_id: str | None = None
+    environment: str | None = None
 
 
 def _key_digest(value: str | None) -> str | None:
@@ -47,7 +50,7 @@ def _key_digest(value: str | None) -> str | None:
 
 
 def _source_datetime(value: str | None) -> datetime | None:
-    """Преобразует дату симуляции из московского времени в UTC."""
+    """Преобразует отметку времени источника с учётом московского пояса в UTC."""
     if value is None:
         return None
     try:
@@ -90,7 +93,12 @@ def fetch_bank_snapshot(
         ],
     }
     if not include_history:
-        return SourceSnapshot(payload)
+        return SourceSnapshot(
+            payload,
+            source_connection_id=adapter.connection_id,
+            provider_id=adapter.provider_id,
+            environment=adapter.environment,
+        )
 
     history: list[dict[str, Any]] = []
     gaps = []
@@ -133,6 +141,9 @@ def fetch_bank_snapshot(
         min(coverage_from, default=None),
         _history_end(now_utc) if not gaps else None,
         tuple(dict.fromkeys(gaps)),
+        source_connection_id=adapter.connection_id,
+        provider_id=adapter.provider_id,
+        environment=adapter.environment,
     )
 
 
@@ -164,7 +175,13 @@ def fetch_invest_snapshot(
         gaps.append("Учебные стратегии и заявки недоступны.")
     if include_history:
         gaps.append("Инвестиционный портфель не предоставляет полную историю движений за период.")
-    return SourceSnapshot(payload, gaps=tuple(gaps))
+    return SourceSnapshot(
+        payload,
+        gaps=tuple(gaps),
+        source_connection_id=adapter.connection_id,
+        provider_id=adapter.provider_id,
+        environment=adapter.environment,
+    )
 
 
 def _append_verified_settlements(
@@ -239,7 +256,13 @@ def fetch_digital_snapshot(
     try:
         wallet = adapter.get_wallet(client_id)
     except DigitalRejectedError:
-        return SourceSnapshot({"wallet": None}, history_to=_history_end(now_utc) if include_history else None)
+        return SourceSnapshot(
+            {"wallet": None},
+            history_to=_history_end(now_utc) if include_history else None,
+            source_connection_id=adapter.connection_id,
+            provider_id=adapter.provider_id,
+            environment=adapter.environment,
+        )
 
     payload: dict[str, Any] = {"wallet": wallet}
     gaps = []
@@ -268,4 +291,12 @@ def fetch_digital_snapshot(
         payload, own_wallet_id=wallet["id"], client_id=client_id, connection_id=adapter.connection_id,
     )
     history_to = _history_end(now_utc) if include_history and not gaps else None
-    return SourceSnapshot(payload, opened_at, history_to, tuple(gaps))
+    return SourceSnapshot(
+        payload,
+        opened_at,
+        history_to,
+        tuple(gaps),
+        source_connection_id=adapter.connection_id,
+        provider_id=adapter.provider_id,
+        environment=adapter.environment,
+    )

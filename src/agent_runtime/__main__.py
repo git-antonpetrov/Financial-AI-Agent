@@ -7,6 +7,7 @@ import json
 import os
 import sys
 
+from .adapters.wiring import resolve_rag_search
 from .execution import ERROR_STATUSES, execute, install_privacy_log_filter
 from .privacy import PrivacyError, PrivacyStorageError, sanitize_exception_message
 from .rag.graph import RagSearchError
@@ -48,7 +49,7 @@ def main() -> int:
         if arguments.rag_source is not None:
             if arguments.confirm or arguments.reject:
                 raise ValueError("Флаг --rag-source нельзя совмещать с --confirm или --reject.")
-            rag_search = HttpRagSearch.from_env()
+            rag_search = resolve_rag_search(HttpRagSearch.from_env)
             if rag_search is None:
                 raise ValueError("Доступ к источникам базы знаний не настроен.")
             text = rag_search.read_source(*arguments.rag_source)

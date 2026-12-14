@@ -444,7 +444,7 @@ def test_expired_unplaced_paper_order_releases_budget_after_restart(tmp_path: Pa
     path = tmp_path / "runtime.sqlite"
     store = InvestStore(path)
     try:
-        runtime = InvestRuntime(simulation, store, model)
+        runtime = InvestRuntime(simulation, store, model, trading=PaperTradingAdapter(store))
         strategy_id = _strategy(model, runtime)
         order = _request(
             model, runtime, "first-order", action="create_order", strategy_id=strategy_id,
@@ -508,8 +508,8 @@ def test_concurrent_orders_reserve_budget_once_across_sqlite_connections(tmp_pat
     path = tmp_path / "runtime.sqlite"
     stores = (InvestStore(path), InvestStore(path))
     try:
-        first = InvestRuntime(simulation, stores[0], model)
-        second = InvestRuntime(simulation, stores[1], model)
+        first = InvestRuntime(simulation, stores[0], model, trading=PaperTradingAdapter(stores[0]))
+        second = InvestRuntime(simulation, stores[1], model, trading=PaperTradingAdapter(stores[1]))
         strategy_id = _strategy(model, first)
         drafts = [
             _request(
@@ -557,7 +557,7 @@ def test_paused_strategy_blocks_sends_but_allows_reconcile_and_cancel(tmp_path: 
         store.close()
     restarted = InvestStore(path)
     try:
-        runtime = InvestRuntime(simulation, restarted, model)
+        runtime = InvestRuntime(simulation, restarted, model, trading=PaperTradingAdapter(restarted))
         reconciled = runtime.reconcile_operation(order_id, client_id=_CLIENT)
         assert reconciled["status"] == "operation_completed"
         assert reconciled["invest_data"]["result"]["reserved_amount"] == "1000.00"
@@ -569,3 +569,36 @@ def test_paused_strategy_blocks_sends_but_allows_reconcile_and_cancel(tmp_path: 
         assert rows[0]["reserved_amount"] == "0.00"
     finally:
         restarted.close()
+
+@pytest.mark.parametrize("original_provider", [None, "previous-broker"])
+def test_cancel_requires_original_broker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, original_provider: str | None,
+) -> None:
+    """Запрещает сверку и отмену старого поручения после подмены провайдера при том же ID подключения."""
+    model = _IntentModel()
+    store = InvestStore(tmp_path / "runtime.sqlite")
+    try:
+        runtime = InvestRuntime(_Simulation(), store, model, trading=PaperTradingAdapter(store))
+        strategy_id = _strategy(model, runtime)
+        draft = _request(
+            model, runtime, "order", action="create_order", strategy_id=strategy_id, instrument="SBER", quantity=8,
+        )
+        assert _confirm(runtime, draft)["status"] == "operation_completed"
+        order_id = draft["confirmation"]["operation_id"]
+        load = store.get
+
+        def previous_order(key: str) -> InvestOperation | None:
+            """Моделирует запись прежнего провайдера без изменения хэша действующего поручения."""
+            order = load(key)
+            if order and key == order_id:
+                return replace(order, provider_id=original_provider)
+            return order
+
+        monkeypatch.setattr(store, "get", previous_order)
+        for method in ("reconcile_order", "cancel_order"):
+            monkeypatch.setattr(runtime._session, method, lambda *a, **kw: pytest.fail("Вызван чужой брокер"))
+        for action in ("cancel_order", "reconcile_order"):
+            result = _request(model, runtime, action, action=action, order_id=order_id)
+            assert result["status"] == "invest_rejected"
+    finally:
+        store.close()

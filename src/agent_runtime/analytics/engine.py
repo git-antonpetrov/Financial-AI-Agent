@@ -59,6 +59,9 @@ class DomainDataset:
     error: str | None = None
     gap_ranges: list[dict[str, str]] = field(default_factory=list)
     from_snapshot: bool = False
+    provider_id: str | None = None
+    environment: str | None = None
+    source_connections: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _d(value: object) -> Decimal:
@@ -211,12 +214,20 @@ def _ordered_domains(domains: list[AnalyticsDomain] | None) -> tuple[AnalyticsDo
 
 
 def _serialize_source_meta(dataset: DomainDataset) -> dict[str, Any]:
-    """Формирует публичную сводку охвата и свежести одного доменного источника."""
+    """Формирует публичную сводку охвата, свежести и происхождения доменного источника."""
     meta: dict[str, Any] = {
         "status": dataset.status,
         "snapshot_at": dataset.snapshot_at,
         "from_snapshot": dataset.from_snapshot,
     }
+    if dataset.connection_id is not None:
+        meta["source_connection_id"] = dataset.connection_id
+    if dataset.provider_id is not None:
+        meta["provider_id"] = dataset.provider_id
+    if dataset.environment is not None:
+        meta["environment"] = dataset.environment
+    if dataset.source_connections:
+        meta["connections"] = list(dataset.source_connections)
     if dataset.history_from is not None:
         meta["history_from"] = dataset.history_from
     if dataset.history_to is not None:
@@ -362,6 +373,79 @@ def compute_summary(
             }
 
         elif dom == "digital":
+            wallets_multi = ds.payload.get("wallets")
+            if isinstance(wallets_multi, list) and len(wallets_multi) > 1:
+                contracts = list(ds.payload.get("smart_contracts") or [])
+                wallet_ids = {str(w.get("id") or "") for w in wallets_multi if isinstance(w, dict)}
+                available = _ZERO
+                restricted = _ZERO
+                reserved = _ZERO
+                for w in wallets_multi:
+                    if not isinstance(w, dict):
+                        continue
+                    w_bal = _d(w.get("balance", "0.00"))
+                    w_avail = w_bal if str(w.get("status") or "unknown") == "active" else _ZERO
+                    available += w_avail
+                    restricted += w_bal - w_avail
+                    reserved += _d(w.get("frozen_balance", "0.00"))
+                total_rub = available + restricted + reserved
+                _bucket("RUB")["available"] += available
+                _bucket("RUB")["restricted"] += restricted
+                _bucket("RUB")["reserved"] += reserved
+                outgoing_active = [
+                    c
+                    for c in contracts
+                    if str(c.get("creator_wallet_id") or "") in wallet_ids and c.get("status") == "active"
+                ]
+                incoming_active = [
+                    c
+                    for c in contracts
+                    if str(c.get("receiver_wallet_id") or "") in wallet_ids
+                    and str(c.get("creator_wallet_id") or "") not in wallet_ids
+                    and c.get("status") == "active"
+                ]
+                outgoing_sum = sum((_d(c.get("amount", "0.00")) for c in outgoing_active), _ZERO)
+                incoming_sum = sum((_d(c.get("amount", "0.00")) for c in incoming_active), _ZERO)
+                eff_status = ds.status
+                if ds.status == "fresh" and total_rub == _ZERO:
+                    eff_status = "confirmed_zero"
+                resolved_ds = replace(ds, status=eff_status)
+                sources_out[dom] = _serialize_source_meta(resolved_ds)
+                first_w = wallets_multi[0] if isinstance(wallets_multi[0], dict) else {}
+                domains_out[dom] = {
+                    "has_wallet": True,
+                    "wallets_count": len(wallets_multi),
+                    "wallet": {
+                        "wallet_number": str(first_w.get("wallet_number") or "****"),
+                        "status": str(first_w.get("status") or "unknown"),
+                        "currency": "RUB",
+                        "available": _fmt(available),
+                        "reserved": _fmt(reserved),
+                        "restricted": _fmt(restricted),
+                        "total": _fmt(total_rub),
+                    },
+                    "by_currency": {
+                        "RUB": {
+                            "available": _fmt(available),
+                            "reserved": _fmt(reserved),
+                            "restricted": _fmt(restricted),
+                            "investment": "0.00",
+                            "total": _fmt(total_rub),
+                        }
+                    },
+                    "outgoing_active_contracts": None if "smart_contracts" not in ds.payload else {
+                        "count": len(outgoing_active),
+                        "amount": _fmt(outgoing_sum),
+                        "already_included_in_reserved": True,
+                    },
+                    "incoming_pending_contracts": None if "smart_contracts" not in ds.payload else {
+                        "count": len(incoming_active),
+                        "amount": _fmt(incoming_sum),
+                        "included_in_balance": False,
+                    },
+                }
+                continue
+
             wallet = ds.payload.get("wallet")
             contracts = list(ds.payload.get("smart_contracts") or [])
             if wallet is None:

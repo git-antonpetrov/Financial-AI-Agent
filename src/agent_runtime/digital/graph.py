@@ -25,11 +25,14 @@ from ..privacy.models import SAFE_PLACEHOLDERS, TOKEN_REGEX, EntityCategory, Pri
 from ..privacy.policies import REDACTED_TAG_REGEX, TAG_TO_CATEGORY, UNTRUSTED_REF_PLACEHOLDER, permits_tool_token
 from ..privacy.validator import sanitize_exception_message, sanitize_log_text
 from ..shared.models import ModelCallError, mask_account_number, validate_approval, validate_identifier
+from ..tools.connections import ConnectionRegistry
+from ..tools.executor import AdapterRegistry, ToolExecutor
 from .author import ContractAuthor
 from .catalog import TemplateCatalog
 from .instructions import DIGITAL_INSTRUCTION
 from .models import (
     MUTATING_ACTIONS,
+    DigitalAdapterCapabilities,
     DigitalAuthorError,
     DigitalCatalogError,
     DigitalClarification,
@@ -52,7 +55,7 @@ from .models import (
     sanitize_wallet_text,
 )
 from .store import DigitalStore
-from .tools import DigitalTools, _CatalogFailureBridge, _merge_contract_context
+from .tools import DigitalTools, DigitalToolSession, _CatalogFailureBridge, _merge_contract_context
 
 _DRAFT_TTL = timedelta(minutes=5)
 _INTENT_SCHEMA = DigitalIntent.model_json_schema()
@@ -66,7 +69,7 @@ _READ_CONTEXT_CLEARING_ACTIONS = frozenset(
     }
 )
 _RESULT_MESSAGES: dict[str, tuple[DigitalStatus, str]] = {
-    "completed": ("operation_completed", "Операция цифрового рубля подтверждена симуляцией."),
+    "completed": ("operation_completed", "Операция цифрового рубля выполнена."),
     "rejected": ("operation_rejected", "Операция цифрового рубля отклонена."),
     "cancelled": ("operation_cancelled", "Черновик операции цифрового рубля отменён."),
     "sending": ("operation_uncertain", "Результат отправки операции пока не подтверждён."),
@@ -93,7 +96,7 @@ class DigitalRuntime:
 
     def __init__(
         self,
-        service: DigitalService,
+        service: DigitalService | None,
         store: DigitalStore,
         model: DigitalModel | None = None,
         *,
@@ -102,6 +105,12 @@ class DigitalRuntime:
         allow_drafts: bool = True,
         clock: Callable[[], datetime] | None = None,
         privacy_engine: PrivacyEngine | None = None,
+        tool_executor: ToolExecutor | None = None,
+        connection_registry: ConnectionRegistry | None = None,
+        adapter_registry: AdapterRegistry | None = None,
+        capabilities: DigitalAdapterCapabilities | None = None,
+        connection_id: str | None = None,
+        provider_id: str | None = None,
     ) -> None:
         """Компилирует подграф цифрового рубля для запросов, подтверждений и сверки."""
         self._service = service
@@ -119,12 +128,25 @@ class DigitalRuntime:
         self._privacy_lock = threading.Lock()
         self._owned_privacy_engine: PrivacyEngine | None = None
         self._finalizer = weakref.finalize(self, _close_optional_engine, self)
+        self._session = DigitalToolSession(
+            service=service,
+            tool_executor=tool_executor,
+            connection_registry=connection_registry,
+            adapter_registry=adapter_registry,
+            capabilities=capabilities,
+            connection_id=connection_id,
+            provider_id=provider_id,
+            privacy_engine=privacy_engine,
+            clock=self._clock,
+        )
         self._tools = DigitalTools(
             service,
             store,
             self._catalog,
             self._author,
             clock=self._clock,
+            tool_session=self._session,
+            capabilities=capabilities,
         )
 
         graph = StateGraph(_State)
@@ -141,11 +163,16 @@ class DigitalRuntime:
             graph.add_edge(node, END)
         self._graph = graph.compile(checkpointer=False)
 
+    def _connection_id(self) -> str:
+        """Возвращает активный идентификатор подключения цифрового рубля."""
+        return self._session.connection_id
+
     def bind_privacy_engine(self, privacy_engine: PrivacyEngine) -> None:
         """Подключает общий ``PrivacyEngine`` от ``Supervisor``, если свой ещё не задан."""
         with self._privacy_lock:
             if self._privacy_engine is None and self._owned_privacy_engine is None:
                 self._privacy_engine = privacy_engine
+                self._session.set_privacy_engine(privacy_engine)
                 binder = getattr(self._author, "bind_privacy_engine", None)
                 if callable(binder):
                     binder(privacy_engine)
@@ -164,6 +191,7 @@ class DigitalRuntime:
             return self._privacy_engine
         active = get_active_privacy_context()
         if active is not None:
+            self._session.set_privacy_engine(active.engine)
             return active.engine
         with self._privacy_lock:
             if self._owned_privacy_engine is None:
@@ -171,6 +199,7 @@ class DigitalRuntime:
                 self._owned_privacy_engine = (
                     PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.ephemeral()
                 )
+                self._session.set_privacy_engine(self._owned_privacy_engine)
             return self._owned_privacy_engine
 
     def run(self, message: str, *, client_id: str, thread_id: str) -> DigitalResult:
@@ -515,7 +544,7 @@ class DigitalRuntime:
             return _operation_result(op)
         wallet = self._tools.wallet(client_id, require_active=False)
         contracts = []
-        for contract in self._service.get_smart_contracts(wallet["id"]):
+        for contract in self._session.get_smart_contracts(client_id, wallet["id"]):
             overview = dict(contract)
             overview["server_status"] = overview.pop("status")
             overview["settlement_verified"] = False
@@ -530,27 +559,14 @@ class DigitalRuntime:
             data,
         )
 
-    def _call_get_settlement(
-        self,
-        contract: dict[str, Any],
-        *,
-        require_local_hash: bool,
-    ) -> dict[str, Any] | None:
-        """Вызывает сверку квитанции расчёта с учётом совместимости тестовых адаптеров."""
-        if require_local_hash:
-            return self._service.get_contract_settlement(contract)
-        try:
-            return self._service.get_contract_settlement(contract, require_local_hash=False)
-        except TypeError:
-            return self._service.get_contract_settlement(contract)
-
     def _sync_contract(self, contract_id: str, *, client_id: str, thread_id: str) -> DigitalResult:
-        """Сверяет контракт со шлюзом, проверяет владельца и обновляет локальный статус."""
+        """Сверяет контракт со шлюзом через ``DigitalToolSession``, проверяет владельца и обновляет статус."""
         stored_local = self._store.get_contract(contract_id, client_id=client_id)
+        active_conn_id = self._connection_id()
         if stored_local is not None:
             if stored_local["client_id"] != client_id:
                 raise DigitalRejectedError("Доступ к чужому смарт-контракту запрещён.")
-            if stored_local["connection_id"] != self._service.connection_id:
+            if stored_local["connection_id"] != active_conn_id:
                 return _result(
                     "operation_uncertain",
                     "Сверка контракта разрешена только через исходное подключение.",
@@ -580,7 +596,7 @@ class DigitalRuntime:
                 )
 
         wallet = self._tools.wallet(client_id, require_active=False)
-        remote = self._service.get_smart_contract(contract_id)
+        remote = self._session.contract_status(client_id, contract_id)
         is_creator = remote["creator_wallet_id"] == wallet["id"]
         is_receiver = remote["receiver_wallet_id"] == wallet["id"]
         if not is_creator and not is_receiver:
@@ -608,28 +624,26 @@ class DigitalRuntime:
         contract_state = _map_remote_contract_state(remote)
         settlement_verified = False
         if contract_state in {"executed", "expired", "cancelled", "failed"}:
-            if is_creator:
-                if stored_local is None or not stored_local.get("contract_hash"):
-                    return _result(
-                        "operation_uncertain",
-                        "Итог расчёта смарт-контракта пока не подтверждён локальной записью активации.",
-                        thread_id,
-                        {"contract_id": contract_id, "settlement_verified": False},
-                    )
-                settlement_query = {**stored_local, "expected_status": remote["status"]}
-                evidence = self._call_get_settlement(settlement_query, require_local_hash=True)
-            else:
-                settlement_query = {
-                    "client_id": client_id,
-                    "contract_id": contract_id,
-                    "creator_wallet_id": remote["creator_wallet_id"],
-                    "receiver_wallet_id": remote["receiver_wallet_id"],
-                    "amount": remote["amount"],
-                    "expected_status": remote["status"],
-                    "contract_hash": remote.get("contract_hash"),
-                }
-                evidence = self._call_get_settlement(settlement_query, require_local_hash=False)
-            if evidence is None:
+            if is_creator and (stored_local is None or not stored_local.get("contract_hash")):
+                return _result(
+                    "operation_uncertain",
+                    "Итог расчёта смарт-контракта пока не подтверждён локальной записью активации.",
+                    thread_id,
+                    {"contract_id": contract_id, "settlement_verified": False},
+                )
+            settlement_source = stored_local if is_creator and stored_local is not None else remote
+            reconciled = self._session.reconcile_contract(
+                client_id,
+                contract_id=contract_id,
+                creator_wallet_id=settlement_source["creator_wallet_id"],
+                receiver_wallet_id=settlement_source["receiver_wallet_id"],
+                amount=settlement_source["amount"],
+                contract_hash=settlement_source.get("contract_hash"),
+                expected_status=remote["status"],
+                require_local_hash=is_creator,
+                connection_id=active_conn_id,
+            )
+            if not reconciled.get("settlement_verified"):
                 return _result(
                     "operation_uncertain",
                     "Итог расчёта смарт-контракта пока не подтверждён.",
@@ -637,14 +651,30 @@ class DigitalRuntime:
                     {"contract_id": contract_id, "settlement_verified": False},
                 )
             settlement_verified = True
-            contract_state = evidence["contract_status"]
-            remote = {**remote, **evidence}
+            contract_state = reconciled.get("contract_status") or contract_state
+            settlement_fields = {
+                key: reconciled[key]
+                for key in (
+                    "contract_status",
+                    "contract_hash",
+                    "paid_amount",
+                    "refunded_amount",
+                    "settlement_receipt_id",
+                )
+                if reconciled.get(key) is not None
+            }
+            reconciled_contract = reconciled.get("contract")
+            remote = {
+                **remote,
+                **(reconciled_contract if isinstance(reconciled_contract, dict) else {}),
+                **settlement_fields,
+            }
 
         if stored_local is not None:
             updated = self._store.update_contract_status(
                 contract_id,
                 client_id=client_id,
-                connection_id=self._service.connection_id,
+                connection_id=active_conn_id,
                 status=contract_state,
                 payload=remote,
             )
@@ -675,40 +705,41 @@ class DigitalRuntime:
         )
 
     def _read(self, intent: DigitalIntent, client_id: str) -> dict[str, Any]:
-        """Исполняет операции чтения кошелька, транзакций, счетов и возможностей."""
+        """Исполняет операции чтения кошелька, транзакций, счетов и возможностей через ``ToolExecutor``."""
         action = intent.action
         if action == "capabilities":
+            caps_out = self._session.get_capabilities_output(client_id)
             return {
-                "simulation": True,
-                "actions": sorted(MUTATING_ACTIONS),
-                "capabilities": {
-                    "supports_wallet": self._service.capabilities.supports_wallet,
-                    "supports_fund": self._service.capabilities.supports_fund,
-                    "supports_withdraw": self._service.capabilities.supports_withdraw,
-                    "supports_transfer": self._service.capabilities.supports_transfer,
-                    "supports_smart_contracts": self._service.capabilities.supports_smart_contracts,
-                    "supports_cancel_contract": self._service.capabilities.supports_cancel_contract,
-                },
-                "durable_writes_enabled": self._allow_drafts,
+                "environment": caps_out.environment or self._session.environment.value,
+                "provider_id": caps_out.provider_id or self._session.provider_id or "digital-provider",
+                "connection_id": caps_out.connection_id or self._connection_id(),
+                "read_only": caps_out.read_only,
+                "capabilities": dict(caps_out.capabilities),
+                "max_contract_events": caps_out.max_contract_events,
+                "allowed_on_execute": list(caps_out.allowed_on_execute),
+                "allowed_on_expire": list(caps_out.allowed_on_expire),
+                "allowed_trusted_oracles": list(caps_out.allowed_trusted_oracles),
+                "actions": list(caps_out.actions),
+                "durable_writes_enabled": self._allow_drafts and not caps_out.read_only,
             }
         if action == "get_wallet":
             wallet_view = dict(self._tools.wallet(client_id, require_active=False))
             wallet_view["wallet_number"] = mask_wallet_number(wallet_view.get("wallet_number"))
             return {"wallet": wallet_view}
         if action == "get_funding_accounts":
-            return {"accounts": self._service.get_funding_accounts(client_id)}
+            return {"accounts": self._session.get_funding_accounts(client_id)}
         if action == "lookup_wallet":
             if intent.receiver_identifier is None:
                 raise DigitalClarification("Укажи идентификатор или номер кошелька для поиска.")
             clean_identifier = normalize_wallet_identifier(intent.receiver_identifier)
             if "*" in clean_identifier:
                 raise DigitalClarification("Укажи полный номер или идентификатор кошелька для поиска.")
-            recipient = dict(self._service.lookup_wallet(clean_identifier))
+            recipient = dict(self._session.lookup_wallet(client_id, clean_identifier))
             recipient["wallet_number"] = mask_wallet_number(recipient.get("wallet_number"))
             return {"recipient": recipient}
         wallet = self._tools.wallet(client_id, require_active=False)
         if action == "get_transactions":
-            return {"transactions": self._service.get_transactions(wallet["id"])}
+            return {"transactions": self._session.get_transactions(client_id, wallet["id"])}
         raise DigitalRejectedError("Неподдерживаемое действие чтения.")
 
     def _draft(
@@ -732,13 +763,17 @@ class DigitalRuntime:
             thread_id=thread_id,
             client_id=client_id,
             action=action,
-            connection_id=self._service.connection_id,
+            connection_id=self._connection_id(),
             draft_hash="",
             prepared_at=now,
             expires_at=now + _DRAFT_TTL,
             details=details,
             contract_hash=contract_hash,
         )
+        provider = self._session.provider_for(client_id, operation.connection_id)
+        if provider is None:
+            raise DigitalRejectedError("Исходный провайдер недоступен.")
+        operation = replace(operation, provider_id=provider)
         operation = replace(operation, draft_hash=draft_digest(operation))
         privacy_engine = self._get_privacy_engine()
         try:
@@ -786,7 +821,11 @@ class DigitalRuntime:
 
         if not self._allow_drafts:
             return {"outcome": _result("digital_rejected", "Постоянное хранилище не настроено.", thread_id)}
-        if operation.connection_id != self._service.connection_id:
+        if (
+            operation.connection_id != self._connection_id()
+            or not operation.provider_id
+            or operation.provider_id != self._session.provider_for(operation.client_id, operation.connection_id)
+        ):
             return {"outcome": _result("digital_rejected", "Исходное подключение изменилось.", thread_id)}
 
         now = self._clock()
@@ -828,10 +867,10 @@ class DigitalRuntime:
             return {"outcome": _preflight_failure(error, thread_id)}
 
     def _send(self, operation: DigitalOperation) -> DigitalResult:
-        """Выполняет один сетевой запрос после проверки §13 и погашает привязку при завершении."""
+        """Выполняет один сетевой запрос через ``ToolExecutor`` после проверки §13."""
         privacy_engine = self._get_privacy_engine()
         try:
-            privacy_engine.verify_draft_binding(
+            binding = privacy_engine.verify_draft_binding(
                 operation_id=operation.operation_id,
                 client_id=operation.client_id,
                 thread_id=operation.thread_id,
@@ -842,7 +881,7 @@ class DigitalRuntime:
             )
             if self._clock() >= operation.expires_at:
                 raise DigitalRejectedError("Срок согласия истёк до отправки операции.")
-            outcome = self._service.execute(operation)
+            outcome = self._session.execute_operation(operation, is_retry=False, privacy_binding=binding)
             self._record_success(operation, outcome, consume_binding=True)
         except PrivacyBindingError as error:
             self._store.finish(operation.operation_id, ("sending",), "rejected", {"reason": error.safe_message})
@@ -883,7 +922,9 @@ class DigitalRuntime:
             return _operation_result(operation)
         if (
             not hmac.compare_digest(operation.draft_hash, draft_digest(operation))
-            or operation.connection_id != self._service.connection_id
+            or operation.connection_id != self._connection_id()
+            or not operation.provider_id
+            or operation.provider_id != self._session.provider_for(operation.client_id, operation.connection_id)
         ):
             return _result(
                 "operation_uncertain",
@@ -892,9 +933,16 @@ class DigitalRuntime:
                 _operation_data(operation),
             )
         try:
-            outcome = self._service.reconcile(operation)
-            if outcome is not None:
-                self._record_success(operation, outcome)
+            try:
+                binding = self._get_privacy_engine().verify_draft_binding(
+                    operation_id=operation.operation_id, client_id=operation.client_id,
+                    thread_id=operation.thread_id, domain="digital", draft_hash=operation.draft_hash,
+                    resolved_details=operation.details, consume=False,
+                )
+            except PrivacyBindingError:
+                binding = None
+            outcome = self._session.execute_operation(operation, is_retry=True, privacy_binding=binding)
+            self._record_success(operation, outcome)
         except DigitalProvenRejectionError as error:
             self._store.finish(
                 operation.operation_id,

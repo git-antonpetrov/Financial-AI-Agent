@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -42,6 +43,7 @@ from ..shared.models import (
 from .models import (
     DigitalAdapterCapabilities,
     DigitalClarification,
+    DigitalEnvironment,
     DigitalOperation,
     DigitalProvenRejectionError,
     DigitalReadError,
@@ -51,9 +53,12 @@ from .models import (
     mask_wallet_number,
 )
 
+_PROVIDER_ENV = "AGENT_RUNTIME_DIGITAL_PROVIDER"
 _ENV_VARS = tuple(
     f"AGENT_RUNTIME_DIGITAL_{suffix}" for suffix in ("URL", "CA", "CLIENT_CERT", "CLIENT_KEY", "SERVER_CERT")
 )
+_SUPPORTED_PROVIDERS = frozenset({"simulation", "http", "http_mtls"})
+_DISABLED_PROVIDERS = frozenset({"none", "disabled"})
 _CLIENT_OUS = frozenset({"bank_operator", "digital_operator", "AI Autonomous Financial Agent"})
 _READ_ERROR = "Сервис цифрового рубля не вернул проверяемые данные."
 _UNKNOWN_ERROR = "Сервис цифрового рубля пока не подтвердил результат операции."
@@ -84,6 +89,7 @@ class HttpDigitalClient:
         server_certificate: x509.Certificate,
         trusted_cas: Sequence[x509.Certificate],
         capabilities: DigitalAdapterCapabilities | None = None,
+        environment: DigitalEnvironment | None = None,
     ) -> None:
         """Проверяет HTTPS, TLS 1.3 mTLS, роль OU клиента и цепочку сертификата подписи."""
         self._origin = validate_https_origin(origin, env_name=_ENV_VARS[0])
@@ -120,7 +126,8 @@ class HttpDigitalClient:
         self._client_key = client_key
         self._server_certificate = server_certificate
         self._trusted_cas = tuple(trusted_cas)
-        self.capabilities = capabilities or DigitalAdapterCapabilities()
+        base_caps = capabilities or DigitalAdapterCapabilities()
+        self.capabilities = replace(base_caps, environment=environment) if environment is not None else base_caps
 
         client_der = client_certificate.public_bytes(serialization.Encoding.DER)
         self._client_certificate_b64 = base64.b64encode(client_der).decode("ascii")
@@ -132,11 +139,25 @@ class HttpDigitalClient:
             fingerprint.update(ca.public_bytes(serialization.Encoding.DER))
         self.connection_id = f"digital-http:{fingerprint.hexdigest()}"
 
+    @property
+    def environment(self) -> DigitalEnvironment:
+        """Возвращает объявленную среду подключения провайдера цифрового рубля."""
+        return self.capabilities.environment
+
     @classmethod
     def from_env(cls) -> HttpDigitalClient | None:
-        """Создаёт клиент из полного комплекта переменных ``AGENT_RUNTIME_DIGITAL_*``."""
+        """Создаёт клиент из переменных окружения или возвращает ``None`` при явном отключении."""
+        provider = os.environ.get(_PROVIDER_ENV, "").strip().lower()
+        if provider in _DISABLED_PROVIDERS:
+            return None
+        if provider and provider not in _SUPPORTED_PROVIDERS:
+            raise ValueError("Неизвестный провайдер клиента цифрового рубля.")
         values = tuple(os.environ.get(name, "").strip() for name in _ENV_VARS)
         if not any(values):
+            if provider:
+                raise ValueError(
+                    "Для ветки цифрового рубля задай URL, CA, клиентский сертификат, ключ и сертификат сервера."
+                )
             return None
         if not all(values):
             raise ValueError(
@@ -158,6 +179,7 @@ class HttpDigitalClient:
             client_key=materials.client_key,
             server_certificate=materials.server_certificate,
             trusted_cas=materials.trusted_cas,
+            environment="simulation",
         )
 
     def get_wallet(self, client_id: str) -> dict[str, Any]:
@@ -457,8 +479,16 @@ class HttpDigitalClient:
         except _TRANSPORT_ERRORS:
             raise DigitalUncertainError(_UNKNOWN_ERROR) from None
 
+    def read_receipt(self, operation: DigitalOperation) -> dict[str, Any] | None:
+        """Читает подписанный итог операции без разрешения на повторное исполнение."""
+        return self._reconcile(operation, allow_recovery=False)
+
     def reconcile(self, operation: DigitalOperation) -> dict[str, Any] | None:
-        """Сверяет исход операции и при 404 для ``fund``/``withdraw`` запускает восстановление."""
+        """Сверяет исход и разрешает восстановление межсчётной операции при действующем согласии."""
+        return self._reconcile(operation, allow_recovery=True)
+
+    def _reconcile(self, operation: DigitalOperation, *, allow_recovery: bool) -> dict[str, Any] | None:
+        """Проверяет подпись квитанции и допускает POST только в режиме восстановления."""
         if operation.connection_id != self.connection_id or not operation.nonce:
             return None
         client_id = validate_identifier(operation.client_id, field_name="client_id")
@@ -472,7 +502,10 @@ class HttpDigitalClient:
                     operation, headers, data, allowed_nonces={operation.nonce},
                     allow_rejected=operation.action in ("fund", "withdraw"),
                 )
-            if status_code == 404 and operation.action in ("fund", "withdraw") and _recovery_is_due(operation):
+            if (
+                allow_recovery and status_code == 404 and operation.action in ("fund", "withdraw")
+                and datetime.now(UTC) < operation.expires_at and _recovery_is_due(operation)
+            ):
                 recovery_nonce = secrets.token_urlsafe(32)
                 rec_status, rec_headers, rec_data = self._request("POST", path + "/recover", nonce=recovery_nonce)
                 if rec_status == 200:

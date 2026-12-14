@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-import datetime as dt
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 import json
 import secrets
 import threading
@@ -21,15 +19,27 @@ from pydantic import ValidationError
 from ..digital.models import mask_wallet_number
 from ..privacy.engine import PrivacyEngine, get_active_privacy_context
 from ..privacy.errors import PrivacyAuthSecretInputError, PrivacyBindingError, PrivacyError
-from ..privacy.models import SAFE_PLACEHOLDERS, TOKEN_REGEX, EntityCategory, PrivacyPrincipal, PrivacyScope, TrustZone
+from ..privacy.models import (
+    SAFE_PLACEHOLDERS,
+    TOKEN_REGEX,
+    EntityCategory,
+    PrivacyDraftBinding,
+    PrivacyPrincipal,
+    PrivacyScope,
+    TrustZone,
+)
 from ..privacy.policies import REDACTED_TAG_REGEX, TAG_TO_CATEGORY, UNTRUSTED_REF_PLACEHOLDER, permits_tool_token
 from ..privacy.validator import sanitize_exception_message
-from ..shared.models import ModelCallError, mask_account_number, validate_approval, validate_identifier
+from ..shared.models import (
+    _PAN_SEPARATOR_PATTERN, ModelCallError, mask_account_number, validate_approval, validate_identifier,
+)
+from ..tools.connections import ConnectionRegistry
+from ..tools.executor import AdapterRegistry, ToolExecutor
 from .instructions import BANK_AGENT_INSTRUCTION
 from .models import (
-    _CARD_SEPARATOR_PATTERN,
     BANK_INTENT_JSON_SCHEMA,
     BANK_TOOL_REGISTRY,
+    BankAdapterCapabilities,
     BankIntent,
     BankModel,
     BankOperationRecord,
@@ -38,16 +48,16 @@ from .models import (
     BankServiceReadError,
     BankServiceRejectionError,
     BankStatus,
-    format_money,
     mask_card_number,
     sanitize_card_text,
-    sanitize_signed_receipt,
 )
 from .store import BankOperationStore
 from .tools import (
+    BankToolSession,
     admit_bank_operation,
     draft_hash_matches,
     prepare_bank_action,
+    resolve_bank_tool_session,
     serialize_account,
     serialize_card,
 )
@@ -61,7 +71,7 @@ class BankRuntimeContext:
     """Передаёт банковскому подграфу доверенного клиента, адаптеры и журнал операций."""
 
     client_id: str
-    bank_service: BankService
+    bank_service: BankService | None
     bank_model: BankModel | None
     operation_store: BankOperationStore
     draft_ttl_seconds: int = 300
@@ -69,6 +79,11 @@ class BankRuntimeContext:
     execution_lease_seconds: float = 310.0
     transient_message: str | None = None
     privacy_engine: PrivacyEngine | None = None
+    tool_executor: ToolExecutor | None = None
+    connection_registry: ConnectionRegistry | None = None
+    adapter_registry: AdapterRegistry | None = None
+    connection_id: str | None = None
+    provider_id: str | None = None
 
 
 class _BankInput(TypedDict):
@@ -200,8 +215,40 @@ class BankGraph:
                 "bank_data": record_to_bank_data(record),
             }
 
-        if record.connection_id != context.bank_service.connection_id or (
-            record.environment != context.bank_service.environment
+        detached_memory = (
+            context.privacy_engine is None
+            and self._privacy_engine is None
+            and get_active_privacy_context() is None
+            and getattr(context.operation_store, "db_path", None) is None
+        )
+        reconcile_privacy = None if detached_memory else self._resolve_privacy_engine(context)
+        try:
+            session = resolve_bank_tool_session(
+                client_id=clean_client_id,
+                bank_service=context.bank_service,
+                tool_executor=context.tool_executor,
+                connection_registry=context.connection_registry,
+                adapter_registry=context.adapter_registry,
+                connection_id=context.connection_id,
+                provider_id=context.provider_id,
+                privacy_engine=reconcile_privacy,
+            )
+            resolved_connection_id = session.connection_id
+            resolved_environment = session.environment
+            resolved_capabilities = session.capabilities
+        except (BankServiceReadError, BankServiceRejectionError, ValueError):
+            target = self._wait_if_fresh_in_progress(record, context=context)
+            if target.status in ("completed", "rejected"):
+                status, message, data = outcome_from_record(target)
+                return {"status": status, "message": message, "bank_data": data}
+            return {
+                "status": "operation_uncertain",
+                "message": target.error_message or "Статус уточняется: банковское подключение недоступно для сверки.",
+                "bank_data": record_to_bank_data(target),
+            }
+
+        if record.connection_id != resolved_connection_id or (
+            record.environment != resolved_environment or record.confirmation.get("provider_id") != session.provider_id
         ):
             target = self._wait_if_fresh_in_progress(record, context=context)
             if target.status in ("completed", "rejected"):
@@ -228,7 +275,7 @@ class BankGraph:
             spec is None
             or record.action in ("issue_card", "reissue_card")
             or not (record.supports_idempotency or record.supports_reconcile)
-            or not context.bank_service.capabilities.supports_tool(spec)
+            or not resolved_capabilities.supports_tool(spec)
         )
         if non_reconcilable:
             target = self._wait_if_fresh_in_progress(record, context=context)
@@ -257,7 +304,7 @@ class BankGraph:
                 "bank_data": record_to_bank_data(target),
             }
 
-        if not _can_reconcile_with_capabilities(record.action, context.bank_service):
+        if not _can_reconcile_with_capabilities(record.action, resolved_capabilities):
             target = self._wait_if_fresh_in_progress(record, context=context)
             if target.status in ("completed", "rejected"):
                 status, message, data = outcome_from_record(target)
@@ -284,7 +331,7 @@ class BankGraph:
         acquired, current = context.operation_store.try_begin_reconcile(
             clean_op_id,
             client_id=clean_client_id,
-            connection_id=context.bank_service.connection_id,
+            connection_id=resolved_connection_id,
             stale_after_seconds=context.execution_lease_seconds,
         )
         if not acquired or current is None:
@@ -302,20 +349,15 @@ class BankGraph:
                     acquired_retry, current_retry = context.operation_store.try_begin_reconcile(
                         clean_op_id,
                         client_id=clean_client_id,
-                        connection_id=context.bank_service.connection_id,
+                        connection_id=resolved_connection_id,
                         stale_after_seconds=context.execution_lease_seconds,
                     )
                     if acquired_retry and current_retry is not None:
-                        detached_memory = (
-                            context.privacy_engine is None
-                            and self._privacy_engine is None
-                            and get_active_privacy_context() is None
-                            and getattr(context.operation_store, "db_path", None) is None
-                        )
                         updated = _run_reconcile_for_record(
                             current_retry,
                             context=context,
-                            privacy_engine=None if detached_memory else self._resolve_privacy_engine(context),
+                            privacy_engine=reconcile_privacy,
+                            session=session,
                         )
                         status, message, data = outcome_from_record(updated)
                         return {"status": status, "message": message, "bank_data": data}
@@ -323,16 +365,11 @@ class BankGraph:
             status, message, data = outcome_from_record(target)
             return {"status": status, "message": message, "bank_data": data}
 
-        detached_memory = (
-            context.privacy_engine is None
-            and self._privacy_engine is None
-            and get_active_privacy_context() is None
-            and getattr(context.operation_store, "db_path", None) is None
-        )
         updated = _run_reconcile_for_record(
             current,
             context=context,
-            privacy_engine=None if detached_memory else self._resolve_privacy_engine(context),
+            privacy_engine=reconcile_privacy,
+            session=session,
         )
         status, message, data = outcome_from_record(updated)
         return {"status": status, "message": message, "bank_data": data}
@@ -423,18 +460,34 @@ class BankGraph:
             }, ()
 
         client_id = runtime.context.client_id
-        bank_service = runtime.context.bank_service
+        privacy_engine = self._resolve_privacy_engine(runtime.context)
         raw_thread_id = str(state["bank_input"]["thread_id"])
         try:
             clean_client_id = validate_identifier(client_id, field_name="client_id")
             clean_thread_id = validate_identifier(raw_thread_id, field_name="thread_id")
-            accounts = bank_service.get_accounts(clean_client_id)
+            session = resolve_bank_tool_session(
+                client_id=clean_client_id,
+                bank_service=runtime.context.bank_service,
+                tool_executor=runtime.context.tool_executor,
+                connection_registry=runtime.context.connection_registry,
+                adapter_registry=runtime.context.adapter_registry,
+                connection_id=runtime.context.connection_id,
+                provider_id=runtime.context.provider_id,
+                privacy_engine=privacy_engine,
+            )
+            accounts = session.get_accounts(clean_client_id)
             if any(account.client_id != clean_client_id for account in accounts):
                 raise BankServiceReadError("Несоответствие владельца счетов.")
             cards = []
-            if bank_service.capabilities.supports_cards:
+            if session.capabilities.supports_cards:
                 for account in accounts:
-                    cards.extend(bank_service.get_cards(account.id))
+                    cards.extend(session.get_cards(account.id))
+        except BankServiceRejectionError as error:
+            return None, {
+                **reset,
+                "bank_status": "bank_rejected",
+                "bank_message": str(error),
+            }, ()
         except (BankServiceReadError, ValueError):
             return None, {
                 **reset,
@@ -442,7 +495,6 @@ class BankGraph:
                 "bank_message": "Не удалось получить данные счетов из банковского сервиса.",
             }, ()
 
-        privacy_engine = self._resolve_privacy_engine(runtime.context)
         dialog_principal = PrivacyPrincipal(clean_client_id, PrivacyScope.DIALOG, clean_thread_id)
         active = get_active_privacy_context()
         from_supervisor = (
@@ -549,15 +601,21 @@ class BankGraph:
                 "bank_message": "Не удалось распознать банковский запрос с помощью модели.",
             }
         thread_id = str(state["bank_input"]["thread_id"])
+        privacy_engine = self._resolve_privacy_engine(runtime.context)
         prepared = prepare_bank_action(
             client_id=runtime.context.client_id,
             thread_id=thread_id,
             intent=intent,
             bank_service=runtime.context.bank_service,
             draft_ttl_seconds=runtime.context.draft_ttl_seconds,
+            tool_executor=runtime.context.tool_executor,
+            connection_registry=runtime.context.connection_registry,
+            adapter_registry=runtime.context.adapter_registry,
+            connection_id=runtime.context.connection_id,
+            provider_id=runtime.context.provider_id,
+            privacy_engine=privacy_engine,
         )
         if prepared.outcome == "confirm" and prepared.record is not None:
-            privacy_engine = self._resolve_privacy_engine(runtime.context)
             try:
                 privacy_engine.create_draft_binding(
                     operation_id=prepared.record.operation_id,
@@ -683,10 +741,21 @@ class BankGraph:
                 "bank_data": data,
             }
 
+        privacy_engine = self._resolve_privacy_engine(context)
+        session = resolve_bank_tool_session(
+            client_id=context.client_id,
+            bank_service=context.bank_service,
+            tool_executor=context.tool_executor,
+            connection_registry=context.connection_registry,
+            adapter_registry=context.adapter_registry,
+            connection_id=context.connection_id,
+            provider_id=context.provider_id,
+            privacy_engine=privacy_engine,
+        )
         admission = admit_bank_operation(
             record,
             client_id=context.client_id,
-            bank_service=context.bank_service,
+            bank_service=session,
         )
         if not admission.allowed:
             if admission.status == "bank_error":
@@ -743,52 +812,11 @@ class BankGraph:
                 "bank_data": record_to_bank_data(target, extra=admission.bank_data),
             }
 
-        privacy_engine = self._resolve_privacy_engine(context)
-        try:
-            privacy_engine.verify_draft_binding(
-                operation_id=record.operation_id,
-                client_id=context.client_id,
-                thread_id=record.thread_id,
-                domain="bank",
-                draft_hash=record.draft_hash,
-                resolved_details=record.execution_params,
-                consume=False,
-            )
-        except PrivacyBindingError as error:
-            updated = store.mark_rejected(
-                operation_id,
-                reason=error.safe_message,
-                expected_statuses=("draft",),
-            )
-            target = updated or store.get(operation_id) or record
-            if target.status in ("executing", "reconciling"):
-                target = (
-                    store.wait_until_settled(
-                        operation_id,
-                        timeout=context.concurrent_wait_seconds,
-                    )
-                    or target
-                )
-            if target.status != "rejected":
-                status, message, data = outcome_from_record(target)
-                return {
-                    "admit_action": "reply",
-                    "bank_status": status,
-                    "bank_message": message,
-                    "bank_data": data,
-                }
-            return {
-                "admit_action": "reply",
-                "bank_status": "bank_rejected",
-                "bank_message": error.safe_message,
-                "bank_data": record_to_bank_data(target),
-            }
-
         acquired, current = store.try_begin_execution(
             operation_id,
             client_id=context.client_id,
             draft_hash=record.draft_hash,
-            connection_id=context.bank_service.connection_id,
+            connection_id=session.connection_id,
         )
         if not acquired:
             settled = store.wait_until_settled(
@@ -857,7 +885,7 @@ class BankGraph:
         attempt = record.attempt_count
         privacy_engine = self._resolve_privacy_engine(context)
         try:
-            privacy_engine.verify_draft_binding(
+            verified_binding = privacy_engine.verify_draft_binding(
                 operation_id=record.operation_id,
                 client_id=record.client_id,
                 thread_id=record.thread_id,
@@ -889,12 +917,23 @@ class BankGraph:
                 wait_timeout=context.concurrent_wait_seconds,
             )
         try:
+            session = resolve_bank_tool_session(
+                client_id=record.client_id,
+                bank_service=context.bank_service,
+                tool_executor=context.tool_executor,
+                connection_registry=context.connection_registry,
+                adapter_registry=context.adapter_registry,
+                connection_id=context.connection_id,
+                provider_id=context.provider_id,
+                privacy_engine=privacy_engine,
+            )
             external_id, result_payload = _execute_bank_call(
                 record,
-                bank_service=context.bank_service,
+                bank_service=session,
                 operation_store=store,
                 is_retry=False,
                 receipt_not_before=_receipt_not_before(record),
+                privacy_binding=verified_binding,
             )
             updated = store.mark_completed(
                 operation_id,
@@ -1132,7 +1171,7 @@ def _resolve_intent_tokens(
                 action="clarify",
                 clarification_question="Укажи один номер карты получателя подряд, без пробелов и дефисов.",
             ), ()
-        digits = _CARD_SEPARATOR_PATTERN.sub("", resolved_raw).strip()
+        digits = _PAN_SEPARATOR_PATTERN.sub("", resolved_raw).strip()
         if not (digits.isascii() and digits.isdigit() and 13 <= len(digits) <= 19):
             return BankIntent(
                 action="clarify",
@@ -1320,9 +1359,16 @@ def _route_after_admit(state: _BankState) -> Literal["send", "reconcile", "reply
     return "reply"
 
 
-def _can_reconcile_with_capabilities(action: str, bank_service: BankService) -> bool:
+def _can_reconcile_with_capabilities(
+    action: str,
+    capabilities_source: BankService | BankToolSession | BankAdapterCapabilities,
+) -> bool:
     """Проверяет поддержку идемпотентности или сверки для конкретного действия у адаптера."""
-    caps = bank_service.capabilities
+    caps = (
+        capabilities_source
+        if isinstance(capabilities_source, BankAdapterCapabilities)
+        else capabilities_source.capabilities
+    )
     if action == "transfer":
         return caps.supports_idempotent_transfers and caps.supports_reconcile_transfers
     if action == "create_autopayment":
@@ -1355,10 +1401,20 @@ def _run_reconcile_for_record(
     *,
     context: BankRuntimeContext,
     privacy_engine: PrivacyEngine | None = None,
+    session: BankToolSession | None = None,
 ) -> BankOperationRecord:
     """Выполняет идемпотентный повтор или чтение фактического состояния для сверяемых операций."""
     store = context.operation_store
-    bank_service = context.bank_service
+    active_session = session or resolve_bank_tool_session(
+        client_id=context.client_id,
+        bank_service=context.bank_service,
+        tool_executor=context.tool_executor,
+        connection_registry=context.connection_registry,
+        adapter_registry=context.adapter_registry,
+        connection_id=context.connection_id,
+        provider_id=context.provider_id,
+        privacy_engine=privacy_engine,
+    )
     op_id = record.operation_id
     attempt = record.attempt_count
     wait_timeout = context.concurrent_wait_seconds
@@ -1368,7 +1424,7 @@ def _run_reconcile_for_record(
         try:
             if privacy_engine is None:
                 raise PrivacyBindingError()
-            privacy_engine.verify_draft_binding(
+            verified_binding = privacy_engine.verify_draft_binding(
                 operation_id=op_id,
                 client_id=record.client_id,
                 thread_id=record.thread_id,
@@ -1396,10 +1452,11 @@ def _run_reconcile_for_record(
         try:
             external_id, result_payload = _execute_bank_call(
                 record,
-                bank_service=bank_service,
+                bank_service=active_session,
                 operation_store=store,
                 is_retry=True,
                 receipt_not_before=_receipt_not_before(record),
+                privacy_binding=verified_binding,
             )
             updated = store.mark_completed(
                 op_id,
@@ -1455,7 +1512,7 @@ def _run_reconcile_for_record(
     params = record.execution_params
     if record.action in ("freeze_card", "block_card"):
         try:
-            cards = bank_service.get_cards(params["account_id"])
+            cards = active_session.get_cards(params["account_id"])
             card = next((item for item in cards if item.id == params["card_id"]), None)
         except BankServiceReadError:
             updated = store.mark_uncertain(
@@ -1540,7 +1597,7 @@ def _run_reconcile_for_record(
 
     if record.action == "close_account":
         try:
-            accounts = bank_service.get_accounts(context.client_id)
+            accounts = active_session.get_accounts(context.client_id)
             account = next((item for item in accounts if item.id == params["account_id"]), None)
         except BankServiceReadError:
             updated = store.mark_uncertain(
@@ -1644,134 +1701,25 @@ def _previous_post_maybe_pending(record: BankOperationRecord) -> bool:
 def _execute_bank_call(
     record: BankOperationRecord,
     *,
-    bank_service: BankService,
+    bank_service: BankService | BankToolSession,
     operation_store: BankOperationStore | None = None,
     is_retry: bool,
     receipt_not_before: datetime | None = None,
+    privacy_binding: PrivacyDraftBinding | None = None,
 ) -> tuple[str | None, dict[str, Any]]:
-    """Выполняет конкретный мутирующий вызов ``BankService`` и нормализует результат."""
-    if operation_store is not None:
-        binder = getattr(bank_service, "bind_nonce_store", None)
-        if callable(binder):
-            binder(operation_store)
-    params = record.execution_params
-    if record.action == "transfer":
-        res = bank_service.transfer(
-            from_account_id=params["from_account_id"],
-            amount=Decimal(str(params["amount"])),
-            transfer_type=params["transfer_type"],
-            destination=params["destination"],
-            idempotency_key=record.idempotency_key,
-            to_account_id=params.get("to_account_id"),
-            description=params.get("description"),
-            is_retry=is_retry,
-            receipt_not_before=receipt_not_before,
-        )
-        sanitized_receipt = sanitize_signed_receipt(
-            res.signed_receipt,
-            transfer_type=str(params["transfer_type"]),
-        )
-        return res.transaction_id, {
-            "action": "transfer",
-            "status": "completed",
-            "transaction_id": res.transaction_id,
-            "receipt_id": res.receipt_id,
-            "receipt_verified": res.receipt_verified,
-            "signed_receipt": sanitized_receipt,
-            "display": copy.deepcopy(record.display),
-        }
-
-    if record.action == "create_autopayment":
-        res = bank_service.create_autopayment(
-            account_id=params["account_id"],
-            amount=Decimal(str(params["amount"])),
-            recipient=params["recipient"],
-            schedule=params["schedule"],
-            next_payment_date=dt.date.fromisoformat(params["next_payment_date"]),
-            idempotency_key=record.idempotency_key,
-            is_retry=is_retry,
-            receipt_not_before=receipt_not_before,
-        )
-        return res.id, {
-            "action": "create_autopayment",
-            "status": "completed",
-            "autopayment_id": res.id,
-            "account_id": res.account_id,
-            "amount": format_money(res.amount),
-            "schedule": res.schedule,
-            "next_payment_date": res.next_payment_date.isoformat(),
-            "is_active": res.is_active,
-            "display": copy.deepcopy(record.display),
-        }
-
-    if record.action == "issue_card":
-        card = bank_service.issue_card(params["account_id"])
-        return card.id, {
-            "action": "issue_card",
-            "status": "completed",
-            "card": {
-                "id": card.id,
-                "account_id": card.account_id,
-                "card_number": card.card_number,
-                "status": card.status,
-            },
-            "display": copy.deepcopy(record.display),
-        }
-
-    if record.action == "freeze_card":
-        action_res = bank_service.freeze_card(params["card_id"])
-        return params["card_id"], {
-            "action": "freeze_card",
-            "status": "completed",
-            "card_id": params["card_id"],
-            "card_status": "frozen",
-            "bank_message": action_res.message,
-            "display": copy.deepcopy(record.display),
-        }
-
-    if record.action == "block_card":
-        action_res = bank_service.block_card(params["card_id"])
-        return params["card_id"], {
-            "action": "block_card",
-            "status": "completed",
-            "card_id": params["card_id"],
-            "card_status": "blocked",
-            "bank_message": action_res.message,
-            "display": copy.deepcopy(record.display),
-        }
-
-    if record.action == "reissue_card":
-        card = bank_service.reissue_card(params["card_id"], account_id=params["account_id"])
-        return card.id, {
-            "action": "reissue_card",
-            "status": "completed",
-            "card": {
-                "id": card.id,
-                "account_id": card.account_id,
-                "card_number": card.card_number,
-                "status": card.status,
-            },
-            "display": copy.deepcopy(record.display),
-        }
-
-    if record.action == "close_account":
-        close_res = bank_service.close_account(
-            params["account_id"],
-            is_retry=is_retry,
-            receipt_not_before=receipt_not_before,
-            idempotency_key=record.idempotency_key,
-        )
-        return close_res.account_id, {
-            "action": "close_account",
-            "status": close_res.status,
-            "account_id": close_res.account_id,
-            "receipt_id": close_res.receipt_id,
-            "receipt_verified": close_res.receipt_verified,
-            "signed_receipt": copy.deepcopy(close_res.signed_receipt),
-            "display": copy.deepcopy(record.display),
-        }
-
-    raise BankServiceRejectionError("Неизвестный тип банковской операции.")
+    """Выполняет конкретный мутирующий вызов через ``ToolExecutor`` и ``BankProviderAdapter``."""
+    session = (
+        bank_service
+        if isinstance(bank_service, BankToolSession)
+        else resolve_bank_tool_session(client_id=record.client_id, bank_service=bank_service)
+    )
+    return session.execute_mutation(
+        record,
+        is_retry=is_retry,
+        receipt_not_before=receipt_not_before,
+        privacy_binding=privacy_binding,
+        operation_store=operation_store,
+    )
 
 
 def _completed_message(record: BankOperationRecord) -> str:

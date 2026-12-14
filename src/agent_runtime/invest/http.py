@@ -49,9 +49,12 @@ from .models import (
     canonical_json,
 )
 
+_PROVIDER_ENV = "AGENT_RUNTIME_INVEST_PROVIDER"
 _ENV_VARS = tuple(
     f"AGENT_RUNTIME_INVEST_{suffix}" for suffix in ("URL", "CA", "CLIENT_CERT", "CLIENT_KEY", "SERVER_CERT")
 )
+_SUPPORTED_PROVIDERS = frozenset({"simulation", "http", "http_mtls"})
+_DISABLED_PROVIDERS = frozenset({"none", "disabled"})
 _CLIENT_OUS = frozenset({"bank_operator", "invest_operator", "AI Autonomous Financial Agent"})
 _READ_ERROR = "Инвестиционный сервис не вернул пригодные данные."
 _UNKNOWN_ERROR = "Инвестиционный сервис пока не подтвердил результат."
@@ -76,6 +79,8 @@ _ENDPOINTS = {
 
 class HttpInvestClient:
     """Работает с Caddy по mTLS и принимает только связанные с отправкой подтверждения."""
+
+    environment = "simulation"
 
     def __init__(
         self,
@@ -128,9 +133,16 @@ class HttpInvestClient:
 
     @classmethod
     def from_env(cls) -> HttpInvestClient | None:
-        """Подключает симуляцию из полного комплекта настроек или возвращает None."""
+        """Подключает провайдера из полного комплекта настроек или возвращает None."""
+        provider = os.environ.get(_PROVIDER_ENV, "").strip().lower()
+        if provider in _DISABLED_PROVIDERS:
+            return None
+        if provider and provider not in _SUPPORTED_PROVIDERS:
+            raise ValueError("Неизвестный провайдер инвестиционного клиента.")
         values = tuple(os.environ.get(name, "").strip() for name in _ENV_VARS)
         if not any(values):
+            if provider:
+                raise ValueError("Для инвестиционной ветки нужны HTTPS-адрес, CA, сертификаты и клиентский ключ.")
             return None
         if not all(values):
             raise ValueError("Для инвестиционной ветки нужны HTTPS-адрес, CA, сертификаты и клиентский ключ.")

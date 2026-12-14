@@ -1,6 +1,10 @@
 """Предоставляет банковский подграф, доменные модели, инструменты, HTTP-клиент и журнал операций."""
 
-from .graph import BankGraph, BankRuntimeContext, outcome_from_record, record_to_bank_data
+from __future__ import annotations
+
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
 from .http import HttpBankClient
 from .instructions import BANK_AGENT_INSTRUCTION
 from .models import (
@@ -54,6 +58,25 @@ from .tools import (
     verify_account_ownership,
     verify_card_ownership,
 )
+
+if TYPE_CHECKING:
+    from .graph import BankGraph, BankRuntimeContext, outcome_from_record, record_to_bank_data
+
+_LAZY_GRAPH_EXPORTS = frozenset({"BankGraph", "BankRuntimeContext", "outcome_from_record", "record_to_bank_data"})
+
+
+def __getattr__(name: str) -> Any:
+    """Лениво загружает классы и функции подграфа ``bank.graph`` при первом обращении."""
+    if name in _LAZY_GRAPH_EXPORTS:
+        module = import_module(".graph", __name__)
+        return getattr(module, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    """Возвращает полный список публичных символов банковского пакета."""
+    return sorted(__all__)
+
 
 __all__ = [
     "AdmissionResult",

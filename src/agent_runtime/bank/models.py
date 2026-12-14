@@ -6,7 +6,6 @@ import copy
 from dataclasses import dataclass
 import datetime as dt
 from decimal import Decimal
-import re
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -14,10 +13,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ..shared.models import ModelCallError as ModelCallError
 from ..shared.models import format_money as format_money
 from ..shared.models import mask_account_number as mask_account_number
+from ..shared.models import mask_card_number as mask_card_number
+from ..shared.models import mask_card_references as mask_card_references
+from ..shared.models import sanitize_card_text as sanitize_card_text
 from ..shared.models import validate_money as validate_money
 from ..shared.models import validate_identifier as validate_identifier
+from ..tools.contracts import OperationKind, ToolDomain
+from ..tools.registry import build_default_tool_registry
 
-BankEnvironment = Literal["simulation", "real"]
+BankEnvironment = Literal["simulation", "real", "local", "custom"]
 BankToolMode = Literal["read", "write"]
 BankTransferType = Literal["account", "phone", "card"]
 BankCategoryFilter = Literal["income", "expense"]
@@ -49,12 +53,6 @@ BankAction = Literal[
     "unsupported",
 ]
 
-_MASKED_CARD_PATTERN = re.compile(r"\d{4}\*{4,11}\d{4}")
-_CARD_SEPARATOR_CHARACTERS = r"\s\-\u00ad\u2010-\u2015\u2212\ufe63\uff0d"
-_CARD_SEPARATOR_PATTERN = re.compile(rf"[{_CARD_SEPARATOR_CHARACTERS}]")
-_DIGIT_RUN_PATTERN = re.compile(rf"\d+(?:[{_CARD_SEPARATOR_CHARACTERS}]+\d+)*")
-_DIGIT_GROUP_PATTERN = re.compile(r"\d+")
-
 
 class BankServiceError(Exception):
     """Обозначает базовую ошибку обращения к банковскому адаптеру."""
@@ -80,101 +78,6 @@ class BankServiceRejectionError(BankServiceError):
 
 class BankServiceAmbiguousError(BankServiceError):
     """Обозначает неопределённый итог изменяющей операции после отправки."""
-
-
-def mask_card_number(card_number: object) -> str:
-    """Маскирует номер карты из 13–19 цифр, оставляя не более первых и последних четырёх цифр.
-
-    Аргументы:
-        card_number: Номер карты, уже маскированная строка или произвольное значение.
-
-    Возвращает:
-        Маскированный номер вида ``4276********9012`` или ``****`` для коротких/неподходящих значений.
-    """
-    if card_number is None:
-        return "****"
-    cleaned = _CARD_SEPARATOR_PATTERN.sub("", str(card_number))
-    if _MASKED_CARD_PATTERN.fullmatch(cleaned) is not None:
-        return f"{cleaned[:4]}********{cleaned[-4:]}"
-    if cleaned.isdigit() and 13 <= len(cleaned) <= 19:
-        return f"{cleaned[:4]}********{cleaned[-4:]}"
-    return "****"
-
-
-def sanitize_card_text(text: str | None, *, raw_card: str | None = None) -> str | None:
-    """Маскирует номера карт (13–19 цифр), если они встретились в текстовом описании.
-
-    Аргументы:
-        text: Исходный текст или ``None``.
-        raw_card: Явный номер карты, который также требуется заменить на маску.
-
-    Возвращает:
-        Текст с замаскированными номерами карт либо ``None``.
-    """
-    if text is None:
-        return None
-    sanitized = text
-    if raw_card and sum(ch.isdigit() for ch in raw_card) >= 12:
-        sanitized = sanitized.replace(raw_card, mask_card_number(raw_card))
-    return mask_card_references(sanitized)[0]
-
-
-def mask_card_references(text: str) -> tuple[str, dict[str, str | None]]:
-    """Скрывает номера карт и возвращает локальные соответствия однозначных масок."""
-    parts: list[str] = []
-    references: dict[str, str | None] = {}
-    cursor = 0
-    for run in _DIGIT_RUN_PATTERN.finditer(text):
-        for begin, end, unambiguous in _card_spans(run.group()):
-            start, stop = run.start() + begin, run.start() + end
-            digits = "".join(character for character in text[start:stop] if character.isdecimal())
-            mask = mask_card_number(digits) if unambiguous else "****"
-            if unambiguous and digits.isascii():
-                previous = references.setdefault(mask, digits)
-                if previous != digits:
-                    references[mask] = None
-            parts.extend((text[cursor:start], mask))
-            cursor = stop
-    for existing in _MASKED_CARD_PATTERN.finditer(text):
-        mask = mask_card_number(existing.group())
-        if mask in references:
-            references[mask] = None
-    parts.append(text[cursor:])
-    return "".join(parts), references
-
-
-def _card_spans(run: str) -> list[tuple[int, int, bool]]:
-    """Объединяет пересечения кандидатов и исключает неоднозначные группы из восстановления."""
-    groups = list(_DIGIT_GROUP_PATTERN.finditer(run))
-    spans: list[tuple[int, int, bool]] = []
-    for start, first in enumerate(groups):
-        first_size = len(first.group())
-        if 13 <= first_size <= 19:
-            _add_card_span(spans, first.start(), first.end())
-        if not 4 <= first_size <= 6:
-            continue
-        total = first_size
-        for offset, group in enumerate(groups[start + 1 : start + 6], 1):
-            size = len(group.group())
-            total += size
-            if total > 19:
-                break
-            if total >= 13 and (size <= 7 or (offset == 1 and size <= 15)):
-                _add_card_span(spans, first.start(), group.end())
-            if not 3 <= size <= 8:
-                break
-    if not spans and len(groups) > 1 and 13 <= sum(len(group.group()) for group in groups) <= 19:
-        return [(0, len(run), False)]
-    return spans
-
-
-def _add_card_span(spans: list[tuple[int, int, bool]], start: int, stop: int) -> None:
-    """Добавляет непересекающийся фрагмент или скрывает объединённую неоднозначную область."""
-    if spans and start < spans[-1][1]:
-        previous_start, previous_stop, _ = spans[-1]
-        spans[-1] = (previous_start, max(previous_stop, stop), False)
-    else:
-        spans.append((start, stop, True))
 
 
 _RECEIPT_PRESERVED_FIELDS = frozenset(
@@ -271,116 +174,27 @@ class BankToolSpec:
     description: str
 
 
-BANK_TOOL_REGISTRY: dict[str, BankToolSpec] = {
-    "get_accounts": BankToolSpec(
-        name="get_accounts",
-        mode="read",
-        requires_confirmation=False,
-        supports_idempotency=True,
-        supports_reconcile=False,
-        required_capability="supports_accounts",
-        description="Чтение списка счетов и балансов текущего клиента.",
-    ),
-    "get_tariff": BankToolSpec(
-        name="get_tariff",
-        mode="read",
-        requires_confirmation=False,
-        supports_idempotency=True,
-        supports_reconcile=False,
-        required_capability="supports_tariff",
-        description="Чтение тарифа и лимитов выбранного счёта.",
-    ),
-    "get_cards": BankToolSpec(
-        name="get_cards",
-        mode="read",
-        requires_confirmation=False,
-        supports_idempotency=True,
-        supports_reconcile=False,
-        required_capability="supports_cards",
-        description="Чтение маскированного списка карт выбранного счёта.",
-    ),
-    "get_statement": BankToolSpec(
-        name="get_statement",
-        mode="read",
-        requires_confirmation=False,
-        supports_idempotency=True,
-        supports_reconcile=False,
-        required_capability="supports_transactions",
-        description="Чтение транзакций и расчёт агрегатов выписки счёта.",
-    ),
-    "get_autopayments": BankToolSpec(
-        name="get_autopayments",
-        mode="read",
-        requires_confirmation=False,
-        supports_idempotency=True,
-        supports_reconcile=False,
-        required_capability="supports_autopayments",
-        description="Чтение активных автоплатежей выбранного счёта.",
-    ),
-    "transfer": BankToolSpec(
-        name="transfer",
-        mode="write",
-        requires_confirmation=True,
-        supports_idempotency=True,
-        supports_reconcile=True,
-        required_capability="supports_transfers",
-        description="Перевод средств со счёта с идемпотентностью и подписанной квитанцией.",
-    ),
-    "create_autopayment": BankToolSpec(
-        name="create_autopayment",
-        mode="write",
-        requires_confirmation=True,
-        supports_idempotency=True,
-        supports_reconcile=True,
-        required_capability="supports_autopayments",
-        description="Создание регулярного автоплатежа с ключом идемпотентности.",
-    ),
-    "issue_card": BankToolSpec(
-        name="issue_card",
-        mode="write",
-        requires_confirmation=True,
-        supports_idempotency=False,
-        supports_reconcile=False,
-        required_capability="supports_card_issue",
-        description="Выпуск новой карты к существующему счёту без идемпотентного ключа.",
-    ),
-    "freeze_card": BankToolSpec(
-        name="freeze_card",
-        mode="write",
-        requires_confirmation=True,
-        supports_idempotency=False,
-        supports_reconcile=True,
-        required_capability="supports_card_freeze",
-        description="Временная заморозка карты со сверкой статуса карты.",
-    ),
-    "block_card": BankToolSpec(
-        name="block_card",
-        mode="write",
-        requires_confirmation=True,
-        supports_idempotency=False,
-        supports_reconcile=True,
-        required_capability="supports_card_block",
-        description="Постоянная блокировка карты со сверкой статуса карты.",
-    ),
-    "reissue_card": BankToolSpec(
-        name="reissue_card",
-        mode="write",
-        requires_confirmation=True,
-        supports_idempotency=False,
-        supports_reconcile=False,
-        required_capability="supports_card_reissue",
-        description="Перевыпуск карты с блокировкой старой без идемпотентного ключа.",
-    ),
-    "close_account": BankToolSpec(
-        name="close_account",
-        mode="write",
-        requires_confirmation=True,
-        supports_idempotency=False,
-        supports_reconcile=True,
-        required_capability="supports_account_close",
-        description="Закрытие счёта с нулевым балансом и подписанной квитанцией.",
-    ),
-}
+def _build_bank_tool_registry() -> dict[str, BankToolSpec]:
+    """Строит карту банковских инструментов на базе единого реестра ``ToolRegistry``."""
+    unified = build_default_tool_registry()
+    registry: dict[str, BankToolSpec] = {}
+    for spec in unified.list_tools(domain=ToolDomain.BANK):
+        if spec.name == "get_capabilities":
+            continue
+        required_capability = spec.required_capabilities[0] if spec.required_capabilities else ""
+        registry[spec.name] = BankToolSpec(
+            name=spec.name,
+            mode="write" if spec.operation_kind in (OperationKind.WRITE, OperationKind.CANCEL) else "read",
+            requires_confirmation=spec.requires_confirmation,
+            supports_idempotency=bool(spec.retry_policy.idempotent),
+            supports_reconcile=bool(spec.retry_policy.supports_reconcile),
+            required_capability=required_capability,
+            description=spec.description,
+        )
+    return registry
+
+
+BANK_TOOL_REGISTRY: dict[str, BankToolSpec] = _build_bank_tool_registry()
 
 
 @dataclass(frozen=True, slots=True)

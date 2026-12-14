@@ -52,6 +52,10 @@ from .shared.models import (
     validate_identifier,
 )
 from .shared.sqlite_checkpointer import SqliteCheckpointSaver
+from .tools.connections import ConnectionRegistry
+from .tools.contracts import ToolDomain
+from .tools.executor import AdapterRegistry, ToolExecutor
+from .tools.registry import ToolRegistry, build_default_tool_registry
 
 if TYPE_CHECKING:
     from .analytics.graph import AnalyticsRuntime
@@ -74,11 +78,11 @@ Status = (
 )
 
 _BRANCH_NAMES: dict[Route, str] = {
-    "rag": "Поиск по базе знаний пока недоступен.",
-    "bank": "Банковская ветка пока недоступна.",
-    "invest": "Инвестиционная ветка пока недоступна.",
-    "digital": "Ветка цифрового рубля пока недоступна.",
-    "analytics": "Аналитическая ветка пока недоступна.",
+    "rag": "Поиск по базе знаний недоступен: сервис поиска не подключён.",
+    "bank": "Банковские операции недоступны: подключение к банковскому провайдеру не настроено.",
+    "invest": "Инвестиционные операции недоступны: подключение к инвестиционному провайдеру не настроено.",
+    "digital": "Операции с цифровым рублём недоступны: подключение к провайдеру цифрового рубля не настроено.",
+    "analytics": "Аналитическая ветка недоступна: аналитический модуль не подключён.",
 }
 
 
@@ -189,6 +193,12 @@ class Supervisor:
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         operation_store: BankOperationStore | None = None,
         privacy_engine: PrivacyEngine | None = None,
+        tool_registry: ToolRegistry | None = None,
+        connection_registry: ConnectionRegistry | None = None,
+        adapter_registry: AdapterRegistry | None = None,
+        tool_executor: ToolExecutor | None = None,
+        bank_connection_id: str | None = None,
+        bank_provider_id: str | None = None,
     ) -> None:
         """Компилирует граф с заданной моделью, адаптерами, checkpointer и хранилищем операций.
 
@@ -203,6 +213,12 @@ class Supervisor:
             checkpointer: Постоянный или оперативный checkpointer LangGraph.
             operation_store: Постоянное или оперативное хранилище банковских операций.
             privacy_engine: Общий движок защиты ПДн, секретов и привязок или ``None``.
+            tool_registry: Замороженный единый реестр спецификаций инструментов или ``None``.
+            connection_registry: Реестр доверенных подключений ``TrustedConnection`` или ``None``.
+            adapter_registry: Реестр адаптеров провайдеров или ``None``.
+            tool_executor: Единый исполнитель инструментов поверх реестров или ``None``.
+            bank_connection_id: Необязательный идентификатор банковского подключения по умолчанию.
+            bank_provider_id: Необязательный идентификатор банковского провайдера по умолчанию.
         """
         self._model = model
         self._bank_service = bank_service
@@ -242,6 +258,31 @@ class Supervisor:
             self._owns_privacy_engine = True
             self._privacy_finalizer = weakref.finalize(self, self._privacy_engine.close)
 
+        if tool_executor is None and connection_registry is not None and adapter_registry is not None:
+            tool_executor = ToolExecutor(
+                tool_registry or build_default_tool_registry(freeze=True),
+                connection_registry,
+                adapter_registry,
+                privacy_engine=self._privacy_engine,
+            )
+        if tool_executor is not None:
+            if any(
+                given is not None and given is not actual
+                for given, actual in (
+                    (tool_registry, tool_executor.tool_registry),
+                    (connection_registry, tool_executor.connection_registry),
+                    (adapter_registry, tool_executor.adapter_registry),
+                )
+            ):
+                raise ValueError("Реестры графа и исполнителя должны совпадать.")
+            connection_registry = tool_executor.connection_registry
+            adapter_registry = tool_executor.adapter_registry
+        self._connection_registry = connection_registry
+        self._adapter_registry = adapter_registry
+        self._tool_executor = tool_executor
+        self._bank_connection_id = bank_connection_id
+        self._bank_provider_id = bank_provider_id
+
         for runtime in (self._invest, self._digital, self._analytics):
             if runtime is not None and getattr(runtime, "_privacy_engine", None) is None:
                 binder_fn = getattr(runtime, "bind_privacy_engine", None)
@@ -249,10 +290,11 @@ class Supervisor:
                     binder_fn(self._privacy_engine)
 
         self._rag = RagGraph(rag_search, privacy_engine=self._privacy_engine) if rag_search is not None else None
-        self._bank = BankGraph(privacy_engine=self._privacy_engine) if bank_service is not None else None
+        self._bank = BankGraph(privacy_engine=self._privacy_engine) if self._is_bank_available() else None
         binder = getattr(bank_service, "bind_nonce_store", None)
         if callable(binder):
             binder(self._operation_store)
+        self._bind_registered_bank_nonce_stores()
         self._thread_locks_guard = threading.Lock()
         self._thread_locks: dict[str, tuple[threading.RLock, int]] = {}
         self._held_thread_locks = threading.local()
@@ -309,6 +351,43 @@ class Supervisor:
         graph.add_edge("digital_missing_client", END)
         graph.add_edge("model_error", END)
         self._graph = graph.compile(checkpointer=self._checkpointer)
+
+    def _bind_registered_bank_nonce_stores(self) -> None:
+        """Передаёт постоянный реестр nonce всем банковским адаптерам из реестра."""
+        if self._connection_registry is None or self._adapter_registry is None:
+            return
+        bank_conns = self._connection_registry.list_for_domain(ToolDomain.BANK)
+        for conn in bank_conns:
+            adapter = self._adapter_registry.get(conn.connection_id, domain=ToolDomain.BANK)
+            binder = getattr(adapter, "bind_nonce_store", None) if adapter is not None else None
+            if callable(binder):
+                binder(self._operation_store)
+
+    def _has_registered_bank_adapter(self, client_id: str | None = None) -> bool:
+        """Проверяет наличие зарегистрированного банковского подключения и адаптера в реестрах."""
+        if self._tool_executor is None or self._connection_registry is None or self._adapter_registry is None:
+            return False
+        if client_id is not None:
+            conns = self._connection_registry.list_for_owner(
+                client_id,
+                domain=ToolDomain.BANK,
+                include_inactive=True,
+            )
+            return any(
+                self._adapter_registry.get(conn.connection_id, domain=ToolDomain.BANK) is not None
+                for conn in conns
+            )
+        bank_conns = self._connection_registry.list_for_domain(ToolDomain.BANK)
+        return any(
+            self._adapter_registry.get(conn.connection_id, domain=ToolDomain.BANK) is not None
+            for conn in bank_conns
+        )
+
+    def _is_bank_available(self, client_id: str | None = None) -> bool:
+        """Сообщает, настроен ли банковский сервис напрямую либо через реестр инструментов."""
+        if self._bank_service is not None:
+            return True
+        return self._has_registered_bank_adapter(client_id)
 
     def close(self) -> None:
         """Закрывает внутренний движок защиты ПДн, если он был создан самим супервизором."""
@@ -832,7 +911,7 @@ class Supervisor:
                     pending_record = self._operation_store.get(pending_id)
                     if pending_record is None or not draft_hash_matches(pending_record, require_operation_id=True):
                         raise ValueError("Для этого черновика требуется явный operation_id.")
-                if self._bank_service is None:
+                if not self._is_bank_available(clean_client_id):
                     raise ValueError("Банковский сервис не настроен для возобновления операции.")
                 return Context().run(
                     self._invoke_resume,
@@ -880,7 +959,7 @@ class Supervisor:
                 if existing_op.status == "draft":
                     if pending_id is not None or existing_op.operation_id != snapshot.values.get("active_operation_id"):
                         raise ValueError("Указанный черновик больше не ожидает решения в этом потоке.")
-                    if self._bank is None or self._bank_service is None:
+                    if self._bank is None or not self._is_bank_available(clean_client_id):
                         raise ValueError("Банковский сервис не настроен для возобновления операции.")
                     bank_context = self._build_bank_context(clean_client_id)
                     outcome = Context().run(
@@ -1109,7 +1188,7 @@ class Supervisor:
                 raise ValueError("Операция не найдена.")
             if locked_record.client_id != clean_client_id:
                 raise PermissionError("Доступ к чужой операции запрещён.")
-            if self._bank_service is None:
+            if not self._is_bank_available(clean_client_id):
                 return SupervisorResult(
                     status="branch_unavailable",
                     route="bank",
@@ -1117,13 +1196,7 @@ class Supervisor:
                     thread_id=locked_record.thread_id,
                 )
             bank_graph = self._bank or BankGraph(privacy_engine=self._privacy_engine)
-            bank_context = BankRuntimeContext(
-                client_id=clean_client_id,
-                bank_service=self._bank_service,
-                bank_model=self._bank_model,
-                operation_store=self._operation_store,
-                privacy_engine=self._privacy_engine,
-            )
+            bank_context = self._build_bank_context(clean_client_id)
             outcome = Context().run(
                 self._invoke_reconcile, bank_graph, clean_op_id, bank_context, locked_record.thread_id
             )
@@ -1232,7 +1305,7 @@ class Supervisor:
         config = {"configurable": {"thread_id": thread_id}, "recursion_limit": RECURSION_LIMIT}
         context = (
             self._build_bank_context(client_id, transient_message=raw_message)
-            if client_id is not None and self._bank_service is not None
+            if client_id is not None and self._is_bank_available(client_id)
             else None
         )
         token = _TRANSIENT_DIGITAL_MESSAGE.set(raw_message)
@@ -1318,7 +1391,7 @@ class Supervisor:
         transient_message: str | None = None,
     ) -> BankRuntimeContext:
         """Собирает контекст запуска для банковского подграфа."""
-        if self._bank_service is None:
+        if not self._is_bank_available(client_id):
             raise ValueError("Банковский сервис не настроен.")
         return BankRuntimeContext(
             client_id=client_id,
@@ -1327,6 +1400,11 @@ class Supervisor:
             operation_store=self._operation_store,
             transient_message=transient_message,
             privacy_engine=self._privacy_engine,
+            tool_executor=self._tool_executor,
+            connection_registry=self._connection_registry,
+            adapter_registry=self._adapter_registry,
+            connection_id=self._bank_connection_id,
+            provider_id=self._bank_provider_id,
         )
 
     def _extract_output_result(
@@ -1411,11 +1489,13 @@ class Supervisor:
             else:
                 dep_text = decision_dict["text"]
             decision_dict["text"] = sanitize_analytics_text(dep_text)
+        owner_client_id = state.get("owner_client_id")
         if (
             decision.route == "bank"
             and self._bank is not None
             and self._bank_model is not None
-            and state.get("owner_client_id") is not None
+            and isinstance(owner_client_id, str)
+            and self._is_bank_available(owner_client_id)
         ):
             reset["bank_input"] = {
                 "message": state["message"],
@@ -1461,9 +1541,10 @@ class Supervisor:
         if route == "rag" and self._rag is not None:
             return "rag"
         if route == "bank" and self._bank is not None and self._bank_model is not None:
-            if state.get("owner_client_id") is None:
-                return "bank_missing_client"
-            return "bank"
+            owner_client_id = state.get("owner_client_id")
+            if owner_client_id is None:
+                return "bank_missing_client" if self._is_bank_available() else "branch_unavailable"
+            return "bank" if self._is_bank_available(owner_client_id) else "branch_unavailable"
         if route == "invest" and self._invest is not None:
             if state.get("owner_client_id") is None:
                 return "invest_missing_client"

@@ -188,20 +188,97 @@ def _strip_bank_transaction(tx: BankTransaction) -> BankTransaction:
     )
 
 
-class HttpAnalyticsBankAdapter:
-    """Узкая read-only обёртка банковского клиента для аналитического подграфа."""
+_MUTATING_METHOD_NAMES = frozenset(
+    {
+        "execute",
+        "reconcile",
+        "transfer",
+        "open_deposit",
+        "close_deposit",
+        "open_savings",
+        "close_savings",
+        "open_broker_account",
+        "close_broker_account",
+        "subscribe_catalog_strategy",
+        "unsubscribe_catalog_strategy",
+        "create_order",
+        "cancel_order",
+        "issue_card",
+        "block_card",
+        "freeze_card",
+        "reissue_card",
+        "close_account",
+        "create_autopayment",
+        "fund",
+        "withdraw",
+        "create_smart_contract",
+        "cancel_smart_contract",
+        "save_draft",
+        "begin_send",
+        "finish",
+        "save_snapshot",
+    }
+)
+
+
+def _extract_reader_environment(client: Any) -> str | None:
+    """Безопасно извлекает среду источника без обращения к секретам."""
+    env = getattr(client, "environment", None)
+    if isinstance(env, str) and env.strip():
+        return env.strip().lower()
+    enum_val = getattr(env, "value", None)
+    if isinstance(enum_val, str) and enum_val.strip():
+        return enum_val.strip().lower()
+    caps = getattr(client, "capabilities", None)
+    cap_env = getattr(caps, "environment", None) if caps is not None else None
+    if isinstance(cap_env, str) and cap_env.strip():
+        return cap_env.strip().lower()
+    return None
+
+
+def _reject_mutation_attribute(name: str) -> Any:
+    """Запрещает любые попытки обращения к мутирующим методам через read-only адаптер."""
+    if name in _MUTATING_METHOD_NAMES or name.startswith(("create_", "update_", "delete_", "write_", "cancel_")):
+        raise PermissionError(
+            f"Аналитический источник работает строго в режиме только чтения; метод '{name}' запрещён."
+        )
+    raise AttributeError(f"'{name}' недоступен у read-only аналитического источника.")
+
+
+class ReadOnlyAnalyticsBankAdapter:
+    """Независимая от транспорта read-only обёртка банковского источника аналитики."""
 
     __slots__ = ("__client",)
 
     def __init__(self, client: AnalyticsBankReader) -> None:
-        """Сохраняет банковский клиент без доступа к его методам записи."""
+        """Сохраняет банковский источник без доступа к его методам записи."""
         self.__client = client
+
+    @property
+    def read_only(self) -> bool:
+        """Гарантирует режим строгого чтения для банковского источника."""
+        return True
+
+    @property
+    def provider_id(self) -> str | None:
+        """Возвращает идентификатор провайдера при наличии."""
+        raw = getattr(self.__client, "provider_id", None)
+        return validate_identifier(raw, field_name="provider_id") if isinstance(raw, str) and raw.strip() else None
+
+    @property
+    def environment(self) -> str | None:
+        """Возвращает среду подключённого банковского источника при наличии."""
+        return _extract_reader_environment(self.__client)
 
     @property
     def connection_id(self) -> str:
         """Возвращает проверенный идентификатор банковского подключения."""
         connection_id = getattr(self.__client, "analytics_connection_id", self.__client.connection_id)
         return validate_identifier(connection_id, field_name="connection_id")
+
+    def __getattr__(self, name: str) -> Any:
+        """Отклоняет обращение к мутирующим методам базового клиента."""
+        return _reject_mutation_attribute(name)
 
     def get_accounts(self, client_id: str) -> tuple[BankAccount, ...]:
         """Читает счета клиента, сверяет владельца и маскирует номера счетов."""
@@ -336,8 +413,8 @@ def _format_strategy_instruments(item: dict[str, Any]) -> str:
     return str(item.get("instrument") or "")
 
 
-class HttpAnalyticsInvestAdapter:
-    """Узкая read-only обёртка инвестиционного клиента и локального хранилища стратегий/заявок."""
+class ReadOnlyAnalyticsInvestAdapter:
+    """Независимая от транспорта read-only обёртка инвестиционного клиента и локального хранилища."""
 
     __slots__ = ("__client", "__invest_store")
 
@@ -347,14 +424,34 @@ class HttpAnalyticsInvestAdapter:
         *,
         invest_store: InvestStore | None = None,
     ) -> None:
-        """Сохраняет клиент чтения портфеля и опциональное хранилище бумажных заявок."""
+        """Сохраняет источник чтения портфеля и опциональное хранилище стратегий/заявок."""
         self.__client = client
         self.__invest_store = invest_store
+
+    @property
+    def read_only(self) -> bool:
+        """Гарантирует режим строгого чтения для инвестиционного источника."""
+        return True
+
+    @property
+    def provider_id(self) -> str | None:
+        """Возвращает идентификатор провайдера при наличии."""
+        raw = getattr(self.__client, "provider_id", None)
+        return validate_identifier(raw, field_name="provider_id") if isinstance(raw, str) and raw.strip() else None
+
+    @property
+    def environment(self) -> str | None:
+        """Возвращает среду подключённого инвестиционного источника при наличии."""
+        return _extract_reader_environment(self.__client)
 
     @property
     def connection_id(self) -> str:
         """Возвращает проверенный идентификатор инвестиционного подключения."""
         return validate_identifier(self.__client.connection_id, field_name="connection_id")
+
+    def __getattr__(self, name: str) -> Any:
+        """Отклоняет обращение к мутирующим методам базового клиента или хранилища."""
+        return _reject_mutation_attribute(name)
 
     def get_portfolio(self, client_id: str) -> dict[str, list[dict[str, Any]]]:
         """Читает портфель клиента, проверяет владельца и отбрасывает лишние поля."""
@@ -434,19 +531,39 @@ def _safe_digital_contract(contract: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class HttpAnalyticsDigitalAdapter:
-    """Узкая read-only обёртка клиента цифрового рубля для аналитического подграфа."""
+class ReadOnlyAnalyticsDigitalAdapter:
+    """Независимая от транспорта read-only обёртка источника цифрового рубля."""
 
     __slots__ = ("__client",)
 
     def __init__(self, client: AnalyticsDigitalReader) -> None:
-        """Сохраняет клиент цифрового рубля без доступа к мутирующим операциям."""
+        """Сохраняет источник цифрового рубля без доступа к мутирующим операциям."""
         self.__client = client
+
+    @property
+    def read_only(self) -> bool:
+        """Гарантирует режим строгого чтения для источника цифрового рубля."""
+        return True
+
+    @property
+    def provider_id(self) -> str | None:
+        """Возвращает идентификатор провайдера при наличии."""
+        raw = getattr(self.__client, "provider_id", None)
+        return validate_identifier(raw, field_name="provider_id") if isinstance(raw, str) and raw.strip() else None
+
+    @property
+    def environment(self) -> str | None:
+        """Возвращает среду подключённого источника цифрового рубля при наличии."""
+        return _extract_reader_environment(self.__client)
 
     @property
     def connection_id(self) -> str:
         """Возвращает проверенный идентификатор подключения цифрового рубля."""
         return validate_identifier(self.__client.connection_id, field_name="connection_id")
+
+    def __getattr__(self, name: str) -> Any:
+        """Отклоняет обращение к мутирующим методам базового источника."""
+        return _reject_mutation_attribute(name)
 
     def get_wallet(self, client_id: str) -> dict[str, Any]:
         """Читает кошелёк клиента, сверяет владельца и маскирует номер кошелька."""
@@ -559,35 +676,40 @@ class HttpAnalyticsDigitalAdapter:
         return self.__client.get_contract_settlement(contract, require_local_hash=require_local_hash)
 
 
-def wrap_bank_reader(reader: AnalyticsBankReader | None) -> HttpAnalyticsBankAdapter | None:
-    """Оборачивает переданный банковский клиент в узкий read-only адаптер при необходимости."""
+HttpAnalyticsBankAdapter = ReadOnlyAnalyticsBankAdapter
+HttpAnalyticsInvestAdapter = ReadOnlyAnalyticsInvestAdapter
+HttpAnalyticsDigitalAdapter = ReadOnlyAnalyticsDigitalAdapter
+
+
+def wrap_bank_reader(reader: AnalyticsBankReader | None) -> ReadOnlyAnalyticsBankAdapter | None:
+    """Оборачивает переданный банковский источник в строгий read-only адаптер."""
     if reader is None:
         return None
-    if isinstance(reader, HttpAnalyticsBankAdapter):
+    if isinstance(reader, ReadOnlyAnalyticsBankAdapter):
         return reader
-    return HttpAnalyticsBankAdapter(reader)
+    return ReadOnlyAnalyticsBankAdapter(reader)
 
 
 def wrap_invest_reader(
     reader: AnalyticsInvestReader | None,
     *,
     invest_store: InvestStore | None = None,
-) -> HttpAnalyticsInvestAdapter | None:
-    """Оборачивает инвестиционный клиент в узкий read-only адаптер при необходимости."""
+) -> ReadOnlyAnalyticsInvestAdapter | None:
+    """Оборачивает инвестиционный источник в строгий read-only адаптер."""
     if reader is None:
         return None
-    if isinstance(reader, HttpAnalyticsInvestAdapter):
+    if isinstance(reader, ReadOnlyAnalyticsInvestAdapter):
         return reader
-    return HttpAnalyticsInvestAdapter(reader, invest_store=invest_store)
+    return ReadOnlyAnalyticsInvestAdapter(reader, invest_store=invest_store)
 
 
-def wrap_digital_reader(reader: AnalyticsDigitalReader | None) -> HttpAnalyticsDigitalAdapter | None:
-    """Оборачивает клиент цифрового рубля в узкий read-only адаптер при необходимости."""
+def wrap_digital_reader(reader: AnalyticsDigitalReader | None) -> ReadOnlyAnalyticsDigitalAdapter | None:
+    """Оборачивает источник цифрового рубля в строгий read-only адаптер."""
     if reader is None:
         return None
-    if isinstance(reader, HttpAnalyticsDigitalAdapter):
+    if isinstance(reader, ReadOnlyAnalyticsDigitalAdapter):
         return reader
-    return HttpAnalyticsDigitalAdapter(reader)
+    return ReadOnlyAnalyticsDigitalAdapter(reader)
 
 
 class AnalyticsIntent(BaseModel):

@@ -26,6 +26,7 @@ from src.agent_runtime.digital.tools import DigitalTools
 def draft_tools(tmp_path: Path) -> Iterator[tuple[DigitalTools, Mock, Mock]]:
     """Открывает временный журнал и учебные адаптеры для подготовки черновика."""
     service = Mock(spec=DigitalService)
+    service.connection_id = "digital-test-catalog"
     service.capabilities = DigitalAdapterCapabilities()
     service.get_wallet.return_value = {
         "id": "wallet-alice", "client_id": "alice", "status": "active", "balance": "6000.00",
