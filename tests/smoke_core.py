@@ -33,7 +33,10 @@ _HOST_KEYS = (
 def _snapshot(root: Path) -> None:
     """Копирует рабочие версии отслеживаемых исходников без данных и локальных настроек."""
     tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "src", "scripts/setup_vds_security_env.py", "docker-compose.yml", ".env.example"],
+        [
+            "git", "ls-files", "-z", "--", "src", "scripts/setup_vds_security_env.py",
+            "docker-compose.yml", ".env.example", ".dockerignore", "docs/security/docker-links.json",
+        ],
         cwd=_REPOSITORY,
     )
     for name in tracked.decode("utf-8").split("\0"):
@@ -50,7 +53,10 @@ def _snapshot(root: Path) -> None:
     for folder in (root / "src", *(root / "src").rglob("*")):
         if folder.is_dir():
             folder.chmod(0o755)
-    (root / ".dockerignore").write_text("**\n!src/**\n", encoding="utf-8")
+    # Снимок сохраняет те же правила контекста, что и обычная сборка.
+    for required in (".dockerignore", "docs/security/docker-links.json"):
+        if not (root / required).is_file():
+            raise RuntimeError(f"В изолированном контексте сборки отсутствует {required}")
     for kind in ("api", "mcp", "browser"):
         catalog = root / ".secrets" / "connectors" / kind
         catalog.mkdir(parents=True)
