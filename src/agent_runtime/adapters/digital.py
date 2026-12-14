@@ -265,7 +265,7 @@ class DigitalProviderAdapter:
         raw_caps = capabilities if capabilities is not None else getattr(service, "capabilities", None)
         self._capabilities = raw_caps if raw_caps is not None else DigitalAdapterCapabilities()
         self._environment = _resolve_digital_environment(environment, service, self._capabilities)
-        self._transport = transport if transport is not None else TransportKind.LOCAL_SQLITE
+        self._transport = transport if transport is not None else TransportKind.LOCAL_POSTGRES
 
     @property
     def provider_id(self) -> str:

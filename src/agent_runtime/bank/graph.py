@@ -173,7 +173,7 @@ class BankGraph:
             if cached is not None:
                 return cached
             db_path = getattr(context.operation_store, "db_path", None)
-            engine = PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.ephemeral()
+            engine = PrivacyEngine.from_db_path(db_path) if db_path is not None else PrivacyEngine.for_runtime()
             self._store_engines[store_key] = engine
             return engine
 

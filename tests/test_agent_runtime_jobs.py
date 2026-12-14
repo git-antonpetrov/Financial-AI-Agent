@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-import sqlite3
+from tests import pg_support
 import time
 from typing import Any, Iterator
 
@@ -73,8 +73,8 @@ def test_jobs_idempotency_isolation_and_encryption(tmp_path: Path) -> None:
             jobs.cancel("other", task_id)
         done = _wait(jobs, task_id, "succeeded")
         assert done["result"]["data"]["message"] == text
-        assert text.encode() not in path.read_bytes()
-        assert text.encode() not in (tmp_path / "runtime.db-wal").read_bytes()
+        assert text.encode() not in pg_support.dump_bytes(path)
+        assert not path.exists()
     with _running(path) as jobs:
         assert jobs.submit("client", "same", thread, message=text) == done
     key = tmp_path / "runtime.db.jobs.key"
@@ -91,7 +91,7 @@ def test_jobs_shutdown_recovery_and_limits(tmp_path: Path) -> None:
     """Не воспроизводит начатую задачу после рестарта и восстанавливает только ожидающую."""
     path = tmp_path / "state.db"
     with _running(path, workers=1, capacity=2) as jobs:
-        with pytest.raises(sqlite3.OperationalError):
+        with pytest.raises(pg_support.postgres.OperationalError):
             Jobs(str(path), _execute).start()
         first, second, third = [jobs.create("client", i)["thread_id"] for i in ("1", "2", "3")]
         running = jobs.submit("client", "run", first, message="wait")["task_id"]
@@ -112,11 +112,11 @@ def test_jobs_shutdown_recovery_and_limits(tmp_path: Path) -> None:
         with pytest.raises(JobError, match="unavailable"):
             jobs.get("client", decision)
     # Воспроизводит дисковое состояние после аварии между отправкой и сохранением ответа.
-    db = sqlite3.connect(path)
+    db = pg_support.connect(path)
     try:
-        assert db.execute("SELECT status FROM job_tasks WHERE task_id=?", (decision,)).fetchone() == ("queued",)
-        assert db.execute("SELECT status FROM job_tasks WHERE task_id=?", (running,)).fetchone() == ("interrupted",)
-        db.execute("UPDATE job_tasks SET status='running', error=NULL WHERE task_id=?", (running,))
+        assert db.execute("SELECT status FROM job_tasks WHERE task_id=%s", (decision,)).fetchone() == ["queued"]
+        assert db.execute("SELECT status FROM job_tasks WHERE task_id=%s", (running,)).fetchone() == ["interrupted"]
+        db.execute("UPDATE job_tasks SET status='running', error=NULL WHERE task_id=%s", (running,))
         db.commit()
     finally:
         db.close()
@@ -138,14 +138,14 @@ def test_jobs_reject_modified_payload(tmp_path: Path) -> None:
         running = jobs.submit("client", "active", first, message="wait")["task_id"]
         _wait(jobs, running, "running")
         queued = jobs.submit("client", "next", second, message="text")["task_id"]
-    db = sqlite3.connect(path)
+    db = pg_support.connect(path)
     try:
         db.execute(
-            "UPDATE job_tasks SET status='queued', payload=(SELECT payload FROM job_tasks WHERE task_id=?) "
-            "WHERE task_id=?",
+            "UPDATE job_tasks SET status='queued', payload=(SELECT payload FROM job_tasks WHERE task_id=%s) "
+            "WHERE task_id=%s",
             (queued, running),
         )
-        db.execute("UPDATE job_tasks SET payload=? WHERE task_id=?", (b"short", queued))
+        db.execute("UPDATE job_tasks SET payload=%s WHERE task_id=%s", (b"short", queued))
         db.commit()
     finally:
         db.close()

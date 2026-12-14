@@ -1,12 +1,13 @@
 # Сети и локальные каналы
 
-[Compose](../../docker-compose.yml) создаёт пять мостовых сетей. Только Caddy публикует на хосте порты 80 и 443. Другие сервисы используют имена Docker DNS и приватные тома.
+[Compose](../../docker-compose.yml) создаёт шесть мостовых сетей. Только Caddy публикует на хосте порты 80 и 443. Другие сервисы используют имена Docker DNS и приватные тома.
 
 | Сеть | Участники | Назначение |
 | --- | --- | --- |
 | `edge_net` (10.90.10.0/24) | Caddy | Публичный вход на 10.90.10.10 |
 | `admin_backend_net` (10.90.20.0/24) | Caddy, admin-server, vector-worker | Внутренний вход 10.90.20.10 и доступ административного контура к внешним сервисам |
 | `agent_runtime_net` (10.90.40.0/24) | Caddy, agent-runtime | Доступ к RAG через 10.90.40.10 и прямые обращения к Vertex AI |
+| `runtime_pg_net` (internal, 10.90.50.0/24) | agent-runtime, postgres-db | TLS к runtime_db от роли runtime_app |
 | `data_net` (internal) | admin-server, vector-worker, postgres-db, redis, minio, chromadb, опционально pgadmin | [Хранилища](../storage.md) без опубликованных портов |
 | `pki_net` (internal) | root-ca | Однократный выпуск в выделенные тома |
 

@@ -76,8 +76,9 @@ def test_docker_compose_network_microsegmentation():
 
     assert services["redis"].get("networks") == ["data_net"]
 
-    # 7. PostgreSQL подключен исключительно к изолированной data_net
-    assert services["postgres-db"].get("networks") == ["data_net"], "PostgreSQL должен быть строго в data_net (internal: true)"
+    # 7. PostgreSQL подключен к изолированным data_net и runtime_pg_net
+    assert services["postgres-db"].get("networks") == ["data_net", "runtime_pg_net"]
+    assert networks["runtime_pg_net"]["internal"] is True
 
     # 8. Admin Server подключен к admin_backend_net и data_net, изолирован от публичного контура edge_net
     admin_nets = set(services["admin-server"].get("networks", []))

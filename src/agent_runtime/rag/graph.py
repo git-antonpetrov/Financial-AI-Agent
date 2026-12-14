@@ -1,7 +1,6 @@
 """Формирует результат отдельного подграфа поиска по базе знаний."""
 
 from dataclasses import dataclass
-import threading
 from typing import Annotated, Literal, Protocol, TypedDict
 from urllib.parse import urlsplit
 
@@ -9,21 +8,12 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ConfigDict, Field, field_validator
 from pydantic.dataclasses import dataclass as validated_dataclass
 
+from ..privacy.classifier import PrivacyClassifier
+from ..privacy.detector import PrivacyDetector
 from ..privacy.engine import PrivacyEngine, get_active_privacy_context
 from ..privacy.policies import REDACTED_SECRET_PLACEHOLDER
 
 MAX_RAG_HITS = 5
-_FALLBACK_RAG_LOCK = threading.Lock()
-_FALLBACK_RAG_ENGINE: PrivacyEngine | None = None
-
-
-def _get_fallback_rag_engine() -> PrivacyEngine:
-    """Возвращает общий эфемерный ``PrivacyEngine`` для автономной очистки RAG без записи на диск."""
-    global _FALLBACK_RAG_ENGINE
-    with _FALLBACK_RAG_LOCK:
-        if _FALLBACK_RAG_ENGINE is None:
-            _FALLBACK_RAG_ENGINE = PrivacyEngine.ephemeral()
-        return _FALLBACK_RAG_ENGINE
 
 
 def _truncate_redacted_text(text: str, max_length: int) -> str:
@@ -65,7 +55,7 @@ def redact_rag_text_safe(
         if active is not None:
             redacted = active.engine.redact_rag_text(text, principal=active.principal, scope_id=scope_id)
         else:
-            redacted = _get_fallback_rag_engine().redact_rag_text(text, scope_id=scope_id)
+            redacted = PrivacyEngine.redact_fragment(text, PrivacyDetector(), PrivacyClassifier(), None, {})
     if max_length is not None:
         return _truncate_redacted_text(redacted, max_length)
     return redacted

@@ -1295,7 +1295,7 @@ def test_invest_adapter_contract_with_independent_provider(
     adapter_reg.register(adapter)
     executor = ToolExecutor(build_default_tool_registry(), conn_reg, adapter_reg)
 
-    store = InvestStore(tmp_path / "invest.sqlite")
+    store = InvestStore(tmp_path / "invest")
     model = _ScriptedInvestModel()
     runtime = InvestRuntime(
         None,
@@ -1376,7 +1376,7 @@ def test_digital_adapter_contract_with_independent_provider(
     adapter_reg.register(adapter)
     executor = ToolExecutor(build_default_tool_registry(), conn_reg, adapter_reg)
 
-    store = DigitalStore(tmp_path / "digital.sqlite")
+    store = DigitalStore(tmp_path / "digital")
     model = _ScriptedDigitalModel()
     runtime = DigitalRuntime(
         None,
@@ -1443,7 +1443,7 @@ def test_analytics_adapter_contract_with_independent_provider(
             return '{"scenario":"summary","data_mode":"live"}'
 
     state = _ForeignLedgerState()
-    store = AnalyticsStore(tmp_path / "analytics.sqlite")
+    store = AnalyticsStore(tmp_path / "analytics")
     conn_reg = ConnectionRegistry()
     adapter_reg = AdapterRegistry()
 
@@ -1613,7 +1613,7 @@ def test_adapter_capability_differences_via_tool_executor_and_domain_graphs(tmp_
 
         # Новый счёт для проверки всего пути через граф до явного согласия.
         inv_adp._state = _ForeignLedgerState()
-        inv_store = InvestStore(tmp_path / f"cap_inv_{allow_close}.sqlite")
+        inv_store = InvestStore(tmp_path / f"cap_inv_{allow_close}")
 
         class _CloseBrokerModel:
             def generate(self, instruction: str, message: str) -> str:
@@ -1745,7 +1745,7 @@ def test_adapter_capability_differences_via_tool_executor_and_domain_graphs(tmp_
             assert not tool_res.ok and tool_res.error is not None
             assert tool_res.error.code == ToolErrorCode.OPERATION_UNSUPPORTED
 
-        d_store = DigitalStore(tmp_path / f"cap_dig_{uuid.uuid4().hex[:6]}.sqlite")
+        d_store = DigitalStore(tmp_path / f"cap_dig_{uuid.uuid4().hex[:6]}")
         d_rt = DigitalRuntime(
             None,
             d_store,

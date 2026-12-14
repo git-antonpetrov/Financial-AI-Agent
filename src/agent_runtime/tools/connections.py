@@ -66,7 +66,7 @@ class TransportKind(str, Enum):
     """Перечисляет поддерживаемые виды транспорта подключения финансового провайдера."""
 
     HTTP_MTLS = "http_mtls"
-    LOCAL_SQLITE = "local_sqlite"
+    LOCAL_POSTGRES = "local_postgres"
     OFFICIAL_API = "official_api"
     MCP = "mcp"
     BROWSER = "browser"

@@ -13,7 +13,7 @@ except ImportError:
 
 POSTGRES_USER = os.getenv("POSTGRES_USER", "admin_app")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
-POSTGRES_DB = os.getenv("POSTGRES_DB", "financial_agent")
+POSTGRES_DB = os.getenv("POSTGRES_DB", "admin_db")
 DB_HOST = os.getenv("DB_HOST", "postgres-db")
 POSTGRES_SSLMODE = os.getenv("POSTGRES_SSLMODE", "").strip()
 

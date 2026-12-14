@@ -17,16 +17,16 @@ from .adapters.wiring import (
 from .analytics.graph import AnalyticsRuntime
 from .analytics.models import AnalyticsModel
 from .analytics.store import AnalyticsStore
-from .bank.store import SqliteBankOperationStore
+from .bank.store import PostgresBankOperationStore
 from .dynamic import DynamicRuntime
 from .external import ExternalGateway
 from .privacy import PrivacyEngine, PrivacyKeyError, PrivacyKeyring, PrivacyLogFilter, StateCipher
 from .rag.http import HttpRagSearch
-from .shared.sqlite_checkpointer import SqliteCheckpointSaver
+from .shared import postgres
+from .shared.postgres_checkpointer import PostgresCheckpointSaver
 from .shared.vertex import VertexModel, VertexModelConfig
 from .supervisor import Supervisor
 
-_STATE_DB_ENV = "AGENT_RUNTIME_STATE_DB"
 _PRIVACY_KEY_FILE_ENV = "AGENT_RUNTIME_PRIVACY_KEY_FILE"
 _RUNTIME_LOGGERS: tuple[str, ...] = (
     "",
@@ -71,11 +71,9 @@ def validate_configuration(*, require_model: bool = True) -> None:
     """Проверяет настройки адаптеров и открывает постоянные хранилища без сетевых запросов.
 
     При запуске без ключа отправителя допускает отсутствие настроек модели.
-    Вызывает ValueError/PrivacyKeyError при неполной конфигурации и пробрасывает ошибки SQLite.
+    Вызывает ValueError/PrivacyKeyError при неполной конфигурации и пробрасывает ошибки PostgreSQL.
     """
     install_privacy_log_filter()
-    if os.environ.get(_STATE_DB_ENV, "").strip() in ("", ":memory:"):
-        raise ValueError("Для сервиса требуется файловая AGENT_RUNTIME_STATE_DB.")
     _validate_privacy_key_env()
     if require_model:
         VertexModelConfig.from_env()
@@ -116,8 +114,6 @@ def execute(
                 raise ValueError("Для --confirm и --reject необходимо указать --client-id или AGENT_RUNTIME_CLIENT_ID.")
             if operation_id is None and draft_hash is None:
                 raise ValueError("Для --confirm и --reject необходимо указать --operation-id или --draft-hash.")
-            if os.environ.get(_STATE_DB_ENV, "").strip() in ("", ":memory:"):
-                raise ValueError("Для --confirm и --reject необходимо задать AGENT_RUNTIME_STATE_DB.")
             supervisor = _open_supervisor(stores, model=None, decision=True, client_id=client_id)
             result = supervisor.resume(
                 thread_id=thread_id,
@@ -141,20 +137,14 @@ def _open_supervisor(
     client_id: str | None = None,
 ) -> Supervisor:
     """Собирает единый слой инструментов, подграфы и Supervisor с закрытием ресурсов задания."""
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    privacy_engine = (
-        PrivacyEngine.from_db_path(raw_path)
-        if raw_path and raw_path != ":memory:"
-        else PrivacyEngine.ephemeral()
-    )
+    raw_path = postgres.state_locator()
+    privacy_engine = PrivacyEngine.from_db_path(raw_path)
     stores.callback(privacy_engine.close)
     state_cipher = privacy_engine.state_cipher
     owner_client_id = resolve_owner_client_id(client_id)
     gateway = ExternalGateway.from_env()
     dynamic = None
     if gateway is not None:
-        if not raw_path or raw_path == ":memory:":
-            raise ValueError("Для внешних инструментов необходим постоянный журнал рантайма.")
         dynamic = DynamicRuntime(gateway, privacy_engine, raw_path)
 
     rag_search = None if decision else resolve_rag_search(HttpRagSearch.from_env)
@@ -200,21 +190,19 @@ def _open_state_stores(
     stores: ExitStack,
     *,
     state_cipher: StateCipher | None = None,
-) -> tuple[SqliteCheckpointSaver | None, SqliteBankOperationStore | None]:
-    """Открывает постоянные SQLite-хранилища, если задана переменная ``AGENT_RUNTIME_STATE_DB``."""
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    if not raw_path:
-        return None, None
-    checkpointer = SqliteCheckpointSaver(raw_path, state_cipher=state_cipher)
+) -> tuple[PostgresCheckpointSaver, PostgresBankOperationStore]:
+    """Открывает постоянные хранилища PostgreSQL."""
+    raw_path = postgres.state_locator()
+    checkpointer = PostgresCheckpointSaver(raw_path, state_cipher=state_cipher)
     stores.callback(checkpointer.close)
-    operation_store = SqliteBankOperationStore(raw_path, state_cipher=state_cipher)
+    operation_store = PostgresBankOperationStore(raw_path, state_cipher=state_cipher)
     stores.callback(operation_store.close)
     return checkpointer, operation_store
 
 
 def _open_analytics_store(stores: ExitStack, *, state_cipher: StateCipher | None = None) -> AnalyticsStore:
     """Открывает хранилище зашифрованных аналитических снимков и состояния уточнений."""
-    raw_path = os.environ.get(_STATE_DB_ENV, "").strip()
-    store = AnalyticsStore(raw_path or ":memory:", state_cipher=state_cipher)
+    raw_path = postgres.state_locator()
+    store = AnalyticsStore(raw_path, state_cipher=state_cipher)
     stores.callback(store.close)
     return store

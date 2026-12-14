@@ -1,15 +1,18 @@
-"""Измеряет локальные этапы обработки без сети. Запуск из корня через python tests/benchmark_tools.py."""
+"""Измеряет обработку на тестовой PostgreSQL. Запуск из корня через python tests/benchmark_tools.py."""
 
 from collections.abc import Callable
 from math import ceil
 from pathlib import Path
 from statistics import median
+import os
 import sys
+from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from test_stage3_tools_and_adapters import _CustomMinorUnitBankAdapter, _ForeignLedgerState
+from tests import pg_support
+from tests.test_stage3_tools_and_adapters import _CustomMinorUnitBankAdapter, _ForeignLedgerState
 
 from src.agent_runtime.bank.models import BankIntent
 from src.agent_runtime.bank.tools import PreparedBankAction, prepare_bank_action
@@ -41,6 +44,13 @@ def measure(name: str, run: Callable[[], object], repeats: int = 500) -> None:
 
 def main() -> None:
     """Проверяет результат перед измерением и освобождает изолированное хранилище."""
+    os.environ.pop("AGENT_RUNTIME_PRIVACY_KEY_FILE", None)
+    with TemporaryDirectory() as tmp, pg_support.isolated_state(Path(tmp)):
+        _measure_tools()
+
+
+def _measure_tools() -> None:
+    """Запускает измерения на данных тестовой схемы PostgreSQL."""
     registry = build_default_tool_registry()
     adapter = _CustomMinorUnitBankAdapter(_ForeignLedgerState())
     connections = ConnectionRegistry()
@@ -53,7 +63,7 @@ def main() -> None:
     args = {"client_id": owner, "connection_id": adapter.connection_id}
     request = spec.input_model.model_validate(args)
     executor = ToolExecutor(registry, connections, adapters)
-    engine = PrivacyEngine.ephemeral()
+    engine = PrivacyEngine.for_runtime()
     protected = ToolExecutor(registry, connections, adapters, privacy_engine=engine)
     principal = PrivacyPrincipal(owner, PrivacyScope.TOOL_RESULT, "benchmark")
     intent = BankIntent(

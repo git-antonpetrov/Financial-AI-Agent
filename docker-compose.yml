@@ -114,7 +114,9 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_DB: admin_db
+      POSTGRES_PREVIOUS_DB: ${POSTGRES_PREVIOUS_DB:-${POSTGRES_DB:-financial_agent}}
+      RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}
       ADMIN_DB_PASSWORD: ${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}
       VECTOR_DB_PASSWORD: ${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}
     entrypoint: ["/bin/sh", "/usr/local/bin/postgres-wrapper.sh"]
@@ -130,6 +132,14 @@ services:
       - ssl_ca_file=/certs/ca.crt
       - -c
       - hba_file=/tmp/pg_certs/pg_hba.conf
+      - -c
+      - log_min_error_statement=panic
+      - -c
+      - log_parameter_max_length_on_error=0
+      - -c
+      - log_statement=none
+      - -c
+      - log_error_verbosity=terse
     tmpfs:
       - /tmp/pg_certs:rw,noexec,nosuid,size=1m
     volumes:
@@ -137,6 +147,7 @@ services:
       - ./src/storage/postgres/postgres-wrapper.sh:/usr/local/bin/postgres-wrapper.sh:ro
       - ./src/storage/postgres/init_app_roles.sh:/docker-entrypoint-initdb.d/02-init_app_roles.sh:ro
       - ./src/storage/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./src/agent_runtime/shared/migrations:/runtime-migrations:ro
       - postgres_certs:/certs:ro
     healthcheck:
       test:
@@ -144,13 +155,16 @@ services:
         - >-
           test -f /var/run/postgresql/.app_roles_ready &&
           PGPASSWORD="$$ADMIN_DB_PASSWORD" PGSSLMODE=verify-full PGSSLROOTCERT=/certs/ca.crt
-          psql -X -h localhost -U admin_app -d "$$POSTGRES_DB" -Atqc "SELECT 1" >/dev/null
+          psql -X -h localhost -U admin_app -d "$$POSTGRES_DB" -Atqc "SELECT 1" >/dev/null &&
+          PGPASSWORD="$$RUNTIME_DB_PASSWORD" PGHOSTADDR=127.0.0.1 PGSSLMODE=verify-full PGSSLROOTCERT=/certs/ca.crt
+          psql -X -h localhost -U runtime_app -d runtime_db -Atqc "SELECT version FROM security.schema_migrations" >/dev/null
       interval: 5s
       timeout: 5s
       retries: 5
       start_period: 10s
     networks:
       - data_net
+      - runtime_pg_net
     restart: unless-stopped
     deploy:
       resources:
@@ -324,7 +338,7 @@ services:
       - ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}
       - POSTGRES_USER=admin_app
       - POSTGRES_PASSWORD=${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}
-      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_DB=admin_db
       - ACCESS_TOKEN_EXPIRE_MINUTES=${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
       - REFRESH_TOKEN_EXPIRE_DAYS=${REFRESH_TOKEN_EXPIRE_DAYS:-7}
       - REQUIRE_2FA=${REQUIRE_2FA:-true}
@@ -441,7 +455,7 @@ services:
       - POSTGRES_PASSWORD=${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}
       - CHROMA_ENVELOPE_KEY=${CHROMA_ENVELOPE_KEY:-}
       - MINIO_SSE_ENABLED=true
-      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_DB=admin_db
       - GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json
       - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY}
       - MINIO_SSE_C_KEY=${MINIO_SSE_C_KEY:-}
@@ -603,6 +617,8 @@ services:
         condition: service_healthy
       admin-server:
         condition: service_healthy
+      postgres-db:
+        condition: service_healthy
     environment:
       - AGENT_RUNTIME_CLIENT_ID=${AGENT_RUNTIME_CLIENT_ID:-}
       - AGENT_RUNTIME_ISSUER_KEY=${AGENT_RUNTIME_ISSUER_KEY:-}
@@ -612,7 +628,13 @@ services:
       - AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key
       - AGENT_RUNTIME_PRIVACY_KEY_FILE=/app/jobs-key/privacy.key
       - AGENT_RUNTIME_SOCKET=/app/run/runtime.sock
-      - AGENT_RUNTIME_STATE_DB=${AGENT_RUNTIME_STATE_DB:-/app/var/agent_runtime.db}
+      - AGENT_RUNTIME_DB_HOST=postgres-db
+      - AGENT_RUNTIME_DB_PORT=5432
+      - AGENT_RUNTIME_DB_NAME=runtime_db
+      - AGENT_RUNTIME_DB_USER=runtime_app
+      - AGENT_RUNTIME_DB_PASSWORD=${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}
+      - AGENT_RUNTIME_DB_CA=/app/certs/ca.crt
+      - AGENT_RUNTIME_LEGACY_STATE=/legacy-state/agent_runtime.db
       - AGENT_RUNTIME_RAG_PROVIDER=${AGENT_RUNTIME_RAG_PROVIDER:-}
       - AGENT_RUNTIME_RAG_URL=${AGENT_RUNTIME_RAG_URL:-https://admin-server.internal}
       - AGENT_RUNTIME_RAG_CA=${AGENT_RUNTIME_RAG_CA:-/app/certs/ca.crt}
@@ -624,7 +646,7 @@ services:
       - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
       - MAIN_MODEL_NAME=${MAIN_MODEL_NAME:-vertex_ai/gemini-4-neon}
     volumes:
-      - agent_runtime_data:/app/var
+      - agent_runtime_data:/legacy-state:ro
       - agent_runtime_socket:/app/run
       - agent_runtime_jobs_key:/app/jobs-key
       - connector_api_socket:/app/connectors/api:ro
@@ -640,6 +662,7 @@ services:
       start_period: 15s
     networks:
       - agent_runtime_net
+      - runtime_pg_net
     deploy:
       resources:
         limits:
@@ -657,6 +680,7 @@ services:
 # 3. admin_backend_net: Сеть сервисов управления и рабочих процессов.
 # 4. data_net: Изолированная сеть PostgreSQL, Redis, MinIO и ChromaDB.
 # 5. agent_runtime_net: Рантайм, доступ к RAG через Caddy и выход в Vertex AI.
+# 6. runtime_pg_net: Только рантайм и PostgreSQL. Подсеть согласована с pg_hba.conf.
 networks:
   pki_net:
     driver: bridge
@@ -676,6 +700,12 @@ networks:
   data_net:
     driver: bridge
     internal: true
+  runtime_pg_net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.90.50.0/24
   agent_runtime_net:
     driver: bridge
     ipam:

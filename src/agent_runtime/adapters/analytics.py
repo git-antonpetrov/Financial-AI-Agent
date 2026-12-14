@@ -555,7 +555,7 @@ class AnalyticsSnapshotStoreAdapter(_BaseAnalyticsSourceAdapter):
             connection_id=connection_id,
             provider_id=provider_id,
             environment=environment,
-            transport=TransportKind.LOCAL_SQLITE,
+            transport=TransportKind.LOCAL_POSTGRES,
             capabilities=AnalyticsSourceCapabilities(
                 supports_stored_snapshots=True,
                 supports_history=True,

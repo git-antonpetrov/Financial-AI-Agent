@@ -1,4 +1,4 @@
-"""Реализует потокобезопасный журнал банковских операций в памяти и в SQLite."""
+"""Реализует потокобезопасный журнал банковских операций в памяти и в PostgreSQL."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import time
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from ..shared import sqlite_utils
+from ..shared import postgres
 from .models import BankEnvironment, BankOperationRecord, BankOperationStatus, sanitize_card_text
 
 if TYPE_CHECKING:
@@ -357,7 +357,7 @@ class InMemoryBankOperationStore:
                 rec,
                 status="executing",
                 attempt_count=rec.attempt_count + 1,
-                updated_at=sqlite_utils._now_iso(),
+                updated_at=postgres._now_iso(),
             )
             self._records[operation_id] = updated
             return True, _clone_record(updated)
@@ -450,7 +450,7 @@ class InMemoryBankOperationStore:
                 external_id=external_id,
                 result_payload=copy.deepcopy(result_payload),
                 error_message=None,
-                updated_at=sqlite_utils._now_iso(),
+                updated_at=postgres._now_iso(),
             )
             self._records[operation_id] = updated
             self._cond.notify_all()
@@ -494,7 +494,7 @@ class InMemoryBankOperationStore:
                 status="rejected",
                 execution_params=sanitized_params,
                 error_message=reason,
-                updated_at=sqlite_utils._now_iso(),
+                updated_at=postgres._now_iso(),
             )
             self._records[operation_id] = updated
             self._cond.notify_all()
@@ -531,7 +531,7 @@ class InMemoryBankOperationStore:
                 rec,
                 status="uncertain",
                 error_message=reason,
-                updated_at=sqlite_utils._now_iso(),
+                updated_at=postgres._now_iso(),
                 pending_request_until=previous_pending_request_until or rec.pending_request_until,
             )
             self._records[operation_id] = updated
@@ -560,109 +560,34 @@ class InMemoryBankOperationStore:
                 self._cond.wait(timeout=remaining)
 
 
-class SqliteBankOperationStore:
-    """Хранит журнал банковских операций и владельцев потоков в SQLite с транзакциями ``BEGIN IMMEDIATE``."""
+class PostgresBankOperationStore:
+    """Хранит журнал банковских операций и владельцев потоков в PostgreSQL."""
 
     def __init__(
         self,
-        path: str | Path = ":memory:",
+        path: str | Path | None = None,
         *,
         state_cipher: StateCipher | None = None,
     ) -> None:
-        """Открывает соединение SQLite, инициализирует шифрование состояния и создаёт таблицы.
-
-        Аргументы:
-            path: Путь к файлу SQLite или ``:memory:`` для базы в памяти.
-            state_cipher: Необязательный шифратор ``StateCipher`` для колонок ``bank_operations``.
-
-        Побочные эффекты:
-            Создаёт файл и каталог БД (с ограничением прав ``0o700``/``0o600``) и таблицы SQLite.
-        """
+        """Открывает соединение с мигрированной БД и привязывает шифратор доменного состояния."""
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
-        self._db_path = sqlite_utils._resolve_file_db_path(path)
-        self._state_cipher = (
-            state_cipher if state_cipher is not None else sqlite_utils.resolve_state_cipher(path)
-        )
-        self._conn = sqlite_utils._open_sqlite(path)
+        path = postgres.state_locator() if path is None else path
+        self._db_path = path
+        self._state_cipher = state_cipher if state_cipher is not None else postgres.resolve_state_cipher(path)
+        self._conn = postgres.open_postgres(path)
         self._closed = False
-        try:
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS bank_operations (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                    operation_id TEXT NOT NULL UNIQUE,
-                    thread_id TEXT NOT NULL,
-                    client_id TEXT NOT NULL,
-                    action TEXT NOT NULL,
-                    connection_id TEXT NOT NULL,
-                    environment TEXT NOT NULL,
-                    idempotency_key TEXT NOT NULL,
-                    draft_hash TEXT NOT NULL,
-                    execution_params_json TEXT NOT NULL,
-                    display_json TEXT NOT NULL,
-                    confirmation_json TEXT NOT NULL,
-                    supports_idempotency INTEGER NOT NULL,
-                    supports_reconcile INTEGER NOT NULL,
-                    status TEXT NOT NULL,
-                    attempt_count INTEGER NOT NULL,
-                    created_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    external_id TEXT,
-                    result_payload_json TEXT,
-                    error_message TEXT,
-                    pending_request_until TEXT
-                )
-                """
-            )
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                columns = {row[1] for row in self._conn.execute("PRAGMA table_info(bank_operations)")}
-                if "pending_request_until" not in columns:
-                    self._conn.execute("ALTER TABLE bank_operations ADD COLUMN pending_request_until TEXT")
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
-            except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
-                raise
-            self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_bank_operations_thread ON bank_operations (thread_id, seq DESC)"
-            )
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS thread_owners (
-                    thread_id TEXT PRIMARY KEY,
-                    client_id TEXT,
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS bank_sent_nonces (
-                    tracking_key TEXT PRIMARY KEY,
-                    primary_seen INTEGER NOT NULL,
-                    nonces_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            sqlite_utils._restrict_sqlite_files(self._db_path)
-        except BaseException:
-            self._conn.close()
-            raise
 
     @property
-    def db_path(self) -> Path | None:
-        """Возвращает канонический путь к файлу SQLite либо ``None`` для БД в памяти."""
+    def db_path(self) -> str | Path:
+        """Возвращает идентификатор хранилища для привязки privacy к той же БД."""
         return self._db_path
 
-    def __enter__(self) -> "SqliteBankOperationStore":
+    def __enter__(self) -> "PostgresBankOperationStore":
         """Поддерживает контекстный менеджер для гарантированного закрытия соединения.
 
         Возвращает:
-            Текущий экземпляр ``SqliteBankOperationStore``.
+            Текущий экземпляр ``PostgresBankOperationStore``.
         """
         return self
 
@@ -672,7 +597,7 @@ class SqliteBankOperationStore:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Закрывает соединение SQLite при выходе из блока ``with``.
+        """Закрывает соединение PostgreSQL при выходе из блока ``with``.
 
         Аргументы:
             exc_type: Класс возникшего исключения или ``None``.
@@ -682,14 +607,11 @@ class SqliteBankOperationStore:
         self.close()
 
     def close(self) -> None:
-        """Закрывает соединение SQLite, если оно ещё открыто."""
+        """Закрывает соединение PostgreSQL, если оно ещё открыто."""
         with self._lock:
             if not self._closed:
-                try:
-                    sqlite_utils._restrict_sqlite_files(self._db_path)
-                finally:
-                    self._conn.close()
-                    self._closed = True
+                self._conn.close()
+                self._closed = True
 
     def claim_thread_owner(self, thread_id: str, client_id: str | None) -> bool:
         """Атомарно закрепляет первого владельца ``thread_id`` в таблице ``thread_owners``.
@@ -702,24 +624,23 @@ class SqliteBankOperationStore:
             ``True``, если поток закреплён за этим владельцем, иначе ``False``.
         """
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("operations")
             try:
                 row = self._conn.execute(
-                    "SELECT client_id FROM thread_owners WHERE thread_id = ?",
+                    "SELECT client_id FROM thread_owners WHERE thread_id = %s",
                     (thread_id,),
                 ).fetchone()
                 if row is not None:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return row[0] == client_id
                 self._conn.execute(
-                    "INSERT INTO thread_owners (thread_id, client_id, created_at) VALUES (?, ?, ?)",
-                    (thread_id, client_id, sqlite_utils._now_iso()),
+                    "INSERT INTO thread_owners (thread_id, client_id, created_at) VALUES (%s, %s, %s)",
+                    (thread_id, client_id, postgres._now_iso()),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
+                self._conn.commit()
                 return True
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def record_sent_nonce(
@@ -730,12 +651,12 @@ class SqliteBankOperationStore:
         is_retry: bool,
         max_nonces: int = 128,
     ) -> frozenset[str] | None:
-        """Персистентно сохраняет отправленный ``request_nonce`` в SQLite для сверки после рестарта."""
+        """Персистентно сохраняет отправленный ``request_nonce`` в PostgreSQL для сверки после рестарта."""
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("operations")
             try:
                 row = self._conn.execute(
-                    "SELECT primary_seen, nonces_json FROM bank_sent_nonces WHERE tracking_key = ?",
+                    "SELECT primary_seen, nonces_json FROM bank_sent_nonces WHERE tracking_key = %s",
                     (tracking_key,),
                 ).fetchone()
                 if row is not None:
@@ -753,33 +674,31 @@ class SqliteBankOperationStore:
                 self._conn.execute(
                     """
                     INSERT INTO bank_sent_nonces (tracking_key, primary_seen, nonces_json, updated_at)
-                    VALUES (?, ?, ?, ?)
+                    VALUES (%s, %s, %s, %s)
                     ON CONFLICT(tracking_key) DO UPDATE SET
                         primary_seen = excluded.primary_seen,
                         nonces_json = excluded.nonces_json,
                         updated_at = excluded.updated_at
                     """,
-                    (tracking_key, 1 if primary_seen else 0, json.dumps(bucket), sqlite_utils._now_iso()),
+                    (tracking_key, 1 if primary_seen else 0, json.dumps(bucket), postgres._now_iso()),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
-                sqlite_utils._restrict_sqlite_files(self._db_path)
+                self._conn.commit()
                 return frozenset(bucket) if prev_primary else None
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def has_primary_nonce(self, tracking_key: str) -> bool:
-        """Сообщает, сохранялся ли первичный вызов для ключа отслеживания в SQLite."""
+        """Сообщает, сохранялся ли первичный вызов для ключа отслеживания в PostgreSQL."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT primary_seen FROM bank_sent_nonces WHERE tracking_key = ?",
+                "SELECT primary_seen FROM bank_sent_nonces WHERE tracking_key = %s",
                 (tracking_key,),
             ).fetchone()
             return bool(row and row[0])
 
     def save_draft(self, record: BankOperationRecord) -> None:
-        """Сохраняет новый черновик банковской операции в таблице SQLite.
+        """Сохраняет новый черновик банковской операции в таблице PostgreSQL.
 
         Аргументы:
             record: Запись операции в статусе ``draft``.
@@ -790,10 +709,10 @@ class SqliteBankOperationStore:
         if record.status != "draft":
             raise ValueError("Черновик операции должен сохраняться в статусе draft.")
         with self._cond:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("operations")
             try:
                 existing = self._conn.execute(
-                    "SELECT 1 FROM bank_operations WHERE operation_id = ?",
+                    "SELECT 1 FROM bank_operations WHERE operation_id = %s",
                     (record.operation_id,),
                 ).fetchone()
                 if existing is not None:
@@ -834,7 +753,7 @@ class SqliteBankOperationStore:
                         display_json, confirmation_json, supports_idempotency,
                         supports_reconcile, status, attempt_count, created_at,
                         expires_at, updated_at, external_id, result_payload_json, error_message
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         record.operation_id,
@@ -860,10 +779,9 @@ class SqliteBankOperationStore:
                         record.error_message,
                     ),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
+                self._conn.commit()
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def get(self, operation_id: str) -> BankOperationRecord | None:
@@ -877,7 +795,7 @@ class SqliteBankOperationStore:
         """
         with self._lock:
             row = self._conn.execute(
-                f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = ?",
+                f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = %s",
                 (operation_id,),
             ).fetchone()
             return _row_to_record(row, state_cipher=self._state_cipher) if row is not None else None
@@ -893,7 +811,7 @@ class SqliteBankOperationStore:
         """
         with self._lock:
             row = self._conn.execute(
-                f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE thread_id = ? ORDER BY seq DESC LIMIT 1",
+                f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE thread_id = %s ORDER BY seq DESC LIMIT 1",
                 (thread_id,),
             ).fetchone()
             return _row_to_record(row, state_cipher=self._state_cipher) if row is not None else None
@@ -906,7 +824,7 @@ class SqliteBankOperationStore:
         draft_hash: str,
         connection_id: str,
     ) -> tuple[bool, BankOperationRecord | None]:
-        """Атомарно переводит черновик из ``draft`` в ``executing`` внутри ``BEGIN IMMEDIATE``.
+        """Атомарно переводит черновик из ``draft`` в ``executing`` внутри ``BEGIN``.
 
         Аргументы:
             operation_id: Идентификатор операции.
@@ -918,14 +836,14 @@ class SqliteBankOperationStore:
             Кортеж ``(успех_захвата, актуальная_запись)``.
         """
         with self._cond:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("operations")
             try:
                 row = self._conn.execute(
-                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = ?",
+                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = %s",
                     (operation_id,),
                 ).fetchone()
                 if row is None:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return False, None
                 rec = _row_to_record(row, state_cipher=self._state_cipher)
                 if (
@@ -934,23 +852,22 @@ class SqliteBankOperationStore:
                     or not secrets.compare_digest(rec.draft_hash, draft_hash)
                     or rec.connection_id != connection_id
                 ):
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return False, rec
-                now_iso = sqlite_utils._now_iso()
+                now_iso = postgres._now_iso()
                 next_attempts = rec.attempt_count + 1
                 self._conn.execute(
                     """
                     UPDATE bank_operations
-                    SET status = 'executing', attempt_count = ?, updated_at = ?
-                    WHERE operation_id = ?
+                    SET status = 'executing', attempt_count = %s, updated_at = %s
+                    WHERE operation_id = %s
                     """,
                     (next_attempts, now_iso, operation_id),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
+                self._conn.commit()
                 return True, replace(rec, status="executing", attempt_count=next_attempts, updated_at=now_iso)
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def try_begin_reconcile(
@@ -961,7 +878,7 @@ class SqliteBankOperationStore:
         connection_id: str,
         stale_after_seconds: float = 310.0,
     ) -> tuple[bool, BankOperationRecord | None]:
-        """Атомарно захватывает сверку ``uncertain`` или зависшей записи внутри ``BEGIN IMMEDIATE``.
+        """Атомарно захватывает сверку ``uncertain`` или зависшей записи внутри ``BEGIN``.
 
         Аргументы:
             operation_id: Идентификатор операции.
@@ -973,14 +890,14 @@ class SqliteBankOperationStore:
             Кортеж ``(успех_захвата, актуальная_запись)``.
         """
         with self._cond:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("operations")
             try:
                 row = self._conn.execute(
-                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = ?",
+                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = %s",
                     (operation_id,),
                 ).fetchone()
                 if row is None:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return False, None
                 rec = _row_to_record(row, state_cipher=self._state_cipher)
                 now = datetime.now(UTC)
@@ -991,7 +908,7 @@ class SqliteBankOperationStore:
                     stale_after_seconds=stale_after_seconds,
                     now=now,
                 ):
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return False, rec
                 deadline = _pending_request_deadline(rec, now=now)
                 now_iso = now.isoformat()
@@ -999,13 +916,12 @@ class SqliteBankOperationStore:
                 self._conn.execute(
                     """
                     UPDATE bank_operations
-                    SET status = 'reconciling', attempt_count = ?, updated_at = ?, pending_request_until = ?
-                    WHERE operation_id = ?
+                    SET status = 'reconciling', attempt_count = %s, updated_at = %s, pending_request_until = %s
+                    WHERE operation_id = %s
                     """,
                     (next_attempts, now_iso, deadline, operation_id),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
+                self._conn.commit()
                 return True, replace(
                     rec,
                     status="reconciling",
@@ -1014,31 +930,30 @@ class SqliteBankOperationStore:
                     pending_request_until=deadline,
                 )
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def try_record_post(self, operation_id: str, *, expected_attempt: int) -> bool:
-        """Атомарно сохраняет окно отправки только за владельцем текущего захвата SQLite."""
+        """Атомарно сохраняет окно отправки только за владельцем текущего захвата PostgreSQL."""
         with self._cond:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("operations")
             try:
                 row = self._conn.execute(
                     f"SELECT {_OPERATION_COLUMNS} FROM bank_operations "
-                    "WHERE operation_id = ? AND attempt_count = ? AND status IN ('executing', 'reconciling')",
+                    "WHERE operation_id = %s AND attempt_count = %s AND status IN ('executing', 'reconciling')",
                     (operation_id, expected_attempt),
                 ).fetchone()
                 if row is None:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return False
                 self._conn.execute(
-                    "UPDATE bank_operations SET pending_request_until = ? WHERE operation_id = ?",
+                    "UPDATE bank_operations SET pending_request_until = %s WHERE operation_id = %s",
                     (_new_post_deadline(_row_to_record(row, state_cipher=self._state_cipher)), operation_id),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
+                self._conn.commit()
                 return True
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def mark_completed(
@@ -1061,23 +976,23 @@ class SqliteBankOperationStore:
             Актуальную запись ``BankOperationRecord`` или ``None``, если запись не найдена.
         """
         with self._cond:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("operations")
             try:
                 row = self._conn.execute(
-                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = ?",
+                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = %s",
                     (operation_id,),
                 ).fetchone()
                 if row is None:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return None
                 rec = _row_to_record(row, state_cipher=self._state_cipher)
                 if rec.status not in ("executing", "reconciling", "uncertain"):
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return rec
                 if expected_attempt is not None and rec.attempt_count != expected_attempt:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return rec
-                now_iso = sqlite_utils._now_iso()
+                now_iso = postgres._now_iso()
                 sanitized_params = _sanitize_execution_params_pans(rec.execution_params)
                 params_json = self._state_cipher.encrypt_json(
                     sanitized_params,
@@ -1098,14 +1013,13 @@ class SqliteBankOperationStore:
                 self._conn.execute(
                     """
                     UPDATE bank_operations
-                    SET status = 'completed', execution_params_json = ?, external_id = ?,
-                        result_payload_json = ?, error_message = NULL, updated_at = ?
-                    WHERE operation_id = ?
+                    SET status = 'completed', execution_params_json = %s, external_id = %s,
+                        result_payload_json = %s, error_message = NULL, updated_at = %s
+                    WHERE operation_id = %s
                     """,
                     (params_json, external_id, payload_json, now_iso, operation_id),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
+                self._conn.commit()
                 self._cond.notify_all()
                 return replace(
                     rec,
@@ -1117,7 +1031,7 @@ class SqliteBankOperationStore:
                     updated_at=now_iso,
                 )
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def mark_rejected(
@@ -1145,23 +1059,23 @@ class SqliteBankOperationStore:
         """
         allowed = _DEFAULT_REJECTABLE_STATUSES if expected_statuses is None else expected_statuses
         with self._cond:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("operations")
             try:
                 row = self._conn.execute(
-                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = ?",
+                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = %s",
                     (operation_id,),
                 ).fetchone()
                 if row is None:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return None
                 rec = _row_to_record(row, state_cipher=self._state_cipher)
                 if rec.status in ("completed", "rejected") or rec.status not in allowed:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return rec
                 if expected_attempt is not None and rec.attempt_count != expected_attempt:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return rec
-                now_iso = sqlite_utils._now_iso()
+                now_iso = postgres._now_iso()
                 sanitized_params = _sanitize_execution_params_pans(rec.execution_params)
                 params_json = self._state_cipher.encrypt_json(
                     sanitized_params,
@@ -1172,13 +1086,12 @@ class SqliteBankOperationStore:
                 self._conn.execute(
                     """
                     UPDATE bank_operations
-                    SET status = 'rejected', execution_params_json = ?, error_message = ?, updated_at = ?
-                    WHERE operation_id = ?
+                    SET status = 'rejected', execution_params_json = %s, error_message = %s, updated_at = %s
+                    WHERE operation_id = %s
                     """,
                     (params_json, reason, now_iso, operation_id),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
+                self._conn.commit()
                 self._cond.notify_all()
                 return replace(
                     rec,
@@ -1188,7 +1101,7 @@ class SqliteBankOperationStore:
                     updated_at=now_iso,
                 )
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def mark_uncertain(
@@ -1211,34 +1124,33 @@ class SqliteBankOperationStore:
             Актуальную запись или ``None``, если операция не найдена.
         """
         with self._cond:
-            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.begin_write("operations")
             try:
                 row = self._conn.execute(
-                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = ?",
+                    f"SELECT {_OPERATION_COLUMNS} FROM bank_operations WHERE operation_id = %s",
                     (operation_id,),
                 ).fetchone()
                 if row is None:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return None
                 rec = _row_to_record(row, state_cipher=self._state_cipher)
                 if rec.status not in ("executing", "reconciling"):
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return rec
                 if expected_attempt is not None and rec.attempt_count != expected_attempt:
-                    self._conn.execute("COMMIT")
+                    self._conn.commit()
                     return rec
-                now_iso = sqlite_utils._now_iso()
+                now_iso = postgres._now_iso()
                 deadline = previous_pending_request_until or rec.pending_request_until
                 self._conn.execute(
                     """
                     UPDATE bank_operations
-                    SET status = 'uncertain', error_message = ?, updated_at = ?, pending_request_until = ?
-                    WHERE operation_id = ?
+                    SET status = 'uncertain', error_message = %s, updated_at = %s, pending_request_until = %s
+                    WHERE operation_id = %s
                     """,
                     (reason, now_iso, deadline, operation_id),
                 )
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
+                self._conn.commit()
                 self._cond.notify_all()
                 return replace(
                     rec,
@@ -1248,11 +1160,11 @@ class SqliteBankOperationStore:
                     pending_request_until=deadline,
                 )
             except Exception:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
     def wait_until_settled(self, operation_id: str, timeout: float = 5.0) -> BankOperationRecord | None:
-        """Ожидает завершения активной отправки или сверки по уведомлению или опросу SQLite.
+        """Ожидает завершения активной отправки или сверки по уведомлению или опросу PostgreSQL.
 
         Аргументы:
             operation_id: Идентификатор ожидаемой операции.
@@ -1285,11 +1197,11 @@ def _sanitize_execution_params_pans(execution_params: dict[str, Any]) -> dict[st
 
 def _pending_request_deadline(record: BankOperationRecord, *, now: datetime) -> str:
     """Сохраняет срок предыдущего POST или восстанавливает его для старой записи без отметки отправки."""
-    known_deadline = sqlite_utils._parse_iso_utc(record.pending_request_until)
+    known_deadline = postgres._parse_iso_utc(record.pending_request_until)
     if known_deadline is not None:
         return known_deadline.isoformat()
     if record.status in ("executing", "reconciling", "uncertain") and record.attempt_count > 0:
-        started_at = sqlite_utils._parse_iso_utc(record.updated_at) or now
+        started_at = postgres._parse_iso_utc(record.updated_at) or now
         return (started_at + _PENDING_REQUEST_WINDOW).isoformat()
     return now.isoformat()
 
@@ -1297,7 +1209,7 @@ def _pending_request_deadline(record: BankOperationRecord, *, now: datetime) -> 
 def _new_post_deadline(record: BankOperationRecord) -> str:
     """Продлевает окно только при фактическом допуске новой отправки."""
     new_deadline = datetime.now(UTC) + _PENDING_REQUEST_WINDOW
-    known_deadline = sqlite_utils._parse_iso_utc(record.pending_request_until)
+    known_deadline = postgres._parse_iso_utc(record.pending_request_until)
     return max(new_deadline, known_deadline or new_deadline).isoformat()
 
 
@@ -1319,7 +1231,7 @@ def _can_capture_reconcile(
     if rec.status == "uncertain":
         return True
     if rec.status in ("executing", "reconciling"):
-        updated_dt = sqlite_utils._parse_iso_utc(rec.updated_at)
+        updated_dt = postgres._parse_iso_utc(rec.updated_at)
         if updated_dt is None:
             return False
         lease = timedelta(seconds=max(0.0, stale_after_seconds))

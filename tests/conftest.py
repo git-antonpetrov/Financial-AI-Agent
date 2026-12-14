@@ -426,3 +426,5 @@ def pytest_runtest_call(item):
     duration = time.monotonic() - start_time
     if duration > timeout:
         raise TimeoutError(f"Test '{item.name}' exceeded timeout limit of {timeout}s (took {duration:.2f}s)")
+
+pytest_plugins = ["tests.pg_support"]

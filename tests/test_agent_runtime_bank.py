@@ -1,14 +1,11 @@
-"""Проверяет банковский подграф, SQLite-хранилище и CLI на независимом сервисе."""
+"""Проверяет банковский подграф, PostgreSQL-хранилище и CLI на независимом сервисе."""
 
 from __future__ import annotations
 
 import concurrent.futures
 import datetime as dt
 import json
-import os
 import re
-import sqlite3
-import stat
 import sys
 import threading
 from collections.abc import Callable
@@ -39,8 +36,8 @@ from src.agent_runtime import (
     BankTransaction,
     BankTransferResult,
     InMemoryBankOperationStore,
-    SqliteBankOperationStore,
-    SqliteCheckpointSaver,
+    PostgresBankOperationStore,
+    PostgresCheckpointSaver,
     Supervisor,
 )
 from src.agent_runtime import __main__ as cli
@@ -59,6 +56,9 @@ from src.agent_runtime.bank.models import (
     validate_money,
 )
 from src.agent_runtime.bank.tools import _mask_transfer_recipient, admit_bank_operation, compute_statement_summary
+
+from src.agent_runtime.shared import postgres
+from tests import pg_support
 
 
 class StubBankModel:
@@ -882,7 +882,7 @@ def test_executor_separates_model_failure_from_tool_failure(monkeypatch: pytest.
     """Возвращает общий статус отказа модели без внутренних подробностей и согласия."""
     model = StubBankModel(ModelCallError("fixture-error-detail"), route="bank")
     monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
-    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(tmp_path / "runtime.db"))
+    monkeypatch.setenv("TEST_RUNTIME_STATE", str(tmp_path / "runtime"))
     monkeypatch.setattr(execution, "VertexModel", lambda _: model)
     monkeypatch.setattr(
         execution, "build_runtime_tool_context", partial(build_runtime_tool_context, bank_service=FakeBankService()
@@ -960,8 +960,8 @@ def test_tampering_draft_hash_params_or_connection_blocks_execution() -> None:
     # 3. Смена connection_id между pause и resume
     bank_a = FakeBankService(connection_id="conn-a")
     bank_b = FakeBankService(connection_id="conn-b")
-    cp = SqliteCheckpointSaver(":memory:")
-    store3 = SqliteBankOperationStore(":memory:")
+    cp = PostgresCheckpointSaver(postgres.state_locator())
+    store3 = PostgresBankOperationStore()
     try:
         sup_a = Supervisor(StubBankModel(intent), bank_service=bank_a, checkpointer=cp, operation_store=store3)
         p3 = sup_a.run("Перевод", client_id="client-1", thread_id="t-conn-switch")
@@ -976,7 +976,7 @@ def test_tampering_draft_hash_params_or_connection_blocks_execution() -> None:
         cp.close()
 
 
-@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
 def test_concurrent_resume_executes_transfer_once_and_converges(backend: str, tmp_path: Path) -> None:
     """Гарантирует единственный вызов transfer и сходимость результата при конкурентном resume."""
     bank = FakeBankService()
@@ -988,12 +988,12 @@ def test_concurrent_resume_executes_transfer_once_and_converges(backend: str, tm
         cp = None
         close_fn = lambda: None  # noqa: E731
     else:
-        db_file = tmp_path / "concurrent.sqlite3"
-        cp = SqliteCheckpointSaver(db_file)
-        store = SqliteBankOperationStore(db_file)
+        db_file = tmp_path / "concurrent"
+        cp = PostgresCheckpointSaver(db_file)
+        store = PostgresBankOperationStore(db_file)
 
         def close_fn() -> None:
-            """Закрывает SQLite-соединения после теста."""
+            """Закрывает PostgreSQL-соединения после теста."""
             store.close()
             cp.close()
 
@@ -1213,7 +1213,7 @@ def test_read_reconcile_for_freeze_block_and_close_without_second_post() -> None
 
 
 # ----------------------------------------------------------------------------
-# 4. IDOR, PROMPT-INJECTION И ПЕРЕЗАПУСК НА SQLITE БЕЗ PICKLE
+# 4. IDOR, PROMPT-INJECTION И ПЕРЕЗАПУСК НА POSTGRESQL БЕЗ PICKLE
 # ----------------------------------------------------------------------------
 
 
@@ -1256,14 +1256,14 @@ def test_idor_and_prompt_injection_are_blocked() -> None:
         sup.run("Новый запрос в чужом потоке", client_id="attacker", thread_id="t-owner")
 
 
-def test_sqlite_persistence_survives_restart_without_pickle(tmp_path: Path) -> None:
+def test_postgres_persistence_survives_restart_without_pickle(tmp_path: Path) -> None:
     """Восстанавливает ожидание подтверждения после перезапуска Supervisor и не использует pickle."""
-    db_path = tmp_path / "runtime_state.sqlite3"
+    db_path = tmp_path / "runtime_state"
     bank1 = FakeBankService()
     intent = '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"100.00"}'
 
-    cp1 = SqliteCheckpointSaver(db_path)
-    store1 = SqliteBankOperationStore(db_path)
+    cp1 = PostgresCheckpointSaver(db_path)
+    store1 = PostgresBankOperationStore(db_path)
     try:
         sup1 = Supervisor(StubBankModel(intent), bank_service=bank1, checkpointer=cp1, operation_store=store1)
         paused = sup1.run("Перевод", client_id="client-1", thread_id="t-restart")
@@ -1272,15 +1272,15 @@ def test_sqlite_persistence_survives_restart_without_pickle(tmp_path: Path) -> N
         store1.close()
         cp1.close()
 
-    with sqlite3.connect(db_path) as conn:
+    with closing(pg_support.connect(db_path)) as conn, conn:
         types_cp = {row[0] for row in conn.execute("SELECT type FROM checkpoints")}
         types_blobs = {row[0] for row in conn.execute("SELECT type FROM checkpoint_blobs")}
         types_writes = {row[0] for row in conn.execute("SELECT type FROM checkpoint_writes")}
         assert "pickle" not in (types_cp | types_blobs | types_writes)
 
     # После отключения старого сервиса согласие не переносится на другой инструмент.
-    orphan_cp = SqliteCheckpointSaver(db_path)
-    orphan_store = SqliteBankOperationStore(db_path)
+    orphan_cp = PostgresCheckpointSaver(db_path)
+    orphan_store = PostgresBankOperationStore(db_path)
     try:
         disconnected = Supervisor(None, checkpointer=orphan_cp, operation_store=orphan_store)
         with pytest.raises(ValueError, match="черновик больше не ожидает решения"):
@@ -1294,8 +1294,8 @@ def test_sqlite_persistence_survives_restart_without_pickle(tmp_path: Path) -> N
         orphan_store.close()
         orphan_cp.close()
 
-    cp2 = SqliteCheckpointSaver(db_path, serde=JsonPlusSerializer(pickle_fallback=False, allowed_msgpack_modules=None))
-    store2 = SqliteBankOperationStore(db_path)
+    cp2 = PostgresCheckpointSaver(db_path, serde=JsonPlusSerializer(pickle_fallback=False, allowed_msgpack_modules=None))
+    store2 = PostgresBankOperationStore(db_path)
     try:
         sup2 = Supervisor(None, bank_service=bank1, checkpointer=cp2, operation_store=store2)
         done = sup2.resume(
@@ -1317,13 +1317,13 @@ def test_cli_bank_restart_confirm_reject_and_flag_validation(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    """Проверяет цикл CLI run -> SQLite -> --confirm/--reject без VERTEX_PROJECT и stdin."""
-    state_db = tmp_path / "cli_state.sqlite3"
+    """Проверяет цикл CLI run -> PostgreSQL -> --confirm/--reject без VERTEX_PROJECT и stdin."""
+    state_db = tmp_path / "cli_state"
     bank = FakeBankService()
     model = StubBankModel(
         '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"120.00"}'
     )
-    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(state_db))
+    monkeypatch.setenv("TEST_RUNTIME_STATE", str(state_db))
     monkeypatch.setenv("AGENT_RUNTIME_CLIENT_ID", "client-1")
     monkeypatch.setenv("VERTEX_PROJECT", "demo-project")
     monkeypatch.setenv("MAIN_MODEL_NAME", "vertex_ai/gemini-4-neon")
@@ -1559,9 +1559,9 @@ def test_admit_race_preserves_executing_and_draft_on_read_error(
 
     # 3. Гонка в admit: во время get_accounts конкурент переводит запись в executing и завершает её
     for scenario in ("read_error_during_race", "low_balance_during_race"):
-        db_file = tmp_path / f"race_{scenario}.sqlite3"
-        cp = SqliteCheckpointSaver(db_file)
-        store = SqliteBankOperationStore(db_file)
+        db_file = tmp_path / f"race_{scenario}"
+        cp = PostgresCheckpointSaver(db_file)
+        store = PostgresBankOperationStore(db_file)
         try:
             race_bank = FakeBankService()
             sup = Supervisor(StubBankModel(intent), bank_service=race_bank, checkpointer=cp, operation_store=store)
@@ -1630,11 +1630,11 @@ def test_admit_race_preserves_executing_and_draft_on_read_error(
             cp.close()
 
 
-def test_sqlite_lease_recovery_for_stuck_operations_and_no_retry_for_cards(tmp_path: Path) -> None:
+def test_postgres_lease_recovery_for_stuck_operations_and_no_retry_for_cards(tmp_path: Path) -> None:
     """Восстанавливает зависшие executing/reconciling операции по lease и блокирует повтор выпуска/перевыпуска карт."""
-    db_file = tmp_path / "lease.sqlite3"
-    cp = SqliteCheckpointSaver(db_file)
-    store = SqliteBankOperationStore(db_file)
+    db_file = tmp_path / "lease"
+    cp = PostgresCheckpointSaver(db_file)
+    store = PostgresBankOperationStore(db_file)
     try:
         bank = FakeBankService()
         transfer_intent = (
@@ -1665,8 +1665,8 @@ def test_sqlite_lease_recovery_for_stuck_operations_and_no_retry_for_cards(tmp_p
         assert early_acquired is False
 
         stale_ts = (datetime.now(UTC) - timedelta(seconds=120)).isoformat()
-        with sqlite3.connect(db_file) as raw_conn:
-            raw_conn.execute("UPDATE bank_operations SET updated_at = ? WHERE operation_id = ?", (stale_ts, op_id))
+        with closing(pg_support.connect(db_file)) as raw_conn, raw_conn:
+            raw_conn.execute("UPDATE bank_operations SET updated_at = %s WHERE operation_id = %s", (stale_ts, op_id))
             raw_conn.commit()
         early_default_acquired, _ = store.try_begin_reconcile(
             op_id,
@@ -1677,9 +1677,9 @@ def test_sqlite_lease_recovery_for_stuck_operations_and_no_retry_for_cards(tmp_p
 
         # Имитируем зависание сверх дефолтного lease (310s): сдвигаем updated_at на 320 секунд назад
         default_stale_ts = (datetime.now(UTC) - timedelta(seconds=320)).isoformat()
-        with sqlite3.connect(db_file) as raw_conn:
+        with closing(pg_support.connect(db_file)) as raw_conn, raw_conn:
             raw_conn.execute(
-                "UPDATE bank_operations SET updated_at = ? WHERE operation_id = ?",
+                "UPDATE bank_operations SET updated_at = %s WHERE operation_id = %s",
                 (default_stale_ts, op_id),
             )
             raw_conn.commit()
@@ -1698,9 +1698,9 @@ def test_sqlite_lease_recovery_for_stuck_operations_and_no_retry_for_cards(tmp_p
         # Проверка зависшей операции в reconciling через BankGraph.reconcile_operation
         paused2 = sup.run("Перевод 2", client_id="client-1", thread_id="t-lease-rec")
         op_id2 = paused2.confirmation["operation_id"]
-        with sqlite3.connect(db_file) as raw_conn:
+        with closing(pg_support.connect(db_file)) as raw_conn, raw_conn:
             raw_conn.execute(
-                "UPDATE bank_operations SET status = 'reconciling', updated_at = ? WHERE operation_id = ?",
+                "UPDATE bank_operations SET status = 'reconciling', updated_at = %s WHERE operation_id = %s",
                 (stale_ts, op_id2),
             )
             raw_conn.commit()
@@ -1734,9 +1734,9 @@ def test_sqlite_lease_recovery_for_stuck_operations_and_no_retry_for_cards(tmp_p
                 draft_hash=c_rec.draft_hash,
                 connection_id=bank.connection_id,
             )
-            with sqlite3.connect(db_file) as raw_conn:
+            with closing(pg_support.connect(db_file)) as raw_conn, raw_conn:
                 raw_conn.execute(
-                    "UPDATE bank_operations SET updated_at = ? WHERE operation_id = ?",
+                    "UPDATE bank_operations SET updated_at = %s WHERE operation_id = %s",
                     (stale_ts, c_op_id),
                 )
                 raw_conn.commit()
@@ -1960,10 +1960,10 @@ def test_pan_masking_checkpoint_sanitization_clarify(
     assert mask_card_number("79991234567") == "****"
     assert mask_card_number("+79991234567") == "****"
 
-    # 2. Санитизация clarification_question и очистка intent_data в SqliteCheckpointSaver
-    db_file = tmp_path / "pan_clean.sqlite3"
-    cp = SqliteCheckpointSaver(db_file)
-    store = SqliteBankOperationStore(db_file)
+    # 2. Санитизация clarification_question и очистка intent_data в PostgresCheckpointSaver
+    db_file = tmp_path / "pan_clean"
+    cp = PostgresCheckpointSaver(db_file)
+    store = PostgresBankOperationStore(db_file)
     try:
         bank = FakeBankService()
         sup_clarify = Supervisor(
@@ -1991,7 +1991,7 @@ def test_pan_masking_checkpoint_sanitization_clarify(
         ckpt_tuple = cp.get_tuple({"configurable": {"thread_id": "t-pan-ckpt"}})
         assert ckpt_tuple is not None
         assert ckpt_tuple.checkpoint["channel_values"].get("intent_data") is None
-        with sqlite3.connect(db_file) as raw_conn:
+        with closing(pg_support.connect(db_file)) as raw_conn, raw_conn:
             blobs = b"".join(
                 row[0] for row in raw_conn.execute("SELECT blob FROM checkpoint_blobs WHERE blob IS NOT NULL")
             )
@@ -2004,26 +2004,33 @@ def test_pan_masking_checkpoint_sanitization_clarify(
         store.close()
         cp.close()
 
-def test_cli_edge_errors_pickle_rejection_and_sqlite_permissions(
+def test_cli_edge_errors_pickle_rejection(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    """Проверяет коды возврата CLI, отказ pickle в SqliteCheckpointSaver, права БД и запрет '.' в id."""
+    """Проверяет коды возврата CLI, отказ pickle в PostgresCheckpointSaver и запрет '.' в id."""
     # 1. validate_identifier запрещает '.' и '..'
     with pytest.raises(ValueError):
         validate_identifier(".")
     with pytest.raises(ValueError):
         validate_identifier("..")
 
-    # 2. --confirm без AGENT_RUNTIME_STATE_DB -> код 2
-    monkeypatch.delenv("AGENT_RUNTIME_STATE_DB", raising=False)
+    # 2. --confirm при недоступности PostgreSQL
     monkeypatch.setenv("AGENT_RUNTIME_CLIENT_ID", "client-1")
     monkeypatch.setattr(
         sys, "argv", ["agent_runtime", "--confirm", "--thread-id", "t-no-db", "--operation-id", "expected-op"]
     )
-    assert cli.main() == 2
-    assert "AGENT_RUNTIME_STATE_DB" in capsys.readouterr().err
+
+    def fail_connection(state: str | Path) -> None:
+        """Имитирует недоступность PostgreSQL."""
+        raise postgres.OperationalError("private-db-details")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(postgres, "_connect", fail_connection)
+        assert cli.main() == 1
+        error = capsys.readouterr().err
+        assert error and "private-db-details" not in error
 
     # 3. Неполная настройка RAG -> код 2
     monkeypatch.setenv("AGENT_RUNTIME_RAG_PROVIDER", "invalid")
@@ -2048,8 +2055,8 @@ def test_cli_edge_errors_pickle_rejection_and_sqlite_permissions(
 
     # 5. Чужой --client-id при --confirm -> код 2
     db_dir = tmp_path / "secure_state"
-    db_file = db_dir / "state.sqlite3"
-    monkeypatch.setenv("AGENT_RUNTIME_STATE_DB", str(db_file))
+    db_file = db_dir / "state"
+    monkeypatch.setenv("TEST_RUNTIME_STATE", str(db_file))
     ok_bank = FakeBankService()
     monkeypatch.setattr(
         execution, "build_runtime_tool_context", partial(build_runtime_tool_context, bank_service=ok_bank)
@@ -2082,46 +2089,17 @@ def test_cli_edge_errors_pickle_rejection_and_sqlite_permissions(
     assert cli.main() == 2
     assert capsys.readouterr().err
 
-    # 6. Права 0o600 на файл БД и 0o700 на выделенный каталог
-    chmod_calls: list[tuple[str, int]] = []
-    orig_chmod = os.chmod
-
-    def spy_chmod(path: os.PathLike[str] | str, mode: int) -> None:
-        """Записывает изменение прав и вызывает штатный chmod."""
-        chmod_calls.append((str(Path(path).resolve()), mode))
-        orig_chmod(path, mode)
-
-    monkeypatch.setattr("src.agent_runtime.shared.sqlite_utils.os.chmod", spy_chmod)
-    perm_dir = tmp_path / "perm_isolated"
-    perm_db = perm_dir / "runtime.sqlite3"
-    perm_cp = SqliteCheckpointSaver(perm_db)
-    perm_store: SqliteBankOperationStore | None = None
+    # 6. PostgresCheckpointSaver явно отклоняет type='pickle'
+    pickle_db = tmp_path / "pickle_check"
+    p_cp = PostgresCheckpointSaver(pickle_db)
     try:
-        assert (str(perm_dir.resolve()), 0o700) in chmod_calls
-        assert (str(perm_db.resolve()), 0o600) in chmod_calls
-        chmod_calls.clear()
-        perm_store = SqliteBankOperationStore(perm_db)
-        if os.name == "posix":
-            assert stat.S_IMODE(perm_dir.stat().st_mode) == 0o700
-            assert stat.S_IMODE(perm_db.stat().st_mode) == 0o600
-        assert (str(perm_dir.resolve()), 0o700) in chmod_calls
-        assert (str(perm_db.resolve()), 0o600) in chmod_calls
-    finally:
-        if perm_store is not None:
-            perm_store.close()
-        perm_cp.close()
-
-    # 7. SqliteCheckpointSaver явно отклоняет type='pickle'
-    pickle_db = tmp_path / "pickle_check.sqlite3"
-    p_cp = SqliteCheckpointSaver(pickle_db)
-    try:
-        with sqlite3.connect(pickle_db) as raw_conn:
+        with closing(pg_support.connect(pickle_db)) as raw_conn, raw_conn:
             raw_conn.execute(
                 """
                 INSERT INTO checkpoints (
                     thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id,
                     type, checkpoint, metadata_type, metadata
-                ) VALUES ('t-pkl', '', '1', NULL, 'pickle', X'800495', 'json', X'7b7d')
+                ) VALUES ('t-pkl', '', '1', NULL, 'pickle', decode('800495', 'hex'), 'json', decode('7b7d', 'hex'))
                 """
             )
             raw_conn.commit()
@@ -2138,9 +2116,9 @@ def test_resume_draft_after_admit_read_error_and_turn_isolation(tmp_path: Path) 
     transfer_intent = (
         '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"40.00"}'
     )
-    db_file = tmp_path / "resume_draft.sqlite3"
-    cp = SqliteCheckpointSaver(db_file)
-    store = SqliteBankOperationStore(db_file)
+    db_file = tmp_path / "resume_draft"
+    cp = PostgresCheckpointSaver(db_file)
+    store = PostgresBankOperationStore(db_file)
     try:
         # 1. Сбой чтения на первом admit оставляет draft; повторный resume завершает операцию и обновляет checkpoint
         bank = FakeBankService()
@@ -2242,11 +2220,11 @@ def test_fencing_expected_attempt_and_open_window_reconcile(
     tmp_path: Path,
 ) -> None:
     """Проверяет fencing expected_attempt против split-brain и сохранение uncertain в окне < 305s."""
-    # 1. Проверка fencing на InMemoryBankOperationStore и SqliteBankOperationStore
-    sqlite_path = tmp_path / "fencing.sqlite3"
-    stores: list[InMemoryBankOperationStore | SqliteBankOperationStore] = [
+    # 1. Проверка fencing на InMemoryBankOperationStore и PostgresBankOperationStore
+    postgres_path = tmp_path / "fencing"
+    stores: list[InMemoryBankOperationStore | PostgresBankOperationStore] = [
         InMemoryBankOperationStore(),
-        SqliteBankOperationStore(sqlite_path),
+        PostgresBankOperationStore(postgres_path),
     ]
     try:
         for idx, store in enumerate(stores):
@@ -2304,8 +2282,8 @@ def test_fencing_expected_attempt_and_open_window_reconcile(
             assert notify_calls == before
 
         # 2. Split-brain: медленный воркер 1 (attempt=1) перехвачен воркером 2 (attempt=2) после lease 60s
-        race_db = tmp_path / "split_brain.sqlite3"
-        race_store = SqliteBankOperationStore(race_db)
+        race_db = tmp_path / "split_brain"
+        race_store = PostgresBankOperationStore(race_db)
         try:
             transfer_intent = (
                 '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"30.00"}'
@@ -2343,9 +2321,9 @@ def test_fencing_expected_attempt_and_open_window_reconcile(
                 assert slow_entered.wait(timeout=3.0)
 
                 stale_120 = (datetime.now(UTC) - timedelta(seconds=120)).isoformat()
-                with sqlite3.connect(race_db) as raw_conn:
+                with closing(pg_support.connect(race_db)) as raw_conn, raw_conn:
                     raw_conn.execute(
-                        "UPDATE bank_operations SET updated_at = ? WHERE operation_id = ?",
+                        "UPDATE bank_operations SET updated_at = %s WHERE operation_id = %s",
                         (stale_120, split_op_id),
                     )
                     raw_conn.commit()
@@ -2369,8 +2347,8 @@ def test_fencing_expected_attempt_and_open_window_reconcile(
             race_store.close()
 
         # 3. Открытое окно < 305s при захвате из executing/reconciling сохраняет uncertain на 400/404 и GET
-        open_db = tmp_path / "open_window.sqlite3"
-        open_store = SqliteBankOperationStore(open_db)
+        open_db = tmp_path / "open_window"
+        open_store = PostgresBankOperationStore(open_db)
         try:
             open_bank = FakeBankService()
             sup_open = Supervisor(
@@ -2391,9 +2369,9 @@ def test_fencing_expected_attempt_and_open_window_reconcile(
                 connection_id=open_bank.connection_id,
             )
             ts_120 = (datetime.now(UTC) - timedelta(seconds=120)).isoformat()
-            with sqlite3.connect(open_db) as raw_conn:
+            with closing(pg_support.connect(open_db)) as raw_conn, raw_conn:
                 raw_conn.execute(
-                    "UPDATE bank_operations SET updated_at = ? WHERE operation_id = ?", (ts_120, open_op_id)
+                    "UPDATE bank_operations SET updated_at = %s WHERE operation_id = %s", (ts_120, open_op_id)
                 )
                 raw_conn.commit()
             open_bank.mutation_error = BankServiceRejectionError("не найдено", status_code=404)
@@ -2410,7 +2388,7 @@ def test_fencing_expected_attempt_and_open_window_reconcile(
             assert res_404["status"] == "operation_uncertain"
             first_attempt = open_store.get(open_op_id)
             assert first_attempt.status == "uncertain"
-            with SqliteBankOperationStore(open_db) as reopened_store:
+            with PostgresBankOperationStore(open_db) as reopened_store:
                 second = BankGraph().reconcile_operation(
                     open_op_id,
                     context=BankRuntimeContext(
@@ -2424,9 +2402,9 @@ def test_fencing_expected_attempt_and_open_window_reconcile(
                 assert second["status"] == "operation_uncertain"
                 assert reopened_store.get(open_op_id).pending_request_until == first_attempt.pending_request_until
 
-            with sqlite3.connect(open_db) as raw_conn:
+            with closing(pg_support.connect(open_db)) as raw_conn, raw_conn:
                 raw_conn.execute(
-                    "UPDATE bank_operations SET pending_request_until = ? WHERE operation_id = ?",
+                    "UPDATE bank_operations SET pending_request_until = %s WHERE operation_id = %s",
                     ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(), open_op_id),
                 )
             after_deadline = BankGraph().reconcile_operation(
@@ -2459,8 +2437,8 @@ def test_fencing_expected_attempt_and_open_window_reconcile(
                 draft_hash=fr_rec.draft_hash,
                 connection_id=open_bank.connection_id,
             )
-            with sqlite3.connect(open_db) as raw_conn:
-                raw_conn.execute("UPDATE bank_operations SET updated_at = ? WHERE operation_id = ?", (ts_120, fr_op_id))
+            with closing(pg_support.connect(open_db)) as raw_conn, raw_conn:
+                raw_conn.execute("UPDATE bank_operations SET updated_at = %s WHERE operation_id = %s", (ts_120, fr_op_id))
                 raw_conn.commit()
             res_fr_open = BankGraph().reconcile_operation(
                 fr_op_id,
@@ -2477,16 +2455,16 @@ def test_fencing_expected_attempt_and_open_window_reconcile(
             open_store.close()
     finally:
         for item in stores:
-            if isinstance(item, SqliteBankOperationStore):
+            if isinstance(item, PostgresBankOperationStore):
                 item.close()
 
 
 def _expire_post_window(path: Path, operation_id: str) -> str:
     """Переводит окно отправки тестовой операции в прошлое без ожидания таймера."""
     expired = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
-    with closing(sqlite3.connect(path)) as connection, connection:
+    with closing(pg_support.connect(path)) as connection, connection:
         connection.execute(
-            "UPDATE bank_operations SET pending_request_until = ? WHERE operation_id = ?",
+            "UPDATE bank_operations SET pending_request_until = %s WHERE operation_id = %s",
             (expired, operation_id),
         )
     return expired
@@ -2494,7 +2472,7 @@ def _expire_post_window(path: Path, operation_id: str) -> str:
 
 def test_freeze_timeout_stays_uncertain_until_late_state_confirms_result(tmp_path: Path) -> None:
     """Проверяет окно до POST и завершает операцию только после подтверждающего GET."""
-    path = tmp_path / "freeze_timeout.sqlite3"
+    path = tmp_path / "freeze_timeout"
     client_id = "client-1"
     thread_id = "t-freeze-timeout"
 
@@ -2503,7 +2481,7 @@ def test_freeze_timeout_stays_uncertain_until_late_state_confirms_result(tmp_pat
 
         def freeze_card(self, card_id: str) -> BankCardActionResult:
             """Проверяет дедлайн в отдельном соединении перед отправкой в адаптер."""
-            with SqliteBankOperationStore(path) as observer:
+            with PostgresBankOperationStore(path) as observer:
                 record = observer.get_by_thread(thread_id)
                 assert record is not None and record.pending_request_until is not None
                 assert record.status == "executing"
@@ -2512,7 +2490,7 @@ def test_freeze_timeout_stays_uncertain_until_late_state_confirms_result(tmp_pat
 
     bank = _ObserveFreezeBank()
     bank.mutation_error = BankServiceAmbiguousError("таймаут")
-    with SqliteBankOperationStore(path) as store:
+    with PostgresBankOperationStore(path) as store:
         model = StubBankModel('{"action":"freeze_card","card_id":"card-1"}')
         supervisor = Supervisor(model, bank_service=bank, operation_store=store)
         pending = supervisor.run("Заморозь карту", client_id=client_id, thread_id=thread_id)
@@ -2526,7 +2504,7 @@ def test_freeze_timeout_stays_uncertain_until_late_state_confirms_result(tmp_pat
         assert first_record is not None and first_record.pending_request_until is not None
 
     bank.mutation_error = None
-    with SqliteBankOperationStore(path) as store:
+    with PostgresBankOperationStore(path) as store:
         supervisor = Supervisor(None, bank_service=bank, operation_store=store)
         for _ in range(2):
             assert supervisor.reconcile_operation(operation_id=operation_id, client_id=client_id).status == (
@@ -2549,7 +2527,7 @@ def test_freeze_timeout_stays_uncertain_until_late_state_confirms_result(tmp_pat
 
 def test_timed_out_retry_post_extends_window_but_definite_refusals_do_not(tmp_path: Path) -> None:
     """Проверяет повтор после тайм-аута, неизменность окна при 404 и возврат одной квитанции."""
-    path = tmp_path / "transfer_retry_timeout.sqlite3"
+    path = tmp_path / "transfer_retry_timeout"
     client_id = "client-1"
     thread_id = "t-transfer-retry-timeout"
     initial_result: BankTransferResult | None = None
@@ -2570,7 +2548,7 @@ def test_timed_out_retry_post_extends_window_but_definite_refusals_do_not(tmp_pa
     model = StubBankModel(
         '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"40.00"}'
     )
-    with SqliteBankOperationStore(path) as store:
+    with PostgresBankOperationStore(path) as store:
         supervisor = Supervisor(model, bank_service=bank, operation_store=store)
         pending = supervisor.run("Переведи 40", client_id=client_id, thread_id=thread_id)
         assert pending.confirmation is not None
@@ -2588,7 +2566,7 @@ def test_timed_out_retry_post_extends_window_but_definite_refusals_do_not(tmp_pa
         assert datetime.fromisoformat(retry_record.pending_request_until) > datetime.now(UTC)
 
     bank.mutation_error = BankServiceRejectionError("не найдено", status_code=404)
-    with SqliteBankOperationStore(path) as store:
+    with PostgresBankOperationStore(path) as store:
         supervisor = Supervisor(None, bank_service=bank, operation_store=store)
         for _ in range(2):
             assert supervisor.reconcile_operation(operation_id=operation_id, client_id=client_id).status == (
@@ -2632,23 +2610,16 @@ def test_definite_refusal_on_initial_post_remains_terminal() -> None:
     assert bank.accounts[0].balance == Decimal("1000.00")
 
 
-@pytest.mark.parametrize("store_type", [SqliteBankOperationStore, SqliteCheckpointSaver])
-def test_sqlite_closes_connection_when_permissions_fail(
+@pytest.mark.parametrize("store_type", [PostgresBankOperationStore, PostgresCheckpointSaver])
+def test_postgres_close_is_idempotent(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    store_type: type[SqliteBankOperationStore] | type[SqliteCheckpointSaver],
+    store_type: type[PostgresBankOperationStore] | type[PostgresCheckpointSaver],
 ) -> None:
-    """Закрывает файловый дескриптор даже при неудачной проверке прав файла SQLite."""
-    store = store_type(tmp_path / "runtime.sqlite3")
-
-    def deny_permissions(_path: Path) -> None:
-        """Имитирует отказ файловой системы при выставлении прав."""
-        raise PermissionError("chmod")
-
-    monkeypatch.setattr("src.agent_runtime.shared.sqlite_utils._restrict_sqlite_files", deny_permissions)
-    with pytest.raises(PermissionError, match="chmod"):
-        store.close()
-    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+    """Повторное закрытие хранилища безопасно и не оставляет активного соединения."""
+    store = store_type(tmp_path / "runtime")
+    store.close()
+    store.close()
+    with pytest.raises(postgres.PostgresError):
         store._conn.execute("SELECT 1")
 
 
@@ -2697,9 +2668,9 @@ def test_uncertain_card_reference_stays_out_of_bank_execution(message: str, dest
 )
 def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tmp_path: Path, copied_card: str) -> None:
     """Маскирует скопированный PAN в промптах, чекпоинте и завершённом журнале операций."""
-    db_file = tmp_path / "pan_full_clean.sqlite3"
-    cp = SqliteCheckpointSaver(db_file)
-    store = SqliteBankOperationStore(db_file)
+    db_file = tmp_path / "pan_full_clean"
+    cp = PostgresCheckpointSaver(db_file)
+    store = PostgresBankOperationStore(db_file)
     try:
         bank = FakeBankService()
         raw_card = "4276999900001111"
@@ -2733,7 +2704,7 @@ def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tm
         assert draft.execution_params["description"] == f"На {mask}"
         assert draft.confirmation["recipient"] == mask
 
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(pg_support.connect(db_file)) as conn:
             blob_rows = conn.execute(
                 "SELECT blob FROM checkpoint_blobs WHERE blob IS NOT NULL AND type != 'empty'"
             ).fetchall()
@@ -2748,7 +2719,7 @@ def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tm
             assert copied_card.encode("utf-8") not in writes
             assert mask.encode("utf-8") not in blobs
             draft_row = conn.execute(
-                "SELECT execution_params_json FROM bank_operations WHERE operation_id = ?",
+                "SELECT execution_params_json FROM bank_operations WHERE operation_id = %s",
                 (op_id,),
             ).fetchone()
             assert draft_row is not None and str(draft_row[0]).startswith("PENC1:")
@@ -2762,9 +2733,9 @@ def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tm
         completed_rec = store.get(op_id)
         assert completed_rec is not None and completed_rec.execution_params["destination"] == mask
 
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(pg_support.connect(db_file)) as conn:
             params_row = conn.execute(
-                "SELECT execution_params_json FROM bank_operations WHERE operation_id = ?",
+                "SELECT execution_params_json FROM bank_operations WHERE operation_id = %s",
                 (op_id,),
             ).fetchone()
             assert params_row is not None and str(params_row[0]).startswith("PENC1:")
@@ -2786,9 +2757,9 @@ def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tm
         )
         rejected_rec = store.get(rej_op_id)
         assert rejected_rec is not None and rejected_rec.execution_params["destination"] == mask
-        with closing(sqlite3.connect(db_file)) as conn:
+        with closing(pg_support.connect(db_file)) as conn:
             rej_row = conn.execute(
-                "SELECT execution_params_json FROM bank_operations WHERE operation_id = ?",
+                "SELECT execution_params_json FROM bank_operations WHERE operation_id = %s",
                 (rej_op_id,),
             ).fetchone()
             assert rej_row is not None and str(rej_row[0]).startswith("PENC1:")
@@ -2820,15 +2791,8 @@ def test_pan_elimination_from_checkpoints_execution_params_phone_and_receipts(tm
     assert "4276********9012" in r_data["description"]
 
 
-def test_sqlite_uri_and_misc_edges(tmp_path: Path) -> None:
-    """Проверяет запрет SQLite URI и ограничения валюты и периода."""
-
-    for bad_uri in ("file::memory:?cache=shared", f"file:{tmp_path / 'bad.sqlite3'}"):
-        with pytest.raises(ValueError, match="file:"):
-            SqliteBankOperationStore(bad_uri)
-        with pytest.raises(ValueError, match="file:"):
-            SqliteCheckpointSaver(bad_uri)
-
+def test_currency_and_statement_period_edges() -> None:
+    """Проверяет ограничения валюты и периода."""
     # 4. Порядок проверок автоплатежа: валюта проверяется раньше capabilities
     bank = FakeBankService()
     res_curr_first = Supervisor(
@@ -2858,12 +2822,12 @@ def test_sqlite_uri_and_misc_edges(tmp_path: Path) -> None:
 
 
 def test_supervisor_run_and_resume_thread_serialization(tmp_path: Path) -> None:
-    """Сериализует конкурентные run и resume на отдельных экземплярах файловых хранилищ SQLite."""
-    db_file = tmp_path / "run_resume_race.sqlite3"
-    cp = SqliteCheckpointSaver(db_file)
-    store = SqliteBankOperationStore(db_file)
-    other_cp = SqliteCheckpointSaver(db_file)
-    other_store = SqliteBankOperationStore(db_file)
+    """Сериализует конкурентные run и resume на отдельных экземплярах хранилищ PostgreSQL."""
+    db_file = tmp_path / "run_resume_race"
+    cp = PostgresCheckpointSaver(db_file)
+    store = PostgresBankOperationStore(db_file)
+    other_cp = PostgresCheckpointSaver(db_file)
+    other_store = PostgresBankOperationStore(db_file)
     try:
         events: list[str] = []
         transfer_entered = threading.Event()

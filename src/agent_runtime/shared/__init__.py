@@ -1,4 +1,4 @@
-"""Предоставляет общие примитивы TLS/PKI, моделей, Vertex AI и SQLite для подграфов рантайма."""
+"""Предоставляет общие примитивы TLS/PKI, моделей, Vertex AI и PostgreSQL для подграфов рантайма."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "LoadedMtlsMaterials": (".http_pki", "LoadedMtlsMaterials"),
     "ModelCallError": (".models", "ModelCallError"),
     "Route": (".models", "Route"),
-    "SqliteCheckpointSaver": (".sqlite_checkpointer", "SqliteCheckpointSaver"),
+    "PostgresCheckpointSaver": (".postgres_checkpointer", "PostgresCheckpointSaver"),
     "VertexModel": (".vertex", "VertexModel"),
     "VertexModelConfig": (".vertex", "VertexModelConfig"),
     "certificate_is_current": (".http_pki", "certificate_is_current"),
     "extract_media_type": (".http_pki", "extract_media_type"),
     "load_mtls_materials": (".http_pki", "load_mtls_materials"),
-    "lock_sqlite_thread": (".thread_lock", "lock_sqlite_thread"),
+    "lock_postgres_thread": (".thread_lock", "lock_postgres_thread"),
     "read_limited_identity_body": (".http_pki", "read_limited_identity_body"),
     "rsa_pss_padding": (".http_pki", "rsa_pss_padding"),
     "validate_https_origin": (".http_pki", "validate_https_origin"),
@@ -29,13 +29,13 @@ __all__ = [
     "LoadedMtlsMaterials",
     "ModelCallError",
     "Route",
-    "SqliteCheckpointSaver",
+    "PostgresCheckpointSaver",
     "VertexModel",
     "VertexModelConfig",
     "certificate_is_current",
     "extract_media_type",
     "load_mtls_materials",
-    "lock_sqlite_thread",
+    "lock_postgres_thread",
     "read_limited_identity_body",
     "rsa_pss_padding",
     "validate_https_origin",

@@ -54,7 +54,7 @@ from .shared.models import (
     validate_approval,
     validate_identifier,
 )
-from .shared.sqlite_checkpointer import SqliteCheckpointSaver
+from .shared.postgres_checkpointer import PostgresCheckpointSaver
 from .shared.vertex import _default_route_schema
 from .tools.connections import ConnectionRegistry
 from .tools.contracts import ToolDomain
@@ -273,7 +273,7 @@ class Supervisor:
             if inferred_db_path is not None and str(inferred_db_path).strip() not in ("", ":memory:"):
                 self._privacy_engine = PrivacyEngine.from_db_path(inferred_db_path)
             else:
-                self._privacy_engine = PrivacyEngine.ephemeral()
+                self._privacy_engine = PrivacyEngine.for_runtime()
             self._owns_privacy_engine = True
             self._privacy_finalizer = weakref.finalize(self, self._privacy_engine.close)
 
@@ -469,7 +469,7 @@ class Supervisor:
         try:
             file_lock = (
                 self._checkpointer.lock_thread(thread_id)
-                if isinstance(self._checkpointer, SqliteCheckpointSaver)
+                if isinstance(self._checkpointer, PostgresCheckpointSaver)
                 else nullcontext()
             )
             with file_lock:

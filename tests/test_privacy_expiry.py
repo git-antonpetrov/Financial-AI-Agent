@@ -3,7 +3,7 @@
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import sqlite3
+from tests import pg_support
 
 import pytest
 
@@ -28,7 +28,7 @@ def test_expiry_and_reissue_after_reopen(tmp_path: Path) -> None:
     with PrivacyStore(path) as store:
         stale = _issue(store, expiry=(datetime.now(UTC) - timedelta(hours=1)).isoformat())
         assert store.verify_token(stale.token, principal=_OWNER) is None
-    with PrivacyStore(path) as store, closing(sqlite3.connect(path)) as db:
+    with PrivacyStore(path) as store, closing(pg_support.connect(path)) as db:
         assert db.execute("SELECT count(*) FROM privacy_mappings").fetchone()[0] == 0
         issued = _issue(store)
         assert issued.token != stale.token
@@ -45,7 +45,7 @@ def test_expiry_and_reissue_after_reopen(tmp_path: Path) -> None:
 def test_expiry_cannot_be_extended_by_sql(tmp_path: Path) -> None:
     """Подмена срока действия нарушает привязку шифротекста."""
     path = tmp_path / "runtime.db"
-    with PrivacyStore(path) as store, closing(sqlite3.connect(path)) as db:
+    with PrivacyStore(path) as store, closing(pg_support.connect(path)) as db:
         token = _issue(store).token
         db.execute("UPDATE privacy_mappings SET expires_at='2099-01-01T00:00:00+00:00'")
         db.commit()
@@ -56,7 +56,7 @@ def test_expiry_cannot_be_extended_by_sql(tmp_path: Path) -> None:
 def test_pending_binding_retains_only_its_token(tmp_path: Path) -> None:
     """Привязка с кириллическими идентификаторами удерживает запись до сверки."""
     path = tmp_path / "runtime.db"
-    with PrivacyStore(path) as store, closing(sqlite3.connect(path)) as db:
+    with PrivacyStore(path) as store, closing(pg_support.connect(path)) as db:
         token = _issue(store).token
         details = dict(
             operation_id="operation", client_id="клиент", thread_id="диалог",
@@ -65,8 +65,14 @@ def test_pending_binding_retains_only_its_token(tmp_path: Path) -> None:
         store.create_draft_binding(**details, tokens=[token])
         assert store.delete_scope(_OWNER) == 0
         assert store.consume_draft_binding(**details).consumed
-        db.execute("CREATE TABLE bank_operations (operation_id TEXT, status TEXT)")
-        db.execute("INSERT INTO bank_operations VALUES ('operation', 'uncertain')")
+        db.execute("""
+            INSERT INTO bank_operations (
+                operation_id,thread_id,client_id,action,connection_id,environment,idempotency_key,
+                draft_hash,execution_params_json,display_json,confirmation_json,supports_idempotency,
+                supports_reconcile,status,attempt_count,created_at,expires_at,updated_at
+            ) VALUES ('operation','thread','alice','transfer','bank','test','key','hash','{}','{}','{}',
+                      1,1,'uncertain',1,'now','later','now')
+        """)
         db.execute("UPDATE privacy_draft_bindings SET expires_at='2000-01-01T00:00:00+00:00'")
         db.commit()
         assert store.delete_scope(_OWNER) == 0

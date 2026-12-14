@@ -45,7 +45,7 @@ def test_outgoing_sdk_payload(
     model = vertex.VertexModel(vertex.VertexModelConfig(project="sandbox", model="vertex_ai/gemini-test"))
     monkeypatch.setattr(model._sdk, "completion", capture)
     principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "dialog")
-    engine = PrivacyEngine.ephemeral()
+    engine = PrivacyEngine.for_runtime()
     raw = "Счёт 40817810000000000001, телефон +7 999 123-45-67, почта synthetic@example.org"
     try:
         safe = engine.depersonalize_text(raw, principal=principal).text

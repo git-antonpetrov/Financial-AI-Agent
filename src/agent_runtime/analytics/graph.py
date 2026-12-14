@@ -7,7 +7,6 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 import re
-import sqlite3
 from typing import Any, TypedDict
 import weakref
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 from pydantic import ValidationError
 
+from ..shared.postgres import PostgresError
 from ..adapters.analytics import (
     AnalyticsBankSourceAdapter,
     AnalyticsDigitalSourceAdapter,
@@ -205,10 +205,10 @@ class AnalyticsRuntime:
         if self._privacy_engine is not None:
             return self._privacy_engine
         raw_db_path = getattr(self._store, "db_path", None)
-        if raw_db_path is not None and str(raw_db_path).strip() not in ("", ":memory:"):
+        if raw_db_path is not None and str(raw_db_path).strip():
             engine = PrivacyEngine.from_db_path(raw_db_path)
         else:
-            engine = PrivacyEngine.ephemeral()
+            engine = PrivacyEngine.for_runtime()
         self._privacy_engine = engine
         self._owns_privacy_engine = True
         self._privacy_finalizer = weakref.finalize(self, engine.close)
@@ -760,7 +760,7 @@ class AnalyticsRuntime:
                 history_to=snapshot.history_to,
                 payload=payload,
             )
-        except sqlite3.Error:
+        except PostgresError:
             notes.append("Не удалось сохранить снимок этого источника.")
         status = "fresh"
         if snapshot.gaps:

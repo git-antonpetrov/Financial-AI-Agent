@@ -1,4 +1,4 @@
-"""Реализует инициализацию ключа ПДн, шифрование состояния и SQLite-хранилище соответствий."""
+"""Реализует инициализацию ключа ПДн, шифрование состояния и PostgreSQL-хранилище соответствий."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import sqlite3
 import stat
 import threading
 import time
@@ -23,7 +22,7 @@ from typing import Any
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from ..shared import sqlite_utils
+from ..shared import postgres
 from .errors import PrivacyBindingError, PrivacyKeyError, PrivacyStorageError
 from .models import (
     TOKEN_REGEX,
@@ -63,23 +62,6 @@ _KEY_LOCKS_GUARD = threading.Lock()
 _KEY_LOCKS: dict[str, threading.RLock] = {}
 _KEY_LOCK_DEPTH: dict[str, int] = {}
 _KEY_LOCK_FDS: dict[str, int] = {}
-
-
-def _is_memory_db_spec(db_path: str | Path) -> bool:
-    """Определяет, задаёт ли путь или URI SQLite базу данных исключительно в оперативной памяти."""
-    raw = str(db_path).strip()
-    lower = raw.lower()
-    if raw == ":memory:":
-        return True
-    if lower.startswith("file:"):
-        body = lower[5:]
-        path_part, _, query_part = body.partition("?")
-        if path_part == ":memory:":
-            return True
-        query_params = [param.strip() for param in query_part.split("&") if param.strip()]
-        if "mode=memory" in query_params:
-            return True
-    return False
 
 
 def _canonical_json_value(value: Any) -> Any:
@@ -137,7 +119,7 @@ def _validate_directory_security(directory: Path, *, create_missing: bool) -> No
         for item in reversed(missing_dirs):
             try:
                 item.mkdir(mode=0o700, exist_ok=True)
-                if sqlite_utils._should_restrict_directory(item, existed_before=False):
+                if postgres._should_restrict_directory(item, existed_before=False):
                     os.chmod(item, 0o700)
             except OSError as exc:
                 raise PrivacyKeyError("Не удалось создать защищённый каталог ключа ПДн.") from exc
@@ -254,7 +236,7 @@ class PrivacyKeyring:
 
         Аргументы:
             master_key: Исходный 32-байтный мастер-ключ.
-            key_file: Путь к файлу ключа для файловой БД либо ``None``.
+            key_file: Путь к файлу ключа либо ``None``.
             is_ephemeral: Признак эфемерного ключа исключительно в памяти.
 
         Возвращает:
@@ -286,21 +268,19 @@ class PrivacyKeyring:
         return cls.from_master_key(secrets.token_bytes(_MASTER_KEY_SIZE), key_file=None, is_ephemeral=True)
 
     @staticmethod
-    def resolve_key_path(db_path: Path | None, *, key_file: str | Path | None = None) -> Path | None:
-        """Определяет путь к файлу ключа для файловой БД или возвращает ``None`` для БД в памяти.
+    def resolve_key_path(db_path: Path, *, key_file: str | Path | None = None) -> Path:
+        """Определяет путь к локальному файлу ключа PostgreSQL.
 
         Аргументы:
-            db_path: Канонический путь к файлу SQLite либо ``None`` для ``:memory:``.
+            db_path: Базовый путь файлов ключей.
             key_file: Явный путь к файлу ключа из параметров вызова.
 
         Возвращает:
-            Путь ``Path`` к файлу ключа либо ``None`` для эфемерной БД в памяти.
+            Путь к файлу ключа.
 
         Вызывает:
             PrivacyKeyError: Передан пустой путь либо переменная ``AGENT_RUNTIME_PRIVACY_KEY_FILE`` пуста.
         """
-        if db_path is None:
-            return None
         if key_file is not None:
             if isinstance(key_file, Path) and not key_file.parts:
                 raise PrivacyKeyError("Передан пустой путь к файлу ключа ПДн.")
@@ -503,13 +483,11 @@ class PrivacyKeyring:
 class StateCipher:
     """Шифрует и расшифровывает прикладное состояние с привязкой к таблице, ключу и клиенту."""
 
-    def __init__(self, state_enc_key: bytes, *, legacy_compat: bool = False) -> None:
+    def __init__(self, state_enc_key: bytes) -> None:
         """Инициализирует AEAD-шифр ``AESGCM`` подключом ``state_enc``.
 
         Аргументы:
             state_enc_key: 32-байтный ключ шифрования прикладного состояния.
-            legacy_compat: Разрешать ли безопасное чтение унаследованных незашифрованных JSON-строк
-                этапа 1 для БД, существовавших до инициализации ``privacy_keys``.
 
         Вызывает:
             PrivacyStorageError: Ключ шифрования имеет неверный тип или длину.
@@ -517,12 +495,6 @@ class StateCipher:
         if not isinstance(state_enc_key, bytes) or len(state_enc_key) != _MASTER_KEY_SIZE:
             raise PrivacyStorageError("Некорректный ключ шифрования состояния ПДн.")
         self._aead = AESGCM(state_enc_key)
-        self._legacy_compat = bool(legacy_compat)
-
-    @property
-    def legacy_compat(self) -> bool:
-        """Сообщает, открыта ли БД в режиме совместимости с унаследованными записями этапа 1."""
-        return self._legacy_compat
 
     @staticmethod
     def _build_aad(*, table: str, row_key: str, client_id: str) -> bytes:
@@ -676,13 +648,6 @@ class StateCipher:
         Вызывает:
             PrivacyStorageError: Ошибка расшифровки, проверки AAD или разбора JSON.
         """
-        if self._legacy_compat and isinstance(token, str) and not token.startswith(_TEXT_CIPHER_PREFIX):
-            stripped = token.lstrip()
-            if stripped.startswith(("{", "[")):
-                try:
-                    return json.loads(token)
-                except json.JSONDecodeError as exc:
-                    raise PrivacyStorageError("Повреждённый унаследованный JSON в состоянии SQLite.") from exc
         text = self.decrypt_text(token, table=table, row_key=row_key, client_id=client_id)
         try:
             return json.loads(text)
@@ -691,67 +656,30 @@ class StateCipher:
 
 
 class PrivacyStore:
-    """Хранит зашифрованные соответствия токенов ПДн и привязки подтверждений в SQLite."""
+    """Хранит зашифрованные соответствия токенов ПДн и привязки подтверждений в PostgreSQL."""
 
     def __init__(
         self,
-        db_path: str | Path | sqlite3.Connection = ":memory:",
+        db_path: str | Path | postgres.Connection | None = None,
         *,
         key_file: str | Path | None = None,
-        conn: sqlite3.Connection | None = None,
+        conn: postgres.Connection | None = None,
     ) -> None:
-        """Открывает или подключает SQLite, инициализирует ``PrivacyKeyring`` и создаёт таблицы.
-
-        Аргументы:
-            db_path: Путь к файлу SQLite, ``:memory:``, SQLite memory URI или готовое соединение.
-            key_file: Явный путь к файлу ключа ПДн для файловой БД.
-            conn: Необязательное существующее соединение ``sqlite3.Connection``.
-
-        Побочные эффекты:
-            Создаёт таблицы ``privacy_keys``, ``privacy_mappings`` и ``privacy_draft_bindings``,
-            а для файловой БД также файл ключа и файл блокировки.
-
-        Вызывает:
-            PrivacyKeyError: Нарушена целостность, права доступа или конфигурация файла ключа.
-            PrivacyStorageError: Не удалось открыть или инициализировать хранилище SQLite.
-        """
+        """Открывает хранилище и сверяет ключ с проверочным значением в PostgreSQL."""
         self._lock = threading.RLock()
         self._closed = False
-        self._owns_conn = False
-
-        external_conn: sqlite3.Connection | None = conn
-        if isinstance(db_path, sqlite3.Connection):
-            external_conn = db_path
-
-        if external_conn is not None:
-            self._conn = external_conn
-            self._owns_conn = False
-            self._db_path = self._inspect_connection_db_path(external_conn)
-            self._is_memory = self._db_path is None
-        else:
-            self._is_memory = _is_memory_db_spec(db_path)
-            if self._is_memory:
-                self._db_path = None
-            else:
-                try:
-                    self._db_path = sqlite_utils._resolve_file_db_path(db_path)
-                except ValueError as exc:
-                    raise PrivacyStorageError("Неподдерживаемый путь или URI базы данных ПДн.") from exc
-
-            # Проверяем конфигурацию пути к ключу до создания файла БД на диске.
-            resolved_key_file = PrivacyKeyring.resolve_key_path(self._db_path, key_file=key_file)
-            self._conn = self._open_connection(db_path, is_memory=self._is_memory)
-            self._owns_conn = True
-
-        if external_conn is not None:
-            resolved_key_file = PrivacyKeyring.resolve_key_path(self._db_path, key_file=key_file)
-
-        self._key_path = resolved_key_file
-        self._legacy_compat = False
+        if isinstance(db_path, postgres.Connection):
+            conn, db_path = db_path, None
+        self._db_path = Path(db_path or postgres.state_locator())
+        self._key_path = PrivacyKeyring.resolve_key_path(self._db_path, key_file=key_file)
+        self._owns_conn = conn is None
         try:
-            self._configure_connection()
-            self._keyring, self._legacy_compat = self._initialize_schema_and_keyring()
-            self._state_cipher = StateCipher(self._keyring.state_enc_key, legacy_compat=self._legacy_compat)
+            self._conn = conn or postgres.open_postgres(self._db_path)
+        except postgres.PostgresError as exc:
+            raise PrivacyStorageError("Не удалось открыть хранилище ПДн.") from exc
+        try:
+            self._keyring = self._initialize_keyring()
+            self._state_cipher = StateCipher(self._keyring.state_enc_key)
             self._mapping_aead = AESGCM(self._keyring.enc_key)
             self._binding_aead = AESGCM(self._keyring.enc_key)
             self.purge_expired()
@@ -761,131 +689,27 @@ class PrivacyStore:
                 self._closed = True
             raise
 
-    @staticmethod
-    def _inspect_connection_db_path(conn: sqlite3.Connection) -> Path | None:
-        """Определяет файловый путь подключённой БД SQLite или ``None`` для базы в памяти."""
-        try:
-            rows = conn.execute("PRAGMA database_list").fetchall()
-        except sqlite3.Error as exc:
-            raise PrivacyStorageError("Не удалось определить параметры переданного соединения SQLite.") from exc
-        for row in rows:
-            name = row[1] if len(row) > 1 else ""
-            file_path = row[2] if len(row) > 2 else ""
-            if name == "main":
-                if not file_path:
-                    return None
-                return Path(file_path).resolve()
-        return None
-
-    @staticmethod
-    def _open_connection(db_path: str | Path, *, is_memory: bool) -> sqlite3.Connection:
-        """Открывает соединение SQLite через ``sqlite_utils`` либо memory URI."""
-        raw = str(db_path).strip()
-        try:
-            if is_memory and raw != ":memory:":
-                return sqlite3.connect(
-                    raw,
-                    uri=True,
-                    check_same_thread=False,
-                    timeout=30.0,
-                    isolation_level=None,
-                )
-            return sqlite_utils._open_sqlite(db_path)
-        except (OSError, ValueError, sqlite3.Error) as exc:
-            raise PrivacyStorageError("Не удалось открыть базу данных хранилища ПДн.") from exc
-
-    def _configure_connection(self) -> None:
-        """Применяет обязательные настройки изоляции, блокировок и устойчивости SQLite."""
-        try:
-            self._conn.row_factory = sqlite3.Row
-            self._conn.execute("PRAGMA mmap_size = 0")
-            self._conn.execute("PRAGMA busy_timeout = 5000")
-            self._conn.execute("PRAGMA synchronous = FULL")
-            if self._db_path is not None:
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-        except sqlite3.Error as exc:
-            raise PrivacyStorageError("Не удалось настроить параметры безопасности SQLite.") from exc
-
     @contextmanager
-    def _write_tx(self) -> Iterator[sqlite3.Connection]:
-        """Выполняет запись внутри короткой исключительной транзакции ``BEGIN IMMEDIATE``."""
+    def _write_tx(self) -> Iterator[postgres.Connection]:
+        """Сериализует назначение токенов и однократное потребление привязок."""
         with self._lock:
             if self._closed:
                 raise PrivacyStorageError("Хранилище ПДн уже закрыто.")
             try:
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("BEGIN IMMEDIATE")
-            except sqlite3.Error as exc:
-                raise PrivacyStorageError("Не удалось начать транзакцию записи в хранилище ПДн.") from exc
-            try:
+                self._conn.begin_write("privacy")
                 yield self._conn
-                sqlite_utils._restrict_sqlite_files(self._db_path)
-                self._conn.execute("COMMIT")
-                sqlite_utils._restrict_sqlite_files(self._db_path)
+                self._conn.commit()
             except BaseException:
-                sqlite_utils._rollback_if_active(self._conn)
+                postgres._rollback_if_active(self._conn)
                 raise
 
-    @staticmethod
-    def _detect_preexisting_legacy_rows(db: sqlite3.Connection) -> bool:
-        """Проверяет до создания ``privacy_keys``, содержит ли БД незашифрованные строки этапа 1."""
-        tables = {
-            str(row[0])
-            for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-        }
-        if "privacy_keys" in tables:
-            return False
-        checks: tuple[tuple[str, str], ...] = (
-            ("checkpoints", "SELECT 1 FROM checkpoints WHERE type != 'pickle' AND type NOT LIKE 'enc:v1:%' LIMIT 1"),
-            ("bank_operations", "SELECT 1 FROM bank_operations WHERE execution_params_json NOT LIKE 'PENC1:%' LIMIT 1"),
-            ("invest_operations", "SELECT 1 FROM invest_operations WHERE payload NOT LIKE 'PENC1:%' LIMIT 1"),
-            (
-                "invest_strategy_versions",
-                "SELECT 1 FROM invest_strategy_versions WHERE payload NOT LIKE 'PENC1:%' LIMIT 1",
-            ),
-            ("digital_operations", "SELECT 1 FROM digital_operations WHERE payload NOT LIKE 'PENC1:%' LIMIT 1"),
-            ("digital_dialog_context", "SELECT 1 FROM digital_dialog_context WHERE payload NOT LIKE 'PENC1:%' LIMIT 1"),
-            ("analytics_snapshots", "SELECT 1 FROM analytics_snapshots WHERE payload NOT LIKE 'PENC1:%' LIMIT 1"),
-            ("analytics_dialog_state", "SELECT 1 FROM analytics_dialog_state WHERE payload NOT LIKE 'PENC1:%' LIMIT 1"),
-        )
-        for table_name, sql in checks:
-            if table_name in tables:
-                if db.execute(sql).fetchone() is not None:
-                    return True
-        return False
-
-    def _initialize_schema_and_keyring(self) -> tuple[PrivacyKeyring, bool]:
-        """Создаёт таблицы и атомарно сверяет либо инициализирует ключ ПДн и режим совместимости."""
-        if self._is_memory or self._key_path is None:
-            keyring = PrivacyKeyring.ephemeral()
-            with self._write_tx() as db:
-                has_legacy = self._detect_preexisting_legacy_rows(db)
-                self._ensure_schema_in_tx(db)
-                existing = db.execute(
-                    "SELECT kdf_version, verifier_hex, legacy_compat FROM privacy_keys WHERE key_id = ?",
-                    (_PRIMARY_KEY_ID,),
-                ).fetchone()
-                if existing is None:
-                    db.execute(
-                        "INSERT INTO privacy_keys (key_id, kdf_version, verifier_hex, created_at, legacy_compat) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        (
-                            _PRIMARY_KEY_ID,
-                            _KDF_VERSION,
-                            keyring.verifier_hex,
-                            sqlite_utils._now_iso(),
-                            1 if has_legacy else 0,
-                        ),
-                    )
-                    return keyring, has_legacy
-                return keyring, bool(existing["legacy_compat"])
-
+    def _initialize_keyring(self) -> PrivacyKeyring:
+        """Атомарно сверяет либо инициализирует ключ ПДн."""
         with PrivacyKeyring.acquire_lock(self._key_path):
             with self._write_tx() as db:
-                has_legacy = self._detect_preexisting_legacy_rows(db)
-                self._ensure_schema_in_tx(db)
+                db.execute("INSERT INTO privacy_sequence VALUES (1, 0) ON CONFLICT DO NOTHING")
                 existing = db.execute(
-                    "SELECT kdf_version, verifier_hex, legacy_compat FROM privacy_keys WHERE key_id = ?",
+                    "SELECT kdf_version, verifier_hex FROM privacy_keys WHERE key_id = %s",
                     (_PRIMARY_KEY_ID,),
                 ).fetchone()
                 if existing is not None:
@@ -895,7 +719,7 @@ class PrivacyStore:
                     keyring = PrivacyKeyring.from_master_key(master_key, key_file=self._key_path, is_ephemeral=False)
                     if not hmac.compare_digest(keyring.verifier_hex, str(existing["verifier_hex"])):
                         raise PrivacyKeyError("Ключ файла не соответствует проверочному значению в базе ПДн.")
-                    return keyring, bool(existing["legacy_compat"])
+                    return keyring
 
                 if self._key_path.exists() or self._key_path.is_symlink():
                     master_key = PrivacyKeyring.load_existing_key(self._key_path)
@@ -904,81 +728,16 @@ class PrivacyStore:
 
                 keyring = PrivacyKeyring.from_master_key(master_key, key_file=self._key_path, is_ephemeral=False)
                 db.execute(
-                    "INSERT INTO privacy_keys (key_id, kdf_version, verifier_hex, created_at, legacy_compat) "
-                    "VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO privacy_keys (key_id, kdf_version, verifier_hex, created_at) "
+                    "VALUES (%s, %s, %s, %s)",
                     (
                         _PRIMARY_KEY_ID,
                         _KDF_VERSION,
                         keyring.verifier_hex,
-                        sqlite_utils._now_iso(),
-                        1 if has_legacy else 0,
+                        postgres._now_iso(),
                     ),
                 )
-                return keyring, has_legacy
-
-    @staticmethod
-    def _ensure_schema_in_tx(db: sqlite3.Connection) -> None:
-        """Создаёт необходимые таблицы и индексы внутри текущей открытой транзакции."""
-        for statement in (
-            """
-            CREATE TABLE IF NOT EXISTS privacy_keys (
-                key_id TEXT PRIMARY KEY,
-                kdf_version INTEGER NOT NULL,
-                verifier_hex TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                legacy_compat INTEGER NOT NULL DEFAULT 0
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS privacy_mappings (
-                owner_client_id TEXT NOT NULL,
-                scope TEXT NOT NULL,
-                scope_id TEXT NOT NULL,
-                category TEXT NOT NULL,
-                seq INTEGER NOT NULL,
-                token TEXT NOT NULL,
-                lookup_hmac TEXT NOT NULL,
-                ciphertext BLOB NOT NULL,
-                created_at TEXT NOT NULL,
-                expires_at TEXT,
-                PRIMARY KEY (owner_client_id, scope, scope_id, token),
-                UNIQUE (owner_client_id, scope, scope_id, category, lookup_hmac)
-            )
-            """,
-            """
-            CREATE INDEX IF NOT EXISTS idx_privacy_mappings_seq
-            ON privacy_mappings (owner_client_id, scope, scope_id, category, seq)
-            """,
-            "CREATE INDEX IF NOT EXISTS privacy_expiry ON privacy_mappings (expires_at)",
-            "CREATE TABLE IF NOT EXISTS privacy_sequence (id INTEGER PRIMARY KEY, seq INTEGER NOT NULL)",
-            "INSERT OR IGNORE INTO privacy_sequence VALUES (1, 0)",
-            """
-            CREATE TABLE IF NOT EXISTS privacy_refs (
-                token TEXT NOT NULL,
-                operation_id TEXT NOT NULL,
-                PRIMARY KEY (token, operation_id)
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS privacy_draft_bindings (
-                operation_id TEXT PRIMARY KEY,
-                client_id TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                domain TEXT NOT NULL,
-                draft_hash TEXT NOT NULL,
-                details_digest TEXT NOT NULL,
-                ciphertext BLOB NOT NULL,
-                binding_mac TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                consumed INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            )
-            """,
-        ):
-            db.execute(statement)
-        cols = {str(row["name"]) for row in db.execute("PRAGMA table_info(privacy_keys)").fetchall()}
-        if "legacy_compat" not in cols:
-            db.execute("ALTER TABLE privacy_keys ADD COLUMN legacy_compat INTEGER NOT NULL DEFAULT 0")
+                return keyring
 
     @property
     def keyring(self) -> PrivacyKeyring:
@@ -991,17 +750,13 @@ class PrivacyStore:
         return self._state_cipher
 
     def close(self) -> None:
-        """Закрывает соединение SQLite, если оно принадлежит экземпляру хранилища."""
+        """Закрывает соединение PostgreSQL, если оно принадлежит экземпляру хранилища."""
         with self._lock:
             if self._closed:
                 return
-            try:
-                if self._db_path is not None:
-                    sqlite_utils._restrict_sqlite_files(self._db_path)
-            finally:
-                if self._owns_conn:
-                    self._conn.close()
-                self._closed = True
+            if self._owns_conn:
+                self._conn.close()
+            self._closed = True
 
     def __enter__(self) -> "PrivacyStore":
         """Поддерживает контекстный менеджер ``with`` для безопасного закрытия хранилища."""
@@ -1020,7 +775,7 @@ class PrivacyStore:
         category: EntityCategory,
         canonical_key: str,
     ) -> str:
-        """Вычисляет слепой поисковый HMAC-индекс без сохранения открытого текста в SQLite."""
+        """Вычисляет слепой поисковый HMAC-индекс без сохранения открытого текста в PostgreSQL."""
         payload = json.dumps(
             ["v1", owner_client_id, scope, scope_id, category.value, canonical_key],
             ensure_ascii=False,
@@ -1092,7 +847,7 @@ class PrivacyStore:
         )
         return nonce + self._mapping_aead.encrypt(nonce, payload, aad)
 
-    def _decrypt_mapping_row(self, row: sqlite3.Row) -> TokenRecord:
+    def _decrypt_mapping_row(self, row: postgres.Row) -> TokenRecord:
         """Расшифровывает и проверяет целостность строки таблицы ``privacy_mappings``."""
         owner_client_id = str(row["owner_client_id"])
         scope = str(row["scope"])
@@ -1151,20 +906,18 @@ class PrivacyStore:
         """Проверяет, истёк ли срок действия записи в часовом поясе UTC."""
         if expires_at is None:
             return False
-        parsed = sqlite_utils._parse_iso_utc(expires_at)
+        parsed = postgres._parse_iso_utc(expires_at)
         if parsed is None:
             return True
         current = now if now is not None else datetime.now(UTC)
         return parsed <= current
 
     @staticmethod
-    def _release_expired_refs(db: sqlite3.Connection, now: str) -> None:
+    def _release_expired_refs(db: postgres.Connection, now: str) -> None:
         """Снимает удержание после истечения согласия, кроме поручений, требующих сверки."""
-        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        keep = ["SELECT operation_id FROM privacy_draft_bindings WHERE expires_at > ?"]
+        keep = ["SELECT operation_id FROM privacy_draft_bindings WHERE expires_at > %s"]
         for table in ("bank_operations", "invest_operations", "digital_operations"):
-            if table in tables:
-                keep.append(
+            keep.append(
                     f"SELECT operation_id FROM {table} "
                     "WHERE status IN ('executing','sending','uncertain','reconciling')"
                 )
@@ -1172,22 +925,22 @@ class PrivacyStore:
 
     def purge_expired(self) -> int:
         """Удаляет истёкшие соответствия без активных обязательств, возвращает число удалений."""
-        now = sqlite_utils._now_iso()
+        now = postgres._now_iso()
         with self._write_tx() as db:
-            if db.execute("SELECT 1 FROM privacy_mappings WHERE expires_at <= ? LIMIT 1", (now,)).fetchone() is None:
+            if db.execute("SELECT 1 FROM privacy_mappings WHERE expires_at <= %s LIMIT 1", (now,)).fetchone() is None:
                 return 0
             self._release_expired_refs(db, now)
             return db.execute(
-                "DELETE FROM privacy_mappings WHERE expires_at <= ? AND token NOT IN (SELECT token FROM privacy_refs)",
+                "DELETE FROM privacy_mappings WHERE expires_at <= %s AND token NOT IN (SELECT token FROM privacy_refs)",
                 (now,),
             ).rowcount
 
     def delete_scope(self, principal: PrivacyPrincipal) -> int:
         """Очищает область владельца, оставляя ссылки незавершённых операций до сверки."""
         with self._write_tx() as db:
-            self._release_expired_refs(db, sqlite_utils._now_iso())
+            self._release_expired_refs(db, postgres._now_iso())
             return db.execute(
-                "DELETE FROM privacy_mappings WHERE owner_client_id=? AND scope=? AND scope_id=? "
+                "DELETE FROM privacy_mappings WHERE owner_client_id=%s AND scope=%s AND scope_id=%s "
                 "AND token NOT IN (SELECT token FROM privacy_refs)",
                 (principal.owner_client_id, principal.scope.value, principal.scope_id),
             ).rowcount
@@ -1214,7 +967,7 @@ class PrivacyStore:
             Запись ``TokenRecord`` с выпущенным или переиспользованным токеном.
 
         Вызывает:
-            PrivacyStorageError: Категория не подлежит хранению, аргументы пусты или сбой SQLite.
+            PrivacyStorageError: Категория не подлежит хранению, аргументы пусты или сбой PostgreSQL.
         """
         tag = CATEGORY_TO_TAG.get(category)
         if tag is None:
@@ -1226,7 +979,7 @@ class PrivacyStore:
 
         normalized_expires = (datetime.now(UTC) + _MAPPING_LIFETIME).isoformat()
         if expires_at is not None:
-            parsed_exp = sqlite_utils._parse_iso_utc(expires_at)
+            parsed_exp = postgres._parse_iso_utc(expires_at)
             if parsed_exp is None:
                 raise PrivacyStorageError("Некорректный формат времени expires_at.")
             normalized_expires = parsed_exp.isoformat()
@@ -1250,13 +1003,13 @@ class PrivacyStore:
                     SELECT owner_client_id, scope, scope_id, category, seq, token,
                            lookup_hmac, ciphertext, created_at, expires_at
                     FROM privacy_mappings
-                    WHERE owner_client_id = ? AND scope = ? AND scope_id = ?
-                      AND category = ? AND lookup_hmac = ?
+                    WHERE owner_client_id = %s AND scope = %s AND scope_id = %s
+                      AND category = %s AND lookup_hmac = %s
                     """,
                     (principal.owner_client_id, scope_str, principal.scope_id, category.value, lookup_hmac),
                 ).fetchone()
-            except sqlite3.Error as exc:
-                raise PrivacyStorageError("Ошибка чтения соответствия токена ПДн из SQLite.") from exc
+            except postgres.PostgresError as exc:
+                raise PrivacyStorageError("Ошибка чтения соответствия токена ПДн из PostgreSQL.") from exc
             if cached_row is not None and not self._is_expired(cached_row["expires_at"]):
                 expected_mac = self._compute_token_mac8(
                     owner_client_id=principal.owner_client_id,
@@ -1278,8 +1031,8 @@ class PrivacyStore:
                     SELECT owner_client_id, scope, scope_id, category, seq, token,
                            lookup_hmac, ciphertext, created_at, expires_at
                     FROM privacy_mappings
-                    WHERE owner_client_id = ? AND scope = ? AND scope_id = ?
-                      AND category = ? AND lookup_hmac = ?
+                    WHERE owner_client_id = %s AND scope = %s AND scope_id = %s
+                      AND category = %s AND lookup_hmac = %s
                     """,
                     (principal.owner_client_id, scope_str, principal.scope_id, category.value, lookup_hmac),
                 ).fetchone()
@@ -1299,13 +1052,13 @@ class PrivacyStore:
                             raise PrivacyStorageError("Повреждён HMAC-тег сохранённого токена.")
                         return self._decrypt_mapping_row(row)
 
-                    self._release_expired_refs(db, sqlite_utils._now_iso())
-                    if db.execute("SELECT 1 FROM privacy_refs WHERE token=?", (row["token"],)).fetchone():
+                    self._release_expired_refs(db, postgres._now_iso())
+                    if db.execute("SELECT 1 FROM privacy_refs WHERE token=%s", (row["token"],)).fetchone():
                         raise PrivacyStorageError("Истёкший токен удерживается для сверки операции.")
                     db.execute(
                         """
                         DELETE FROM privacy_mappings
-                        WHERE owner_client_id = ? AND scope = ? AND scope_id = ? AND token = ?
+                        WHERE owner_client_id = %s AND scope = %s AND scope_id = %s AND token = %s
                         """,
                         (principal.owner_client_id, scope_str, principal.scope_id, str(row["token"])),
                     )
@@ -1333,13 +1086,13 @@ class PrivacyStore:
                     canonical_key=canonical_key,
                     expires_at=normalized_expires,
                 )
-                created_at = sqlite_utils._now_iso()
+                created_at = postgres._now_iso()
                 db.execute(
                     """
                     INSERT INTO privacy_mappings (
                         owner_client_id, scope, scope_id, category, seq, token,
                         lookup_hmac, ciphertext, created_at, expires_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         principal.owner_client_id,
@@ -1365,10 +1118,10 @@ class PrivacyStore:
                     created_at=created_at,
                     expires_at=normalized_expires,
                 )
-        except sqlite3.Error as exc:
-            raise PrivacyStorageError("Не удалось сохранить соответствие токена ПДн в SQLite.") from exc
+        except postgres.PostgresError as exc:
+            raise PrivacyStorageError("Не удалось сохранить соответствие токена ПДн в PostgreSQL.") from exc
 
-    def _verify_token_row(self, token: str, *, principal: PrivacyPrincipal) -> tuple[TokenRecord, sqlite3.Row] | None:
+    def _verify_token_row(self, token: str, *, principal: PrivacyPrincipal) -> tuple[TokenRecord, postgres.Row] | None:
         """Проверяет токен в рамках одного принципала и возвращает запись и строку БД либо ``None``."""
         match = TOKEN_REGEX.fullmatch(token)
         if match is None:
@@ -1391,12 +1144,12 @@ class PrivacyStore:
                     SELECT owner_client_id, scope, scope_id, category, seq, token,
                            lookup_hmac, ciphertext, created_at, expires_at
                     FROM privacy_mappings
-                    WHERE owner_client_id = ? AND scope = ? AND scope_id = ? AND token = ?
+                    WHERE owner_client_id = %s AND scope = %s AND scope_id = %s AND token = %s
                     """,
                     (principal.owner_client_id, scope_str, principal.scope_id, token),
                 ).fetchone()
-            except sqlite3.Error as exc:
-                raise PrivacyStorageError("Ошибка чтения соответствия токена из SQLite.") from exc
+            except postgres.PostgresError as exc:
+                raise PrivacyStorageError("Ошибка чтения соответствия токена из PostgreSQL.") from exc
 
         if row is None:
             return None
@@ -1437,7 +1190,7 @@ class PrivacyStore:
             Расшифрованную запись ``TokenRecord`` либо ``None``, если токен невалиден или чужой.
 
         Вызывает:
-            PrivacyStorageError: Повреждение либо подмена зашифрованной строки в SQLite.
+            PrivacyStorageError: Повреждение либо подмена зашифрованной строки в PostgreSQL.
         """
         if not isinstance(token, str) or TOKEN_REGEX.fullmatch(token) is None:
             return None
@@ -1586,7 +1339,7 @@ class PrivacyStore:
                 raise PrivacyBindingError(f"Поле {label} привязки операции должно быть непустой строкой.")
 
         if expires_at is not None:
-            parsed_exp = sqlite_utils._parse_iso_utc(expires_at)
+            parsed_exp = postgres._parse_iso_utc(expires_at)
             if parsed_exp is None:
                 raise PrivacyBindingError("Некорректный формат времени истечения привязки.")
             resolved_expires = parsed_exp.isoformat()
@@ -1617,7 +1370,7 @@ class PrivacyStore:
         token_digests: dict[str, str] = {}
         token_meta: dict[str, dict[str, str]] = {}
         for tok in unique_tokens:
-            verified_pair: tuple[TokenRecord, sqlite3.Row] | None = None
+            verified_pair: tuple[TokenRecord, postgres.Row] | None = None
             for cand in candidate_principals:
                 verified_pair = self._verify_token_row(tok, principal=cand)
                 if verified_pair is not None:
@@ -1670,7 +1423,7 @@ class PrivacyStore:
             domain=domain,
         )
         ciphertext = nonce + self._binding_aead.encrypt(nonce, sealed_payload, aad)
-        created_at = sqlite_utils._now_iso()
+        created_at = postgres._now_iso()
 
         try:
             with self._write_tx() as db:
@@ -1680,7 +1433,7 @@ class PrivacyStore:
                         INSERT INTO privacy_draft_bindings (
                             operation_id, client_id, thread_id, domain, draft_hash,
                             details_digest, ciphertext, binding_mac, expires_at, consumed, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s)
                         """,
                         (
                             operation_id,
@@ -1700,11 +1453,11 @@ class PrivacyStore:
                         owner = PrivacyPrincipal(client_id, scope, meta["scope_id"])
                         if self._verify_token_row(tok, principal=owner) is None:
                             raise PrivacyBindingError("До фиксации операции соответствие утратило силу.")
-                        db.execute("INSERT INTO privacy_refs VALUES (?, ?)", (tok, operation_id))
-                except sqlite3.IntegrityError as exc:
+                        db.execute("INSERT INTO privacy_refs VALUES (%s, %s)", (tok, operation_id))
+                except postgres.IntegrityError as exc:
                     raise PrivacyBindingError("Привязка черновика для этой операции уже существует.") from exc
-        except sqlite3.Error as exc:
-            raise PrivacyStorageError("Не удалось сохранить привязку черновика в SQLite.") from exc
+        except postgres.PostgresError as exc:
+            raise PrivacyStorageError("Не удалось сохранить привязку черновика в PostgreSQL.") from exc
 
         return PrivacyDraftBinding(
             operation_id=operation_id,
@@ -1770,7 +1523,7 @@ class PrivacyStore:
                     SELECT operation_id, client_id, thread_id, domain, draft_hash,
                            details_digest, ciphertext, binding_mac, expires_at, consumed
                     FROM privacy_draft_bindings
-                    WHERE operation_id = ?
+                    WHERE operation_id = %s
                     """,
                     (operation_id,),
                 ).fetchone()
@@ -1870,7 +1623,7 @@ class PrivacyStore:
 
                 if consume:
                     cursor = db.execute(
-                        "UPDATE privacy_draft_bindings SET consumed = 1 WHERE operation_id = ? AND consumed = 0",
+                        "UPDATE privacy_draft_bindings SET consumed = 1 WHERE operation_id = %s AND consumed = 0",
                         (operation_id,),
                     )
                     if cursor.rowcount != 1:
@@ -1889,8 +1642,8 @@ class PrivacyStore:
                     consumed=bool(was_consumed or consume),
                     read_only=expired or was_consumed,
                 )
-        except sqlite3.Error as exc:
-            raise PrivacyStorageError("Ошибка проверки привязки подтверждаемой операции в SQLite.") from exc
+        except postgres.PostgresError as exc:
+            raise PrivacyStorageError("Ошибка проверки привязки подтверждаемой операции в PostgreSQL.") from exc
 
     def consume_draft_binding(
         self,

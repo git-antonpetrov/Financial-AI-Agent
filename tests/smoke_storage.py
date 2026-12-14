@@ -19,7 +19,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-DB = "financial_agent"
+DB = "admin_db"
+LEGACY_DB = "financial_agent"
 OWNER = "bootstrap_test"
 DOCUMENTS = """
 CREATE TABLE documents (
@@ -78,16 +79,17 @@ def docker(*args: str, environment: dict[str, str] | None = None, failure: str =
 
 
 class Cluster:
-    """Управляет кластером с отдельным одноразовым томом и тремя случайными паролями."""
+    """Управляет кластером с отдельным одноразовым томом и четырьмя случайными паролями."""
 
-    def __init__(self, stack: ExitStack, certs: Path) -> None:
+    def __init__(self, stack: ExitStack, certs: Path, network: str = "none") -> None:
         self.service = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf8"))["services"][
             "postgres-db"
         ]
         self.volume = docker("volume", "create")
         stack.callback(docker, "volume", "rm", self.volume)
+        self.network = network
         self.certs = certs
-        self.passwords = {name: secrets.token_hex(32) for name in (OWNER, "admin_app", "vector_app")}
+        self.passwords = {name: secrets.token_hex(32) for name in (OWNER, "admin_app", "vector_app", "runtime_app")}
         self.container = ""
         stack.callback(self.stop)
 
@@ -98,22 +100,32 @@ class Cluster:
             docker("rm", self.container)
             self.container = ""
 
-    def start(self, *, legacy: bool = False) -> None:
+    def start(self, *, legacy: bool = False, expected_error: str = "") -> None:
         """Поднимает исходный образ либо запускает штатную обёртку с параметрами из Compose."""
-        env = {"POSTGRES_USER": OWNER, "POSTGRES_DB": DB, "POSTGRES_PASSWORD": self.passwords[OWNER]}
+        env = {
+            "POSTGRES_USER": OWNER,
+            "POSTGRES_DB": LEGACY_DB if legacy else DB,
+            "POSTGRES_PASSWORD": self.passwords[OWNER],
+        }
         args = [
             "--network",
-            "none",
+            self.network,
             "--add-host",
             "postgres-db:127.0.0.1",
             "-v",
             f"{self.volume}:/var/lib/postgresql/data",
         ]
+        if self.network != "none":
+            args.extend(["--network-alias", "postgres-db"])
         command = []
         if not legacy:
-            env.update(ADMIN_DB_PASSWORD=self.passwords["admin_app"], VECTOR_DB_PASSWORD=self.passwords["vector_app"])
+            env.update(
+                ADMIN_DB_PASSWORD=self.passwords["admin_app"],
+                VECTOR_DB_PASSWORD=self.passwords["vector_app"],
+                RUNTIME_DB_PASSWORD=self.passwords["runtime_app"],
+            )
             for mount in self.service["volumes"]:
-                if mount.startswith("./src/storage/postgres/"):
+                if mount.startswith(("./src/storage/postgres/", "./src/agent_runtime/shared/migrations:")):
                     args.extend(["-v", f"{ROOT / mount.split(':')[0]}:{mount.split(':')[1]}:ro"])
             entrypoint, *params = self.service["entrypoint"]
             args.extend(["-v", f"{self.certs}:/certs:ro", "--entrypoint", entrypoint])
@@ -124,9 +136,17 @@ class Cluster:
         deadline = time.monotonic() + 65
         while time.monotonic() < deadline:
             if docker("inspect", "-f", "{{.State.Running}}", self.container) != "true":
+                if expected_error:
+                    logs = subprocess.run(
+                        ["docker", "logs", self.container], capture_output=True, timeout=15, check=True
+                    )
+                    if expected_error.encode() in logs.stderr:
+                        return
                 raise RuntimeError("PostgreSQL остановился до готовности")
             # Временный сервер миграции доступен только через Unix-сокет.
             if docker("exec", self.container, "sh", "-c", "pg_isready -q -h 127.0.0.1 && echo ok || true") == "ok":
+                if expected_error:
+                    raise RuntimeError("PostgreSQL открыл TCP при конфликте миграции")
                 return
             time.sleep(0.5)
         raise TimeoutError("PostgreSQL не открыл порт в изолированном контейнере")
@@ -174,6 +194,30 @@ class Cluster:
         """Проверяет сохранённые данные, последовательности, TLS и границы роли индексатора."""
         assert self.sql("SELECT value FROM system_settings WHERE id=1") == "retained"
         assert self.sql("INSERT INTO system_settings(value) VALUES ('next') RETURNING id").isdigit()
+        assert self.sql("SELECT count(*) FROM pg_database WHERE datname='financial_agent'") == "0"
+        self.sql("SELECT 1", "runtime_app", failure="rejects connection")
+        for user in ("admin_app", "vector_app"):
+            self.sql("SELECT 1", user, database="runtime_db", failure="rejects connection")
+        runtime = {"user": "runtime_app", "database": "runtime_db"}
+        assert self.sql("SELECT version FROM security.schema_migrations ORDER BY version", **runtime) == "1\n2"
+        assert self.sql(
+            "SELECT bool_and(has_sequence_privilege(pg_get_serial_sequence(tbl, col), 'UPDATE')) "
+            "FROM (VALUES ('operations.bank_operations', 'seq'), ('analytics.analytics_snapshots', 'id')) ids(tbl, col)",
+            **runtime,
+        ) == "t"
+        assert self.sql(
+            "BEGIN; LOCK TABLE runtime_nonces IN SHARE ROW EXCLUSIVE MODE; "
+            "INSERT INTO runtime_nonces VALUES ('nonce', 1) RETURNING expires; ROLLBACK", **runtime
+        ) == "1"
+        for statement in (
+            "CREATE TABLE security.unwanted(id int)",
+            "CREATE TEMP TABLE unwanted(id int)",
+            "CREATE SCHEMA unwanted",
+            "DELETE FROM security.schema_migrations",
+            "INSERT INTO security.schema_migrations VALUES (3)",
+            "DELETE FROM security.sqlite_imports",
+        ):
+            self.sql(statement, **runtime, failure="permission denied")
         self.sql("SELECT 1", OWNER, failure="rejects connection")
         self.sql("SELECT 1", mode="disable", failure="rejects connection")
         self.sql("SELECT 1", database="postgres", failure="rejects connection")
@@ -206,9 +250,9 @@ def main() -> None:
             cluster = Cluster(stack, certs)
             if legacy:
                 cluster.start(legacy=True)
-                cluster.sql(DOCUMENTS, OWNER, mode="socket")
-                cluster.sql("CREATE ROLE bank_app LOGIN", OWNER, mode="socket")
-                cluster.sql("CREATE DATABASE bank_db", OWNER, mode="socket")
+                cluster.sql(DOCUMENTS, OWNER, database=LEGACY_DB, mode="socket")
+                cluster.sql("CREATE ROLE bank_app LOGIN", OWNER, database=LEGACY_DB, mode="socket")
+                cluster.sql("CREATE DATABASE bank_db", OWNER, database=LEGACY_DB, mode="socket")
                 cluster.sql(
                     "CREATE TABLE archive(id int); INSERT INTO archive VALUES (42)",
                     OWNER,
@@ -218,11 +262,12 @@ def main() -> None:
                 cluster.stop()
             cluster.start()
             if not legacy:
-                assert cluster.sql("SELECT count(*) FROM pg_database WHERE datname LIKE '%_db'") == "0"
+                assert cluster.sql("SELECT count(*) FROM pg_database WHERE datname LIKE '%_db'") == "2"
                 cluster.sql(DOCUMENTS)
             asyncio.run(grant_vector_access(cluster))
             cluster.verify()
             cluster.stop()
+            cluster.passwords["runtime_app"] = secrets.token_hex(32)
             cluster.passwords["vector_app"] = secrets.token_hex(32)
             cluster.start()
             cluster.verify()
@@ -233,8 +278,18 @@ def main() -> None:
                 )
                 assert cluster.sql("SELECT id FROM archive", OWNER, database="bank_db", mode="socket") == "42"
                 cluster.sql("SELECT 1", database="bank_db", failure="rejects connection")
+            if legacy:
+                cluster.sql("CREATE DATABASE financial_agent", OWNER, mode="socket")
+                error = "Проверь исходную и целевую административные базы"
+            else:
+                cluster.sql(
+                    "INSERT INTO security.schema_migrations VALUES (3)", OWNER, database="runtime_db", mode="socket"
+                )
+                error = "Несовместимая версия схемы runtime_db"
             cluster.stop()
-            print("PASS", "migration" if legacy else "clean", "and restart", flush=True)
+            cluster.start(expected_error=error)
+            cluster.stop()
+            print("PASS", "migration" if legacy else "clean", "and restart, rejected conflict", flush=True)
 
 
 if __name__ == "__main__":

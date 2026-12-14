@@ -8,7 +8,6 @@ import hashlib
 import logging
 import os
 from pathlib import Path
-import sqlite3
 import stat
 import time
 from typing import Any
@@ -30,7 +29,7 @@ from src.common.connector_wire import (
     verify_request,
 )
 
-from .shared.sqlite_utils import _open_sqlite
+from .shared import postgres
 
 _LOG = logging.getLogger("agent_runtime.external")
 
@@ -64,15 +63,6 @@ class ExternalGateway:
         self._directory = directory
         self._writes = writes
         self._state = state
-        with closing(_open_sqlite(state)) as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS connector_versions ("
-                "kind TEXT PRIMARY KEY, revision INTEGER NOT NULL, digest TEXT NOT NULL)"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS connector_sends ("
-                "operation_id TEXT PRIMARY KEY, binding TEXT NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0)"
-            )
 
     @classmethod
     def from_env(cls) -> ExternalGateway | None:
@@ -89,7 +79,7 @@ class ExternalGateway:
         return cls(
             key=key,
             directory=Path(os.getenv("AGENT_RUNTIME_CONNECTOR_DIR", "/app/connectors")),
-            state=os.getenv("AGENT_RUNTIME_STATE_DB", "").strip(),
+            state=postgres.state_locator(),
             writes=flag == "true",
         )
 
@@ -122,12 +112,12 @@ class ExternalGateway:
         """Атомарно запрещает откат и подмену принятой ревизии, в том числе после перезапуска."""
         snapshot = verify_catalog(self._exchange(kind, "list_tools"), kind, self._key)
         revision = snapshot.catalog.revision
-        with closing(_open_sqlite(self._state)) as db:
-            db.execute("PRAGMA synchronous=FULL")
+        with closing(postgres.open_postgres(self._state)) as db:
             accepted = db.execute(
-                "INSERT INTO connector_versions(kind,revision,digest) VALUES(?,?,?) "
+                "INSERT INTO connector_versions(kind,revision,digest) VALUES(%s,%s,%s) "
                 "ON CONFLICT(kind) DO UPDATE SET revision=excluded.revision,digest=excluded.digest "
-                "WHERE excluded.revision>revision OR (excluded.revision=revision AND excluded.digest=digest)",
+                "WHERE excluded.revision>connector_versions.revision "
+                "OR (excluded.revision=connector_versions.revision AND excluded.digest=connector_versions.digest)",
                 (kind, revision, snapshot.digest),
             )
             if accepted.rowcount != 1:
@@ -141,7 +131,7 @@ class ExternalGateway:
         for kind in KINDS:
             try:
                 snapshot = self._load(kind)
-            except (ValueError, OSError, httpx.HTTPError, sqlite3.Error):
+            except (ValueError, OSError, httpx.HTTPError, postgres.PostgresError):
                 _LOG.debug("connector_catalog_unavailable kind=%s", kind)
                 continue
             for tool in _snapshot_tools(snapshot, client_id, self._writes):
@@ -165,16 +155,15 @@ class ExternalGateway:
         binding = hashlib.sha256(canonical_json(request.model_dump(
             include={"tool_id", "client_id", "provider_id", "connection_id", "digest"}
         ))).hexdigest()
-        with closing(_open_sqlite(self._state)) as db:
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+        with closing(postgres.open_postgres(self._state)) as db:
+            db.begin_write("connectors")
             if not db.execute(
-                "SELECT 1 FROM connector_versions WHERE kind=? AND digest=?", (kind, request.digest)
+                "SELECT 1 FROM connector_versions WHERE kind=%s AND digest=%s FOR SHARE", (kind, request.digest)
             ).fetchone():
                 raise ExternalDenied("Версия каталога изменилась.")
             if write:
                 row = db.execute(
-                    "SELECT binding,cancelled FROM connector_sends WHERE operation_id=?", (request.operation_id,)
+                    "SELECT binding,cancelled FROM connector_sends WHERE operation_id=%s", (request.operation_id,)
                 ).fetchone()
                 if row and row[0] != binding:
                     raise ExternalDenied("Привязка операции не совпадает.")
@@ -182,14 +171,15 @@ class ExternalGateway:
                     if row:
                         raise ExternalUncertain("Отправка ранее зарезервирована.")
                     db.execute(
-                        "INSERT INTO connector_sends(operation_id,binding) VALUES(?,?)", (request.operation_id, binding)
+                        "INSERT INTO connector_sends(operation_id,binding) VALUES(%s,%s)",
+                        (request.operation_id, binding),
                     )
                 elif not row:
                     raise ExternalDenied("Исходная операция не зарегистрирована.")
                 elif method == "cancel":
                     if row[1]:
                         raise ExternalUncertain("Запрос отмены ранее зарезервирован.")
-                    db.execute("UPDATE connector_sends SET cancelled=1 WHERE operation_id=?", (request.operation_id,))
+                    db.execute("UPDATE connector_sends SET cancelled=1 WHERE operation_id=%s", (request.operation_id,))
             db.commit()
 
     def call(
@@ -222,7 +212,7 @@ class ExternalGateway:
             if len(body) > MAX_WIRE_BYTES:
                 raise ValueError("Слишком большой запрос.")
             self._admit(tool.kind, method, request, tool.effect == "write")
-        except (ValueError, TypeError, OSError, sqlite3.Error, RecursionError):
+        except (ValueError, TypeError, OSError, postgres.PostgresError, RecursionError):
             _LOG.warning("external_call_denied")
             raise ExternalDenied("Вызов внешнего инструмента отклонён.") from None
         outcome = "uncertain"

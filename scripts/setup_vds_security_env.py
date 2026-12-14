@@ -44,7 +44,6 @@ _BCRYPT_HASH_KEYS = frozenset({"ADMIN_PASSWORD_HASH", "OPERATOR_PASSWORD_HASH", 
 _BCRYPT_HASH_RE = re.compile(r"\$2[abxy]?\$[0-9]{2}\$[./A-Za-z0-9]{53}")
 _AGENT_RUNTIME_DEFAULTS: dict[str, str] = {
     "AGENT_RUNTIME_CLIENT_ID": "",
-    "AGENT_RUNTIME_STATE_DB": "/app/var/agent_runtime.db",
     "AGENT_RUNTIME_RAG_URL": "https://admin-server.internal",
     "AGENT_RUNTIME_RAG_CA": "/app/certs/ca.crt",
     "AGENT_RUNTIME_RAG_CLIENT_CERT": "/app/certs/rag_runtime.crt",
@@ -366,6 +365,15 @@ def setup_vds(
             k, v = line_s.split("=", 1)
             env_dict[k.strip()] = v.strip().strip('"').strip("'")
 
+    legacy_path = env_dict.pop("AGENT_RUNTIME_STATE_DB", None)
+    if legacy_path and legacy_path != "/app/var/agent_runtime.db":
+        raise ValueError("Перед обновлением перенеси нестандартный AGENT_RUNTIME_STATE_DB в штатный том")
+
+    previous_db = env_dict.get("POSTGRES_DB") or "financial_agent"
+    if previous_db != "admin_db":
+        env_dict["POSTGRES_PREVIOUS_DB"] = previous_db
+    env_dict["POSTGRES_DB"] = "admin_db"
+
     env_dict["ADMIN_DOMAIN"] = resolve_admin_domain(
         "ADMIN_DOMAIN", DEFAULT_ADMIN_DOMAIN, max_length=MAX_CN_LENGTH,
         raw_value=env_dict.get("ADMIN_DOMAIN", ""),
@@ -409,6 +417,7 @@ def setup_vds(
     placeholders = {
         "POSTGRES_PASSWORD": ("change_this_strong_password_in_production", lambda: secrets.token_urlsafe(24)),
         "ADMIN_DB_PASSWORD": ("change_this_admin_db_password", lambda: secrets.token_hex(24)),
+        "RUNTIME_DB_PASSWORD": ("change_this_runtime_db_password", lambda: secrets.token_hex(24)),
         "VECTOR_DB_PASSWORD": ("change_this_vector_db_password", lambda: secrets.token_hex(24)),
         "REDIS_PASSWORD": ("change_this_redis_password", lambda: secrets.token_urlsafe(24)),
         "REDIS_VECTOR_PASSWORD": ("change_this_redis_vector_password", lambda: secrets.token_urlsafe(24)),
@@ -508,6 +517,8 @@ def setup_vds(
         if line_s and not line_s.startswith("#") and "=" in line_s:
             k, _ = line_s.split("=", 1)
             k = k.strip()
+            if k == "AGENT_RUNTIME_STATE_DB":
+                continue
             if k in env_dict:
                 output_lines.append(_format_env_assignment(k, env_dict[k]))
                 written_keys.add(k)

@@ -129,6 +129,7 @@ def test_sec10_strict_security_forbids_default_passwords():
         ("POSTGRES_PASSWORD", "change_this_strong_password_in_production"),
         ("ADMIN_DB_PASSWORD", "change_this_admin_db_password"),
         ("VECTOR_DB_PASSWORD", "change_this_vector_db_password"),
+        ("RUNTIME_DB_PASSWORD", "change_this_runtime_db_password"),
         ("BANK_DB_PASSWORD", "change_this_bank_db_password"),
         ("INVEST_DB_PASSWORD", "change_this_invest_db_password"),
         ("DIGITAL_DB_PASSWORD", "change_this_digital_db_password"),

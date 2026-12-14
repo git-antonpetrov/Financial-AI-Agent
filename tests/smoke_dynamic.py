@@ -6,6 +6,7 @@ import base64
 from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -15,6 +16,11 @@ from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import jwt
+
+if __package__:
+    from .smoke_storage import Cluster, certificates
+else:
+    from smoke_storage import Cluster, certificates
 
 _ROOT = Path(__file__).resolve().parents[1]
 # Клиент обращается через UDS. JWT и тело передаются по stdin, а не в командной строке.
@@ -29,12 +35,13 @@ with httpx.Client(transport=httpx.HTTPTransport(uds='/app/run/runtime.sock'), ba
 """
 
 
-def docker(*args: str, data: bytes | None = None) -> str:
+def docker(*args: str, data: bytes | None = None, environment: dict[str, str] | None = None) -> str:
     """Вызывает Docker из корня проекта, не передавая управление командной оболочке."""
     result = subprocess.run(
         ["docker", *args],
         cwd=_ROOT,
         input=data,
+        env={**os.environ, **(environment or {})},
         stdout=subprocess.PIPE,
         check=True,
         timeout=90,
@@ -247,9 +254,14 @@ def main() -> None:
             return volume
 
         channels = {kind: (new_volume(), new_volume()) for kind in ("api", "browser", "mcp")}
+        network = docker("network", "create", "--internal", "--subnet", "10.90.50.0/24", "pg-" + uuid4().hex)
+        stack.callback(docker, "network", "rm", network)
+        certs = base / "certs"
+        certs.mkdir()
+        certificates(certs)
+        cluster = Cluster(stack, certs, network=network)
+        cluster.start()
         common = (
-            "--network",
-            "none",
             "--read-only",
             "--cap-drop",
             "ALL",
@@ -259,9 +271,12 @@ def main() -> None:
             "/tmp:rw,noexec,nosuid",
         )
 
-        def start(*args: str) -> str:
+        def start(*args: str, core_network: bool = False) -> str:
             """Привязывает очистку к уникальному ID только что созданного контейнера."""
-            container = docker("run", "-d", *common, *args)
+            env = {"AGENT_RUNTIME_DB_PASSWORD": cluster.passwords["runtime_app"]} if core_network else {}
+            container = docker(
+                "run", "-d", "--network", network if core_network else "none", *common, *args, environment=env
+            )
             stack.callback(docker, "rm", "-f", container)
             return container
 
@@ -273,7 +288,12 @@ def main() -> None:
             "VERTEX_PROJECT=test-local",
             "MAIN_MODEL_NAME=vertex_ai/gemini-test",
             "AGENT_RUNTIME_SOCKET=/app/run/runtime.sock",
-            "AGENT_RUNTIME_STATE_DB=/app/var/runtime.db",
+            "AGENT_RUNTIME_DB_HOST=postgres-db",
+            "AGENT_RUNTIME_DB_NAME=runtime_db",
+            "AGENT_RUNTIME_DB_PORT=5432",
+            "AGENT_RUNTIME_DB_USER=runtime_app",
+            "AGENT_RUNTIME_DB_PASSWORD",
+            "AGENT_RUNTIME_DB_CA=/app/certs/ca.crt",
             "AGENT_RUNTIME_JOBS_KEY_FILE=/app/jobs-key/jobs.key",
             "AGENT_RUNTIME_PRIVACY_KEY_FILE=/app/jobs-key/privacy.key",
         ]
@@ -281,13 +301,16 @@ def main() -> None:
             *(arg for entry in env for arg in ("-e", entry)),
             *(
                 arg
-                for folder in ("run", "var", "jobs-key")
+                for folder in ("run", "jobs-key")
                 for arg in ("--tmpfs", f"/app/{folder}:uid=10001,gid=10001,mode=0700")
             ),
             *(arg for kind, (volume, _) in channels.items() for arg in ("-v", f"{volume}:/app/connectors/{kind}:ro")),
             "--mount",
             f"type=bind,src={model},dst=/app/sitecustomize.py,readonly",
+            "--mount",
+            f"type=bind,src={certs / 'ca.crt'},dst=/app/certs/ca.crt,readonly",
             runtime,
+            core_network=True,
         )
         wait_socket(core, "/app/run/runtime.sock")
         initial = identity(core)

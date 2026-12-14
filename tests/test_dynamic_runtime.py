@@ -2,6 +2,7 @@
 
 import json
 import os
+from tests import pg_support
 from pathlib import Path
 from unittest.mock import patch
 
@@ -76,11 +77,12 @@ class _Model:
 
 def _execute(**kwargs: object) -> dict:
     """Заменяет платную модель и удалённый провайдер внутри дочернего процесса."""
-    path = Path(os.environ["AGENT_RUNTIME_STATE_DB"]).with_suffix(".calls")
+    path = Path(os.environ["TEST_RUNTIME_STATE"]).with_suffix(".calls")
     with (
         patch.object(execution, "VertexModel", return_value=_Model()),
         patch.object(execution.ExternalGateway, "from_env", return_value=_Gateway(path, _tool())),
     ):
+        pg_support.use_worker_state()
         return execution.execute(**kwargs)
 
 
@@ -105,7 +107,7 @@ def test_multidomain_summary_uses_external_analytics(tmp_path: Path) -> None:
 def test_signed_decision_across_restart(issuer: Ed25519PrivateKey, monkeypatch: pytest.MonkeyPatch) -> None:
     """После неопределённого исхода повторное решение запускает только проверку статуса."""
     monkeypatch.setattr(service, "execute", _execute)
-    calls = Path(os.environ["AGENT_RUNTIME_STATE_DB"]).with_suffix(".calls")
+    calls = Path(os.environ["TEST_RUNTIME_STATE"]).with_suffix(".calls")
     with TestClient(service._create_app()) as client:
         thread = client.post(_DIALOGS, headers=_signed(issuer)).json()["thread_id"]
         path = f"{_DIALOGS}/{thread}/messages"
@@ -131,7 +133,7 @@ def test_dynamic_privacy_and_revocation(tmp_path: Path) -> None:
     """Отклоняет сырые ПДн, чужой диалог и отозванную версию до отправки."""
     gateway = _Gateway(tmp_path / "calls", _tool(write=False))
     principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "thread")
-    with PrivacyEngine.ephemeral() as privacy:
+    with PrivacyEngine.for_runtime() as privacy:
         runtime = DynamicRuntime(gateway, privacy, str(tmp_path / "state.db"))
         token = privacy.tokenize_value("+79991112233", category=EntityCategory.PHONE, principal=principal)
         for value in ("+79991112233", token):
@@ -151,14 +153,14 @@ def test_dynamic_privacy_and_revocation(tmp_path: Path) -> None:
         gateway.tool = gateway.tool.model_copy(update={"digest": "b" * 64, "version": 2})
         assert runtime.resume(**refs, principal=principal, approved=True)["status"] == "operation_rejected"
         assert len(gateway.path.read_text().splitlines()) == 1
-        assert b"79991112233" not in (tmp_path / "state.db").read_bytes()
+        assert b"79991112233" not in pg_support.dump_bytes(tmp_path / "state.db")
 
 
 def test_confirmed_cancel_and_disclosure(tmp_path: Path) -> None:
     """Отмена требует собственного решения и привязана к уже отправленной операции."""
     gateway = _Gateway(tmp_path / "calls", _tool(disclose=True))
     principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "thread")
-    with PrivacyEngine.ephemeral() as privacy:
+    with PrivacyEngine.for_runtime() as privacy:
         runtime = DynamicRuntime(gateway, privacy, str(tmp_path / "state.db"))
         token = privacy.tokenize_value("+79991112233", category=EntityCategory.PHONE, principal=principal)
         draft = runtime.run(gateway.tool, arguments={"message": token}, principal=principal, allowed_tokens=(token,))
@@ -186,7 +188,7 @@ def test_cancel_after_execution_preserves_original_result(tmp_path: Path, interr
     """Успех исходной операции при отмене не превращает саму отмену в успешную."""
     gateway = _Gateway(tmp_path / "calls", _tool())
     principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "thread")
-    with PrivacyEngine.ephemeral() as privacy:
+    with PrivacyEngine.for_runtime() as privacy:
         runtime = DynamicRuntime(gateway, privacy, str(tmp_path / "state.db"))
         draft = runtime.run(gateway.tool, arguments={"message": "test"}, principal=principal, allowed_tokens=())
         refs = {name: draft["confirmation"][name] for name in ("operation_id", "draft_hash")}
@@ -218,7 +220,7 @@ def test_catalog_failure_during_approval(tmp_path: Path, race: str) -> None:
     """При недоступном каталоге сохраняет отказ либо учитывает конкурирующее решение."""
     gateway = _Gateway(tmp_path / "calls", _tool())
     principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "thread")
-    with PrivacyEngine.ephemeral() as privacy:
+    with PrivacyEngine.for_runtime() as privacy:
         path = str(tmp_path / "state.db")
         runtime = DynamicRuntime(gateway, privacy, path)
         concurrent = DynamicRuntime(gateway, privacy, path)

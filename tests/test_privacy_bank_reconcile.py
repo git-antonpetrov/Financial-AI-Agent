@@ -2,13 +2,13 @@
 
 from contextlib import closing
 from pathlib import Path
-import sqlite3
 from unittest.mock import patch
 
 import pytest
 
 from src.agent_runtime import BankServiceAmbiguousError, InMemoryBankOperationStore, Supervisor
 from src.agent_runtime.privacy import PrivacyEngine
+from tests import pg_support
 from tests.test_agent_runtime_bank import FakeBankService, StubBankModel
 
 
@@ -23,7 +23,7 @@ from tests.test_agent_runtime_bank import FakeBankService, StubBankModel
 ])
 def test_missing_binding_blocks_retry_before_post(tmp_path: Path, intent: str, change: str) -> None:
     """При сверке перевода и автоплатежа повтор возможен только с действительным согласием."""
-    path = tmp_path / "state.db"
+    path = tmp_path / "state"
     bank = FakeBankService()
     store = InMemoryBankOperationStore()
     with closing(PrivacyEngine.from_db_path(path)) as privacy:
@@ -35,7 +35,7 @@ def test_missing_binding_blocks_retry_before_post(tmp_path: Path, intent: str, c
         result = sup.resume(thread_id="dialog", client_id="client-1", approved=True, operation_id=operation_id)
         assert result.status == "operation_uncertain"
         bank.mutation_error = None
-        with closing(sqlite3.connect(path)) as db:
+        with closing(pg_support.connect(path)) as db:
             assert db.execute(change).rowcount == 1
             db.commit()
         with patch.object(store, "try_record_post", wraps=store.try_record_post) as post:

@@ -7,15 +7,14 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import json
-import os
 from pathlib import Path
 import re
-import sqlite3
-import stat
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
+
+from src.agent_runtime.privacy.errors import PrivacyStorageError
 
 from src.agent_runtime import (
     ContractAuthor,
@@ -33,7 +32,6 @@ from src.agent_runtime.digital.models import (
     canonical_json,
     draft_digest,
 )
-from src.agent_runtime.shared import sqlite_utils
 
 
 def _draft_service() -> DigitalService:
@@ -96,7 +94,7 @@ def test_catalog_four_outcomes_and_author_blocking(
     future_sched = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0).isoformat()
 
     # 1. partial_match: 1 событие delivery_confirmed, но allow_cancel=False (шаблон разрешает только True)
-    store = DigitalStore(tmp_path / "catalog_outcomes.sqlite")
+    store = DigitalStore(tmp_path / "catalog_outcomes")
     try:
         runtime = DigitalRuntime(service, store, model)
         model.intents = [
@@ -183,7 +181,7 @@ def test_compiler_author_injection_safety_and_allow_cancel_warning(
     """Блокирует инъекции кода в авторе/сообщении, проверяет validate_code и предупреждение allow_cancel=False."""
     service = _draft_service()
     model = _DigitalScenarioModel()
-    store = DigitalStore(tmp_path / "safety.sqlite")
+    store = DigitalStore(tmp_path / "safety")
     validate_calls: list[str] = []
 
     orig_validate = __import__(
@@ -269,26 +267,10 @@ def test_compiler_author_injection_safety_and_allow_cancel_warning(
         store.close()
 
 
-def test_digital_store_restricts_sqlite_wal_files_and_protects_terminal_contracts(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Проверяет права 0o600 на -wal/-shm, неперезаписываемость финальных контрактов и canonical_json."""
-    db_path = tmp_path / "wal_perm.sqlite"
-    restrict_calls: list[Path | None] = []
-    orig_restrict = sqlite_utils._restrict_sqlite_files
-
-    def spy_restrict(target: Path | None) -> None:
-        restrict_calls.append(target)
-        orig_restrict(target)
-
-    monkeypatch.setattr(sqlite_utils, "_restrict_sqlite_files", spy_restrict)
-
-    store = DigitalStore(db_path)
+def test_digital_store_protects_terminal_contracts(tmp_path: Path) -> None:
+    """Проверяет неперезаписываемость финальных контрактов и canonical_json."""
+    store = DigitalStore(tmp_path / "contracts")
     try:
-        assert len(restrict_calls) >= 2
-        assert all(p == db_path.resolve() for p in restrict_calls)
-
         now_dt = datetime.now(UTC)
         base_op = DigitalOperation(
             operation_id="op-term-1",
@@ -304,16 +286,7 @@ def test_digital_store_restricts_sqlite_wal_files_and_protects_terminal_contract
             status="draft",
         )
         op = replace(base_op, draft_hash=draft_digest(base_op))
-        before_save_calls = len(restrict_calls)
         store.save_draft(op)
-        # transaction() вызывает _restrict_sqlite_files до COMMIT и сразу после COMMIT
-        assert len(restrict_calls) - before_save_calls >= 2
-        assert Path(f"{db_path}-wal").exists()
-        if os.name == "posix":
-            for file_path in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
-                if file_path.exists():
-                    assert stat.S_IMODE(file_path.stat().st_mode) == 0o600
-
         assert store.begin_send(op, sent_at=now_dt, nonce="n-term-1")
         store.save_contract(
             contract_id="sc-term-1",
@@ -402,27 +375,11 @@ def test_digital_store_restricts_sqlite_wal_files_and_protects_terminal_contract
         canonical_json({"amount": Decimal("Infinity")})
 
 
-def test_contract_pk_migration_isolates_receipts_by_owner(tmp_path: Path) -> None:
-    """Сохраняет квитанцию владельца при миграции и разделяет записи с одинаковым идентификатором контракта."""
-    legacy_db = tmp_path / "legacy_contracts.sqlite"
-    with closing(sqlite3.connect(legacy_db)) as conn:
-        conn.executescript(
+def test_contract_pk_isolates_receipts_by_owner(tmp_path: Path) -> None:
+    """Разделяет квитанции с одинаковым идентификатором контракта по владельцам."""
+    with closing(DigitalStore(tmp_path / "contracts")) as store:
+        store._db.execute(
             """
-            CREATE TABLE digital_contracts (
-                contract_id TEXT PRIMARY KEY,
-                operation_id TEXT NOT NULL,
-                client_id TEXT NOT NULL,
-                thread_id TEXT NOT NULL,
-                connection_id TEXT NOT NULL,
-                contract_hash TEXT NOT NULL,
-                creator_wallet_id TEXT NOT NULL,
-                receiver_wallet_id TEXT NOT NULL,
-                amount TEXT NOT NULL,
-                allow_cancel INTEGER NOT NULL,
-                status TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
             INSERT INTO digital_contracts (
                 contract_id, operation_id, client_id, thread_id, connection_id, contract_hash,
                 creator_wallet_id, receiver_wallet_id, amount, allow_cancel, status, payload, updated_at
@@ -436,17 +393,20 @@ def test_contract_pk_migration_isolates_receipts_by_owner(tmp_path: Path) -> Non
             """
         )
 
-    with closing(DigitalStore(legacy_db)) as migrated:
-        pk_info = {
-            row["name"]: int(row["pk"])
-            for row in migrated._db.execute("PRAGMA table_info(digital_contracts)").fetchall()
-            if int(row["pk"]) > 0
-        }
-        assert pk_info == {"contract_id": 1, "client_id": 2}
-        alice_row = migrated.get_contract("sc-legacy-1", client_id="alice")
+        with pytest.raises(PrivacyStorageError):
+            store.get_contract("sc-legacy-1", client_id="alice")
+        encrypted = store._state_cipher.encrypt_json(
+            {"contract_id": "sc-legacy-1", "settlement_receipt_id": "rc-1"},
+            table="digital_contracts", row_key="sc-legacy-1", client_id="alice",
+        )
+        store._db.execute(
+            "UPDATE digital_contracts SET payload=%s WHERE contract_id=%s AND client_id=%s",
+            (encrypted, "sc-legacy-1", "alice"),
+        )
+        alice_row = store.get_contract("sc-legacy-1", client_id="alice")
         assert alice_row is not None and alice_row["status"] == "executed"
         assert alice_row["payload"]["settlement_receipt_id"] == "rc-1"
-        assert migrated.get_contract("sc-legacy-1", client_id="bob") is None
+        assert store.get_contract("sc-legacy-1", client_id="bob") is None
 
         now_dt = datetime.now(UTC)
         bob_base = DigitalOperation(
@@ -463,9 +423,9 @@ def test_contract_pk_migration_isolates_receipts_by_owner(tmp_path: Path) -> Non
             status="draft",
         )
         bob_op = replace(bob_base, draft_hash=draft_digest(bob_base))
-        migrated.save_draft(bob_op)
-        assert migrated.begin_send(bob_op, sent_at=now_dt, nonce="n-legacy-bob")
-        migrated.save_contract(
+        store.save_draft(bob_op)
+        assert store.begin_send(bob_op, sent_at=now_dt, nonce="n-legacy-bob")
+        store.save_contract(
             contract_id="sc-legacy-1",
             operation=bob_op,
             creator_wallet_id="wallet-bob",
@@ -475,12 +435,12 @@ def test_contract_pk_migration_isolates_receipts_by_owner(tmp_path: Path) -> Non
             status="reserved",
             payload={"id": "sc-legacy-1", "status": "active"},
         )
-        bob_row = migrated.get_contract("sc-legacy-1", client_id="bob")
+        bob_row = store.get_contract("sc-legacy-1", client_id="bob")
         assert bob_row is not None and bob_row["status"] == "reserved"
         assert "settlement_receipt_id" not in bob_row["payload"]
-        assert migrated.get_contract("sc-legacy-1", client_id="alice") == alice_row
+        assert store.get_contract("sc-legacy-1", client_id="alice") == alice_row
 
-    with closing(DigitalStore(legacy_db)) as reopened:
+    with closing(DigitalStore(tmp_path / "contracts")) as reopened:
         assert reopened.get_contract("sc-legacy-1", client_id="alice") == alice_row
         assert reopened.get_contract("sc-legacy-1", client_id="bob") == bob_row
         assert reopened.get_contract("sc-legacy-1", client_id="charlie") is None

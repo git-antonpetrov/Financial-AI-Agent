@@ -7,22 +7,32 @@ set -eu
 : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
 : "${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}"
 : "${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}"
-case "$POSTGRES_DB" in
-    [!a-z_]*|*[!a-z0-9_]*|all|sameuser|samerole|samegroup|replication|postgres|template0|template1)
+: "${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}"
+[ "$POSTGRES_DB" = admin_db ] || { echo "Ожидается admin_db" >&2; exit 1; }
+export POSTGRES_PREVIOUS_DB="${POSTGRES_PREVIOUS_DB:-financial_agent}"
+if [ "$POSTGRES_PREVIOUS_DB" = admin_db ]; then
+    POSTGRES_PREVIOUS_DB=financial_agent
+fi
+[ "${#POSTGRES_PREVIOUS_DB}" -le 63 ] || { echo "Слишком длинное имя базы" >&2; exit 1; }
+case "$POSTGRES_PREVIOUS_DB" in
+    [!a-z_]*|*[!a-z0-9_]*|all|sameuser|samerole|samegroup|replication|postgres|template0|template1|runtime_db|bank_db|invest_db|digital_db)
         echo "Некорректное имя прикладной базы PostgreSQL" >&2
         exit 1 ;;
 esac
 case "$POSTGRES_USER" in
-    admin_app|vector_app|bank_app|invest_app|digital_app)
+    admin_app|vector_app|runtime_app|bank_app|invest_app|digital_app)
         echo "Требуется отдельная роль владельца кластера PostgreSQL" >&2
         exit 1 ;;
 esac
-for password in "$POSTGRES_PASSWORD" "$ADMIN_DB_PASSWORD" "$VECTOR_DB_PASSWORD"; do
+for password in "$POSTGRES_PASSWORD" "$ADMIN_DB_PASSWORD" "$VECTOR_DB_PASSWORD" "$RUNTIME_DB_PASSWORD"; do
     case "$password" in
         change_this_*) echo "Замени шаблонные пароли PostgreSQL" >&2; exit 1 ;;
     esac
 done
-if [ "$ADMIN_DB_PASSWORD" = "$VECTOR_DB_PASSWORD" ] ||
+if [ "$RUNTIME_DB_PASSWORD" = "$POSTGRES_PASSWORD" ] ||
+   [ "$RUNTIME_DB_PASSWORD" = "$ADMIN_DB_PASSWORD" ] ||
+   [ "$RUNTIME_DB_PASSWORD" = "$VECTOR_DB_PASSWORD" ] ||
+   [ "$ADMIN_DB_PASSWORD" = "$VECTOR_DB_PASSWORD" ] ||
    [ "$ADMIN_DB_PASSWORD" = "$POSTGRES_PASSWORD" ] ||
    [ "$VECTOR_DB_PASSWORD" = "$POSTGRES_PASSWORD" ]; then
     echo "Каждой роли PostgreSQL необходим отдельный пароль" >&2
@@ -36,7 +46,7 @@ rm -f /var/run/postgresql/.app_roles_ready
 cp /certs/postgres.key /tmp/pg_certs/postgres.key
 chmod 600 /tmp/pg_certs/postgres.key
 chown postgres:postgres /tmp/pg_certs/postgres.key
-sed "s/@DATABASE@/$POSTGRES_DB/g" /etc/postgresql/pg_hba.conf >/tmp/pg_certs/pg_hba.conf
+cp /etc/postgresql/pg_hba.conf /tmp/pg_certs/pg_hba.conf
 
 if [ -s "$PGDATA/PG_VERSION" ]; then
     # При неудачной миграции основной сервер не открывает порт.

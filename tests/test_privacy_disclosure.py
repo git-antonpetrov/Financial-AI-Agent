@@ -20,7 +20,7 @@ _OWNER = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "dialog")
 @pytest.fixture
 def engine() -> Iterator[PrivacyEngine]:
     """Использует отдельное временное хранилище с настоящей проверкой подписи."""
-    with PrivacyEngine.ephemeral() as instance:
+    with PrivacyEngine.for_runtime() as instance:
         yield instance
 
 

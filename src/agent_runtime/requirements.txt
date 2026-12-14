@@ -5,6 +5,7 @@ httpx==0.28.1
 langgraph==1.2.24
 langsmith==0.16.2
 litellm==1.83.7
+psycopg2-binary==2.9.13
 pydantic==2.12.5
 pyjwt[crypto]==2.15.1
 tzdata==2026.6

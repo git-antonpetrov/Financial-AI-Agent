@@ -4,7 +4,6 @@ import base64
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
-import sqlite3
 import time
 from uuid import UUID
 
@@ -13,7 +12,7 @@ from fastapi import HTTPException
 import jwt
 
 from .shared.models import validate_identifier
-from .shared.sqlite_utils import _open_sqlite
+from .shared import postgres
 
 
 @dataclass(frozen=True)
@@ -43,9 +42,6 @@ class RequestVerifier:
         self._key = (
             Ed25519PublicKey.from_public_bytes(base64.b64decode(issuer_key, validate=True)) if issuer_key else None
         )
-        with closing(_open_sqlite(path)) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS runtime_nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
-            db.execute("CREATE INDEX IF NOT EXISTS runtime_nonce_expiry ON runtime_nonces(expires)")
 
     @property
     def enabled(self) -> bool:
@@ -81,12 +77,11 @@ class RequestVerifier:
             raise HTTPException(401, "invalid_context") from None
         if claims["scope"] != scope:
             raise HTTPException(403, "insufficient_scope")
-        with closing(_open_sqlite(self.path)) as db:
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("DELETE FROM runtime_nonces WHERE expires <= ?", (int(time.time()),))
+        with closing(postgres.open_postgres(self.path)) as db:
+            db.execute("DELETE FROM runtime_nonces WHERE expires <= %s", (int(time.time()),))
             try:
-                db.execute("INSERT INTO runtime_nonces (nonce, expires) VALUES (?, ?)", (nonce, expires))
-            except sqlite3.IntegrityError:
+                db.execute("INSERT INTO runtime_nonces (nonce, expires) VALUES (%s, %s)", (nonce, expires))
+            except postgres.IntegrityError:
                 raise HTTPException(401, "invalid_context") from None
         if time.time() >= expires:
             raise HTTPException(401, "invalid_context")
