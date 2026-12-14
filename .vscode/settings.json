@@ -1,4 +1,7 @@
 {
+  "files.exclude": {
+    ".codex-attachments": true
+  },
   "css.lint.unknownAtRules": "ignore",
   "python.defaultInterpreterPath": "${workspaceFolder}/venv/Scripts/python.exe",
   "python.analysis.typeCheckingMode": "off",

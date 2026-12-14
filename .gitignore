@@ -1,3 +1,6 @@
+# Codex attachments
+/.codex-attachments/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
