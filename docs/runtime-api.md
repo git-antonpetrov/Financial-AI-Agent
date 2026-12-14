@@ -1,5 +1,7 @@
 # Внутренний API агентного рантайма
 
+Для [внешних инструментов](connectors.md) результат `external_result` содержит `external_data` с `tool_id`, `operation_id`, `status` и `data`. При `awaiting_confirmation` передавай решение с `operation_id` и `draft_hash` из `confirmation`. Исход `uncertain` требует сверки.
+
 [Финансовые подключения](tools.md) опциональны. Готовность API не означает доступность банка. Проверяй статус результата задачи и статусы аналитических источников. При отсутствии нужной ветки возможен `branch_unavailable`.
 
 Сервис запускается на Linux командой `python -m src.agent_runtime.service`. Контейнер `agent-runtime` запускает его по умолчанию. Команда `python -m src.agent_runtime` по-прежнему выполняет один запрос из [CLI](runtime.md#локальный-запуск-supervisor). Оба входа используют [общий исполнитель](../src/agent_runtime/execution.py). CLI предназначен для доверенного оператора, его аргументы и `AGENT_RUNTIME_CLIENT_ID` не определяют владельца HTTP-запроса.

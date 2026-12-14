@@ -7,6 +7,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import Context, ContextVar
 import copy
 from dataclasses import asdict, dataclass
+import json
 import secrets
 from string import hexdigits
 import threading
@@ -20,7 +21,9 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from langsmith import tracing_context
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from src.common.connector_wire import decode_json
 
 from .analytics.models import AnalyticsResult, AnalyticsStatus, sanitize_analytics_text
 from .bank.graph import BankGraph, BankRuntimeContext, outcome_from_record
@@ -28,7 +31,7 @@ from .bank.models import BankModel, BankService, BankStatus, mask_card_number, s
 from .bank.store import BankOperationStore, InMemoryBankOperationStore
 from .bank.tools import draft_hash_matches
 from .digital.models import DigitalConfirmationError, DigitalResult, DigitalStatus, mask_wallet_number
-from .instructions import SUPERVISOR_INSTRUCTION
+from .instructions import EXTERNAL_INSTRUCTION, SUPERVISOR_INSTRUCTION
 from .invest.models import InvestConfirmationError, InvestResult, InvestStatus
 from .privacy import (
     REDACTED_SECRET_PLACEHOLDER,
@@ -52,14 +55,18 @@ from .shared.models import (
     validate_identifier,
 )
 from .shared.sqlite_checkpointer import SqliteCheckpointSaver
+from .shared.vertex import _default_route_schema
 from .tools.connections import ConnectionRegistry
 from .tools.contracts import ToolDomain
 from .tools.executor import AdapterRegistry, ToolExecutor
 from .tools.registry import ToolRegistry, build_default_tool_registry
 
 if TYPE_CHECKING:
+    from src.common.connector_wire import ExternalTool
+
     from .analytics.graph import AnalyticsRuntime
     from .digital.graph import DigitalRuntime
+    from .dynamic import DynamicRuntime
     from .invest.graph import InvestRuntime
 
 MAX_MESSAGE_LENGTH = 8192
@@ -69,7 +76,7 @@ RECURSION_LIMIT = 24
 _TRANSIENT_DIGITAL_MESSAGE: ContextVar[str | None] = ContextVar("_TRANSIENT_DIGITAL_MESSAGE", default=None)
 
 Status = (
-    Literal["answer", "clarify", "branch_unavailable", "model_error", "privacy_rejected"]
+    Literal["answer", "clarify", "branch_unavailable", "model_error", "privacy_rejected", "external_result"]
     | RagStatus
     | BankStatus
     | InvestStatus
@@ -109,14 +116,22 @@ class _Decision(BaseModel):
 
     model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
 
-    route: Route
+    route: Route | Literal["external"]
     text: str | None = Field(default=None, min_length=1, max_length=MAX_REPLY_LENGTH)
+    tool_id: str | None = Field(default=None, min_length=1, max_length=128)
+    arguments: dict[str, Any] | None = None
+    cancel_operation_id: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def _validate_dialog_text(self) -> "_Decision":
         """Требует непустой текст для ответа или уточнения."""
         if self.route in ("answer", "clarify") and self.text is None:
             raise ValueError("Для диалогового маршрута нужен текст.")
+        if self.route == "external":
+            if not self.tool_id or self.arguments is None or self.text is not None:
+                raise ValueError("Внешний вызов требует идентификатора и аргументов.")
+        elif self.model_fields_set.intersection({"tool_id", "arguments", "cancel_operation_id"}):
+            raise ValueError("Аргументы внешнего вызова не относятся к этому маршруту.")
         return self
 
 
@@ -128,7 +143,7 @@ class SupervisorResult:
     """Хранит статус графа и явно отделяет текст модели от данных инструментов и подтверждений."""
 
     status: Status
-    route: Route | None
+    route: Route | Literal["external"] | None
     message: str
     model_text: str | None = None
     hits: tuple[RagHit, ...] = ()
@@ -139,6 +154,7 @@ class SupervisorResult:
     invest_data: dict[str, Any] | None = None
     digital_data: dict[str, Any] | None = None
     analytics_data: dict[str, Any] | None = None
+    external_data: dict[str, Any] | None = None
 
 
 class _GraphInput(TypedDict):
@@ -190,6 +206,7 @@ class Supervisor:
         invest_runtime: InvestRuntime | None = None,
         digital_runtime: DigitalRuntime | None = None,
         analytics_runtime: AnalyticsRuntime | None = None,
+        dynamic_runtime: DynamicRuntime | None = None,
         checkpointer: BaseCheckpointSaver[Any] | None = None,
         operation_store: BankOperationStore | None = None,
         privacy_engine: PrivacyEngine | None = None,
@@ -210,6 +227,7 @@ class Supervisor:
             invest_runtime: Настроенный инвестиционный подграф или ``None``.
             digital_runtime: Настроенный подграф цифрового рубля или ``None``.
             analytics_runtime: Настроенный аналитический подграф или ``None``.
+            dynamic_runtime: Доверенный доступ к внешнему каталогу для текущего запуска.
             checkpointer: Постоянный или оперативный checkpointer LangGraph.
             operation_store: Постоянное или оперативное хранилище банковских операций.
             privacy_engine: Общий движок защиты ПДн, секретов и привязок или ``None``.
@@ -225,6 +243,7 @@ class Supervisor:
         self._invest = invest_runtime
         self._digital = digital_runtime
         self._analytics = analytics_runtime
+        self._dynamic = dynamic_runtime
         if bank_model is not None:
             self._bank_model: BankModel | None = bank_model
         elif isinstance(model, BankModel):
@@ -562,17 +581,30 @@ class Supervisor:
         try:
             with tracing_context(enabled=False, parent=False):
                 with self._privacy_engine.use_principal(dialog_principal):
-                    if self._analytics is not None and (
-                        self._analytics.matches_multidomain_summary(safe_message)
-                        or (client_id is not None and self._analytics.can_continue(
-                            safe_message, client_id=client_id, thread_id=thread_id,
-                        ))
+                    if self._analytics is not None and client_id is not None and self._analytics.can_continue(
+                        safe_message, client_id=client_id, thread_id=thread_id,
                     ):
                         return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
 
-                    decision = self._get_decision(safe_message)
+                    catalog = self._dynamic.available(client_id) if client_id and self._dynamic else {}
+                    summary = self._analytics is not None and self._analytics.matches_multidomain_summary(safe_message)
+                    if summary and not any(tool.domain == "analytics" for tool in catalog.values()):
+                        return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
+                    decision = self._get_decision(safe_message, catalog)
                     route = decision.route if decision is not None else None
-                    if route == "analytics" or (
+                    if decision is not None and route == "external":
+                        tool = catalog.get(decision.tool_id or "")
+                        if tool is None or self._dynamic is None:
+                            return SupervisorResult(
+                                status="branch_unavailable", route="external", thread_id=thread_id,
+                                message="Внешний инструмент недоступен.",
+                            )
+                        outcome = self._dynamic.run(
+                            tool, principal=dialog_principal, arguments=decision.arguments or {},
+                            allowed_tokens=depersonalized.tokens_used, cancel_operation_id=decision.cancel_operation_id,
+                        )
+                        return SupervisorResult(route="external", thread_id=thread_id, **outcome)
+                    if summary or route == "analytics" or (
                         route is None
                         and self._analytics is not None
                         and client_id is not None
@@ -809,6 +841,13 @@ class Supervisor:
 
         config = {"configurable": {"thread_id": clean_thread_id}}
         with self._acquire_thread_lock(clean_thread_id):
+            if self._dynamic is not None and clean_op_id is not None:
+                principal = self._dialog_principal(clean_client_id, clean_thread_id)
+                outcome = self._dynamic.resume(
+                    clean_op_id, principal=principal, draft_hash=clean_hash, approved=approved,
+                )
+                if outcome is not None:
+                    return SupervisorResult(route="external", thread_id=clean_thread_id, **outcome)
             snapshot = self._graph.get_state(config)
             if not snapshot.values and snapshot.created_at is None:
                 raise ValueError("Указанный поток диалога не найден.")
@@ -1503,16 +1542,29 @@ class Supervisor:
             }
         return {**reset, "decision_data": decision_dict}
 
-    def _get_decision(self, message: str) -> _Decision | None:
+    def _get_decision(self, message: str, catalog: dict[str, ExternalTool]) -> _Decision | None:
         """Запрашивает и проверяет одно решение до запуска ветки с побочными эффектами."""
         if self._model is None:
             return None
         try:
-            raw_decision = self._model.generate(SUPERVISOR_INSTRUCTION, message)
+            if catalog:
+                fields = {"tool_id", "domain", "version", "description", "effect", "input_schema", "supports_cancel"}
+                tools = [item.model_dump(mode="json", include=fields) for item in catalog.values()]
+                prompt = json.dumps({"request": message, "tools": tools}, ensure_ascii=False, sort_keys=True)
+                instruction = SUPERVISOR_INSTRUCTION + EXTERNAL_INSTRUCTION
+                generate = getattr(self._model, "generate_structured", None)
+                if callable(generate):
+                    raw_decision = generate(instruction, prompt, response_schema=_default_route_schema(external=True))
+                else:
+                    raw_decision = self._model.generate(instruction, prompt)
+            else:
+                raw_decision = self._model.generate(SUPERVISOR_INSTRUCTION, message)
             if not isinstance(raw_decision, str) or len(raw_decision) > MAX_DECISION_LENGTH:
                 return None
+            if catalog:
+                return _Decision.model_validate(decode_json(raw_decision.encode("utf-8")))
             return _Decision.model_validate_json(raw_decision)
-        except (ModelCallError, ValidationError):
+        except (ModelCallError, ValueError):
             return None
 
     def _next_node(

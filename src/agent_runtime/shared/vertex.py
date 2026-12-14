@@ -21,9 +21,9 @@ _REQUEST_ERROR = "Модель Vertex AI не вернула пригодный 
 _VERTEX_OVERRIDES = ("VERTEXAI_CREDENTIALS", "VERTEXAI_API_BASE", "VERTEX_CREDENTIALS", "VERTEX_API_BASE")
 
 
-def _default_route_schema() -> dict[str, Any]:
+def _default_route_schema(*, external: bool = False) -> dict[str, Any]:
     """Возвращает JSON-схему ответа маршрутизатора Supervisor."""
-    return {
+    schema: dict[str, Any] = {
         "type": "object",
         "required": ["route"],
         "properties": {
@@ -32,6 +32,14 @@ def _default_route_schema() -> dict[str, Any]:
         },
         "additionalProperties": False,
     }
+    if external:
+        schema["properties"]["route"]["enum"].append("external")
+        schema["properties"].update({
+            "tool_id": {"type": "string"},
+            "arguments": {"type": "object", "additionalProperties": True},
+            "cancel_operation_id": {"type": "string"},
+        })
+    return schema
 
 
 @dataclass(frozen=True, slots=True)

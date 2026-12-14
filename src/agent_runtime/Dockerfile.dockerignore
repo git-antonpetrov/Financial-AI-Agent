@@ -1,0 +1,7 @@
+**
+!src/common/**/*.py
+!src/agent_runtime/**/*.py
+!src/agent_runtime/requirements.txt
+!src/agent_runtime/digital/catalog.json
+**/__pycache__/
+**/.secrets/
