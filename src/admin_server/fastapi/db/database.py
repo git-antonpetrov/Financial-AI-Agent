@@ -36,6 +36,7 @@ _connect_args = {"ssl": _ssl_arg} if _ssl_arg is not None else {}
 engine = create_async_engine(
     DATABASE_URL,
     echo=False,
+    hide_parameters=True,
     pool_pre_ping=True,
     pool_size=10,
     max_overflow=20,

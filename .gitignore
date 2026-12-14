@@ -200,6 +200,7 @@ __marimo__/
 *.key
 *.pem
 .secrets/
+.monitoring/
 admin_2fa_qr.html
 # 2. Local vector databases
 chroma_db/

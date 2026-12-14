@@ -65,6 +65,12 @@ except ImportError:
 
 # --- Фикстуры ---
 
+@pytest.fixture(autouse=True)
+def isolated_enrollment(monkeypatch, tmp_path) -> None:
+    """Изолирует тесты подписанных документов от реального профиля Windows."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+
 @pytest.fixture
 def sample_server_keypair():
     """Генерирует пару ключей сервера для эмуляции подписи квитанций."""

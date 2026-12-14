@@ -30,6 +30,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
@@ -290,7 +291,9 @@ async def ipc_security_guard(request: Request, call_next):
             status_code=status.HTTP_403_FORBIDDEN,
         )
 
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 TEMP_DIR = os.path.join(tempfile.gettempdir(), "financial_ai_admin_uploads")
@@ -326,7 +329,8 @@ def run_pipeline(
     client_cert_path: str = "",
     client_key_path: str = "",
     use_zero_trust: bool = True,
-):
+    reason: str = "",
+) -> None:
     """Запускает процесс обработки файла в отдельном рабочем потоке и передает события прогресса в очередь."""
 
     def progress_callback(filename, status, message):
@@ -348,7 +352,7 @@ def run_pipeline(
         )
         pipeline.set_progress_callback(progress_callback)
 
-        result = pipeline.process_file(file_path, agent_name)
+        result = pipeline.process_file(file_path, agent_name, reason=reason)
 
         # Отправка финального события об успехе
         if job_id in job_queues:
@@ -576,14 +580,77 @@ async def local_rotate_agent_key(agent_name: str, req: AgentRotateKeyRequest):
         handle_remote_error(e)
 
 
+def _dashboard_report(
+    path: str, params: dict[str, int | str] | None = None, search: str | None = None,
+) -> dict:
+    """Передаёт только код отказа, скрывая тело ошибки, параметры и адрес сервера."""
+    try:
+        return get_remote_client().read_dashboard(path, params, search)
+    except SessionExpiredError:
+        raise HTTPException(status_code=401, detail="Session expired") from None
+    except requests.HTTPError as exc:
+        code = exc.response.status_code if exc.response is not None else 502
+        raise HTTPException(status_code=code, detail="Report unavailable") from None
+    except (RemoteClientError, requests.RequestException, ValueError):
+        raise HTTPException(status_code=502, detail="Report unavailable") from None
+
+
+@app.get("/api/local/monitoring")
+def local_monitoring() -> dict:
+    """Читает диагностический снимок вне цикла событий локального сервера."""
+    return _dashboard_report("/api/monitoring")
+
+
+_DOCUMENT_STATUS = "^(|checking|processing|completed|error|repealed|old_version)$"
+
+
+@app.get("/api/local/documents")
+def local_documents(
+    limit: int = Query(50, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    status: str = Query("", pattern=_DOCUMENT_STATUS),
+) -> dict:
+    """Возвращает страницу каталога с заданными фильтрами."""
+    params: dict[str, int | str] = {"limit": limit, "offset": offset}
+    if status:
+        params["status"] = status
+    return _dashboard_report("/api/documents", params)
+
+
+class CatalogSearch(BaseModel):
+    """Принимает поисковый запрос только в теле сообщения."""
+
+    q: str = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/local/documents/search")
+def local_search_documents(
+    query: CatalogSearch,
+    limit: int = Query(50, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    status: str = Query("", pattern=_DOCUMENT_STATUS),
+) -> dict:
+    """Ищет документы без передачи строки поиска в журнале URL."""
+    params: dict[str, int | str] = {"limit": limit, "offset": offset}
+    if status:
+        params["status"] = status
+    return _dashboard_report("/api/documents", params, query.q)
+
+
+@app.get("/api/local/documents/history")
+def local_document_history(limit: int = Query(50, ge=1, le=50), offset: int = Query(0, ge=0)) -> dict:
+    """Возвращает страницу истории загрузок и отмен."""
+    return _dashboard_report("/api/documents/history", {"limit": limit, "offset": offset})
+
+
 @app.get("/api/local/audit/logs")
 async def local_get_audit_logs(
     limit: int = 50,
     offset: int = 0,
     actor: str | None = None,
     action: str | None = None,
-    status: str | None = None,
-):
+    event_status: str | None = Query(None, alias="status"),
+) -> dict:
     """Возвращает список событий неизменяемого журнала аудита."""
     client = get_remote_client()
     if not client.is_authenticated():
@@ -592,7 +659,7 @@ async def local_get_audit_logs(
             detail="Admin session not authenticated",
         )
     try:
-        return client.get_audit_logs(limit=limit, offset=offset, actor=actor, action=action, status=status)
+        return client.get_audit_logs(limit=limit, offset=offset, actor=actor, action=action, status=event_status)
     except Exception as e:
         handle_remote_error(e)
 
@@ -735,6 +802,7 @@ async def local_reject_agent_requests(req: AgentBatchRequest):
 @app.post("/api/local/process")
 async def process_document(
     agent_name: str = Form(...),
+    reason: str = Form("", max_length=500),
     server_url: str | None = Form(None),
     admin_token: str | None = Form(None),
     contentai_username: str = Form(""),
@@ -866,6 +934,7 @@ async def process_document(
         client_cert_path,
         client_key_path,
         use_zero_trust,
+        reason.strip(),
     )
 
     return {"job_id": job_id, "filename": file.filename}

@@ -1,0 +1,338 @@
+"""Проверяет чтение панели через FastAPI с подписанными JWT и тестовой БД."""
+
+import asyncio
+import json
+import ssl
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+
+def _headers(role: str) -> dict[str, str]:
+    """Подписывает тестовый токен штатным конструктором RBAC."""
+    from security import create_access_token
+
+    username = "admin" if role == "superadmin" else role
+    return {"Authorization": "Bearer " + create_access_token({"sub": username}, role=role)}
+
+
+def _sample() -> dict:
+    """Создаёт снимок с синтетической сетью и показателями."""
+    now = datetime.now(UTC).isoformat()
+    sample = dict(rx_bps=100, tx_bps=None, cpu_percent=50.25, memory_used=512)
+    return {
+        "version": 2,
+        "captured_at": now,
+        "host": dict(
+            **sample, cpu_count=2, memory_total=1024, disk_used=10, disk_total=20,
+            rx_bytes=100, tx_bytes=0, uptime_seconds=45,
+        ),
+        "history": [dict(**sample, at=now)],
+        "services": [
+            dict(
+                service="agent-runtime", container="agent-runtime", state="running", health="healthy",
+                restarts=1, networks=["agent_runtime_net"], logs_available=True,
+            ),
+            dict(
+                service="new-service", container="test-new-1", state="running", health="none",
+                restarts=0, networks=["agent_runtime_net", "extra_net"], logs_available=False,
+            ),
+        ],
+        "tcp_status": "partial",
+        "unattributed_tcp": 3,
+        "links": [dict(source="agent-runtime", target="new-service", port=8443, connections=2, expected=False)],
+        "networks": [
+            dict(name="agent_runtime_net", internal=True, subnets=["10.0.0.0/24"]),
+            dict(name="extra_net", internal=False, subnets=["10.0.2.0/24"]),
+        ],
+        "events": [dict(at=now, service="agent-runtime", level="warning", category="timeout")],
+        "enclave": dict(
+            mode="gramine-direct", read_only=True, privileged=False,
+            no_new_privileges=True, cap_drop_all=True, seccomp=True,
+        ),
+    }
+
+
+def test_monitoring_permissions_and_snapshot(monkeypatch, tmp_path: Path) -> None:
+    """Проверяет отказ до чтения данных и обработку устаревших, чужих и повреждённых полей."""
+    from routers import dashboard, snapshot
+    from server import app, settings
+
+    client = TestClient(app)
+    path = tmp_path / "snapshot.json"
+    monkeypatch.setattr(snapshot, "_SNAPSHOT_PATH", path)
+    monkeypatch.setattr(app.state, "rag_verified_at", None, raising=False)
+    probe = AsyncMock(return_value=([], []))
+    monkeypatch.setattr(dashboard, "diagnostics", probe)
+    url = "/api/monitoring"
+    headers = _headers("auditor")
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=_headers("operator")).status_code == 403
+    with monkeypatch.context() as mtls:
+        mtls.setattr(settings, "REQUIRE_MTLS", True)
+        assert client.get(url, headers=headers).status_code in {401, 403}
+    probe.assert_not_awaited()
+    assert client.get(url, headers=headers).json()["status"] == "unavailable"
+    data = _sample()
+    path.write_text(json.dumps(data))
+    result = client.get(url, headers=headers)
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json()["status"] == "ok"
+    assert result.json()["snapshot"]["events"][0]["category"] == "timeout"
+    assert result.json()["snapshot"]["tcp_status"] == "partial"
+    assert result.json()["snapshot"]["unattributed_tcp"] == 3
+    assert result.json()["snapshot"]["links"] == data["links"]
+    data["captured_at"] = data["history"][0]["at"] = (datetime.now(UTC) - timedelta(minutes=3)).isoformat()
+    path.write_text(json.dumps(data))
+    stale = client.get(url, headers=_headers("superadmin")).json()
+    assert stale["status"] == "stale" and stale["snapshot"] is None
+    data["events"][0]["text"] = "hidden-message"
+    for invalid in [json.dumps(data), "x" * (512 * 1024 + 1), "{", json.dumps(_sample()).replace("50.25", "NaN")]:
+        path.write_text(invalid)
+        assert client.get(url, headers=headers).json() == {
+            "status": "unavailable", "snapshot": None, "certificates": [],
+            "checks": [{"name": "RAG · mTLS + signature", "status": "unavailable", "checked_at": None,
+                        "latency_ms": None}],
+        }
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({}, None), ({"memory_total": None}, None), ({"memory_total": 2048}, None),
+    ({"memory_total": 1024, "memory_used": 1025}, None), ({"memory_total": 1024}, 512),
+])
+def test_history_memory_requires_matching_capacity(fields: dict, expected: int | None) -> None:
+    """Сохраняет график CPU и трафика при отсутствии сопоставимого объёма памяти в старом снимке."""
+    from routers.snapshot import Snapshot
+
+    data = _sample()
+    data["history"][0].update(fields)
+    point = Snapshot.model_validate_json(json.dumps(data)).model_dump()["history"][0]
+    assert point["memory_used"] == expected
+    assert point["cpu_percent"] == 50.25 and point["rx_bps"] == 100
+    assert "memory_total" not in point
+
+
+@pytest.mark.parametrize("field,value", [
+    ("version", 1), ("services.1.state", "exited"), ("services.0.state", "paused"),
+    ("links.0.source", "nonexistent"), ("links.0.port", 0), ("links.0.connections", 0),
+    ("links.0.protection", "TLS"), ("links.0.expected", 1), ("tcp_status", "unavailable"),
+    ("unattributed_tcp", None), ("unattributed_tcp", -1), ("unattributed_tcp", True),
+    ("services.0.service", "not a service"), ("networks.1.name", "../logs"),
+    ("host.memory_used", 1025), ("host.disk_used", 21), ("host.rx_bytes", None),
+    ("history.0.at", "2099-01-01T00:00:00Z"), ("events.0.service", "new-service"),
+])
+def test_inconsistent_snapshot_rejected(monkeypatch, tmp_path: Path, field: str, value: object) -> None:
+    """Отбрасывает старые, противоречивые снимки и заявленную без доказательств защиту."""
+    from routers import snapshot
+
+    path = tmp_path / "snapshot.json"
+    monkeypatch.setattr(snapshot, "_SNAPSHOT_PATH", path)
+    data = _sample()
+    parent = data
+    *parts, name = field.split(".")
+    for part in parts:
+        parent = parent[int(part)] if isinstance(parent, list) else parent[part]
+    parent[name] = value
+    path.write_text(json.dumps(data))
+    assert snapshot.read_snapshot() == ("unavailable", None)
+
+
+@pytest.mark.parametrize("visibility", ["ok", "unavailable"])
+def test_no_tcp_links(monkeypatch, tmp_path: Path, visibility: str) -> None:
+    """Различает пустой список установленных соединений и недоступный источник."""
+    from routers import snapshot
+
+    path = tmp_path / "snapshot.json"
+    monkeypatch.setattr(snapshot, "_SNAPSHOT_PATH", path)
+    data = _sample()
+    counter = 0 if visibility == "ok" else None
+    data.update(links=[], tcp_status=visibility, unattributed_tcp=counter)
+    data["host"]["cpu_count"] = None
+    path.write_text(json.dumps(data))
+    status, report = snapshot.read_snapshot()
+    assert status == "ok" and report.tcp_status == visibility
+    assert not report.links and report.host.cpu_count is None
+    assert report.unattributed_tcp == counter
+    if visibility == "unavailable":
+        data["unattributed_tcp"] = 0
+        path.write_text(json.dumps(data))
+        assert snapshot.read_snapshot() == ("unavailable", None)
+
+
+@pytest.mark.anyio
+async def test_tls_probe_requires_matching_name(monkeypatch, pki_test_dir: Path) -> None:
+    """Проверяет доверие к тестовому CA и отказ при несовпадении имени TLS-сервера."""
+    from routers import diagnostics
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(pki_test_dir / "admin_server.crt", pki_test_dir / "admin_server.key")
+    monkeypatch.setattr(diagnostics, "_ROOT_CA", pki_test_dir / "ca.crt")
+    connect = asyncio.open_connection
+
+    async def loopback(host, port, **options):
+        """Подменяет только DNS-адрес, сохраняя SNI и проверку имени."""
+        return await connect("127.0.0.1", port, **options)
+
+    monkeypatch.setattr(asyncio, "open_connection", loopback)
+    server = await asyncio.start_server(lambda reader, writer: writer.close(), "127.0.0.1", 0, ssl=context)
+    async with server:
+        port = server.sockets[0].getsockname()[1]
+        cert = await diagnostics._peer("admin-server.test", port)
+        assert diagnostics._validity("test", cert).status == "valid"
+        result, peer = await diagnostics._measure("TLS", lambda: diagnostics._peer("other.test", port))
+        assert result.status == "violation" and peer is None
+        assert result.checked_at.tzinfo == UTC and result.latency_ms is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("ssl_flag,status", [(True, "ok"), (False, "violation"), (None, "unavailable")])
+async def test_postgres_checks_current_session(monkeypatch, ssl_flag: bool | None, status: str) -> None:
+    """Требует TLS на текущей сессии и отличает отсутствие доказательств от открытого канала."""
+    from routers import diagnostics
+
+    engine = MagicMock()
+    connection = engine.connect.return_value.__aenter__.return_value
+    connection.scalar = AsyncMock(return_value=ssl_flag)
+    monkeypatch.setattr(diagnostics, "engine", engine)
+    check, _ = await diagnostics._measure("PostgreSQL", diagnostics._database)
+    assert check.status == status
+    assert (check.latency_ms is not None) == (status == "ok")
+    query = str(connection.scalar.await_args.args[0])
+    assert "pg_stat_ssl" in query and "pid = pg_catalog.pg_backend_pid()" in query
+
+
+@pytest.mark.anyio
+async def test_probe_failure_and_cache(monkeypatch, tmp_path: Path) -> None:
+    """Проверяет изоляцию отказов TLS и ограничение частоты проверок."""
+    from routers import diagnostics
+
+    peer = AsyncMock(side_effect=OSError("hidden-host"))
+    database = AsyncMock(return_value=None)
+    monkeypatch.setattr(diagnostics, "_peer", peer)
+    monkeypatch.setattr(diagnostics, "_database", database)
+    monkeypatch.setattr(diagnostics, "_LOCAL_CERTS", {"fake": tmp_path / "absent.crt"})
+    monkeypatch.setattr(diagnostics, "_cached", None)
+    monkeypatch.setattr(diagnostics, "_expires_at", 0)
+    certificates, checks = await diagnostics.diagnostics()
+    assert [check.status for check in checks] == ["ok", "unavailable", "unavailable"]
+    assert all(item.status == "unavailable" for item in certificates)
+    assert "hidden-host" not in repr(checks)
+    assert await diagnostics.diagnostics() == (certificates, checks)
+    assert peer.await_count == 2
+    database.assert_awaited_once()
+
+
+@pytest.fixture
+def catalog(monkeypatch):
+    """Выполняет запросы каталога в общей для теста SQLite без обращения к PostgreSQL."""
+    from db.database import Base, get_db
+    from db.models import AuditLog, Document
+    from server import app
+
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+
+    class Adapter:
+        """Предоставляет два асинхронных метода чтения SQLAlchemy."""
+
+        async def execute(self, statement):
+            """Материализует результат до закрытия сессии."""
+            with Session(engine) as session:
+                return session.execute(statement).freeze()()
+
+        async def scalar(self, statement):
+            """Читает размер страницы."""
+            return (await self.execute(statement)).scalar()
+
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as session:
+            for index, filename in enumerate(("law_a.md", "lawBa.md", "law_b.md")):
+                session.add(Document(
+                    filename=filename, status="completed" if index else "repealed", agent_name="main",
+                    file_hash=str(index) * 64, raw_content="private-content", message="private-message",
+                ))
+            for index, (action, details) in enumerate((
+                ("USER_LOGIN", {}),
+                ("RAG_DOCUMENT_SUBMITTED", {"document_title": "law_a", "nonce": "private-nonce"}),
+                ("RAG_DOCUMENTS_DELETE_SUBMITTED", {"short_names": ["law_a"], "reason": "Отмена"}),
+            )):
+                session.add(AuditLog(
+                    actor="admin", action=action, status="SUCCESS", details=json.dumps(details),
+                    prev_hash=str(index), record_hash=str(index + 1),
+                ))
+            session.commit()
+        monkeypatch.setitem(app.dependency_overrides, get_db, Adapter)
+        yield TestClient(app)
+    finally:
+        engine.dispose()
+
+
+def test_catalog_and_history(catalog) -> None:
+    """Проверяет фильтры, пагинацию, разделение ролей и исключение внутренних данных."""
+    operator = _headers("operator")
+    assert catalog.get("/api/documents?limit=101", headers=operator).status_code == 422
+    page = catalog.get("/api/documents?limit=1&offset=1", headers=operator)
+    assert page.json()["total"] == 3 and page.json()["items"][0]["filename"] == "lawBa.md"
+    assert "private-" not in page.text and "raw_content" not in page.text
+    search = "/api/documents/search?status=completed"
+    assert catalog.post(search, json={"q": "law_"}).status_code == 401
+    assert catalog.post(search, headers=operator, json={"q": "a" * 129}).status_code == 422
+    assert catalog.post(search + "&q=law_", headers=operator).status_code == 422
+    assert catalog.get("/api/documents?status=completed", headers=operator).json()["total"] == 2
+    result = catalog.post(search, headers=operator, json={"q": "law_"}).json()
+    assert result["total"] == 1 and result["items"][0]["filename"] == "law_b.md"
+    url = "/api/documents/history"
+    assert catalog.get(url, headers=operator).status_code == 403
+    history = catalog.get(url, headers=_headers("auditor"))
+    assert history.json()["total"] == 2
+    delete, upload = history.json()["items"]
+    assert delete["action"] == "delete" and delete["reason"] == "Отмена"
+    assert upload["targets"] == ["law_a"] and upload["reason"] is None
+    assert "private-" not in history.text
+
+
+@pytest.mark.parametrize("failed", ["scalar", "execute"])
+def test_database_errors_hide_dashboard_parameters(monkeypatch, failed: str) -> None:
+    """Проверяет нейтральный ответ при отказе подсчёта или чтения страницы."""
+    from db.database import engine, get_db
+    from server import app
+    from sqlalchemy.exc import SQLAlchemyError
+
+    assert engine.sync_engine.hide_parameters
+    db = AsyncMock()
+    getattr(db, failed).side_effect = SQLAlchemyError("private-query")
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    client = TestClient(app, headers=_headers("auditor"))
+    for response in (
+        client.get("/api/documents"),
+        client.post("/api/documents/search", json={"q": "private-query"}),
+        client.get("/api/documents/history"),
+    ):
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Данные каталога временно недоступны"}
+
+
+@pytest.mark.anyio
+async def test_audit_error_hides_reason(monkeypatch) -> None:
+    """Проверяет, что ошибка фиксации не раскрывает причину в журнале и исключении."""
+    from db import audit
+    from sqlalchemy.exc import SQLAlchemyError
+
+    logger = MagicMock()
+    monkeypatch.setattr(audit, "log_error", logger)
+    db = MagicMock()
+    db.get_bind.return_value = None
+    db.commit.side_effect = SQLAlchemyError("private-reason")
+    with pytest.raises(RuntimeError) as failure:
+        await audit.log_audit_event(db, "admin", "RAG_DOCUMENT_SUBMITTED", details={"reason": "private-reason"})
+    db.rollback.assert_called_once()
+    logger.assert_called_once()
+    assert "private-reason" not in repr(logger.call_args)
+    assert "private-reason" not in str(failure.value)
+    assert failure.value.__suppress_context__

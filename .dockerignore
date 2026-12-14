@@ -1,0 +1,10 @@
+# Сборки из корня проекта получают исходники серверов и общих библиотек.
+**
+!src/admin_server/**
+!src/common/**
+!src/pki/**
+.monitoring/
+**/.secrets/
+**/__pycache__/
+**/*.key
+**/*.pem

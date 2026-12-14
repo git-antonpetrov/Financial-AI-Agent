@@ -1,0 +1,25 @@
+[Unit]
+Description=Financial AI host snapshot for Compose project %i
+After=docker.service
+ConditionPathIsSocket=/run/docker.sock
+ConditionPathIsDirectory=/opt/financial-ai-agent/.monitoring
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/financial-ai-agent
+Environment=DOCKER_HOST=unix:///run/docker.sock
+ExecStart=/usr/bin/python3 -I -B /opt/financial-ai-agent/scripts/collect_monitoring.py --project %i
+TimeoutStartSec=25
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/opt/financial-ai-agent/.monitoring
+CapabilityBoundingSet=CAP_CHOWN
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=192M

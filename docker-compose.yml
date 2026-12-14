@@ -373,6 +373,7 @@ services:
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
     volumes:
       - ./data:/app/data:ro
+      - ./.monitoring:/monitoring:ro
       - admin_certs:/certs:ro
       - admin_device_renewal_socket:/run/admin-device-renewal:ro
       - admin_device_renewal_ca:/run/admin-device-renewal-ca:ro

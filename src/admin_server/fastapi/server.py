@@ -373,10 +373,13 @@ except ImportError:
 app.include_router(rag_router)
 app.include_router(rag_search_router)
 if __package__:
+    from .routers.dashboard import router as dashboard_router
     from .admin_device_renewal import router as admin_device_renewal_router
 else:
+    from routers.dashboard import router as dashboard_router
     from admin_device_renewal import router as admin_device_renewal_router
 
+app.include_router(dashboard_router)
 app.include_router(admin_device_renewal_router)
 for r in rag_router.routes:
     if r not in app.routes:

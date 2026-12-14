@@ -107,12 +107,12 @@ async def log_audit_event(
             )
             if inspect.isawaitable(lock_res):
                 await lock_res
-    except Exception as e:
+    except Exception:
         log_warning(
             "Audit",
-            f"Сбой взятия advisory lock для журнала аудита: {e}",
+            "Сбой взятия advisory lock для журнала аудита",
         )
-        raise RuntimeError("Запись аудита отклонена: advisory lock недоступен") from e
+        raise RuntimeError("Запись аудита отклонена: advisory lock недоступен") from None
 
     # Получение последней записи в журнале (Fail-Closed: ошибка БД не маскируется)
     prev_hash = GENESIS_HASH
@@ -156,15 +156,15 @@ async def log_audit_event(
         refresh_res = db.refresh(audit_entry)
         if inspect.isawaitable(refresh_res):
             await refresh_res
-    except Exception as e:
-        log_error("Audit", f"Критический сбой сохранения записи аудита: {e}")
+    except Exception:
+        log_error("Audit", "Критический сбой сохранения записи аудита")
         try:
             rb_res = db.rollback()
             if inspect.isawaitable(rb_res):
                 await rb_res
         except Exception:
             pass
-        raise RuntimeError(f"Audit failure: could not persist tamper-evident audit record: {e}") from e
+        raise RuntimeError("Audit failure: could not persist tamper-evident audit record") from None
 
     return audit_entry
 

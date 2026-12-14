@@ -10,7 +10,7 @@ public sealed partial class MainWindow
 {
     private readonly DispatcherTimer healthTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private DateTime nextCheck;
-    private bool connected;
+    private bool? connected;
     private bool? certificateOk;
     private Border[] lamps = [];
     private TextBlock? workCount;
@@ -134,10 +134,13 @@ public sealed partial class MainWindow
         if (lamps.Length == 0) return;
         int active = uploads.Count(u => u.Status is "processing" or "pending");
         bool busy = active > 0 || Api.Busy;
-        bool online = connected && Api.Reachable && System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable();
-        string connection = online ? T("Подключено", "Connected") : T("Нет подключения", "Disconnected");
-        Set(0, online ? "Accent" : "Error", connection);
-        Set(1, certificateOk switch { true => "Accent", false => "Error", _ => "Muted" }, certificateOk switch
+        bool online = connected == true && Api.Reachable;
+        string connection = connected == null ? T("Проверка подключения", "Checking connection")
+            : online ? T("Подключено", "Connected") : T("Нет подключения", "Disconnected");
+        string connectionColor = connected == null ? "Muted" : online ? "Accent" : "Error";
+        Set(0, connectionColor, connection);
+        bool? verified = online || certificateOk == false ? certificateOk : null;
+        Set(1, verified switch { true => "Accent", false => "Error", _ => "Muted" }, verified switch
         {
             true => T("Сертификат подтверждён", "Certificate verified"),
             false => T("Проверь сертификат", "Check the certificate"),
@@ -148,7 +151,7 @@ public sealed partial class MainWindow
         if (connectionText != null)
         {
             connectionText.Text = "●  " + connection;
-            connectionText.Foreground = Ink(online ? "Accent" : "Error");
+            connectionText.Foreground = Ink(connectionColor);
         }
 
         void Set(int index, string color, string label)
@@ -164,12 +167,12 @@ public sealed partial class MainWindow
     {
         var agents = LabelText("…", 30);
         var requests = LabelText("…", 30);
-        workCount = LabelText("0", 30);
+        workCount = LabelText("…", 30);
         connectionText = LabelText("", 13);
         var stats = new UniformGrid { Rows = 1, Columns = 3, Margin = new Thickness(-8, 6, -8, 4) };
-        Metric(T("Активные агенты", "Active agents"), agents);
-        Metric(T("Заявки на рассмотрении", "Pending requests"), requests);
-        Metric(T("Документы в работе", "Documents in progress"), workCount);
+        Metric(T("Активные агенты в реестре", "Active registered agents"), agents);
+        Metric(T("Заявки в ожидании из 50 последних", "Pending requests in latest 50"), requests);
+        Metric(T("Документы в работе за сеанс", "Documents in progress this session"), workCount);
         var tasks = new Border();
         var activities = new Border();
         var top = DashboardRow(Row(
@@ -181,38 +184,51 @@ public sealed partial class MainWindow
                 RefreshHealth(null, EventArgs.Empty);
                 return NavigateAsync(Section.Home);
             })), connectionText);
-        var page = Stack(top, stats, LabelText(T("Заявки агентов", "Agent requests"), 20), tasks,
+        var page = Stack(top, stats, MonitoringPanel(Section.Home), LabelText(T("Заявки агентов", "Agent requests"), 20), tasks,
             LabelText(T("Последние события", "Recent activity"), 20), activities);
         UpdateHealth();
-        page.Loaded += async (_, _) =>
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        int session = SessionId;
+        page.Loaded += async (_, _) => await RefreshSummary();
+        timer.Tick += async (_, _) => await RefreshSummary();
+        page.Unloaded += (_, _) => timer.Stop();
+        return page;
+
+        // Обновляет реестр, заявки и аудит отдельно от снимка Docker.
+        async Task RefreshSummary()
         {
-            int session = SessionId;
+            timer.Stop();
+            if (!page.IsLoaded || session != SessionId || !Authenticated) return;
             await Task.WhenAll(
                 Load(agents, null, async () =>
                 {
                     var list = await ReadDashboardAsync<AgentInfo[]>("/api/local/agents");
-                    agents.Text = list.Count(item => item?.Status == "active").ToString();
+                    if (list.Any(item => item == null)) throw new JsonException();
+                    agents.Text = list.Count(item => item.Status == "active").ToString();
                 }),
                 Load(requests, tasks, async () =>
                 {
                     var list = await ReadDashboardAsync<AgentRequest[]>("/api/local/agent-requests");
-                    var pending = list.Where(item => item?.Status == "pending").ToArray();
+                    if (list.Any(item => item == null)) throw new JsonException();
+                    var pending = list.Where(item => item.Status == "pending").ToArray();
                     requests.Text = pending.Length.ToString();
                     tasks.Child = Rows(pending.Take(3).Select(item => DashboardRow(
                         LabelText(T(item.DocumentNameRu, item.DocumentNameEn)), Badge(AgentName(item.AgentName)))),
-                        T("Нет новых заявок", "No new requests"));
+                        T("Среди последних 50 заявок нет ожидающих", "No pending requests in latest 50"));
                 }),
                 Load(null, activities, async () =>
                 {
                     var logs = await ReadDashboardAsync<AuditPageData>("/api/local/audit/logs?limit=5");
-                    activities.Child = Rows(logs.Items.OfType<AuditEntry>().Take(5).Select(item =>
+                    if (logs.Items.Any(item => item == null)) throw new JsonException();
+                    activities.Child = Rows(logs.Items.Take(5).Select(item =>
                         DashboardRow(LabelText(item.Action + "   ·   " + item.Actor),
                             LabelText(DashboardDate(item.Timestamp), 13, "Muted"))),
                         T("Событий пока нет", "No recent events"));
                 }));
-            if (session == SessionId) UpdateHealth();
-        };
-        return page;
+            if (!page.IsLoaded || session != SessionId || !Authenticated) return;
+            UpdateHealth();
+            timer.Start();
+        }
 
         void Metric(string name, TextBlock value)
         {
@@ -230,6 +246,11 @@ public sealed partial class MainWindow
         async Task Load(TextBlock? number, Border? area, Func<Task> action)
         {
             var message = LabelText("");
+            if (number != null)
+            {
+                number.Text = "…";
+                number.ToolTip = null;
+            }
             if (area != null) area.Child = message;
             if (!await RunDashboardAsync(message, T("Данные недоступны", "Data unavailable"), action)
                 && number != null)

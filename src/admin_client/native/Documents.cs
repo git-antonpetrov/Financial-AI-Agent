@@ -16,10 +16,11 @@ public sealed partial class MainWindow
     private string selectedAgent = "main";
 
     /// <summary>Хранит назначение документа, фактическое время работы и последнее событие pipeline.</summary>
-    private sealed class Upload(string path, string agent)
+    private sealed class Upload(string path, string agent, string reason)
     {
         public string Path { get; } = path;
         public string Agent { get; } = agent;
+        public string Reason { get; } = reason;
         public string Status { get; set; } = "pending";
         public string Message { get; set; } = "В очереди...";
         public Stopwatch Elapsed { get; } = new();
@@ -59,17 +60,20 @@ public sealed partial class MainWindow
             });
         }
 
+        var reasonLabel = T("Основание загрузки для журнала (необязательно, без секретов)", "Upload reason for the audit log (optional, no secrets)");
+        var reason = new TextBox { MaxLength = 500 };
+        System.Windows.Automation.AutomationProperties.SetName(reason, reasonLabel);
         var choose = Btn(T("Выбрать файлы", "Select files"), () =>
         {
             var picker = new OpenFileDialog { Multiselect = true, Title = T("Документы для RAG", "Documents for RAG") };
             if (picker.ShowDialog(this) == true && Authenticated)
-                QueueFiles(picker.FileNames.Select(path => (path, selectedAgent)));
+                QueueFiles(picker.FileNames.Select(path => (path, selectedAgent)), reason.Text.Trim());
             return Task.CompletedTask;
         }, true);
         choose.VerticalAlignment = VerticalAlignment.Center;
         var description = Stack(LabelText(AgentName(selectedAgent), 20, "Text", true),
             LabelText(T("Можно выбрать несколько документов одновременно.", "Select one or more documents."), 14, "Muted"));
-        var upload = Card(DashboardRow(description, choose));
+        var upload = Card(Stack(DashboardRow(description, choose), LabelText(reasonLabel, 13, "Muted"), reason));
 
         var queue = Stack(uploads.Select(UploadRow).ToArray());
         if (uploads.Count == 0)
@@ -79,7 +83,7 @@ public sealed partial class MainWindow
             empty.Margin = new Thickness(0, 42, 0, 42);
             queue.Children.Add(Card(empty));
         }
-        var heading = LabelText(T("Очередь обработки", "Processing queue") + $"   ·   {uploads.Count}", 18);
+        var heading = LabelText(T("Файлы этого сеанса", "Files in this session") + $"   ·   {uploads.Count}", 18);
         heading.Margin = new Thickness(0, 18, 0, 2);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) =>
@@ -89,7 +93,7 @@ public sealed partial class MainWindow
         };
         queue.Loaded += (_, _) => timer.Start();
         queue.Unloaded += (_, _) => timer.Stop();
-        return Stack(tabs, upload, heading, queue);
+        return Stack(LabelText(T("Коллекция RAG для загрузки", "Target RAG collection"), 14, "Muted"), tabs, upload, heading, queue);
     }
 
     /// <summary>Отображает данные одного документа без пересоздания списка при каждом событии.</summary>
@@ -142,10 +146,10 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Добавляет файлы, выбранные вручную или приложенные к одобренным заявкам.</summary>
-    internal void QueueFiles(IEnumerable<(string Path, string Agent)> files)
+    internal void QueueFiles(IEnumerable<(string Path, string Agent)> files, string reason = "")
     {
         if (!Authenticated) return;
-        var batch = files.Select(file => new Upload(file.Path, file.Agent)).ToList();
+        var batch = files.Select(file => new Upload(file.Path, file.Agent, reason)).ToList();
         uploads.AddRange(batch);
         _ = NavigateAsync(Section.Documents);
         foreach (var file in batch) _ = ProcessAsync(file, queueLifetime.Token);
@@ -180,7 +184,7 @@ public sealed partial class MainWindow
             listening = true;
             await foreach (var update in Api.ProgressAsync(jobId, token))
             {
-                item.Status = update.GetProperty("status").GetString() ?? "processing";
+                item.Status = update.GetProperty("status").GetString() ?? throw new JsonException();
                 item.Message = update.GetProperty("message").GetString() ?? "";
                 item.Refresh?.Invoke();
                 if (item.Status is "done" or "completed" or "skipped" or "error") return;
@@ -205,7 +209,7 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>Передаёт только файл и имя агента. Секреты подставляет локальный сервер.</summary>
+    /// <summary>Передаёт файл, имя агента и основание без секретов сеанса.</summary>
     private async Task<string> UploadAsync(Upload item, CancellationToken token)
     {
         using var file = File.OpenRead(item.Path);
@@ -217,6 +221,7 @@ public sealed partial class MainWindow
         part.Headers.TryAddWithoutValidation("Content-Disposition", $"form-data; name=\"file\"; filename=\"{name}\"");
         body.Add(part);
         body.Add(new StringContent(item.Agent), "agent_name");
+        if (item.Reason.Length > 0) body.Add(new StringContent(item.Reason), "reason");
         var result = await Api.PostAsync("/api/local/process", body, token);
         return result.GetProperty("job_id").GetString() ?? throw new JsonException();
     }

@@ -42,7 +42,12 @@ public sealed partial class MainWindow
             or OperationCanceledException or JsonException or InvalidOperationException)
         {
             notice.Foreground = Ink("Error");
-            notice.Text = ex is ApiException error ? $"{failure} (HTTP {error.Status})" : failure;
+            notice.Text = ex switch
+            {
+                ApiException { Status: 403 } => T("Недостаточно прав для просмотра раздела", "Access denied for this section"),
+                ApiException error => $"{failure} (HTTP {error.Status})",
+                _ => failure
+            };
             return false;
         }
     }
@@ -129,7 +134,7 @@ public sealed partial class MainWindow
         var metadata = new List<string> { DashboardDate(item.Timestamp) };
         if (!string.IsNullOrEmpty(item.Resource)) metadata.Add(item.Resource);
         if (!string.IsNullOrEmpty(item.ActorIp)) metadata.Add($"IP  {item.ActorIp}");
-        string previous = string.IsNullOrEmpty(item.PrevHash) ? "GENESIS" : ShortHash(item.PrevHash);
+        string previous = string.IsNullOrEmpty(item.PrevHash) ? "—" : ShortHash(item.PrevHash);
         string current = ShortHash(item.RecordHash ?? item.CurrentHash ?? "—");
         var hashes = LabelText($"{previous}  →  {current}", 12, "Muted");
         hashes.FontFamily = new FontFamily("Consolas");

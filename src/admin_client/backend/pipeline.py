@@ -206,13 +206,14 @@ class DocumentPipeline:
         """
         self.on_progress_update = callback
 
-    def process_file(self, file_path: str, agent_name: str) -> dict[str, Any]:
+    def process_file(self, file_path: str, agent_name: str, *, reason: str = "") -> dict[str, Any]:
         """
         Обрабатывает отдельный документ, последовательно выполняя все шаги пайплайна.
 
         Аргументы:
             file_path: Локальный путь к файлу на компьютере администратора.
             agent_name: Имя RAG-агента, например digital.
+            reason: Основание для внесения документа в базу знаний.
 
         Возвращает:
             Словарь с итоговым результатом обработки.
@@ -427,6 +428,7 @@ class DocumentPipeline:
                     collection_name=f"knowledge-{agent_name}",
                     metadata={
                         "source": "admin_workstation",
+                        **({"reason": reason} if reason else {}),
                         "agent_name": agent_name,
                         "short_name": str(short_name),
                         "file_hash": file_hash,
@@ -465,6 +467,7 @@ class DocumentPipeline:
                 )
                 del_ack = self.submit_zero_trust_document_delete(
                     repealed_short_names=repealed_short_names,
+                    reason=f"Автоматическая отмена по документу «{' '.join(str(system_name).split())[:450]}»",
                     collection_name=f"knowledge-{agent_name}",
                     metadata={
                         "source": "admin_workstation",
@@ -608,6 +611,7 @@ class DocumentPipeline:
         repealed_short_names: list[str],
         collection_name: str = "financial_kb",
         metadata: dict[str, Any] | None = None,
+        reason: str = "Repealed by newer regulatory act",
     ) -> dict[str, Any]:
         """
         Отправляет список отмененных актов в защищенный эндпоинт отмены (POST /api/v1/rag/documents/delete)
@@ -619,7 +623,7 @@ class DocumentPipeline:
         payload = {
             "short_names": repealed_short_names,
             "collection_name": collection_name,
-            "reason": "Repealed by newer regulatory act",
+            "reason": reason,
             "metadata": metadata or {},
         }
         body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")

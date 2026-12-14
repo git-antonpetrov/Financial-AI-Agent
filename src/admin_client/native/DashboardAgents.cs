@@ -4,7 +4,7 @@ namespace FinancialAdmin;
 public sealed partial class MainWindow
 {
     /// <summary>Описывает общедоступные сведения о ключе без его содержимого.</summary>
-    private sealed record AgentKey(string Kid, string Status, string Fingerprint, string? ExpiresAt = null);
+    private sealed record AgentKey(string Kid, string Status, string Fingerprint, string? ExpiresAt = null, bool? IsRevoked = null);
 
     /// <summary>Хранит статус агента и идентификатор ключа на момент загрузки списка.</summary>
     private sealed record AgentInfo(string Name, string Status, string? ActiveKeyId = null, AgentKey[]? Keys = null);
@@ -92,31 +92,38 @@ public sealed partial class MainWindow
         var rows = new List<UIElement>
         {
             DashboardRow(title, actions),
-            LabelText(T("История ключей и срок действия", "Key history and expiration"), 13, "Muted")
+            LabelText(T("Статус ключа в реестре и срок действия", "Registered key status and expiry"), 13, "Muted")
         };
         foreach (var key in agent.Keys ?? [])
         {
-            string color = key.Status switch { "active" => "Accent", "revoked" => "Error", _ => "Muted" };
+            var expired = DateTimeOffset.TryParse(key.ExpiresAt, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var until) && until <= DateTimeOffset.UtcNow;
+            string color = key.IsRevoked == true || key.Status == "revoked" || expired ? "Error" : "Muted";
+            var state = key.IsRevoked == true ? "revoked" : key.Status;
+            if (expired) state += T("   ·   Истёк", "   ·   Expired");
             var fingerprint = LabelText(key.Fingerprint, 12, "Muted");
             fingerprint.FontFamily = new FontFamily("Consolas");
-            var expiry = LabelText($"{key.Status}    {DashboardDate(key.ExpiresAt, true)}", 13, color);
+            var expiry = LabelText($"{state}    {DashboardDate(key.ExpiresAt)}", 13, color);
             rows.Add(Stack(DashboardRow(LabelText(key.Kid, 14), expiry), fingerprint));
         }
         if (agent.Keys is not { Length: > 0 })
-            rows.Add(LabelText(T("Ключей нет", "No keys registered"), 14, "Muted"));
+            rows.Add(LabelText(agent.Keys == null ? T("Нет данных о ключах", "Key data unavailable")
+                : T("Ключей нет", "No keys registered"), 14, "Muted"));
         return Card(Stack(rows.ToArray()));
     }
 
     /// <summary>Различает отмену отзыва и подтверждение с причиной по умолчанию.</summary>
     private string? RevocationReason(AgentInfo agent)
     {
-        var reason = new TextBox { MaxLength = 255, Text = "Compromised" };
+        var reason = new TextBox { MaxLength = 255 };
         string target = agent.ActiveKeyId ?? T("Все активные ключи", "All active keys");
         var confirm = Btn(T("Отозвать", "Revoke"), () =>
         {
             Window.GetWindow(reason).DialogResult = true;
             return Task.CompletedTask;
         });
+        confirm.IsEnabled = false;
+        reason.TextChanged += (_, _) => confirm.IsEnabled = !string.IsNullOrWhiteSpace(reason.Text);
         var cancel = Btn(T("Отмена", "Cancel"), () =>
         {
             Window.GetWindow(reason).Close();
@@ -132,6 +139,6 @@ public sealed partial class MainWindow
             reason.SelectAll();
         };
         if (dialog.ShowDialog() != true) return null;
-        return string.IsNullOrWhiteSpace(reason.Text) ? "Compromised" : reason.Text.Trim();
+        return reason.Text.Trim();
     }
 }

@@ -26,7 +26,7 @@ from src.common.rag_wire import request_payload, response_receipt
 
 try:
     from db.database import get_db
-    from db.models import AuditLog, Document
+    from db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
     from security import (
         ReplayStoreUnavailable,
         record_admin_nonce_if_new,
@@ -37,7 +37,7 @@ try:
     )
 except ImportError:
     from ..db.database import get_db
-    from ..db.models import AuditLog, Document
+    from ..db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
     from ..security import (
         ReplayStoreUnavailable,
         record_admin_nonce_if_new,
@@ -62,7 +62,6 @@ _MAX_CORPUS_SIZE = 8 * 1024 * 1024
 _MAX_STORED_DOCUMENT_SIZE = ((_MAX_DOCUMENT_SIZE + 64 + 2) // 3) * 4
 _MAX_STORED_CORPUS_SIZE = ((_MAX_CORPUS_SIZE + (_MAX_DOCUMENTS * 64) + 2) // 3) * 4
 _MAX_DELETE_EVENTS = 1000
-_MAX_EVENT_SIZE = 128 * 1024
 _MAX_HITS = 5
 _MAX_SNIPPET = 600
 _MAX_REQUEST_SIZE = 64 * 1024
@@ -160,6 +159,13 @@ def _signed_request(request: Request, body: bytes) -> tuple[str, bytes]:
     if not accepted:
         raise HTTPException(status_code=409, detail="Повтор подписанного запроса", headers=_NO_STORE)
     return nonce, canonical
+
+
+async def _verified_request(request: Request, body: bytes) -> tuple[str, bytes]:
+    """Запоминает в процессе API только время успешной проверки запроса и одноразовости nonce."""
+    verified = await run_in_threadpool(_signed_request, request, body)
+    request.app.state.rag_verified_at = (datetime.now(UTC), time.monotonic())
+    return verified
 
 
 async def _request_body(request: Request, limit: int) -> bytes:
@@ -260,7 +266,7 @@ async def _historical_revocations(db: AsyncSession, before: datetime) -> dict[st
     query = (
         select(
             AuditLog.timestamp,
-            case((func.length(AuditLog.details) <= _MAX_EVENT_SIZE, AuditLog.details)).label("details"),
+            case((func.length(AuditLog.details) <= MAX_RAG_EVENT_CHARS, AuditLog.details)).label("details"),
         )
         .where(
             AuditLog.action == "RAG_DOCUMENTS_DELETE_SUBMITTED",
@@ -360,7 +366,7 @@ def _snippet(document: _ApprovedDocument, terms: set[str]) -> tuple[int, str]:
 async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> Response:
     """Возвращает наиболее релевантные выдержки из актуальных документов корпуса."""
     body = await _request_body(request, _MAX_REQUEST_SIZE)
-    nonce, canonical = await run_in_threadpool(_signed_request, request, body)
+    nonce, canonical = await _verified_request(request, body)
     try:
         query = SearchRequest.model_validate_json(body).query
     except ValidationError:
@@ -398,7 +404,7 @@ async def read_rag_source(
 ) -> Response:
     """Возвращает точную редакцию источника после повторной проверки её актуальности."""
     body = await _request_body(request, 0)
-    nonce, canonical = await run_in_threadpool(_signed_request, request, body)
+    nonce, canonical = await _verified_request(request, body)
     docs = await _approved_documents(db, document_id)
     if not docs or docs[0].version != version:
         raise HTTPException(status_code=404, detail="Источник недоступен", headers=_NO_STORE)

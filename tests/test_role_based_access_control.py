@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.abspath("src/admin_server/vectors"))
 os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
 
 # Изоляция внешних сервисов
-for mod in ["redis", "litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chromadb.config", "langchain_text_splitters"]:
+for mod in ["litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chromadb.config", "langchain_text_splitters"]:
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 
