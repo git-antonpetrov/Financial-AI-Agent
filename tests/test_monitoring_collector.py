@@ -1,6 +1,8 @@
 """Проверяет путь от обезличивания Docker до валидации снимка административным API."""
 
 import json
+import os
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
@@ -249,12 +251,307 @@ def test_log_message_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
     events = collector._events("vertex-egress", "a" * 64)
     assert events[0]["message"] == "IP changed from [redacted] to [redacted] by [redacted]/dns"
+    assert events[0]["detail"] == "IP changed via DNS"
     assert events[1]["message"] is None
+    assert events[1]["detail"] is None
     assert "private-test" not in str(events) and "10.0.0." not in str(events)
     for _, message in collector._MESSAGES:
         snapshot._Event.model_validate_json(json.dumps(dict(events[0], message=message)))
     with pytest.raises(ValueError):
         snapshot._Event.model_validate_json(json.dumps(dict(events[0], message="private-test")))
+    with pytest.raises(ValueError):
+        snapshot._Event.model_validate_json(json.dumps(dict(events[0], detail="private-test")))
+
+
+def test_caddy_json_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Разбирает JSON-журнал Caddy со статусами, маршрутами, ошибками и отбрасыванием параметров."""
+    prefix = b"2026-12-14T08:00:00.111111111Z "
+    logs = b"\n".join([
+        prefix + json.dumps({
+            "level": "info",
+            "msg": "handled request",
+            "request": {"method": "GET", "uri": "/api/monitoring?token=private-secret"},
+            "status": 502,
+            "upstream": "admin-server:8000",
+        }).encode(),
+        prefix + json.dumps({
+            "level": "error",
+            "msg": "handled request",
+            "request": {"method": "POST", "uri": "/api/v1/rag/sources/123/deadbeef?secret=private-secret"},
+            "status": 502,
+            "error": "dial tcp 10.90.40.10:8000: connection refused",
+            "upstream": "admin-server:8000",
+        }).encode(),
+        prefix + json.dumps({
+            "level": "info",
+            "msg": "handled request",
+            "request": {"method": "POST", "uri": "/api/auth/login?next=private-secret"},
+            "status": 401,
+        }).encode(),
+        prefix + b'{"level":"warn","msg":"handled request","request":{"method":"GET",'
+                 b'"uri":"/api/v1/rag/sources/123/deadbeef?q=private-secret"},"status": 401}',
+    ])
+    monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
+    events = collector._events("caddy", "a" * 64)
+    assert len(events) == 4
+    assert (events[0]["level"], events[0]["category"], events[0]["message"]) == ("error", "failure", None)
+    assert events[0]["detail"] == "GET /api/monitoring · HTTP 502 Bad Gateway · admin-server:8000"
+    assert (events[1]["level"], events[1]["category"], events[1]["message"]) == (
+        "error", "connection", "Connection refused",
+    )
+    assert events[1]["detail"] == (
+        "POST [path omitted] · HTTP 502 Bad Gateway · admin-server:8000 · connection refused · dial tcp"
+    )
+    assert (events[2]["level"], events[2]["category"], events[2]["message"]) == ("warning", "auth", None)
+    assert events[2]["detail"] == "POST /api/auth/login · HTTP 401 Unauthorized"
+    assert (events[3]["level"], events[3]["category"], events[3]["message"]) == ("warning", "auth", None)
+    assert events[3]["detail"] == "GET [path omitted] · HTTP 401 Unauthorized"
+    serialized = json.dumps(events)
+    for forbidden in ("private-secret", "10.90.40.10", "sources/123", "deadbeef"):
+        assert forbidden not in serialized
+    for event in events:
+        snapshot._Event.model_validate_json(json.dumps(event))
+
+
+def test_uvicorn_access_events_and_port_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Учитывает статус в конце строки uvicorn и не путает его с номерами портов и длинными числами."""
+    prefix = b"2026-12-14T08:00:00.111111111Z "
+    logs = b"\n".join([
+        prefix + b'INFO:     10.90.40.5:54321 - "POST /api/auth/login?secret=private-test HTTP/1.1" 401',
+        prefix + b'INFO:     10.90.40.5:54321 - "GET /api/monitoring?secret=private-test HTTP/1.1" 500',
+        prefix + b'INFO:     10.90.40.5:54321 - "DELETE /api/v1/rag/sources/123/deadbeef?token=private-test HTTP/1.1" 403',
+        prefix + b'INFO:     Serving on http://127.0.0.1:5000 (port 4010, client 10.0.0.2:401, ref 5020, "remote_port": 502, "local_port":403)',
+    ])
+    monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
+    events = collector._events("admin-server", "a" * 64)
+    assert len(events) == 4
+    assert (events[0]["level"], events[0]["category"]) == ("warning", "auth")
+    assert events[0]["detail"] == "POST /api/auth/login · HTTP 401 Unauthorized"
+    assert (events[1]["level"], events[1]["category"]) == ("error", "failure")
+    assert events[1]["detail"] == "GET /api/monitoring · HTTP 500 Internal Server Error"
+    assert (events[2]["level"], events[2]["category"]) == ("warning", "auth")
+    assert events[2]["detail"] == "DELETE [path omitted] · HTTP 403 Forbidden"
+    assert (events[3]["level"], events[3]["category"], events[3]["message"], events[3]["detail"]) == (
+        "info", "activity", None, None,
+    )
+    serialized = json.dumps(events)
+    for forbidden in ("private-test", "10.90.40.5", "sources/123", "deadbeef"):
+        assert forbidden not in serialized
+    for event in events:
+        snapshot._Event.model_validate_json(json.dumps(event))
+
+
+def test_severity_uses_http_status_not_incidental_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отделяет фактические коды HTTP от чисел и слов в остальных полях журнала."""
+    prefix = b"2026-12-14T08:00:00.111111111Z "
+    entries = [
+        ("admin-server", b"duration 503 ms"),
+        ("admin-server", b'INFO: "GET /health?filter=error HTTP/1.1" 200 OK'),
+        ("admin-server", b'INFO: "GET /health HTTP/1.1" 499'),
+        ("caddy", json.dumps({
+            "level": "info",
+            "status": 200,
+            "request": {"method": "GET", "uri": "/health?filter=error", "status": 502},
+        }).encode()),
+        ("caddy", b'{"level":"warn","msg":"server running"}'),
+    ]
+    expected = [
+        ("info", "activity", None),
+        ("info", "activity", "GET /health · HTTP 200 OK"),
+        ("warning", "warning", "GET /health · HTTP 499"),
+        ("info", "activity", "GET /health · HTTP 200 OK"),
+        ("warning", "warning", "server running"),
+    ]
+    actual = []
+    for service, line in entries:
+        monkeypatch.setattr(collector, "_docker", lambda *args, record=line, **kwargs: prefix + record)
+        event, = collector._events(service, "a" * 64)
+        actual.append((event["level"], event["category"], event["detail"]))
+    assert actual == expected
+
+
+def test_postgres_log_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Извлекает код уровня PostgreSQL и известную причину без утечки имён пользователей, БД и адресов."""
+    prefix = b"2026-12-14T08:00:00.111111111Z "
+    logs = b"\n".join([
+        prefix + b'2026-12-14 08:00:00.111 UTC [42] FATAL:  password authentication failed for user "private_user"',
+        prefix + b'2026-12-14 08:00:00.111 UTC [42] ERROR:  duplicate key value violates unique constraint "private_idx"',
+        prefix + b'2026-12-14 08:00:00.111 UTC [42] FATAL:  no pg_hba.conf entry for host "10.90.40.9", user "private_user", database "private_db"',
+    ])
+    monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
+    events = collector._events("postgres-db", "a" * 64)
+    assert len(events) == 3
+    assert (events[0]["level"], events[0]["category"], events[0]["message"]) == (
+        "error", "auth", "Authentication failed",
+    )
+    assert events[0]["detail"] == "PostgreSQL FATAL · password authentication failed"
+    assert (events[1]["level"], events[1]["category"], events[1]["message"]) == ("error", "failure", None)
+    assert events[1]["detail"] == "PostgreSQL ERROR · duplicate key value violates unique constraint"
+    assert (events[2]["level"], events[2]["category"], events[2]["message"]) == ("error", "failure", None)
+    assert events[2]["detail"] == "PostgreSQL FATAL · no pg_hba.conf entry"
+    serialized = json.dumps(events)
+    for forbidden in ("private_user", "private_idx", "private_db", "10.90.40.9"):
+        assert forbidden not in serialized
+    for event in events:
+        snapshot._Event.model_validate_json(json.dumps(event))
+
+
+def test_haproxy_vertex_egress_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Обрабатывает оба шаблона смены IP HAProxy и смену состояния сервера без утечки адресов."""
+    prefix = b"2026-12-14T08:00:00.111111111Z "
+    logs = b"\n".join([
+        prefix + b"[WARNING]  (1) : Server vertex/global changed its IP from 10.0.0.1 to 142.250.74.10 by docker/dns.",
+        prefix + b"[WARNING] IP changed from 10.0.0.1 to 10.0.0.2 by private-resolver/dns",
+        prefix + b"[WARNING]  (1) : Server oauth/token is DOWN, reason: Layer4 timeout, check duration: 2000ms.",
+        prefix + b"[NOTICE]   (1) : Server regional/location is UP, reason: Layer4 check passed, check duration: 12ms.",
+    ])
+    monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
+    events = collector._events("vertex-egress", "a" * 64)
+    assert len(events) == 4
+    assert (events[0]["level"], events[0]["category"]) == ("warning", "warning")
+    assert events[0]["message"] == "IP changed from [redacted] to [redacted] by [redacted]/dns"
+    assert events[0]["detail"] == "vertex/global · IP changed by docker/dns"
+    assert (events[1]["level"], events[1]["category"]) == ("warning", "warning")
+    assert events[1]["message"] == "IP changed from [redacted] to [redacted] by [redacted]/dns"
+    assert events[1]["detail"] == "IP changed via DNS"
+    assert (events[2]["level"], events[2]["category"]) == ("warning", "timeout")
+    assert events[2]["message"] == "Server [redacted] is DOWN"
+    assert events[2]["detail"] == "oauth/token · Server DOWN · Layer4 timeout"
+    assert (events[3]["level"], events[3]["category"]) == ("info", "activity")
+    assert events[3]["message"] == "Server [redacted] is UP"
+    assert events[3]["detail"] == "regional/location · Server UP"
+    serialized = json.dumps(events)
+    for forbidden in ("10.0.0.", "142.250.", "private-resolver"):
+        assert forbidden not in serialized
+    for event in events:
+        snapshot._Event.model_validate_json(json.dumps(event))
+
+
+def test_python_traceback_and_exception_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Извлекает только известные модули и типы исключений из трассировок с '/' и '\\'."""
+    prefix = b"2026-12-14T08:00:00.111111111Z "
+    logs = b"\n".join([
+        prefix + b'  File "/app/src/admin_server/fastapi/routers/dashboard.py", line 95, in secret_helper',
+        prefix + rb'  File "C:\repo\src\admin_server\fastapi\server.py", line 42, in secret_fn',
+        prefix + b'  File "/app/private_secret_module.py", line 77, in secret_fn',
+        prefix + rb'  File "C:\app\private_secret_module.py", line 78, in secret_fn',
+        prefix + b"TimeoutError: timed out connecting to private-host:9999 token=private-secret",
+        prefix + b"CustomSecretError: token=private-secret",
+    ])
+    monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
+    events = collector._events("admin-server", "a" * 64)
+    assert len(events) == 6
+    assert events[0]["detail"] == "File dashboard.py, line 95"
+    assert events[1]["detail"] == "File server.py, line 42"
+    assert events[2]["detail"] is None and events[2]["message"] is None
+    assert events[3]["detail"] is None and events[3]["message"] is None
+    assert (events[4]["level"], events[4]["category"], events[4]["detail"]) == ("error", "timeout", "TimeoutError")
+    assert (events[5]["level"], events[5]["category"], events[5]["detail"], events[5]["message"]) == (
+        "error", "failure", None, None,
+    )
+    serialized = json.dumps(events)
+    for forbidden in ("secret_helper", "secret_fn", "private_secret_module", "private-host", "private-secret"):
+        assert forbidden not in serialized
+    for event in events:
+        snapshot._Event.model_validate_json(json.dumps(event))
+
+
+def test_collect_validates_details_and_blocks_leaks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Проверяет сквозной путь collect -> snapshot.read_snapshot с валидацией detail и без утечек секретов."""
+    target = tmp_path / "private" / "snapshot.json"
+    containers = (
+        ("caddy", "c"),
+        ("admin-server", "d"),
+        ("postgres-db", "e"),
+        ("vertex-egress", "f"),
+    )
+    prefix = b"2026-12-14T08:00:01.111111111Z "
+    older_prefix = b"2026-12-14T08:00:00.111111111Z "
+    container_logs = {
+        "c" * 64: prefix + b'{"level":"info","msg":"handled request","request":{"method":"GET",'
+                           b'"uri":"/api/v1/rag/sources/123/deadbeef?token=private-test"},"status":502,'
+                           b'"upstream":"admin-server:8000"}',
+        "d" * 64: (
+            prefix + b'INFO:     10.90.40.5:54321 - "POST /api/auth/login?secret=private-test HTTP/1.1" 401\n'
+            + older_prefix + b"arbitrary output with private-test"
+        ),
+        "e" * 64: prefix + b'FATAL:  password authentication failed for user "private-test"',
+        "f" * 64: prefix + b"[WARNING]  (1) : Server vertex/global changed its IP from 10.0.0.1 to 142.250.74.10 by docker/dns.",
+    }
+
+    def fake_docker(*args: str, logs: bool = False) -> bytes:
+        """Возвращает синтетические ресурсы и журналы для нескольких сервисов."""
+        if logs:
+            return container_logs[args[4]]
+        resource, action = args[:2]
+        if action == "ls":
+            return b"a" * 64 if resource == "network" else b"\n".join(letter.encode() * 64 for _, letter in containers)
+        if resource == "network":
+            return json.dumps({
+                "project": "example", "name": "edge_net", "docker_name": "example_edge",
+                "internal": False, "subnets": ["10.90.40.0/24"],
+            }).encode()
+        return b"\n".join(json.dumps({
+            "id": letter * 64, "service": name, "project": "example", "container": f"/example-{name}-1",
+            "state": "running", "health": "healthy", "restarts": 0, "pid": 20 + idx, "started": "start",
+            "networks": [["example_edge", "", "", f"ep-{idx}"]],
+            "read_only": True, "privileged": False, "bridge": False,
+            "drops": ["ALL"], "security": ["no-new-privileges:true"],
+        }).encode() for idx, (name, letter) in enumerate(containers))
+
+    monkeypatch.setattr(collector, "_docker", fake_docker)
+    monkeypatch.setattr(snapshot, "_SNAPSHOT_PATH", target)
+    monkeypatch.setattr(collector.os, "chown", lambda *args: None, raising=False)
+    collector.collect("example", target)
+    raw_text = target.read_text(encoding="utf-8")
+    for forbidden in ("private-test", "deadbeef", "sources/123", "10.90.40.5", "142.250."):
+        assert forbidden not in raw_text
+    status, result = snapshot.read_snapshot()
+    assert status == "ok" and result is not None
+    admin_events = [event for event in result.events if event.service == "admin-server"]
+    assert len(admin_events) == 2
+    assert admin_events[0].detail == "POST /api/auth/login · HTTP 401 Unauthorized"
+    assert admin_events[1].detail is None and admin_events[1].message is None
+    by_service = {event.service: event for event in result.events if event.service != "admin-server"}
+    assert by_service["caddy"].detail == "GET [path omitted] · HTTP 502 Bad Gateway · admin-server:8000"
+    assert by_service["postgres-db"].detail == "PostgreSQL FATAL · password authentication failed"
+    assert by_service["postgres-db"].message == "Authentication failed"
+    assert by_service["vertex-egress"].detail == "vertex/global · IP changed by docker/dns"
+    assert by_service["vertex-egress"].message == "IP changed from [redacted] to [redacted] by [redacted]/dns"
+
+
+def test_isolated_python_import_and_cli(tmp_path: Path) -> None:
+    """Подтверждает импорт src.common.log_details и запуск сборщика в режиме python -I -B без PYTHONPATH."""
+    script = collector.ROOT / "scripts" / "collect_monitoring.py"
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    cli = subprocess.run(
+        [sys.executable, "-I", "-B", "-X", "utf8", str(script), "--help"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert cli.returncode == 0
+    assert "--project" in cli.stdout
+    snippet = (
+        "import importlib.util, json, sys;"
+        "spec = importlib.util.spec_from_file_location('collect_monitoring', sys.argv[1]);"
+        "mod = importlib.util.module_from_spec(spec);"
+        "spec.loader.exec_module(mod);"
+        "print(json.dumps(mod.parse_log('admin-server', b'\"GET /api/monitoring HTTP/1.1\" 500').detail))"
+    )
+    imported = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", snippet, str(script)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert imported.returncode == 0
+    assert json.loads(imported.stdout) == "GET /api/monitoring · HTTP 500 Internal Server Error"
 
 
 def test_manifest_evidence() -> None:

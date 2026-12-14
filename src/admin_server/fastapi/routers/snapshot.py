@@ -4,7 +4,21 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, IPvAnyNetwork, ValidationError, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    IPvAnyNetwork,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+try:
+    from src.common.log_details import validate_detail
+except ImportError:
+    from common.log_details import validate_detail
 
 _SNAPSHOT_PATH = Path("/monitoring/snapshot.json")
 _MAX_BYTES = 512 * 1024
@@ -97,43 +111,63 @@ class _Link(_Record):
     target_network: _Name | None = None
 
 
+_PUBLIC_MESSAGES = frozenset({
+    "IP changed from [redacted] to [redacted] by [redacted]/dns",
+    "Server [redacted] is DOWN",
+    "Server [redacted] is UP",
+    "Backend [redacted] has no server available",
+    "Application startup complete",
+    "Application shutdown complete",
+    "Database system is ready to accept connections",
+    "Ready to accept connections",
+    "Certificate verify failed",
+    "TLS handshake error",
+    "TLS failure",
+    "Authentication failed",
+    "Permission denied",
+    "Connection refused",
+    "Connection reset by peer",
+    "Connection timed out",
+    "Too many connections",
+    "No space left on device",
+    "Out of memory",
+    "Checkpoint complete",
+    "Checkpoint starting",
+    "Background saving terminated with success",
+    "DB saved on disk",
+    "Server started",
+    "Shutting down",
+})
+
+
 class _Event(_Record):
     """Принимает классификацию и безопасные фрагменты известных сообщений."""
 
     at: AwareDatetime
     service: _Name
     level: Literal["info", "warning", "error"]
-    message: Literal[
-        "IP changed from [redacted] to [redacted] by [redacted]/dns",
-        "Server [redacted] is DOWN",
-        "Server [redacted] is UP",
-        "Backend [redacted] has no server available",
-        "Application startup complete",
-        "Application shutdown complete",
-        "Database system is ready to accept connections",
-        "Ready to accept connections",
-        "Certificate verify failed",
-        "TLS handshake error",
-        "TLS failure",
-        "Authentication failed",
-        "Permission denied",
-        "Connection refused",
-        "Connection reset by peer",
-        "Connection timed out",
-        "Too many connections",
-        "No space left on device",
-        "Out of memory",
-        "Checkpoint complete",
-        "Checkpoint starting",
-        "Background saving terminated with success",
-        "DB saved on disk",
-        "Server started",
-        "Shutting down",
-    ] | None = None
+    message: str | None = None
+    detail: str | None = Field(default=None, max_length=512, exclude=True, repr=False)
     category: Literal[
         "startup", "shutdown", "health", "auth", "tls", "connection",
         "timeout", "failure", "warning", "activity",
     ]
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value: str | None) -> str | None:
+        """Допускает в общий текст только прежние фиксированные сообщения."""
+        if value is not None and value not in _PUBLIC_MESSAGES:
+            raise ValueError("Неизвестный шаблон события")
+        return value
+
+    @field_validator("detail")
+    @classmethod
+    def validate_log_detail(cls, value: str | None) -> str | None:
+        """Повторно проверяет формат технических деталей на границе API."""
+        if value is not None and not validate_detail(value):
+            raise ValueError("Недопустимые подробности события")
+        return value
 
 
 class _Enclave(_Record):

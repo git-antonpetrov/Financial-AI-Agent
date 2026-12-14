@@ -11,7 +11,7 @@ from db.database import get_db
 from db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
-from security import Permission, require_permission
+from security import CurrentUser, Permission, Role, require_permission
 from sqlalchemy import Result, Select, case, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,11 +84,16 @@ class HistoryPage(BaseModel):
     items: list[HistoryItem]
 
 
-@router.get("/monitoring", dependencies=[Depends(require_permission(Permission.MONITORING_READ))])
-async def monitoring(request: Request) -> Monitoring:
+@router.get("/monitoring")
+async def monitoring(
+    request: Request, user: CurrentUser = Depends(require_permission(Permission.MONITORING_READ)),
+) -> Monitoring:
     """Загружает ограниченный снимок и проверяет связи из административного API."""
     certificates, checks = await diagnostics()
     state, snapshot = await asyncio.to_thread(read_snapshot)
+    if snapshot is not None and user.role == Role.SUPERADMIN:
+        events = [event.model_copy(update={"message": event.detail or event.message}) for event in snapshot.events]
+        snapshot = snapshot.model_copy(update={"events": events})
     core = None
     report = getattr(request.app.state, "runtime_report", None)
     if report is not None:
