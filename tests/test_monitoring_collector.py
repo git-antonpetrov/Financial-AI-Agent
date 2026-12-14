@@ -25,6 +25,15 @@ def test_compose_observation_boundary() -> None:
     assert ".monitoring/" in (collector.ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
 
 
+def test_systemd_socket_check() -> None:
+    """Проверяет наличие сокета до обращения к Docker через CLI."""
+    unit = collector.ROOT / "scripts/systemd/financial-monitoring@.service"
+    lines = unit.read_text(encoding="utf-8").splitlines()
+    assert "ConditionPathExists=/run/docker.sock" in lines
+    assert "ExecCondition=/usr/bin/test -S /run/docker.sock" in lines
+    assert not any(line.startswith("ConditionPathIsSocket=") for line in lines)
+
+
 def _docker(*args: str, logs: bool = False) -> bytes:
     """Воспроизводит ресурсы одного проекта и диагностические строки с фиктивными секретами."""
     if logs:
@@ -35,8 +44,10 @@ def _docker(*args: str, logs: bool = False) -> bytes:
                 b"arbitrary multiline input with private-test\n")
     resource, action = args[:2]
     if resource == "top":
-        assert args[2:] == ("-eo", "pid,ppid,comm")
-        return b"PID PPID COMMAND\n15 1 docker-init\n16 15 python\n17 16 exe\n18 17 libpal.so\n"
+        assert args[2:] == ("-eo", "pid,ppid,comm,exe")
+        return (b"PID PPID COMMAND EXE\n15 1 docker-init /usr/sbin/docker-init\n"
+                b"16 15 python /usr/local/bin/python3.11\n"
+                b"17 16 exe /usr/lib/x86_64-linux-gnu/gramine/direct/libpal.so\n")
     if action == "ls":
         assert args[-1] == "label=com.docker.compose.project=example"
         return b"a" * 64 if resource == "network" else b"e" * 64 + b"\n" + b"f" * 64
@@ -64,6 +75,7 @@ def test_host_to_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(collector.os, "chown", lambda *args: None, raising=False)
     collector.collect("example", target)
     assert "private-test" not in target.read_text()
+    assert "/usr/" not in target.read_text()
     data = json.loads(target.read_bytes())
     data["history"][0]["at"] = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
     target.write_text(json.dumps(data))
@@ -165,10 +177,24 @@ def test_restarted_container(monkeypatch: pytest.MonkeyPatch) -> None:
         collector._topology("example")
 
 
-def test_missing_loader(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Не подтверждает Gramine по команде запуска или постороннему процессу."""
-    monkeypatch.setattr(collector, "_docker", lambda *args: b"PID PPID COMMAND\n20 17 libpal.so\n15 1 docker-init")
+@pytest.mark.parametrize("original,replacement", [
+    (b"17 16 exe", b"17 15 exe"),
+    (b"16 15 python", b"16 99 python"),
+    (b"/direct/", b"/sgx/"),
+    (b"libpal.so", b"libpal.so (deleted)"),
+    (b"libpal.so", b"other\n18 17 libpal.so /tmp/libpal.so"),
+])
+def test_missing_loader(monkeypatch: pytest.MonkeyPatch, original: bytes, replacement: bytes) -> None:
+    """Не подтверждает Gramine по чужому процессу, совпадению имени или другому пути."""
+    table = _docker("top", "id", "-eo", "pid,ppid,comm,exe").replace(original, replacement)
+    monkeypatch.setattr(collector, "_docker", lambda *args: table)
     assert not collector._direct_loader(dict(id="id", bridge=True, state="running", pid=15))
+
+
+def test_missing_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не подтверждает Gramine без команды штатного моста."""
+    monkeypatch.setattr(collector, "_docker", _docker)
+    assert not collector._direct_loader(dict(id="id", bridge=False, state="running", pid=15))
 
 
 @pytest.mark.parametrize("capacity,expected", [(512, None), (2048, None), (1024, 400), (None, None)])
