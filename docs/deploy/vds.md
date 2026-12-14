@@ -13,7 +13,7 @@ flowchart TD
     Volume["LUKS2 aes-xts, ключ 512 бит<br/>/mnt/fin_agent_encrypted_volumes"]
     Link["/opt/financial-ai-agent"]
     Deploy["bash scripts/deploy_vds_prod.sh"]
-    Action["GitHub Action: Deploy to VDS"]
+    Action["GitHub Action: Deploy to VPS"]
     Stack["docker compose up --build"]
 
     Operator --> Bootstrap --> Volume --> Link
@@ -91,23 +91,28 @@ bash scripts/deploy_vds_prod.sh
 
 ### GitHub Action
 
-Файл `.github/workflows/deploy.yml` запускается только вручную. На runner секрет не создаётся. По SSH выполняется:
+Выпуск запускается вручную из вкладки Actions или командой `gh workflow run deploy.yml --ref main`.
 
-```bash
-cd /opt/financial-ai-agent
-git fetch origin main
-git reset --hard origin/main
-bash scripts/deploy_vds_prod.sh
-```
+Workflow принимает только `main` и ждёт успешного CI на точном SHA, с которого запущен.
+Нужны секреты репозитория `VPS_HOST`, `VPS_SSH_KEY` (отдельный ключ развёртывания)
+и `VPS_KNOWN_HOSTS` (проверенная строка OpenSSH для Ed25519-ключа сервера).
 
-Нужны секреты репозитория `VDS_HOST`, `VDS_USER` и `VDS_SSH_KEY`. Ожидание удалённой команды — 60 минут. Доступ `git fetch` к приватному репозиторию должен быть настроен на самом сервере: токен в Action не передаётся.
+На VPS установи `scripts/deploy_github_vps.sh` как `/usr/local/sbin/financial-ai-agent-github-deploy`
+с владельцем `root:root` и режимом 0755. В `/root/.ssh/authorized_keys` добавь только публичный
+ключ развёртывания с префиксом `restrict,command="/usr/local/sbin/financial-ai-agent-github-deploy"`.
+Команда `probe` через этот ключ проверяет подключение без деплоя. Обычный административный
+SSH-ключ в GitHub не загружается.
+
+Обработчик повторно проверяет SHA ветки main и результат CI, собирает образы из этого
+коммита, применяет только fast-forward и проверяет запущенные сервисы. Существующая
+конфигурация на LUKS-томе сохраняется; этап выдачи SSH-ключа не перезапускает службы.
 
 ### Чистое развёртывание при смене VDS
 
 1. Подготовь новый сервер и выполни выпуск из шагов выше. Для публичного входа задай `ADMIN_DOMAIN` в `.env` до первого запуска контейнеров. При чистом развёртывании создаются новые БД, секреты и PKI. Зарегистрируй рабочую станцию администратора по процедуре ниже.
 2. Проверь `docker compose ps --all`, подсети и логи запуска без секретов. Контейнер `root-ca` должен завершиться с кодом 0, а постоянно работающие сервисы должны запуститься и пройти заданные проверки готовности. Вызови модель из рантайма, затем проверь обработку учебного документа в административном API и его индексирование воркером. Проверка готовности контейнеров сама по себе не проверяет запросы к Google.
 3. Перед переключением DNS проверь публичное имя на новом IP с явным соответствием имени и адреса, например через `curl --resolve`. Для проверки используй новый корневой сертификат, действующий клиентский сертификат и маршрут `/api/auth/public-key`. Проверь также, что Caddy отклоняет TLS-подключение без клиентского сертификата.
-4. Направь DNS-записи публичного имени `ADMIN_DOMAIN` на новый VPS. В Cloudflare используй режим **DNS only**, чтобы Caddy получил сертификат клиента в TLS-рукопожатии. Проверь `A` и `AAAA`, затем введи `admin.finance-ai.site` в поле адреса приложения Windows и повтори вход с обычным DNS. Для следующих выпусков перенастрой `VDS_HOST`, `VDS_USER` и `VDS_SSH_KEY` в GitHub. [Cloudflare о проверке клиентских сертификатов](https://developers.cloudflare.com/dns/proxy-status/use-cases/#client-certificate-mtls-validation)
+4. Направь DNS-записи публичного имени `ADMIN_DOMAIN` на новый VPS. В Cloudflare используй режим **DNS only**, чтобы Caddy получил сертификат клиента в TLS-рукопожатии. Проверь `A` и `AAAA`, затем введи `admin.finance-ai.site` в поле адреса приложения Windows и повтори вход с обычным DNS. Для следующих выпусков перенастрой `VPS_HOST`, `VPS_KNOWN_HOSTS` и `VPS_SSH_KEY` в GitHub. [Cloudflare о проверке клиентских сертификатов](https://developers.cloudflare.com/dns/proxy-status/use-cases/#client-certificate-mtls-validation)
 
 ### Подключение административной рабочей станции Windows
 
