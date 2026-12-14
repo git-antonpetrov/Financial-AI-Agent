@@ -37,7 +37,7 @@ public sealed partial class MainWindow
             overview.Add(grid);
             overview.Add(LabelText(T("Подграфы", "Subgraphs"), 17, bold: true));
             overview.Add(Card(ReportRows(core.Subgraphs.Select(graph =>
-                DashboardRow(LabelText(graph.Name, 15, bold: true), Row(
+                DashboardRow(LabelText(SubgraphLabel(graph.Name), 15, bold: true), Row(
                     Badge(T($"Обработано   {graph.Processed}", $"Processed   {graph.Processed}")),
                     Badge(T($"Ошибки   {graph.Errors}", $"Errors   {graph.Errors}"), graph.Errors > 0 ? "Error" : "Muted"),
                     Badge(T("В среднем   ", "Average   ") + Duration(graph.AverageMs))))))));
@@ -54,4 +54,10 @@ public sealed partial class MainWindow
 
         string Duration(double? ms) => ms == null ? "—" : $"{ms:0.##} " + T("мс", "ms");
     }
+
+    /// <summary>Оформляет имя подграфа для обзора, не меняя его идентификатор.</summary>
+    private static string SubgraphLabel(string name) =>
+        name.Equals("rag", StringComparison.OrdinalIgnoreCase) ? "RAG"
+            : System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(name);
+
 }

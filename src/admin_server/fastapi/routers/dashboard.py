@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .diagnostics import Certificate, Check, diagnostics
+from .network_catalog import NetworkReference, read_network_catalog
 from .rag_search import Core
 from .snapshot import Snapshot, read_snapshot
 
@@ -40,6 +41,7 @@ class Monitoring(BaseModel):
     certificates: list[Certificate]
     checks: list[Check]
     core: Core | None
+    network_catalog: list[NetworkReference] | None = None
 
 
 class DocumentItem(BaseModel):
@@ -90,7 +92,16 @@ async def monitoring(
 ) -> Monitoring:
     """Загружает ограниченный снимок и проверяет связи из административного API."""
     certificates, checks = await diagnostics()
-    state, snapshot = await asyncio.to_thread(read_snapshot)
+    (state, snapshot), catalog = await asyncio.gather(
+        asyncio.to_thread(read_snapshot), asyncio.to_thread(read_network_catalog),
+    )
+    if snapshot is not None and catalog is not None:
+        expected = {(edge.origin, edge.to, edge.port, edge.network) for edge in catalog if edge.boundary is None}
+        links = [link.model_copy(update={
+            "expected": link.source_network == link.target_network
+            and (link.source, link.target, link.port, link.source_network) in expected,
+        }) for link in snapshot.links]
+        snapshot = snapshot.model_copy(update={"links": links})
     if snapshot is not None and user.role == Role.SUPERADMIN:
         events = [event.model_copy(update={"message": event.detail or event.message}) for event in snapshot.events]
         snapshot = snapshot.model_copy(update={"events": events})
@@ -102,7 +113,10 @@ async def monitoring(
         if 0 <= time.monotonic() - tick <= 90 and timedelta() <= age <= timedelta(seconds=90):
             core = candidate
     rag = Check(name="RAG", checked_at=core.checked_at, status="ok") if core else Check(name="RAG", checked_at=None)
-    return Monitoring(status=state, snapshot=snapshot, certificates=certificates, checks=[*checks, rag], core=core)
+    return Monitoring(
+        status=state, snapshot=snapshot, certificates=certificates, checks=[*checks, rag],
+        core=core, network_catalog=catalog,
+    )
 
 
 @router.get("/documents", dependencies=[Depends(require_permission(Permission.DOCUMENTS_READ))])

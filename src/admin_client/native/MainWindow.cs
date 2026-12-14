@@ -276,7 +276,15 @@ public sealed partial class MainWindow : Window
         heading.Margin = new Thickness(0, 0, 0, 14);
         var body = Stack(heading, page);
         body.Margin = new Thickness(0, 0, 14, 12);
-        panel.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        if (section == Section.Network)
+        {
+            body.ClipToBounds = true;
+            panel.Children.Add(body);
+        }
+        else
+        {
+            panel.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        }
         layout.Children.Add(panel);
         Content = layout;
     }

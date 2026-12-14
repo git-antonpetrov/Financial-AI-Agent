@@ -27,6 +27,41 @@ def test_compose_observation_boundary() -> None:
     assert ".monitoring/" in (collector.ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
 
 
+def test_documented_map_channels_match_compose() -> None:
+    """Сверяет справочные стрелки с сетями проекта и томами сокетов."""
+    compose = yaml.safe_load((collector.ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    links = json.loads((collector.ROOT / "docs/security/docker-links.json").read_text(encoding="utf-8"))
+    observed_reference = set()
+    root = collector.ROOT
+    for edge in links:
+        assert edge["ru"] and edge["en"] and edge["protocol"]
+        if edge.get("boundary") == "ingress":
+            assert edge["from"] == "outside" and edge["to"] == "caddy"
+            assert edge["network"] == "edge_net" and edge["port"] == 443
+            assert any(port.endswith(":443") for port in compose["services"]["caddy"]["ports"])
+            assert "bind 10.90.10.10" in (root / "src/caddy/Caddyfile").read_text(encoding="utf-8")
+            continue
+        if edge.get("boundary") == "egress":
+            assert edge["from"] == "vertex-egress" and edge["network"] == "vertex_net"
+            assert edge["port"] == 443 and "vertex_net" in compose["services"]["vertex-egress"]["networks"]
+            host = {"google-oauth": "oauth2.googleapis.com", "google-vertex": "aiplatform.googleapis.com"}[edge["to"]]
+            assert f"{host}:443" in (root / "src/vertex_egress/haproxy.cfg").read_text(encoding="utf-8")
+            continue
+        source = compose["services"][edge["from"]]
+        target = compose["services"][edge["to"]]
+        if edge["port"] is not None:
+            assert edge["network"] in source["networks"] and edge["network"] in target["networks"]
+            key = edge["from"], edge["to"], edge["port"]
+            assert key not in observed_reference
+            observed_reference.add(key)
+        else:
+            assert edge["network"] is None and target["network_mode"] == "none"
+            source_volumes = {mount.split(":")[0] for mount in source["volumes"]}
+            target_volumes = {mount.split(":")[0] for mount in target["volumes"]}
+            assert any(volume.endswith("_socket") for volume in source_volumes & target_volumes)
+    assert observed_reference == collector._EXPECTED_TCP
+
+
 def test_systemd_socket_check() -> None:
     """Проверяет наличие сокета до обращения к Docker через CLI."""
     unit = collector.ROOT / "scripts/systemd/financial-monitoring@.service"

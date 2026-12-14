@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/admin_client/native/FinancialAdmin.csproj" />
+    <None Include="../../docs/security/docker-links.json" Link="docker-links.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -6,7 +6,8 @@ namespace FinancialAdmin;
 public sealed partial class MainWindow
 {
     /// <summary>Разделяет снимок хоста и проверки, выполненные API при чтении.</summary>
-    private sealed record Report(string Status, Snapshot? Snapshot, Certificate[] Certificates, ConnectionCheck[] Checks, CoreMetrics? Core = null);
+    private sealed record Report(string Status, Snapshot? Snapshot, Certificate[] Certificates, ConnectionCheck[] Checks,
+        CoreMetrics? Core = null, JsonElement? NetworkCatalog = null);
     private sealed record CoreMetrics(string CheckedAt, bool Healthy, bool AuthorizedApi, string StartedAt,
         int ActiveDialogs, int Running, int Queued, long Processed, long Errors, double? AverageMs, Subgraph[] Subgraphs);
     private sealed record Subgraph(string Name, long Processed, long Errors, double? AverageMs);
@@ -46,7 +47,7 @@ public sealed partial class MainWindow
     {
         Section.Resources => T("Загрузка хоста и трафик по последним замерам.", "Host load and traffic over recent samples."),
         Section.Services => T("Состояние контейнеров проекта по данным Docker.", "Project container states reported by Docker."),
-        Section.Network => T("Стрелки показывают TCP-соединения в момент замера.", "Arrows show TCP connections at sample time."),
+        Section.Network => T("Карта контейнеров Docker: сети, состояние и связи.", "Docker map: networks, container status and links."),
         Section.Logs => T("Уровни и категории определены приблизительно по ключевым словам. Исходные строки остаются на хосте.",
             "Levels and categories are estimated from keywords. Raw log lines stay on the host."),
         Section.Checks => T("Соединения административного сервера и сроки действия сертификатов.", "Admin server connections and certificate lifetimes."),
@@ -67,6 +68,7 @@ public sealed partial class MainWindow
         string? service = null;
         string? level = null;
         Snapshot? current = null;
+        var map = new MapViewState();
         controls.Child = item == Section.Home
             ? Btn(T("К ресурсам", "View resources"), () => NavigateAsync(Section.Resources))
             : Btn(T("Обновить", "Refresh"), Refresh);
@@ -98,7 +100,7 @@ public sealed partial class MainWindow
                 body.Child = item switch
                 {
                     Section.Checks => ChecksView(report),
-                    Section.Network => NetworkView(report),
+                    Section.Network => NetworkView(report, map),
                     Section.Enclave => EnclaveView(report),
                     Section.Home => CoreView(report),
                     _ when current == null => null,
