@@ -124,12 +124,16 @@ class RuntimeClient:
 
     def request(self, path: str, scope: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Отправляет одиночный запрос владельца тестовых инструментов."""
-        expected = {"dialogs:create": 201, "messages:send": 202, "tasks:read": 200}[scope]
+        expected = {"dialogs:create": 201, "messages:send": 202, "tasks:read": 200, "operations:decide": 202}[scope]
         return self.batch([self.sign("client-1", path, scope, payload, expected=expected)])[0]
 
     def task(self, thread: str, message: str) -> dict[str, Any]:
         """Ожидает завершения задания с ограничением времени и возвращает ответ графа."""
         receipt = self.request(f"/v1/dialogs/{thread}/messages", "messages:send", {"message": message})
+        return self.wait_for_result(receipt)
+
+    def wait_for_result(self, receipt: dict[str, Any]) -> dict[str, Any]:
+        """Ожидает результат сообщения или решения по его квитанции."""
         until = time.monotonic() + 150
         while time.monotonic() < until:
             task = self.request("/v1/tasks/" + receipt["task_id"], "tasks:read")
@@ -209,13 +213,23 @@ class Handler(BaseHTTPRequestHandler):
             call = frame["request"]
             assert frame["scenario"] == call["tool_id"] and frame["method"] == "execute"
         else:
-            assert self.path == "/v1/execute"
+            assert self.path in ("/v1/execute", "/v1/get_status")
             call = frame
         assert call["client_id"] == "client-1" and call["provider_id"] == "demo"
+        operation = call["operation_id"]
+        if self.path == "/v1/get_status":
+            assert not call["arguments"] and operation == self.server.lost
+            label = "get_status"
+        else:
+            label = call["arguments"]["message"]
         with open("/tmp/events", "a") as events:
-            print(call["tool_id"], call["arguments"]["message"], file=events)
+            print(call["tool_id"], label, operation, file=events)
+        if label == "Lost":
+            self.server.lost = operation
+            self.close_connection = True
+            return
         out = {"operation_id": call["operation_id"], "status": "succeeded",
-               "data": {"message": call["arguments"]["message"]}}
+               "data": {"message": label}}
         if kind == "mcp":
             out = {"jsonrpc": "2.0", "id": frame["id"], "result": {"structuredContent": out}}
         data = json.dumps(out).encode()
@@ -235,7 +249,7 @@ with socketserver.UnixStreamServer("/app/drivers/demo.sock", Handler) as server:
 
 
 def publish(
-    directory: Path, key: Ed25519PrivateKey, tool: str, revision: int, description: str | None, *, enabled: bool = True
+    directory: Path, key: Ed25519PrivateKey, tool: str, revision: int, description: str | None, *, enabled: bool = True, write: bool = False
 ) -> None:
     """Атомарно меняет только каталог коннектора. Закрытый ключ не попадает в контейнеры."""
     schema = {
@@ -255,7 +269,8 @@ def publish(
                 "provider_id": "demo",
                 "version": revision,
                 "description": description,
-                "effect": "read",
+                "effect": "write" if write else "read",
+                "supports_status": write,
                 "owners": ["client-1"],
                 "enabled": enabled,
                 "input_schema": schema,
@@ -388,6 +403,36 @@ def verify_owners(api: RuntimeClient, core: str, initial: str) -> None:
         print(f"PASS 5 owners {wave} accepted={accepted - started:.3f}s completed={elapsed:.3f}s", flush=True)
 
 
+def verify_write(api: RuntimeClient, driver: str, tool: str, initial: str) -> None:
+    """Теряет ответ драйвера после записи и исключает повторное исполнение при сверке."""
+    expected = initial.splitlines()
+    for approved in (False, True):
+        thread = api.request("/v1/dialogs", "dialogs:create")["thread_id"]
+        draft = api.task(thread, "Выполни тестовую операцию")
+        assert draft["status"] == "awaiting_confirmation", draft
+        refs = {k: draft["confirmation"][k] for k in ("operation_id", "draft_hash")}
+        op = refs["operation_id"]
+
+        def check_events() -> None:
+            """Сверяет все обращения к драйверу, включая запросы статуса."""
+            events = docker("exec", driver, "python", "-c", "print(open('/tmp/events').read())")
+            assert events.splitlines() == expected, events
+
+        check_events()
+        states = ("uncertain", "succeeded", "succeeded") if approved else ("rejected",)
+        for state in states:
+            receipt = api.request(f"/v1/dialogs/{thread}/decisions", "operations:decide", {**refs, "approved": approved})
+            result = api.wait_for_result(receipt)
+            assert result["status"] == ("operation_completed" if state == "succeeded" else "operation_" + state), result
+            assert result["external_data"]["operation_id"] == op and result["external_data"]["status"] == state
+            if state == "uncertain":
+                expected.append(f"{tool} Lost {op}")
+            elif state == "succeeded" and expected[-1] == f"{tool} Lost {op}":
+                expected.append(f"{tool} get_status {op}")
+            check_events()
+    print("PASS rejection, lost response, reconciliation and replay", flush=True)
+
+
 def main() -> None:
     """Проверяет один и тот же образ и процесс на протяжении полного цикла инструмента."""
     with ExitStack() as stack:
@@ -448,6 +493,7 @@ def main() -> None:
         env = [
             verify,
             "AGENT_RUNTIME_CONNECTOR_DIR=/app/connectors",
+            "AGENT_RUNTIME_CONNECTOR_WRITES=true",
             "PYTHONPATH=/app",
             "AGENT_RUNTIME_ISSUER_KEY=" + public_key(issuer),
             "VERTEX_PROJECT=test-local",
@@ -561,7 +607,12 @@ def main() -> None:
             (catalog / "catalog.json").write_bytes(first)
             check(None)
             events = docker("exec", driver, "python", "-c", "print(open('/tmp/events').read())")
-            assert events.splitlines() == [f"{tool} Alpha", f"{tool} Beta"]
+            assert [row.rsplit(" ", 1)[0] for row in events.splitlines()] == [f"{tool} Alpha", f"{tool} Beta"]
+            if kind == "api":
+                publish(catalog, approval, tool, 5, "Lost", write=True)
+                verify_write(api, driver, tool, events)
+                publish(catalog, approval, tool, 6, None)
+                check(None)
             print("PASS", tool, initial)
         print("PASS no restart", identity(core), flush=True)
         peak = "from pathlib import Path; p=Path('/sys/fs/cgroup/memory.peak'); print(p.read_text() if p.is_file() else '-')"

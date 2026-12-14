@@ -2,12 +2,10 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from contextvars import ContextVar
 import json
 from pathlib import Path
 from threading import Event
 import time
-from typing import Any
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -20,19 +18,7 @@ from src.agent_runtime.jobs import JobError, Jobs
 from src.agent_runtime.jobs_worker import GramineWorker
 from tests import pg_support
 from tests.test_agent_runtime_service import _DIALOGS, _signed, issuer as issuer
-
-_OWNER = ContextVar("owner", default=None)
-
-
-def _execute(client_id: str, message: str, **params: Any) -> dict[str, Any]:
-    """Имитирует ошибку после установки контекста клиента или долгую операцию."""
-    previous = _OWNER.get()
-    _OWNER.set(client_id)
-    if message == "wait":
-        time.sleep(30)
-    if message == "deny":
-        raise PermissionError
-    return {"status": "answer", "previous": previous, "client": client_id}
+from tests.worker_stub import execute as _execute
 
 
 def test_isolated_context() -> None:
