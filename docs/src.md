@@ -13,6 +13,7 @@
 | `src/common` | Код, который подключают несколько сервисов: журнал, разбор и проверка безопасных технических деталей журналов (`log_details.py`), клиент Redis, разбор CRL, клиент LLM, мелкие криптографические помощники, параметры TLS для asyncpg и общий пакет `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |
 | `src/admin_server/fastapi` | Административный API: вход, JWT, TOTP, RBAC, журнал аудита, документы RAG |
 | `src/admin_server/vectors` | Воркер нарезки документов, запись в MinIO и ChromaDB |
+| `src/document_processing` | [Общий формат документа](document-processing.md), проверка блоков и контрольные точки для клиента и сервера |
 | `src/admin_server/core` | Общий для сервера и воркера журнал |
 | `src/admin_client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
 | `src/admin_client/native` | [Клиент Windows](../src/admin_client/README.md) на WPF и .NET 10. Запускает локальный API и управляет его временем жизни |
