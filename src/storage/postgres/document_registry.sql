@@ -1,0 +1,119 @@
+-- Реестр не использует идентификаторы, статусы и журнал отмен старого корпуса.
+CREATE SCHEMA IF NOT EXISTS document_registry;
+REVOKE ALL ON SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app;
+GRANT USAGE ON SCHEMA document_registry TO admin_app, vector_app;
+
+CREATE TABLE IF NOT EXISTS document_registry.documents (
+    document_id uuid PRIMARY KEY,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS document_registry.revisions (
+    revision_id uuid PRIMARY KEY,
+    document_id uuid NOT NULL REFERENCES document_registry.documents,
+    encrypted_filename bytea NOT NULL,
+    actual_format text NOT NULL CHECK (actual_format ~ '^[a-z0-9]+$'),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS document_registry.processing_jobs (
+    job_id uuid PRIMARY KEY,
+    revision_id uuid NOT NULL REFERENCES document_registry.revisions,
+    status text NOT NULL CHECK (status IN ('queued', 'running', 'failed', 'completed')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (revision_id, job_id)
+);
+CREATE TABLE IF NOT EXISTS document_registry.processing_results (
+    result_id uuid PRIMARY KEY,
+    revision_id uuid NOT NULL,
+    job_id uuid NOT NULL,
+    ordinal bigint GENERATED ALWAYS AS IDENTITY,
+    successful boolean NOT NULL,
+    encrypted_report bytea NOT NULL,
+    UNIQUE (revision_id, result_id),
+    FOREIGN KEY (revision_id, job_id) REFERENCES document_registry.processing_jobs (revision_id, job_id)
+);
+CREATE INDEX IF NOT EXISTS results_by_revision ON document_registry.processing_results
+    (revision_id, ordinal DESC) WHERE successful;
+CREATE TABLE IF NOT EXISTS document_registry.artifacts (
+    revision_id uuid NOT NULL REFERENCES document_registry.revisions,
+    result_id uuid,
+    kind text NOT NULL CHECK (kind IN ('original','artifact','extracted','ocr','corrected','structure','quality')),
+    object_key text NOT NULL CHECK (length(object_key) > 0),
+    sha256 text NOT NULL CHECK (sha256 ~ '^[a-f0-9]{64}$'),
+    size bigint NOT NULL CHECK (size >= 0),
+    CHECK ((kind = 'original') = (result_id IS NULL)),
+    FOREIGN KEY (revision_id, result_id) REFERENCES document_registry.processing_results (revision_id, result_id),
+    UNIQUE NULLS NOT DISTINCT (revision_id, result_id, kind)
+);
+CREATE TABLE IF NOT EXISTS document_registry.sections (
+    result_id uuid NOT NULL REFERENCES document_registry.processing_results,
+    section_id text NOT NULL CHECK (section_id ~ '^[a-f0-9]{64}$'),
+    PRIMARY KEY (result_id, section_id)
+);
+CREATE TABLE IF NOT EXISTS document_registry.chunks (
+    result_id uuid NOT NULL,
+    chunk_id text NOT NULL CHECK (chunk_id ~ '^[a-f0-9]{64}$'),
+    section_id text NOT NULL,
+    page_start int CHECK (page_start > 0),
+    page_end int CHECK (page_end >= page_start),
+    CHECK ((page_start IS NULL) = (page_end IS NULL)),
+    reading_order bigint NOT NULL CHECK (reading_order >= 0),
+    PRIMARY KEY (result_id, chunk_id),
+    UNIQUE (result_id, reading_order),
+    FOREIGN KEY (result_id, section_id) REFERENCES document_registry.sections
+);
+CREATE TABLE IF NOT EXISTS document_registry.relations (
+    revision_id uuid NOT NULL REFERENCES document_registry.revisions,
+    target_id uuid NOT NULL REFERENCES document_registry.documents,
+    kind text NOT NULL,
+    PRIMARY KEY (revision_id, target_id, kind)
+);
+CREATE TABLE IF NOT EXISTS document_registry.categories (
+    category_id uuid PRIMARY KEY,
+    name text NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS document_registry.document_categories (
+    document_id uuid NOT NULL REFERENCES document_registry.documents,
+    category_id uuid NOT NULL REFERENCES document_registry.categories,
+    PRIMARY KEY (document_id, category_id)
+);
+CREATE TABLE IF NOT EXISTS document_registry.corrections (
+    result_id uuid NOT NULL REFERENCES document_registry.processing_results,
+    block_hash text NOT NULL,
+    encrypted_history bytea NOT NULL,
+    PRIMARY KEY (result_id, block_hash)
+);
+CREATE TABLE IF NOT EXISTS document_registry.quality_issues (
+    result_id uuid NOT NULL REFERENCES document_registry.processing_results,
+    block_hash text NOT NULL,
+    encrypted_flags bytea NOT NULL,
+    PRIMARY KEY (result_id, block_hash)
+);
+CREATE TABLE IF NOT EXISTS document_registry.index_generations (
+    generation_id uuid PRIMARY KEY,
+    revision_id uuid NOT NULL,
+    result_id uuid NOT NULL,
+    ordinal bigint GENERATED ALWAYS AS IDENTITY,
+    status text NOT NULL DEFAULT 'building' CHECK (status IN ('building','ready','failed')),
+    UNIQUE (revision_id, generation_id),
+    FOREIGN KEY (revision_id, result_id) REFERENCES document_registry.processing_results (revision_id, result_id)
+);
+CREATE TABLE IF NOT EXISTS document_registry.publications (
+    generation_id uuid PRIMARY KEY,
+    revision_id uuid NOT NULL,
+    published_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (revision_id, generation_id) REFERENCES document_registry.index_generations (revision_id, generation_id)
+);
+
+REVOKE ALL ON ALL TABLES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app;
+GRANT SELECT ON document_registry.revisions, document_registry.artifacts,
+    document_registry.index_generations, document_registry.publications TO admin_app, vector_app;
+GRANT SELECT (revision_id, result_id, ordinal, successful) ON document_registry.processing_results TO vector_app;
+GRANT SELECT ON document_registry.documents, document_registry.processing_results,
+    document_registry.sections, document_registry.chunks TO admin_app;
+GRANT INSERT ON document_registry.documents, document_registry.revisions, document_registry.artifacts,
+    document_registry.processing_jobs, document_registry.processing_results, document_registry.sections,
+    document_registry.chunks, document_registry.corrections, document_registry.quality_issues TO admin_app;
+GRANT INSERT (generation_id, revision_id, result_id), UPDATE (status)
+    ON document_registry.index_generations TO vector_app;
+GRANT INSERT (generation_id, revision_id) ON document_registry.publications TO vector_app;

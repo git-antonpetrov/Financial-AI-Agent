@@ -19,6 +19,10 @@ def test_storage_services_and_application_roles() -> None:
     assert postgres["networks"] == ["data_net", "runtime_pg_net"]
     assert postgres["environment"]["POSTGRES_DB"] == "admin_db"
     assert "./src/agent_runtime/shared/migrations:/runtime-migrations:ro" in postgres["volumes"]
+    assert "./src/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro" in (
+        postgres["volumes"]
+    )
+    assert services["chromadb"]["volumes"] == ["chroma_data:/data"]
     for setting in (
         "log_min_error_statement=panic", "log_statement=none",
         "log_parameter_max_length_on_error=0", "log_error_verbosity=terse",
