@@ -13,11 +13,40 @@ from minio.error import S3Error
 from minio.sse import SseCustomerKey, SseS3
 
 from src.document_processing import Block, Document, Result, read_artifact, source_sha256
+from src.document_processing.ocr import MIN_CONFIDENCE
 
 from .pdf_publication import verify_pdf
 from .registry import Artifact, Registry, Revision
 
 _BUFFER = 1024 * 1024
+
+
+def _verify_readings(block: Block) -> None:
+    """Отклоняет спорное чтение даже при успешном статусе всего документа."""
+    if "ocr_uncertain" in block.quality_flags or any(
+        item.uncertain or item.confidence < MIN_CONFIDENCE for item in block.readings
+    ):
+        raise ValueError("Не подтверждена строка OCR.")
+
+
+def _verify_report(document: Document, result: Result) -> None:
+    """Проверяет сигнал неопределённости OCR во всех форматах."""
+    unresolved = {"ocr_uncertain", "ocr_failed", "ocr_required"}
+    if (
+        unresolved.intersection(document.warnings)
+        or unresolved.intersection(result.warnings)
+        or any(
+            unresolved.intersection(stage.warnings)
+            or (stage.name == "ocr" and stage.status not in {"completed", "skipped"})
+            for stage in result.stages
+        )
+        or any(
+            any(retry.warning in unresolved for retry in page.retries)
+            or any(area.reason in unresolved for area in page.problem_areas)
+            for page in document.pages
+        )
+    ):
+        raise ValueError("Не подтверждена полнота OCR.")
 
 
 def _contains_text(block: Block) -> bool:
@@ -146,12 +175,14 @@ class DocumentStore:
         def observe(block: Block) -> None:
             """Отмечает страницы с извлечённым содержимым."""
             nonlocal has_content
+            _verify_readings(block)
             if _contains_text(block) or (document.actual_format != "pdf" and (block.raw_text.strip() or block.table)):
                 has_content = True
                 if block.page_number is not None:
                     pages.add(block.page_number)
 
         header, result, _ = read_artifact(stream, original, observe)
+        _verify_report(header, result)
         if (
             header.document_id != document.document_id
             or header.filename != document.filename
@@ -190,6 +221,7 @@ class DocumentStore:
 
             def collect(block: Block) -> None:
                 """Раскладывает проверенный блок по представлениям для последующей обработки."""
+                _verify_readings(block)
                 if block.page_number and _contains_text(block):
                     populated.add(block.page_number)
                 blocks.write(block.model_dump_json().encode() + b"\n")
@@ -211,6 +243,7 @@ class DocumentStore:
                             "corrections",
                             "quality_flags",
                             "confidence",
+                            "readings",
                         }
                     ),
                 )
@@ -218,6 +251,7 @@ class DocumentStore:
 
             with self._open(revision.original) as source:
                 document, result, _ = read_artifact(snapshot, source, collect)
+                _verify_report(document, result)
                 verify_pdf(source, document, result, populated)
             _check_header(document, revision)
             _line(files["quality"], warnings=document.warnings, result=result.model_dump())
@@ -226,7 +260,13 @@ class DocumentStore:
             for line in blocks:
                 block = Block.model_validate_json(line)
                 if block.page_number and document.pages[block.page_number - 1].method in ("ocr", "mixed"):
-                    _line(files["ocr"], id=block.block_id, text=block.raw_text, confidence=block.confidence)
+                    _line(
+                        files["ocr"],
+                        id=block.block_id,
+                        text=block.raw_text,
+                        confidence=block.confidence,
+                        readings=[item.model_dump() for item in block.readings],
+                    )
             artifacts = [self._put(prefix, kind, data) for kind, data in files.items()]
             blocks.seek(0)
             self.registry.save_result(
@@ -244,18 +284,20 @@ class DocumentStore:
         with self._open(artifact) as snapshot, self._open(revision.original) as source:
             header = Document.model_validate_json(snapshot.readline(16 * _BUFFER))
             _check_header(header, revision)
-            if header.actual_format == "pdf":
-                # Переиндексация ранее загруженного результата требует тех же гарантий.
-                snapshot.seek(0)
-                populated: set[int] = set()
+            # До выдачи первого блока проверяются в том числе чтения в конце документа.
+            snapshot.seek(0)
+            populated: set[int] = set()
 
-                def observe(block: Block) -> None:
-                    if block.page_number and _contains_text(block):
-                        populated.add(block.page_number)
+            def observe(block: Block) -> None:
+                """Сверяет чтения и учитывает страницы с содержимым."""
+                _verify_readings(block)
+                if block.page_number and _contains_text(block):
+                    populated.add(block.page_number)
 
-                _, result, _ = read_artifact(snapshot, source, observe)
-                verify_pdf(source, header, result, populated)
-                source.seek(0)
+            _, result, _ = read_artifact(snapshot, source, observe)
+            _verify_report(header, result)
+            verify_pdf(source, header, result, populated)
+            source.seek(0)
             snapshot.seek(0)
             _, result, _ = read_artifact(snapshot, source, consume)
         return result

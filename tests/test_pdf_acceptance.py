@@ -79,7 +79,9 @@ def test_one_scanned_table(tmp_path: Path, recognize: bool) -> None:
         assert statuses["pdf_validation"] == statuses["ocr"] == "completed"
         assert scan.method == "ocr" and not scan.problem_areas
         assert [b.page_number for b in blocks if b.table] == [_SCAN]
+        assert [b.block_type for b in blocks if b.page_number == _SCAN] == ["table"]
     else:
+        assert [b.block_type for b in blocks if b.page_number == _SCAN] == ["image"]
         assert statuses["pdf_validation"] == statuses["ocr"] == "pending"
         assert [area.reason for area in scan.problem_areas] == ["scanned_table"]
         assert "ocr_required" in header.warnings

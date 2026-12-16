@@ -10,6 +10,9 @@ import pytest
 
 from src.admin_server.core.document_store import DocumentStore
 from src.document_processing import Block, Document, Page, Result, Stage, extract_file, read_artifact, write_artifact
+from src.document_processing.layout import BoundingBox
+from src.document_processing.ocr import Reading, Retry
+from src.document_processing.preprocessing import Preparation
 from src.document_processing.upload import Manifest
 
 
@@ -76,13 +79,62 @@ def test_incomplete() -> None:
 @pytest.mark.parametrize("last", ["ocr", "mixed", "ocr_required", "ocr_failed", "pdf_incomplete"])
 def test_inconsistent_report(last: str) -> None:
     """Успешный статус не отменяет неполного покрытия OCR или предупреждения этапа."""
-    with pytest.raises(ValueError, match="Полнота|Неполная"):
+    with pytest.raises(ValueError, match="Полнота|Неполная|Не подтверждена полнота OCR"):
         _validate(_original(), last=last)
 
 
 def test_confirmed_blank() -> None:
     """Принимает пустую страницу после сверки с рендером оригинала."""
     assert len(_validate(_original(blank=True), last="blank").pages) == 2
+
+
+@pytest.mark.parametrize("fmt", ["pdf", "png"])
+@pytest.mark.parametrize("signal", ["reading", "flag", "stage", "retry", "confidence", "pending", "failed"])
+def test_uncertain_ocr(fmt: str, signal: str) -> None:
+    """Отклоняет сомнение на любом уровне даже при формально завершённых этапах."""
+    from PIL import Image
+
+    output = BytesIO()
+    Image.new("RGB", (240, 120), "white").save(output, format=fmt.upper(), resolution=72)
+    data = output.getvalue()
+    box = BoundingBox(left=0, top=0, right=120, bottom=30)
+    prep = Preparation(dpi=144)
+    retry = Retry(engine="ocr", preparation=prep, region=box, warning="ocr_uncertain" if signal == "retry" else None)
+    page = Page(number=1, width=240, height=120, content_type="scanned", method="ocr", coverage=1, retries=(retry,))
+    source = Document(
+        document_id=str(uuid4()), filename=f"scan.{fmt}", actual_format=fmt, original_sha256=sha256(data).hexdigest()
+    )
+    reading = Reading(
+        text="Текст",
+        bounding_box=box,
+        preparation=prep,
+        confidence=0.01 if signal == "confidence" else 0.9,
+        uncertain=signal == "reading",
+    )
+    block = Block(
+        block_id="line",
+        reading_order=0,
+        page_number=1,
+        bounding_box=box,
+        raw_text="Текст",
+        quality_flags=("ocr_uncertain",) if signal == "flag" else (),
+        readings=(reading,),
+    )
+    result = Result(
+        stages=(
+            Stage(
+                name="ocr",
+                status="pending" if signal == "pending" else "completed",
+                warnings={"stage": ("ocr_uncertain",), "failed": ("ocr_failed",)}.get(signal, ()),
+            ),
+            Stage(name="pdf_validation", status="completed"),
+        )
+    )
+    stream = BytesIO()
+    write_artifact(stream, BytesIO(data), source.model_copy(update={"pages": (page,)}), [block], result)
+    stream.seek(0)
+    with pytest.raises(ValueError, match="Не подтверждена .*OCR"):
+        DocumentStore.validate(source, BytesIO(data), stream, result)
 
 
 def test_server_accepts_extraction(tmp_path: Path) -> None:

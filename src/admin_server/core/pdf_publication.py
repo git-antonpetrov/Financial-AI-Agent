@@ -72,7 +72,7 @@ def verify_pdf(original: BinaryIO, document: "Document", result: "Result", popul
         or not 1 <= len(document.pages) <= 10_000
         or stages.get("pdf_validation") != "completed"
         or any(status not in {"completed", "skipped"} for status in stages.values())
-        or {"ocr_required", "pdf_incomplete", "ocr_failed"}.intersection(warnings)
+        or {"ocr_required", "pdf_incomplete", "ocr_failed", "ocr_uncertain"}.intersection(warnings)
     ):
         raise ValueError("Полнота PDF не подтверждена.")
     expected = []
@@ -84,7 +84,7 @@ def verify_pdf(original: BinaryIO, document: "Document", result: "Result", popul
             or (page.number in populated) == blank
             or (blank and (page.method != "none" or page.coverage != 1))
             or (page.method in {"ocr", "mixed"} and (stages.get("ocr") != "completed" or page.coverage != 1))
-            or any(retry.warning == "ocr_failed" for retry in page.retries)
+            or any(retry.warning in {"ocr_failed", "ocr_uncertain"} for retry in page.retries)
             or (
                 page.content_type in {"scanned", "outlined_text", "broken_text_layer"}
                 and page.method not in {"ocr", "mixed"}

@@ -8,6 +8,7 @@ from typing import TypeAlias
 from .contracts import Block
 from .layout import BoundingBox
 from .ocr import Retry
+from .ocr_pipeline import LocalOCR, label_figures
 from .pdf import Page, ProblemArea
 from .pdf_inventory import check_size
 from .preprocessing import Preparation
@@ -68,7 +69,12 @@ def _read_area(page, area: ProblemArea, ocr: OCR) -> list[Block]:
     clip = pymupdf.Rect(box.left, box.top, box.right, box.bottom)
     png = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False, annots=False).tobytes("png")
     items = []
-    for item in ocr(png, page.number + 1, box):
+    response = (
+        ocr.recognize(png, page.number + 1, box, table=area.reason == "scanned_table")
+        if isinstance(ocr, LocalOCR)
+        else ocr(png, page.number + 1, box)
+    )
+    for item in response:
         if len(items) >= 10000:
             raise ValueError("Слишком много блоков OCR.")
         item = Block.model_validate(item)
@@ -82,7 +88,7 @@ def _read_area(page, area: ProblemArea, ocr: OCR) -> list[Block]:
             or b.bottom > box.bottom
         ):
             raise ValueError("Блок OCR вне запрошенной области.")
-        if item.raw_text.strip() and item.block_type not in {"image", "chart"}:
+        if item.raw_text.strip() and (isinstance(ocr, LocalOCR) or item.block_type not in {"image", "chart"}):
             items.append(
                 item.model_copy(
                     update={"source_address": f"ocr:{page.number + 1}:{box.left}:{box.top}", "parent_id": None}
@@ -207,7 +213,8 @@ def analyze_page(
             continue
         try:
             found = _read_area(page, area, ocr)
-            if found and not visual.covers(area.region, [item.bounding_box for item in found], w, h):
+            covered = [item.bounding_box for item in found if item.block_type not in {"image", "chart"}]
+            if found and not visual.covers(area.region, covered, w, h):
                 found = []
         except MemoryError:
             raise
@@ -228,18 +235,36 @@ def analyze_page(
             else:
                 items = [item for item in items if item not in partial]
         dpi = max(1, round(72 * min(4, sqrt(16000000 / ((box.right - box.left) * (box.bottom - box.top))))))
+        uncertain = any("ocr_uncertain" in item.quality_flags for item in found)
         retries.append(
-            Retry(engine="ocr", region=box, preparation=Preparation(dpi=dpi), warning=None if found else "ocr_failed")
+            Retry(
+                engine="ocr",
+                region=box,
+                preparation=Preparation(dpi=dpi),
+                confidence=min((item.confidence for item in found if item.confidence is not None), default=None),
+                warning="ocr_uncertain" if uncertain else None if found else "ocr_failed",
+            )
         )
         if found:
             recognized = True
             items.extend(found)
-        else:
+        if not found or uncertain:
             unresolved.append(area)
     if unresolved:
         notes.append("ocr_required")
+    elif recognized:
+        # Полностраничный скан служит подложкой распознанных блоков.
+        items = [
+            item
+            for item in items
+            if not (
+                item.block_type == "image"
+                and (item.source_address or "").startswith("page:")
+                and _covered(full, item.bounding_box) >= 0.95
+            )
+        ]
     method = ("mixed" if has_text else "ocr") if recognized else ("native" if has_text else "none")
-    unique = _unique(items)
+    unique = label_figures(_unique(items))
     unique.sort(key=lambda b: (b.bounding_box.top, b.bounding_box.left))
     return (
         Page(

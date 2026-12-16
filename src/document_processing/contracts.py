@@ -9,6 +9,7 @@ from .extraction import Source
 from .hardware import ExecutionProfile
 from .layout import BlockType, BoundingBox
 from .models import Component, Digest, Label, Ratio, Record
+from .ocr import Reading
 from .pdf import Page
 from .tables import Table
 
@@ -57,6 +58,8 @@ class Block(Record):
     quality_flags: tuple[Label, ...] = ()
     corrections: tuple[Correction, ...] = ()
     table: Table | None = None
+    # Отсутствие чтений сохраняет канонические байты и хеши документов без OCR.
+    readings: tuple[Reading, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def check_structure(self) -> Self:
@@ -67,6 +70,17 @@ class Block(Record):
             raise ValueError("Блок не может быть собственным родителем")
         if (self.block_type == "table") != (self.table is not None):
             raise ValueError("Тип блока не согласован со структурой таблицы")
+        box = self.bounding_box
+        for reading in self.readings:
+            line = reading.bounding_box
+            if (
+                not box
+                or line.left < box.left
+                or line.top < box.top
+                or line.right > box.right
+                or line.bottom > box.bottom
+            ):
+                raise ValueError("Строка OCR выходит за границы блока")
         return self
 
     @model_validator(mode="after")
