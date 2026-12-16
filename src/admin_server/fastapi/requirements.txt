@@ -12,6 +12,7 @@ psycopg2-binary==2.9.13
 pydantic==2.12.5
 pyjwt[crypto]==2.15.1
 pyotp==2.10.0
+pypdfium2==5.15.2
 python-multipart==0.0.33
 qrcode==8.2
 redis==5.3.1

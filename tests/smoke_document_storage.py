@@ -16,6 +16,7 @@ from src.admin_server.core.document_store import DocumentStore
 from src.admin_server.core.registry import Registry, StaleGenerationError
 from src.admin_server.vectors.reindex import published_collection, reindex
 from src.document_processing import Block, Document, Page, Result, Stage, write_artifact
+from tests.pdf_sample import sample_pdf
 
 
 def run(
@@ -48,7 +49,8 @@ def run(
             continue
         raise AssertionError("Прикладная роль превысила полномочия.")
     revision = str(uuid4())
-    original = "Синтетическая страница".encode()
+    original = sample_pdf()
+    text = "Синтетическая страница"
     page = Page(number=1, width=120, height=100, content_type="scanned", method="ocr", coverage=1.0)
     document = Document(
         document_id=str(uuid4()),
@@ -57,18 +59,18 @@ def run(
         original_sha256=sha256(original).hexdigest(),
         pages=(page,),
     )
-    result = Result(stages=(Stage(name="ocr", status="completed"),))
+    result = Result(stages=(Stage(name="ocr", status="completed"), Stage(name="pdf_validation", status="completed")))
 
     def process(source: BinaryIO, output: BinaryIO) -> None:
         """Формирует тестовый блок после повторного открытия исходного объекта."""
         assert source.read() == original
         source.seek(0)
-        block = Block(block_id="one", reading_order=0, page_number=1, raw_text=original.decode())
+        block = Block(block_id="one", reading_order=0, page_number=1, raw_text=text)
         write_artifact(output, source, document, [block], result)
 
     def embed(texts: list[str]) -> list[list[float]]:
         """Заменяет только сетевой вызов модели векторизации."""
-        assert texts == [original.decode()]
+        assert texts == [text]
         return [[1.0, 0.5]]
 
     admin.register(

@@ -11,6 +11,8 @@ import warnings
 
 from .contracts import Block
 from .pdf import Page
+from .pdf_analysis import OCR, analyze_page
+from .pdf_inventory import check_size, pdf_inventory, matches
 from .tables import Cell, Table
 
 _MAX_PAGES = 10_000
@@ -20,6 +22,10 @@ _Output = tuple[tuple[Page, ...], Iterable[Block], tuple[str, ...]]
 
 class _Rejected(ValueError):
     """Запрещает обход ограничений через другой парсер."""
+
+
+class PasswordRequired(_Rejected):
+    """Требует отдельного ввода пароля до анализа."""
 
 
 def _count(number: int) -> None:
@@ -132,19 +138,19 @@ def _native(page, grids: list) -> Iterator[tuple]:
             text = "".join(span["text"] for span in line["spans"]).strip()
             if text:
                 kind = _text_kind(text, max(span["size"] for span in line["spans"]), normal)
-                yield y, x, kind, text, None, f"line:{block['number']}:{x}:{y}"
+                yield line["bbox"], kind, text, None, f"line:{block['number']}:{x}:{y}"
     for rect, table, text in grids:
-        yield rect[1], rect[0], "table", text, table, f"grid:{rect[0]}:{rect[1]}"
+        yield rect, "table", text, table, f"grid:{rect[0]}:{rect[1]}"
     for info in page.get_image_info():
         rect = info["bbox"]
-        yield rect[1], rect[0], "image", "[изображение]", None, f"image:{info['number']}"
+        yield rect, "image", "[изображение]", None, f"image:{info['number']}"
     for index, link in enumerate(page.get_links()):
         target = link.get("uri")
         if not target and link.get("page", -1) >= 0:
             target = f"#page={link['page'] + 1}"
         if target:
             rect = link["from"]
-            yield rect.y1, rect.x0, "text", target, None, f"link:{index}"
+            yield rect, "text", target, None, f"link:{index}"
 
 
 def _write(spool: BinaryIO, entry: Block) -> None:
@@ -155,7 +161,7 @@ def _write(spool: BinaryIO, entry: Block) -> None:
     spool.write(data)
 
 
-def _pdf(path: Path, spool: BinaryIO) -> tuple[list[Page], list[str]]:
+def _pdf(path: Path, spool: BinaryIO, ocr: OCR | None = None) -> tuple[list[Page], list[str]]:
     """Записывает блоки во временный поток, чтобы заголовок предшествовал страницам."""
     import pdfplumber
     import pymupdf
@@ -164,9 +170,20 @@ def _pdf(path: Path, spool: BinaryIO) -> tuple[list[Page], list[str]]:
     order = 0
     with pymupdf.open(path, filetype="pdf") as pdf:
         if pdf.needs_pass:
-            raise _Rejected("PDF защищён паролем.")
+            raise PasswordRequired("PDF защищён паролем.")
         _count(len(pdf))
+        try:
+            inventory = pdf_inventory(path)
+        except MemoryError:
+            raise
+        except Exception as exc:
+            inventory = ()
+            reason = str(exc) if type(exc) is ValueError and str(exc).startswith("pdf_") else "pdf_inventory_error"
+            notices.extend(["pdf_incomplete", reason])
+        if len(inventory) != len(pdf):
+            notices.extend(["pdf_incomplete", "pdf_page_count_unverified"])
         if pdf.is_repaired:
+            notices.append("pdf_incomplete")
             notices.append("pdf_repaired")
         try:
             layout = pdfplumber.open(path)
@@ -176,7 +193,28 @@ def _pdf(path: Path, spool: BinaryIO) -> tuple[list[Page], list[str]]:
             layout = None
             notices.append("pdf_tables_unavailable")
         try:
-            for number, page in enumerate(pdf, 1):
+            for number in range(1, len(pdf) + 1):
+                try:
+                    page = pdf[number - 1]
+                    size = page.rect.width, page.rect.height
+                except MemoryError:
+                    raise
+                except Exception:
+                    size = inventory[number - 1] if number <= len(inventory) else (1, 1)
+                    pages.append(
+                        Page(
+                            number=number,
+                            width=size[0],
+                            height=size[1],
+                            method="none",
+                            content_type="unreadable",
+                            coverage=0,
+                        )
+                    )
+                    notices.extend(["pdf_incomplete", f"pdf_page_unavailable:{number}"])
+                    continue
+                if number <= len(inventory) and not matches(size, inventory[number - 1]):
+                    notices.extend(["pdf_incomplete", f"pdf_page_size:{number}"])
                 grids = []
                 if page.rotation:
                     notices.append(f"pdf_tables_unavailable:{number}")
@@ -188,34 +226,44 @@ def _pdf(path: Path, spool: BinaryIO) -> tuple[list[Page], list[str]]:
                         raise
                     except Exception:
                         notices.append(f"pdf_tables_unavailable:{number}")
-                items = sorted(_native(page, grids), key=lambda item: item[:2])
-                text = any(item[2] != "image" and not item[5].startswith("link:") for item in items)
-                image = any(item[2] == "image" for item in items)
-                if not text or image:
-                    notices.append("ocr_required")
-                pages.append(
-                    Page(
-                        number=number,
-                        width=page.rect.width,
-                        height=page.rect.height,
-                        orientation=page.rotation,
-                        content_type=("mixed" if image else "digital")
-                        if text
-                        else ("image_only" if image else "ambiguous"),
-                        method="native" if text else "none",
-                        coverage=1 if text else 0,
+
+                def alternative():
+                    import pypdfium2
+
+                    with (
+                        closing(pypdfium2.PdfDocument(path)) as engine,
+                        closing(engine[number - 1]) as other,
+                        closing(other.get_textpage()) as layer,
+                    ):
+                        return layer.get_text_bounded()
+
+                try:
+                    report, items, warnings = analyze_page(page, list(_native(page, grids)), alternative, ocr)
+                except MemoryError:
+                    raise
+                except Exception as exc:
+                    notices.extend(["pdf_incomplete", f"pdf_page_error:{number}:{type(exc).__name__}"])
+                    pages.append(
+                        Page(
+                            number=number,
+                            width=size[0],
+                            height=size[1],
+                            method="none",
+                            content_type="unreadable",
+                            coverage=0,
+                        )
                     )
-                )
-                for _, _, kind, raw, table, address in items:
-                    entry = Block(
-                        block_id=f"pdf-{order}",
-                        reading_order=order,
-                        page_number=number,
-                        source_address=f"page:{number}/{address}",
-                        block_type=kind,
-                        raw_text=raw,
-                        table=table,
-                    )
+                    continue
+                pages.append(report)
+                notices.extend(warnings)
+                if (
+                    report.content_type != "blank"
+                    and not report.problem_areas
+                    and (report.coverage <= 0 or not any(i.block_type != "image" and i.raw_text.strip() for i in items))
+                ):
+                    notices.extend(["pdf_incomplete", f"pdf_missing_content:{number}"])
+                for block in items:
+                    entry = block.model_copy(update={"reading_order": order, "block_id": f"pdf-{order}"})
                     _write(spool, entry)
                     order += 1
         finally:
@@ -242,14 +290,39 @@ def _alternative(path: Path, spool: BinaryIO, engine: str) -> tuple[list[Page], 
         _count(len(pdf))
         order = 0
         for index in range(len(pdf)):
-            if engine == "pdfium":
-                with closing(pdf[index]) as page, closing(page.get_textpage()) as layer:
-                    width, height = page.get_size()
-                    text = layer.get_text_bounded()
-            else:
-                page = pdf[index]
-                width, height = float(page.mediabox.width), float(page.mediabox.height)
-                text = page.extract_text() or ""
+            size = (1, 1)
+            try:
+                if engine == "pdfium":
+                    with closing(pdf[index]) as page:
+                        width, height = page.get_size()
+                        check_size((width, height))
+                        size = (width, height)
+                        with closing(page.render(scale=min(1, 2000 / max(width, height)), grayscale=True)) as preview:
+                            if preview.width <= 0 or preview.height <= 0:
+                                raise ValueError("Не удалось отрисовать страницу PDFium.")
+                        with closing(page.get_textpage()) as layer:
+                            text = layer.get_text_bounded()
+                else:
+                    page = pdf[index]
+                    width, height = float(page.mediabox.width), float(page.mediabox.height)
+                    check_size((width, height))
+                    size = (width, height)
+                    text = page.extract_text() or ""
+            except MemoryError:
+                raise
+            except Exception:
+                notices.extend(["pdf_incomplete", f"pdf_page_unavailable:{index + 1}"])
+                pages.append(
+                    Page(
+                        number=index + 1,
+                        width=size[0],
+                        height=size[1],
+                        method="none",
+                        content_type="unreadable",
+                        coverage=0,
+                    )
+                )
+                continue
             pages.append(
                 Page(
                     number=index + 1,
@@ -269,7 +342,7 @@ def _alternative(path: Path, spool: BinaryIO, engine: str) -> tuple[list[Page], 
     return pages, notices
 
 
-def _recover(path: Path, spool: BinaryIO) -> tuple[list[Page], list[str]]:
+def _recover(path: Path, spool: BinaryIO, ocr: OCR | None = None) -> tuple[list[Page], list[str]]:
     """Пробует восстановить структуру копии через qpdf без изменения оригинала."""
     import pikepdf
 
@@ -279,10 +352,10 @@ def _recover(path: Path, spool: BinaryIO) -> tuple[list[Page], list[str]]:
             with pikepdf.open(path, attempt_recovery=True) as source:
                 _count(len(source.pages))
                 source.save(repaired)
-            pages, notes = _pdf(repaired, spool)
-            return pages, ["qpdf_repaired", *notes]
+            pages, notes = _pdf(repaired, spool, ocr) if ocr else _pdf(repaired, spool)
+            return pages, ["qpdf_repaired", "pdf_incomplete", *notes]
         except pikepdf.PasswordError as exc:
-            raise _Rejected("PDF защищён паролем.") from exc
+            raise PasswordRequired("PDF защищён паролем.") from exc
         except (_Rejected, MemoryError):
             raise
         except Exception:
@@ -291,7 +364,8 @@ def _recover(path: Path, spool: BinaryIO) -> tuple[list[Page], list[str]]:
         spool.seek(0)
         spool.truncate()
         try:
-            return _alternative(path, spool, engine)
+            pages, notes = _alternative(path, spool, engine)
+            return pages, ["pdf_incomplete", *notes]
         except (_Rejected, MemoryError):
             raise
         except Exception as exc:
@@ -306,20 +380,20 @@ def _read(spool: BinaryIO) -> Iterator[Block]:
             yield Block.model_validate_json(line)
 
 
-def extract(path: Path, fmt: str) -> _Output:
+def extract(path: Path, fmt: str, ocr: OCR | None = None) -> _Output:
     """Читает один источник внутри ограниченного процесса извлечения."""
     if fmt != "pdf":
         return _raster(path, fmt)
     spool = TemporaryFile()
     try:
         try:
-            pages, notes = _pdf(path, spool)
+            pages, notes = _pdf(path, spool, ocr) if ocr else _pdf(path, spool)
         except (_Rejected, MemoryError):
             raise
         except Exception:
             spool.seek(0)
             spool.truncate()
-            pages, notes = _recover(path, spool)
+            pages, notes = _recover(path, spool, ocr)
         return tuple(pages), _read(spool), tuple(dict.fromkeys(notes))
     except BaseException:
         spool.close()

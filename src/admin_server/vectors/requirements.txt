@@ -9,6 +9,7 @@ minio==7.2.20
 numpy==1.26.4
 psycopg2-binary==2.9.13
 pydantic==2.12.5
+pypdfium2==5.15.2
 pyyaml==6.0.3
 redis==5.3.1
 urllib3==2.8.0

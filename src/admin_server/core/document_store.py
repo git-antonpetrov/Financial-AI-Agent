@@ -14,9 +14,17 @@ from minio.sse import SseCustomerKey, SseS3
 
 from src.document_processing import Block, Document, Result, read_artifact, source_sha256
 
+from .pdf_publication import verify_pdf
 from .registry import Artifact, Registry, Revision
 
 _BUFFER = 1024 * 1024
+
+
+def _contains_text(block: Block) -> bool:
+    """Маркер рисунка или адрес ссылки не подтверждает извлечение текста страницы."""
+    if block.block_type in {"image", "chart"} or "/link:" in (block.source_address or ""):
+        return False
+    return bool(block.raw_text.strip() or (block.table and any(cell.text.strip() for cell in block.table.cells)))
 
 
 def _copy(source: BinaryIO, destination: BinaryIO, *, limit: int | None = None) -> str:
@@ -128,7 +136,9 @@ class DocumentStore:
             return self.save(revision_id, output)
 
     @staticmethod
-    def validate(document: Document, original: BinaryIO, stream: BinaryIO, quality_report: Result) -> Document:
+    def validate(
+        document: Document, original: BinaryIO, stream: BinaryIO, quality_report: Result, *, obsolete: bool = False
+    ) -> Document:
         """Сверяет результат с манифестом и оригиналом до регистрации редакции."""
         pages: set[int] = set()
         has_content = False
@@ -136,7 +146,7 @@ class DocumentStore:
         def observe(block: Block) -> None:
             """Отмечает страницы с извлечённым содержимым."""
             nonlocal has_content
-            if block.raw_text.strip() or block.table is not None:
+            if _contains_text(block) or (document.actual_format != "pdf" and (block.raw_text.strip() or block.table)):
                 has_content = True
                 if block.page_number is not None:
                     pages.add(block.page_number)
@@ -158,6 +168,8 @@ class DocumentStore:
                 page.content_type != "blank" and page.number not in pages
             ):
                 raise ValueError("Результат содержит необработанные страницы.")
+        if not obsolete:
+            verify_pdf(original, header, result, pages)
         return header
 
     def save(self, revision_id: str, stream: BinaryIO, *, result_id: str | None = None) -> str:
@@ -174,9 +186,12 @@ class DocumentStore:
             _copy(stream, snapshot)
             snapshot.seek(0)
             blocks = stack.enter_context(TemporaryFile())
+            populated: set[int] = set()
 
             def collect(block: Block) -> None:
                 """Раскладывает проверенный блок по представлениям для последующей обработки."""
+                if block.page_number and _contains_text(block):
+                    populated.add(block.page_number)
                 blocks.write(block.model_dump_json().encode() + b"\n")
                 _line(files["extracted"], id=block.block_id, text=block.raw_text)
                 _line(
@@ -203,6 +218,7 @@ class DocumentStore:
 
             with self._open(revision.original) as source:
                 document, result, _ = read_artifact(snapshot, source, collect)
+                verify_pdf(source, document, result, populated)
             _check_header(document, revision)
             _line(files["quality"], warnings=document.warnings, result=result.model_dump())
             _line(files["structure"], pages=[page.model_dump() for page in document.pages])
@@ -226,7 +242,20 @@ class DocumentStore:
         if artifact is None:
             raise ValueError("Результат указанной редакции отсутствует.")
         with self._open(artifact) as snapshot, self._open(revision.original) as source:
-            _check_header(Document.model_validate_json(snapshot.readline(16 * _BUFFER)), revision)
+            header = Document.model_validate_json(snapshot.readline(16 * _BUFFER))
+            _check_header(header, revision)
+            if header.actual_format == "pdf":
+                # Переиндексация ранее загруженного результата требует тех же гарантий.
+                snapshot.seek(0)
+                populated: set[int] = set()
+
+                def observe(block: Block) -> None:
+                    if block.page_number and _contains_text(block):
+                        populated.add(block.page_number)
+
+                _, result, _ = read_artifact(snapshot, source, observe)
+                verify_pdf(source, header, result, populated)
+                source.seek(0)
             snapshot.seek(0)
             _, result, _ = read_artifact(snapshot, source, consume)
         return result
