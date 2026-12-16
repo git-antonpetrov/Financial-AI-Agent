@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, closing
+from io import BytesIO
 from mmap import ACCESS_READ, mmap
 from pathlib import Path
 import re
@@ -10,7 +11,10 @@ from typing import BinaryIO
 import warnings
 
 from .contracts import Block
-from .pdf import Page
+from .layout import BoundingBox
+from .ocr import Retry
+from .pdf import Page, ProblemArea
+from .preprocessing import Preparation
 from .pdf_analysis import OCR, analyze_page
 from .pdf_inventory import check_size, pdf_inventory, matches
 from .tables import Cell, Table
@@ -33,11 +37,13 @@ def _count(number: int) -> None:
         raise _Rejected("Число страниц вне допустимого диапазона.")
 
 
-def _raster(path: Path, fmt: str) -> _Output:
+def _raster(path: Path, fmt: str, spool: BinaryIO, ocr: OCR | None) -> _Output:
     """Декодирует кадры по одному, сохраняя номера в исходном контейнере."""
     from PIL import Image
 
     pages = []
+    order = 0
+    pending = False
     with warnings.catch_warnings(), Image.open(path, formats=[fmt.upper()]) as image:
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         while True:
@@ -70,11 +76,76 @@ def _raster(path: Path, fmt: str) -> _Output:
                     coverage=0,
                 )
             )
+            if ocr:
+                page = pages[-1]
+                box = BoundingBox(left=0, top=0, right=page.width, bottom=page.height)
+                if fmt == "bmp":
+                    frame = Image.fromarray(bitmap)
+                else:
+                    rgba = image.convert("RGBA")
+                    frame = Image.new("RGB", image.size, "white")
+                    frame.paste(rgba, mask=rgba.getchannel("A"))
+                frame.thumbnail((4000, 4000))
+                buffer = BytesIO()
+                frame.save(buffer, format="PNG")
+                found = []
+                for item in ocr(buffer.getvalue(), number, box):
+                    item = Block.model_validate(item)
+                    if item.page_number != number or not item.bounding_box or len(found) >= 10000:
+                        raise ValueError("Некорректный ответ OCR для кадра")
+                    page.check_bounds(item.bounding_box)
+                    found.append(item)
+                has_text = any(item.block_type not in {"image", "chart"} and item.raw_text.strip() for item in found)
+                ok = has_text and not any("ocr_uncertain" in item.quality_flags for item in found)
+                pending |= not ok
+                if not found:
+                    found.append(
+                        Block(
+                            block_id="frame",
+                            reading_order=0,
+                            block_type="image",
+                            page_number=number,
+                            bounding_box=box,
+                            raw_text="[Изображение]",
+                        )
+                    )
+                for item in found:
+                    _write(
+                        spool,
+                        item.model_copy(
+                            update={
+                                "reading_order": order,
+                                "block_id": f"frame-{order}",
+                                "source_address": f"frame:{number - 1}",
+                                "parent_id": None,
+                            }
+                        ),
+                    )
+                    order += 1
+                retry = Retry(
+                    engine="ocr",
+                    region=box,
+                    preparation=Preparation(dpi=max(1, round(frame.width * 72 / page.width))),
+                    confidence=min((i.confidence for i in found if i.confidence is not None), default=None),
+                    warning=None if ok else "ocr_uncertain" if has_text else "ocr_failed",
+                )
+                pages[-1] = page.model_copy(
+                    update={
+                        "coverage": int(ok),
+                        "method": "ocr" if has_text else "none",
+                        "content_type": "scanned" if has_text else "image_only",
+                        "retries": (retry,),
+                        "problem_areas": () if ok else (ProblemArea(region=box, reason=retry.warning),),
+                    }
+                )
             try:
                 image.seek(number)
             except EOFError:
                 break
 
+    if ocr:
+        return tuple(pages), _read(spool), ("ocr_required",) if pending else ()
+    spool.close()
     blocks = (
         Block(
             block_id=f"frame-{page.number}",
@@ -82,7 +153,7 @@ def _raster(path: Path, fmt: str) -> _Output:
             block_type="image",
             page_number=page.number,
             source_address=f"frame:{page.number - 1}",
-            raw_text="[изображение]",
+            raw_text="[Изображение]",
             quality_flags=("ocr_required",),
         )
         for page in pages
@@ -107,7 +178,7 @@ def _tables(page) -> Iterator[tuple]:
 
 def _text_kind(text: str, size: float, normal: float) -> str:
     """Размечает явные признаки структуры, сохраняя исходный текст."""
-    if re.match(r"^(?:рис(?:унок|\.)|таблица|график|figure)\s*\d", text, re.I):
+    if re.match(r"^(?:рис(?:унок|\.)|таблица|график|диаграмма|схема|figure)\s*\d", text, re.I):
         return "caption"
     if re.match(r"^(?:[•●▪–-]|\d+[.)]|[а-яa-z]\))\s+", text, re.I):
         return "list_item"
@@ -143,7 +214,7 @@ def _native(page, grids: list) -> Iterator[tuple]:
         yield rect, "table", text, table, f"grid:{rect[0]}:{rect[1]}"
     for info in page.get_image_info():
         rect = info["bbox"]
-        yield rect, "image", "[изображение]", None, f"image:{info['number']}"
+        yield rect, "image", "[Изображение]", None, f"image:{info['number']}"
     for index, link in enumerate(page.get_links()):
         target = link.get("uri")
         if not target and link.get("page", -1) >= 0:
@@ -382,10 +453,10 @@ def _read(spool: BinaryIO) -> Iterator[Block]:
 
 def extract(path: Path, fmt: str, ocr: OCR | None = None) -> _Output:
     """Читает один источник внутри ограниченного процесса извлечения."""
-    if fmt != "pdf":
-        return _raster(path, fmt)
     spool = TemporaryFile()
     try:
+        if fmt != "pdf":
+            return _raster(path, fmt, spool, ocr)
         try:
             pages, notes = _pdf(path, spool, ocr) if ocr else _pdf(path, spool)
         except (_Rejected, MemoryError):

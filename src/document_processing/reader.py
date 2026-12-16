@@ -46,12 +46,15 @@ def _worker(source: Path, dest: Path, name: str, digest: str, identifier: str, o
     try:
         fmt = detect_format(source)
         pages, blocks, warnings = _parse(source, fmt, ocr)
+        from .ocr_pipeline import LocalOCR
+
         header = Document(
             document_id=identifier,
             original_sha256=digest,
             filename=name,
             actual_format=fmt,
             pages=pages,
+            models=ocr.models if isinstance(ocr, LocalOCR) else (),
             warnings=warnings,
         )
         stages = [Stage(name="extraction", status="completed")]
@@ -124,9 +127,21 @@ def _run(
 
 
 def extract_file(
-    path: Path, output: BinaryIO, *, document_id: str | None = None, timeout: float = 120, ocr: OCR | None = None
+    path: Path,
+    output: BinaryIO,
+    *,
+    document_id: str | None = None,
+    timeout: float = 120,
+    ocr: OCR | None = None,
+    model_dir: Path | None = None,
 ) -> Document:
-    """Извлекает документ в пустой поток. Для PDF вызывает сериализуемый обработчик OCR по областям."""
+    """Извлекает документ с локальными моделями или переданным обработчиком областей."""
+    if model_dir is not None:
+        from .ocr_pipeline import LocalOCR
+
+        if ocr is not None:
+            raise ValueError("Одновременно заданы обработчик и каталог моделей OCR")
+        ocr = LocalOCR(model_dir.resolve(strict=True))
     if not isfinite(timeout) or timeout <= 0:
         raise ValueError("Нужно положительное время ожидания")
     if not path.is_file() or not 0 < path.stat().st_size <= MAX_SOURCE:
