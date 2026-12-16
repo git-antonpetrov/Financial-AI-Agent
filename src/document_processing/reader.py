@@ -13,17 +13,18 @@ from uuid import uuid4
 
 from .contracts import Block, Document, Result, Stage
 from .formats import MAX_SOURCE, detect_format
+from .pdf_analysis import OCR
 from .pipeline import write_artifact
 
 _MAX_OUTPUT = 512 << 20
 _MAX_RSS = 1536 << 20
 
 
-def _parse(path: Path, fmt: str):
+def _parse(path: Path, fmt: str, ocr: OCR | None):
     if fmt in {"png", "jpeg", "tiff", "bmp", "webp", "pdf"}:
         from .visual_formats import extract
 
-        return extract(path, fmt)
+        return extract(path, fmt, ocr)
     if fmt in {"doc", "xls", "ppt"}:
         from .poi import extract
     elif fmt in {"docx", "xlsx", "pptx", "odt", "rtf"}:
@@ -40,11 +41,11 @@ def _bounded(blocks: Iterable[Block], output: BinaryIO) -> Iterator[Block]:
         yield block
 
 
-def _worker(source: Path, dest: Path, name: str, digest: str, identifier: str) -> None:
+def _worker(source: Path, dest: Path, name: str, digest: str, identifier: str, ocr: OCR | None) -> None:
     """Изолирует ошибки сторонних библиотек, не передавая содержимое исключений в журнал."""
     try:
         fmt = detect_format(source)
-        pages, blocks, warnings = _parse(source, fmt)
+        pages, blocks, warnings = _parse(source, fmt, ocr)
         header = Document(
             document_id=identifier,
             original_sha256=digest,
@@ -56,6 +57,13 @@ def _worker(source: Path, dest: Path, name: str, digest: str, identifier: str) -
         stages = [Stage(name="extraction", status="completed")]
         if "ocr_required" in warnings:
             stages.append(Stage(name="ocr", status="pending"))
+        elif any(page.method in {"ocr", "mixed"} for page in pages):
+            stages.append(Stage(name="ocr", status="completed"))
+        if fmt == "pdf":
+            state = (
+                "failed" if "pdf_incomplete" in warnings else "pending" if "ocr_required" in warnings else "completed"
+            )
+            stages.append(Stage(name="pdf_validation", status=state))
         with source.open("rb") as original, dest.open("wb") as output:
             write_artifact(output, original, header, _bounded(blocks, output), Result(stages=tuple(stages)))
     except Exception as exc:
@@ -64,10 +72,12 @@ def _worker(source: Path, dest: Path, name: str, digest: str, identifier: str) -
         raise SystemExit(1) from None
 
 
-def _run(source: Path, dest: Path, name: str, digest: str, identifier: str, timeout: float) -> None:
+def _run(
+    source: Path, dest: Path, name: str, digest: str, identifier: str, timeout: float, ocr: OCR | None = None
+) -> None:
     import psutil
 
-    child = get_context("spawn").Process(target=_worker, args=(source, dest, name, digest, identifier))
+    child = get_context("spawn").Process(target=_worker, args=(source, dest, name, digest, identifier, ocr))
     deadline = monotonic() + timeout
     child.start()
     children = []
@@ -86,6 +96,8 @@ def _run(source: Path, dest: Path, name: str, digest: str, identifier: str, time
         if child.exitcode != 0 or not dest.exists():
             error = dest.with_suffix(".error")
             reason = error.read_text(encoding="utf-8")[:64] if error.is_file() else "сбой парсера"
+            if reason == "PasswordRequired":
+                raise ValueError("PDF защищён паролем.")
             raise ValueError(f"Не удалось извлечь документ ({reason})")
         if not 0 < dest.stat().st_size <= _MAX_OUTPUT:
             raise ValueError("Превышен лимит размера результата")
@@ -111,8 +123,10 @@ def _run(source: Path, dest: Path, name: str, digest: str, identifier: str, time
                 psutil.wait_procs(descendants, timeout=3)
 
 
-def extract_file(path: Path, output: BinaryIO, *, document_id: str | None = None, timeout: float = 120) -> Document:
-    """Извлекает цифровой документ в пустой двоичный поток. OCR обозначается ожидающим этапом."""
+def extract_file(
+    path: Path, output: BinaryIO, *, document_id: str | None = None, timeout: float = 120, ocr: OCR | None = None
+) -> Document:
+    """Извлекает документ в пустой поток. Для PDF вызывает сериализуемый обработчик OCR по областям."""
     if not isfinite(timeout) or timeout <= 0:
         raise ValueError("Нужно положительное время ожидания")
     if not path.is_file() or not 0 < path.stat().st_size <= MAX_SOURCE:
@@ -129,7 +143,7 @@ def extract_file(path: Path, output: BinaryIO, *, document_id: str | None = None
                     raise ValueError("Превышен лимит размера источника")
                 snapshot.write(data)
                 digest.update(data)
-        _run(source, dest, path.name, digest.hexdigest(), document_id or str(uuid4()), timeout)
+        _run(source, dest, path.name, digest.hexdigest(), document_id or str(uuid4()), timeout, ocr)
         with dest.open("rb") as result:
             header = Document.model_validate_json(result.readline(16 << 20))
             result.seek(0)

@@ -27,7 +27,7 @@ def main() -> None:
                 f"{ROOT / 'src'}:/check/src:ro",
                 "-e",
                 "LITELLM_LOCAL_MODEL_COST_MAP=True",
-                "faa-test-py311:local",
+                os.environ.get("DOCUMENT_TEST_IMAGE", "faa-test-py311:local"),
                 "-B",
                 "-m",
                 "pytest",
@@ -119,6 +119,7 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
     from src.admin_server.core.uploads import UploadQueue
     from src.document_processing import Block, Document, Page, Result, Stage, write_artifact
     from src.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION
+    from tests.pdf_sample import sample_pdf
 
     api = TestClient(app, base_url="https://testserver")
 
@@ -172,7 +173,7 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
         store = DocumentStore(Registry(connect(), key), client, bucket)
         queue = UploadQueue(connect(), key, store)
         source = tmp_path / "test.pdf"
-        source.write_bytes(b"x" * (CHUNK_SIZE + 13))
+        source.write_bytes(sample_pdf(CHUNK_SIZE))
         raw_id = str(uuid4())
         raw = uploader.upload(source, raw_id, "pdf", None, None, None)
         assert raw.status == "queued" and raw.route == "extraction" and raw.result_id is None
@@ -184,9 +185,11 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
 
         page = Page(number=1, width=120, height=100, content_type="scanned", method="ocr", coverage=1.0)
         block = Block(block_id="one", reading_order=0, page_number=1, raw_text="Проверка загрузки")
-        result = Result(stages=(Stage(name="ocr", status="completed"),))
+        result = Result(
+            stages=(Stage(name="ocr", status="completed"), Stage(name="pdf_validation", status="completed"))
+        )
         artifact = tmp_path / "result.jsonl"
-        for version in (PIPELINE_VERSION, "0.9"):
+        for version in (PIPELINE_VERSION, "1.0"):
             doc = Document(
                 document_id=str(uuid4()),
                 filename=source.name,

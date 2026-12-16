@@ -10,7 +10,7 @@ from .contracts import Result
 from .extraction import Source
 from .models import Digest, Label, Record
 
-PIPELINE_VERSION = "1.0"
+PIPELINE_VERSION = "1.1"
 UPLOAD_PATH = "/api/v2/rag/uploads"
 SIGNATURE_PREFIX = f"POST {UPLOAD_PATH}\n".encode()
 CHUNK_SIZE = 2 * 1024 * 1024
@@ -51,6 +51,12 @@ class Manifest(Source):
         if len(self.model_dump_json().encode()) > 65536:
             raise ValueError("Манифест превышает 64 КиБ")
         return self
+
+    def compatible(self) -> bool:
+        """Сохраняет совместимость версии 1.0 для форматов без постраничной проверки PDF."""
+        return self.pipeline_version == PIPELINE_VERSION or (
+            self.pipeline_version == "1.0" and self.actual_format != "pdf"
+        )
 
     def digest(self) -> str:
         """Возвращает хеш неизменяемых параметров для сверки с квитанцией."""

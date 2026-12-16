@@ -12,7 +12,7 @@ from psycopg2.extensions import connection as Connection
 from psycopg2.extras import DictCursor, DictRow
 
 from src.document_processing import Document
-from src.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION, Manifest, Receipt, Request
+from src.document_processing.upload import CHUNK_SIZE, Manifest, Receipt, Request
 
 from .document_store import DocumentStore
 from .registry import DocumentConflict
@@ -65,7 +65,7 @@ class UploadQueue:
         manifest = self._manifest(row)
         processed = manifest.processing_state == "PROCESSED"
         fallback = processed and (
-            manifest.pipeline_version != PIPELINE_VERSION if row["status"] == "uploading" else row["result_id"] is None
+            not manifest.compatible() if row["status"] == "uploading" else row["result_id"] is None
         )
         return Receipt(
             upload_id=str(row["upload_id"]),
@@ -197,13 +197,15 @@ class UploadQueue:
             self._assemble(identifier, "original", original, manifest.original_size, manifest.original_sha256)
             if manifest.processing_state == "PROCESSED":
                 self._assemble(identifier, "artifact", artifact, manifest.artifact_size, manifest.artifact_sha256)
-                self.store.validate(document, original, artifact, manifest.quality_report)
+                self.store.validate(
+                    document, original, artifact, manifest.quality_report, obsolete=not manifest.compatible()
+                )
                 original.seek(0)
             try:
                 self.store.register(document, revision, original, new_document=True)
             except DocumentConflict as error:
                 raise UploadConflict(str(error)) from error
-            if manifest.processing_state == "PROCESSED" and manifest.pipeline_version == PIPELINE_VERSION:
+            if manifest.processing_state == "PROCESSED" and manifest.compatible():
                 artifact.seek(0)
                 result_id = self.store.save(revision, artifact, result_id=str(uuid5(UUID(revision), "result")))
         cur.execute(
