@@ -26,6 +26,10 @@
     # в Caddy 2.11 не имеет перегрузки и обрывает любой запрос пустым 500.
     # Replacer вызывает String() и кладёт DN в заголовок, для блокировки прежних служебных сертификатов.
     route {
+        @document_upload path /api/v2/rag/uploads /api/v2/rag/uploads/
+        request_body @document_upload {
+            max_size 3145728
+        }
         request_body @device_renewal {
             max_size 64KB
         }

@@ -1,0 +1,269 @@
+"""Проверяет возобновление и выдачу загрузок в одноразовом PostgreSQL с имитацией MinIO."""
+
+from base64 import b64encode
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from copy import copy
+from hashlib import sha256
+from io import BytesIO
+import os
+from threading import Barrier
+from unittest.mock import Mock
+from uuid import uuid4
+
+from minio import Minio
+from minio.error import S3Error
+import psycopg2
+from psycopg2 import sql
+import pytest
+
+from src.admin_server.core.document_store import DocumentStore
+from src.admin_server.core.registry import Registry
+from src.admin_server.core.uploads import UploadConflict, UploadNotFound, UploadQueue
+from src.document_processing import Block, Document, Result, Stage, write_artifact
+from src.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION, Manifest, Request
+from tests.test_document_registry import registries  # noqa: F401
+
+
+@pytest.fixture
+def queue(registries: tuple[Registry, Registry]) -> Iterator[UploadQueue]:  # noqa: F811
+    """Выделяет второе соединение той же роли и проверяемые объекты в памяти."""
+    admin, vector = registries
+    with admin.db, admin.db.cursor() as cur:
+        cur.execute("SELECT current_database(), current_user")
+        database, role = cur.fetchone()
+    with pytest.raises(psycopg2.errors.InsufficientPrivilege), vector.db, vector.db.cursor() as cur:
+        cur.execute("SELECT * FROM document_registry.upload_chunks")
+    objects: dict[str, bytes] = {}
+
+    def read(bucket, key, **kwargs):
+        """Имитирует выдачу байтов по ключу объекта."""
+        if key not in objects:
+            raise S3Error(None, "NoSuchKey", "absent", key, "id", "host")
+        response = Mock()
+        response.read.side_effect = BytesIO(objects[key]).read
+        return response
+
+    def write(bucket, key, data, size, **kwargs):
+        """Сохраняет содержимое объекта до его контрольного чтения."""
+        objects[key] = data.read(size)
+
+    client = Minio("localhost")
+    client.get_object = Mock(side_effect=read)
+    client.put_object = Mock(side_effect=write)
+    store = DocumentStore(admin, client, "uploads")
+    with closing(psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)) as db:
+        with db, db.cursor() as cur:
+            cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+        yield UploadQueue(db, os.urandom(32), store)
+
+
+def _manifest(original: bytes, **fields) -> Manifest:
+    """Составляет параметры для оригинала и необязательного результата."""
+    return Manifest(
+        upload_id=str(uuid4()),
+        schema_version=2,
+        filename="приказ.txt",
+        actual_format="txt",
+        processing_state="PROCESSED" if fields else "RAW",
+        original_sha256=sha256(original).hexdigest(),
+        original_size=len(original),
+        **fields,
+    )
+
+
+def _chunk(upload: str, data: bytes, *, kind: str = "original", offset: int = 0) -> Request:
+    """Кодирует одну часть для штатного приёмника."""
+    return Request(operation="chunk", upload_id=upload, kind=kind, offset=offset, data=b64encode(data).decode())
+
+
+def test_resume_and_lease(queue: UploadQueue) -> None:
+    """Различает пропуск, повтор, подмену, смену владельца и повторное получение просроченного задания."""
+    data = b"X" * CHUNK_SIZE + b"end"
+    manifest = _manifest(data)
+    uid = manifest.upload_id
+    begin = Request(operation="begin", upload_id=uid, manifest=manifest)
+    first = queue.handle("a", begin)
+    assert first.status == "uploading"
+    assert queue.handle("a", begin) == first
+    with pytest.raises(UploadConflict):
+        queue.handle("a", begin.model_copy(update={"manifest": manifest.model_copy(update={"filename": "other"})}))
+    status = Request(operation="status", upload_id=uid)
+    with pytest.raises(UploadNotFound):
+        queue.handle("b", status)
+    finish = Request(operation="finish", upload_id=uid)
+    last = _chunk(uid, b"end", offset=CHUNK_SIZE)
+    with pytest.raises(UploadConflict):
+        queue.handle("a", last)
+    with pytest.raises(ValueError, match="Размер"):
+        queue.handle("a", _chunk(uid, b"X"))
+    head = _chunk(uid, data[:CHUNK_SIZE])
+    partial = queue.handle("a", head)
+    assert partial.original_offset == CHUNK_SIZE
+    assert partial == queue.handle("a", head) == queue.handle("a", status)
+    with pytest.raises(UploadConflict):
+        queue.handle("a", finish)
+    queue.handle("a", last)
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute("SELECT encrypted_data FROM document_registry.upload_chunks WHERE byte_offset=0")
+        assert b"X" * 64 not in bytes(cur.fetchone()[0])
+    queued = queue.handle("a", finish)
+    assert queued.route == "extraction" and queued.status == "queued"
+    assert queued == queue.handle("a", finish) == queue.handle("a", last)
+    with pytest.raises(UploadConflict):
+        queue.handle("a", _chunk(uid, b"bad", offset=CHUNK_SIZE))
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute("SELECT count(encrypted_data) FROM document_registry.upload_chunks")
+        assert cur.fetchone() == (0,)
+    with queue.store.original(first.revision_id) as original:
+        assert original.read() == data
+    old = queue.claim()
+    assert old is not None and queue.claim() is None
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute("UPDATE document_registry.uploads SET lease_until=now()-interval '1 second'")
+    claim = queue.claim()
+    assert claim and claim.token != old.token and claim.receipt.receipt_id == first.receipt_id
+    with pytest.raises(UploadConflict):
+        queue.complete(old, success=True)
+    assert queue.complete(claim, success=True).status == "completed"
+    assert queue.handle("a", begin).status == "completed"
+    assert queue.claim() is None
+
+
+@pytest.mark.parametrize("version", [PIPELINE_VERSION, "0.9"])
+def test_processed(queue: UploadQueue, version: str) -> None:
+    """Сверяет комплект и для устаревшей версии, исключая её из индексации."""
+    data = b"source"
+    document = Document(
+        document_id=str(uuid4()), filename="приказ.txt", actual_format="txt", original_sha256=sha256(data).hexdigest()
+    )
+    result = Result(stages=(Stage(name="extract", status="completed"),))
+    block = Block(block_id="b", source_address="/0", reading_order=0, raw_text="текст")
+    output = BytesIO()
+    write_artifact(output, BytesIO(data), document, [block], result)
+    artifact = output.getvalue()
+    manifest = _manifest(
+        data,
+        document_id=document.document_id,
+        pipeline_version=version,
+        quality_report=result,
+        artifact_size=len(artifact),
+        artifact_sha256=sha256(artifact).hexdigest(),
+    )
+    uid = manifest.upload_id
+    queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest))
+    queue.handle("a", _chunk(uid, artifact, kind="artifact"))
+    queue.handle("a", _chunk(uid, data))
+    finish = Request(operation="finish", upload_id=uid)
+    receipt = queue.handle("a", finish)
+    assert queue.handle("a", finish) == receipt
+    if version == PIPELINE_VERSION:
+        assert receipt.route == "metadata" and receipt.result_id
+        assert len(queue.store.registry.artifacts(receipt.revision_id, receipt.result_id)) == 6
+    else:
+        assert receipt.route == "extraction" and receipt.reason == "obsolete_pipeline"
+        assert receipt.result_id is None
+    other = manifest.model_copy(update={"upload_id": str(uuid4())})
+    with pytest.raises(UploadConflict):
+        queue.handle("b", Request(operation="begin", upload_id=other.upload_id, manifest=other))
+
+
+def test_integrity_error(queue: UploadQueue) -> None:
+    """Не регистрирует повреждённый оригинал и не ставит его в очередь."""
+    manifest = _manifest(b"expected")
+    uid = manifest.upload_id
+    first = queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest))
+    queue.handle("a", _chunk(uid, b"replaced"))
+    with pytest.raises(ValueError, match="SHA-256"):
+        queue.handle("a", Request(operation="finish", upload_id=uid))
+    with pytest.raises(ValueError):
+        queue.store.registry.original(first.revision_id)
+    assert queue.claim() is None
+
+
+def test_existing_document(queue: UploadQueue) -> None:
+    """Не присоединяет к чужому документу новую редакцию, даже если он создан вне API."""
+    data = b"source"
+    manifest = _manifest(data).model_copy(update={"document_id": str(uuid4())})
+    doc = Document(
+        document_id=manifest.document_id,
+        filename=manifest.filename,
+        actual_format="txt",
+        original_sha256=manifest.original_sha256,
+    )
+    queue.store.register(doc, str(uuid4()), BytesIO(data))
+    uid = manifest.upload_id
+    queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest))
+    queue.handle("a", _chunk(uid, data))
+    with pytest.raises(UploadConflict):
+        queue.handle("a", Request(operation="finish", upload_id=uid))
+    assert queue.claim() is None
+
+
+def test_bad_processed(queue: UploadQueue) -> None:
+    """При несоответствии отчёта отклоняет результат до записи оригинала."""
+    data = b"source"
+    doc = Document(
+        document_id=str(uuid4()), filename="приказ.txt", actual_format="txt", original_sha256=sha256(data).hexdigest()
+    )
+    output = BytesIO()
+    write_artifact(
+        output,
+        BytesIO(data),
+        doc,
+        [Block(block_id="b", source_address="/0", reading_order=0, raw_text="текст")],
+        Result(stages=(Stage(name="extract", status="completed"),)),
+    )
+    artifact = output.getvalue()
+    manifest = _manifest(
+        data,
+        document_id=doc.document_id,
+        pipeline_version=PIPELINE_VERSION,
+        quality_report=Result(stages=(Stage(name="different", status="completed"),)),
+        artifact_size=len(artifact),
+        artifact_sha256=sha256(artifact).hexdigest(),
+    )
+    uid = manifest.upload_id
+    receipt = queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest))
+    queue.handle("a", _chunk(uid, data))
+    queue.handle("a", _chunk(uid, artifact, kind="artifact"))
+    with pytest.raises(ValueError, match="Манифест"):
+        queue.handle("a", Request(operation="finish", upload_id=uid))
+    queue.store.client.put_object.assert_not_called()
+    with pytest.raises(ValueError):
+        queue.store.registry.original(receipt.revision_id)
+    assert queue.claim() is None
+
+
+def test_concurrent_finish(queue: UploadQueue) -> None:
+    """Проверяет одновременные повторы через независимые транзакции PostgreSQL."""
+    manifest = _manifest(b"source")
+    uid = manifest.upload_id
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute("SELECT current_database(), current_user")
+        database, role = cur.fetchone()
+    with closing(psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)) as db:
+        with db, db.cursor() as cur:
+            cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+        other = copy(queue)
+        other.db = db
+        barrier = Barrier(2, timeout=10)
+
+        def transfer(worker):
+            """Синхронизирует два запроса к одной загрузке перед каждой операцией."""
+            receipts = []
+            for request in (
+                Request(operation="begin", upload_id=uid, manifest=manifest),
+                _chunk(uid, b"source"),
+                Request(operation="finish", upload_id=uid),
+            ):
+                barrier.wait()
+                receipts.append(worker.handle("a", request))
+            return receipts
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            left, right = executor.map(transfer, (queue, other))
+        assert left == right
+        assert queue.claim() is not None and other.claim() is None
+        queue.store.client.put_object.assert_called_once()

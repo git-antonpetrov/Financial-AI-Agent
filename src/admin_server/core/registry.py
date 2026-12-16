@@ -76,6 +76,10 @@ class StaleGenerationError(ValueError):
     """Сообщает о подтверждённом отказе в публикации устаревшего поколения после фиксации транзакции."""
 
 
+class DocumentConflict(ValueError):
+    """Сигнализирует о попытке создать документ с занятым идентификатором."""
+
+
 class Registry:
     """Управляет отдельной транзакцией на вызов через выделенное соединение."""
 
@@ -118,6 +122,7 @@ class Registry:
         size: int,
         *,
         ensure_original: Callable[[], None] | None = None,
+        new_document: bool = False,
     ) -> None:
         """Проверяет конфликт до обращения к хранилищу и сериализует запись общего оригинала."""
         doc, rev = str(UUID(document_id)), str(UUID(revision_id))
@@ -131,13 +136,16 @@ class Registry:
                 if existing != Revision(doc, rev, sha256, filename, actual_format, original):
                     raise ValueError("Редакция уже связана с другим оригиналом")
             cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 1))", (f"{doc}:{sha256}",))
+            if not existing:
+                cur.execute(
+                    "INSERT INTO document_registry.documents(document_id) VALUES (%s) ON CONFLICT DO NOTHING", (doc,)
+                )
+                if new_document and cur.rowcount == 0:
+                    raise DocumentConflict("Этот идентификатор документа уже занят")
             if ensure_original is not None:
                 ensure_original()
             if existing:
                 return
-            cur.execute(
-                "INSERT INTO document_registry.documents(document_id) VALUES (%s) ON CONFLICT DO NOTHING", (doc,)
-            )
             cur.execute(
                 """INSERT INTO document_registry.revisions(revision_id,document_id,encrypted_filename,actual_format)
                    VALUES (%s,%s,%s,%s)""",
@@ -203,6 +211,16 @@ class Registry:
             source = self._read(cur, rev)
             if not source:
                 raise ValueError("Редакция отсутствует")
+            cur.execute(
+                """SELECT kind,object_key,sha256,size FROM document_registry.artifacts
+                   WHERE revision_id=%s AND result_id=%s""",
+                (rev, rid),
+            )
+            previous = {Artifact(*row) for row in cur}
+            if previous:
+                if previous != set(artifacts):
+                    raise ValueError("Этот идентификатор результата уже закреплён за другим комплектом")
+                return
             cur.execute(
                 "INSERT INTO document_registry.processing_jobs(job_id,revision_id,status) VALUES (%s,%s,%s)",
                 (rid, rev, "completed" if successful else "failed"),

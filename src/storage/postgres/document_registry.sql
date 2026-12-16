@@ -104,6 +104,38 @@ CREATE TABLE IF NOT EXISTS document_registry.publications (
     FOREIGN KEY (revision_id, generation_id) REFERENCES document_registry.index_generations (revision_id, generation_id)
 );
 
+-- Сеанс приёмки создаётся до регистрации оригинала. Очередь использует ту же запись.
+CREATE TABLE IF NOT EXISTS document_registry.uploads (
+    upload_id uuid PRIMARY KEY,
+    receipt_id uuid NOT NULL UNIQUE,
+    owner_hash text NOT NULL,
+    encrypted_manifest bytea NOT NULL,
+    document_id uuid NOT NULL UNIQUE,
+    revision_id uuid NOT NULL UNIQUE,
+    result_id uuid,
+    original_offset bigint NOT NULL DEFAULT 0 CHECK (original_offset >= 0),
+    artifact_offset bigint NOT NULL DEFAULT 0 CHECK (artifact_offset >= 0),
+    status text NOT NULL DEFAULT 'uploading'
+        CHECK (status IN ('uploading','queued','running','completed','failed')),
+    queued_at timestamptz,
+    lease_until timestamptz,
+    lease_token uuid,
+    CHECK ((status = 'uploading') = (queued_at IS NULL)),
+    CHECK ((status = 'running') = (lease_until IS NOT NULL)),
+    CHECK ((status = 'running') = (lease_token IS NOT NULL)),
+    FOREIGN KEY (revision_id, result_id) REFERENCES document_registry.processing_results (revision_id, result_id)
+);
+CREATE INDEX IF NOT EXISTS pending_uploads ON document_registry.uploads(queued_at, upload_id)
+    WHERE status IN ('queued', 'running');
+CREATE TABLE IF NOT EXISTS document_registry.upload_chunks (
+    upload_id uuid NOT NULL REFERENCES document_registry.uploads,
+    kind text NOT NULL CHECK (kind IN ('original','artifact')),
+    byte_offset bigint NOT NULL CHECK (byte_offset >= 0),
+    sha256 text NOT NULL CHECK (sha256 ~ '^[a-f0-9]{64}$'),
+    encrypted_data bytea,
+    PRIMARY KEY (upload_id, kind, byte_offset)
+);
+
 REVOKE ALL ON ALL TABLES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app;
 GRANT SELECT ON document_registry.revisions, document_registry.artifacts,
@@ -117,3 +149,6 @@ GRANT INSERT ON document_registry.documents, document_registry.revisions, docume
 GRANT INSERT (generation_id, revision_id, result_id), UPDATE (status)
     ON document_registry.index_generations TO vector_app;
 GRANT INSERT (generation_id, revision_id) ON document_registry.publications TO vector_app;
+GRANT SELECT, INSERT, UPDATE (original_offset, artifact_offset, status, queued_at, result_id, lease_until, lease_token)
+    ON document_registry.uploads TO admin_app;
+GRANT SELECT, INSERT, UPDATE (encrypted_data) ON document_registry.upload_chunks TO admin_app;
