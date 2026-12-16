@@ -3,10 +3,14 @@ import json
 import os
 import re
 from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import requests
 import yaml
+
+if TYPE_CHECKING:
+    from src.document_processing.upload import Receipt
 
 try:
     from src.admin_client.backend.core.crypto.windows_enrollment import get_active_windows_identity
@@ -530,6 +534,24 @@ class DocumentPipeline:
                         "Pipeline",
                         f"Не удалось удалить временный файл {working_file_path}: {ex}",
                     )
+
+    def upload_document_v2(
+        self,
+        original: Path,
+        *,
+        upload_id: str,
+        actual_format: str,
+        artifact: Path | None = None,
+        pipeline_version: str | None = None,
+        document_id: str | None = None,
+    ) -> "Receipt":
+        """Передаёт оригинал и необязательный результат, продолжая загрузку по сохранённому upload_id."""
+        from src.admin_client.backend.document_upload import UploadClient
+
+        if self.signer is None:
+            raise RuntimeError("Для загрузки v2 требуется подпись документа.")
+        client = UploadClient(self.server_url, self.session, self.headers, self.signer)
+        return client.upload(original, upload_id, actual_format, artifact, pipeline_version, document_id)
 
     def submit_zero_trust_document(
         self,

@@ -6,7 +6,8 @@ docker build -t faa-document-check:local -f src/admin_server/vectors/Dockerfile 
 """
 
 from base64 import b64encode
-from contextlib import ExitStack, closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import os
 from pathlib import Path
@@ -98,7 +99,8 @@ def check_services() -> None:
         run(*connections, store, chroma)
 
 
-def main() -> None:
+@contextmanager
+def document_services(*, with_chroma: bool) -> Iterator[tuple[list[str], dict[str, str]]]:
     """Создаёт стенд с отдельными ключами и удаляет его ресурсы при любом исходе."""
     services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
     with TemporaryDirectory() as temp, ExitStack() as stack:
@@ -138,8 +140,11 @@ def main() -> None:
             environment={**env, "MINIO_KMS_SECRET_KEY": kms},
         )
         stack.callback(docker, "rm", "-fv", storage)
-        chroma = docker("run", "-d", "--network", network, "--network-alias", "chromadb", services["chromadb"]["image"])
-        stack.callback(docker, "rm", "-fv", chroma)
+        if with_chroma:
+            chroma = docker(
+                "run", "-d", "--network", network, "--network-alias", "chromadb", services["chromadb"]["image"]
+            )
+            stack.callback(docker, "rm", "-fv", chroma)
         env.update(ADMIN_APP=cluster.passwords["admin_app"], VECTOR_APP=cluster.passwords["vector_app"])
         args = ["docker", "run", "--rm", "--network", network, "--workdir", "/check", "--entrypoint", "python"]
         for key in env:
@@ -148,9 +153,15 @@ def main() -> None:
             (pg / "ca.crt", "/trust/ca.crt"),
             (s3 / "public.crt", "/trust/minio.crt"),
             (ROOT / "tests", "/check/tests"),
-            (ROOT / "src" / "admin_server", "/check/src/admin_server"),
         ):
             args.extend(["-v", f"{source}:{target}:ro"])
+        yield args, env
+
+
+def main() -> None:
+    """Проверяет постоянное хранение и индексацию на одноразовом стенде."""
+    with document_services(with_chroma=True) as (args, env):
+        args.extend(["-v", f"{ROOT / 'src' / 'admin_server'}:/check/src/admin_server:ro"])
         subprocess.run(
             [
                 *args,

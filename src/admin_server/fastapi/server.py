@@ -173,6 +173,8 @@ async def lifespan(app: FastAPI):
 
     # Инициализация бакетов MinIO
     if MINIO_ACCESS_KEY and MINIO_SECRET_KEY:
+        if not minio_client.bucket_exists(UPLOAD_BUCKET):
+            minio_client.make_bucket(UPLOAD_BUCKET)
         for agent in VALID_AGENTS:
             bucket_name = f"knowledge-{agent}"
             if not minio_client.bucket_exists(bucket_name):
@@ -365,12 +367,15 @@ except ImportError:
 app.include_router(rag_router)
 app.include_router(rag_search_router)
 if __package__:
+    from .routers.document_upload import UPLOAD_BUCKET, router as upload_router
     from .routers.dashboard import router as dashboard_router
     from .admin_device_renewal import router as admin_device_renewal_router
 else:
+    from routers.document_upload import UPLOAD_BUCKET, router as upload_router
     from routers.dashboard import router as dashboard_router
     from admin_device_renewal import router as admin_device_renewal_router
 
+app.include_router(upload_router)
 app.include_router(dashboard_router)
 app.include_router(admin_device_renewal_router)
 for r in rag_router.routes:

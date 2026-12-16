@@ -89,7 +89,7 @@ class DocumentStore:
         with self._open(reference):
             return reference
 
-    def register(self, document: Document, revision_id: str, source: BinaryIO) -> None:
+    def register(self, document: Document, revision_id: str, source: BinaryIO, *, new_document: bool = False) -> None:
         """Закрепляет оригинал за редакцией независимо от последующей обработки."""
         prefix = f"v2/{UUID(document.document_id)}"
         revision_id = str(UUID(revision_id))
@@ -110,6 +110,7 @@ class DocumentStore:
                 f"{prefix}/original/{document.original_sha256}",
                 snapshot.tell(),
                 ensure_original=ensure_original,
+                new_document=new_document,
             )
 
     @contextmanager
@@ -126,10 +127,43 @@ class DocumentStore:
             output.seek(0)
             return self.save(revision_id, output)
 
-    def save(self, revision_id: str, stream: BinaryIO) -> str:
+    @staticmethod
+    def validate(document: Document, original: BinaryIO, stream: BinaryIO, quality_report: Result) -> Document:
+        """Сверяет результат с манифестом и оригиналом до регистрации редакции."""
+        pages: set[int] = set()
+        has_content = False
+
+        def observe(block: Block) -> None:
+            """Отмечает страницы с извлечённым содержимым."""
+            nonlocal has_content
+            if block.raw_text.strip() or block.table is not None:
+                has_content = True
+                if block.page_number is not None:
+                    pages.add(block.page_number)
+
+        header, result, _ = read_artifact(stream, original, observe)
+        if (
+            header.document_id != document.document_id
+            or header.filename != document.filename
+            or header.actual_format != document.actual_format
+            or header.original_sha256 != document.original_sha256
+            or result != quality_report
+        ):
+            raise ValueError("Манифест не соответствует результату обработки.")
+        statuses = {stage.status for stage in result.stages}
+        if "completed" not in statuses or statuses - {"completed", "skipped"} or not has_content:
+            raise ValueError("Нет завершённой обработки с содержимым.")
+        for page in header.pages:
+            if page.content_type in {"unreadable", "ambiguous"} or (
+                page.content_type != "blank" and page.number not in pages
+            ):
+                raise ValueError("Результат содержит необработанные страницы.")
+        return header
+
+    def save(self, revision_id: str, stream: BinaryIO, *, result_id: str | None = None) -> str:
         """Фиксирует результат и его представления после проверки всех записей и объектов."""
         revision = self.registry.original(revision_id)
-        result_id = str(uuid4())
+        result_id = str(uuid4() if result_id is None else UUID(result_id))
         prefix = f"v2/{revision.document_id}/{revision.revision_id}/{result_id}"
         with ExitStack() as stack:
             files = {
