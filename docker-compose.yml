@@ -146,6 +146,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./src/storage/postgres/postgres-wrapper.sh:/usr/local/bin/postgres-wrapper.sh:ro
       - ./src/storage/postgres/init_app_roles.sh:/docker-entrypoint-initdb.d/02-init_app_roles.sh:ro
+      - ./src/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro
       - ./src/storage/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
       - ./src/agent_runtime/shared/migrations:/runtime-migrations:ro
       - postgres_certs:/certs:ro
@@ -401,7 +402,7 @@ services:
       - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_AUTH_TOKEN}
       - CHROMA_AUTH_TOKEN_TRANSPORT_HEADER=Authorization
     volumes:
-      - chroma_data:/chroma/chroma
+      - chroma_data:/data
     healthcheck:
       test: ["CMD-SHELL", "perl -e 'use IO::Socket::INET; my $$s=IO::Socket::INET->new(PeerAddr=>q{127.0.0.1},PeerPort=>8000,Timeout=>2) or exit 1; print $$s qq{GET /api/v2/heartbeat HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n}; my $$line=<$$s>; exit($$line=~/200/?0:1)'"]
       interval: 10s

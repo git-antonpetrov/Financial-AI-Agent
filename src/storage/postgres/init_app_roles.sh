@@ -65,6 +65,7 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, vector_app;
 -- При первом старте admin-server применяет эти же права сразу после создания таблицы.
 SELECT 'GRANT SELECT (file_hash, agent_name, status, short_name), UPDATE (status, message)
         ON public.documents TO vector_app' WHERE to_regclass('public.documents') IS NOT NULL \gexec
+\i /docker-entrypoint-initdb.d/document_registry.sql.inc
 COMMIT;
 
 \connect runtime_db
