@@ -38,6 +38,29 @@ def _markdown(text: str) -> str:
     return escape(text, quote=False).replace("\\", "\\\\").replace("|", "\\|").replace("\n", "<br>")
 
 
+def _values(block: Block) -> Table:
+    """Применяет проверенные равнодлинные замены к представлению, не меняя исходные ячейки."""
+    table = block.table
+    if not table or not block.corrected_text or block.raw_text == block.corrected_text:
+        return table
+    if len(block.raw_text) != len(block.corrected_text) or block.normalized_text is not None:
+        return table
+    cursor = 0
+    cells = []
+    for cell in sorted(table.cells, key=lambda c: (c.row, c.column)):
+        if not cell.text:
+            cells.append(cell)
+            continue
+        start = block.raw_text.find(cell.text, cursor)
+        if start < 0 or block.raw_text[cursor:start].strip():
+            raise ValueError("Не удалось сопоставить текст с сеткой таблицы")
+        cursor = start + len(cell.text)
+        cells.append(cell.model_copy(update={"text": block.corrected_text[start:cursor]}))
+    if block.raw_text[cursor:].strip():
+        raise ValueError("Вне ячеек остался текст таблицы")
+    return table.model_copy(update={"cells": tuple(cells)})
+
+
 def _table(table: Table, inherited: tuple[str, ...]) -> tuple[str, str, tuple[str, ...]]:
     """Разворачивает диапазоны только в пределах бюджета и сохраняет пустые позиции."""
     if table.rows * table.columns > 500_000:
@@ -184,9 +207,10 @@ def present(stream: BinaryIO) -> Iterator[Presentation]:
                     )
                 )
             )
-            markdown, search, labels = _table(block.table, labels if carry else ())
+            table = _values(block)
+            markdown, search, labels = _table(table, labels if carry else ())
             if not carry and current and block.table.rows == 1:
-                by_column = {c.column: c.text for c in block.table.cells}
+                by_column = {c.column: c.text for c in table.cells}
                 labels = tuple(by_column.get(col) or f"Столбец {col + 1}" for col in range(block.table.columns))
             if carry:
                 related.update(dict.fromkeys(title_ids))

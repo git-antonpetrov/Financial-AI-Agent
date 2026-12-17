@@ -14,6 +14,7 @@ from uuid import uuid4
 from .contracts import Block, Document, Result, Stage
 from .formats import MAX_SOURCE, detect_format
 from .pdf_analysis import OCR
+from .offline import offline
 from .pipeline import write_artifact
 from .reading_order import structure
 
@@ -42,9 +43,23 @@ def _bounded(blocks: Iterable[Block], output: BinaryIO) -> Iterator[Block]:
         yield block
 
 
-def _worker(source: Path, dest: Path, name: str, digest: str, identifier: str, ocr: OCR | None) -> None:
+def _worker(
+    source: Path,
+    dest: Path,
+    name: str,
+    digest: str,
+    identifier: str,
+    ocr: OCR | None,
+    correction: tuple[Path, Path, str] | None = None,
+) -> None:
     """Изолирует ошибки сторонних библиотек, не передавая содержимое исключений в журнал."""
     try:
+        offline()
+        if correction:
+            from .correction_pass import run_pass
+
+            run_pass(source, dest, *correction)
+            return
         fmt = detect_format(source)
         pages, blocks, warnings = _parse(source, fmt, ocr)
         from .ocr_pipeline import LocalOCR
@@ -78,11 +93,19 @@ def _worker(source: Path, dest: Path, name: str, digest: str, identifier: str, o
 
 
 def _run(
-    source: Path, dest: Path, name: str, digest: str, identifier: str, timeout: float, ocr: OCR | None = None
+    source: Path,
+    dest: Path,
+    name: str,
+    digest: str,
+    identifier: str,
+    timeout: float,
+    ocr: OCR | None = None,
+    correction: tuple[Path, Path, str] | None = None,
 ) -> None:
     import psutil
 
-    child = get_context("spawn").Process(target=_worker, args=(source, dest, name, digest, identifier, ocr))
+    child = get_context("spawn").Process(target=_worker, args=(source, dest, name, digest, identifier, ocr, correction))
+    limit = {"sage": 3 << 30, "qwen": 7 << 30}.get(correction[2], _MAX_RSS) if correction else _MAX_RSS
     deadline = monotonic() + timeout
     child.start()
     children = []
@@ -93,7 +116,7 @@ def _run(
             try:
                 process = psutil.Process(child.pid)
                 children = process.children(recursive=True)
-                if sum(p.memory_info().rss for p in [process, *children]) > _MAX_RSS:
+                if sum(p.memory_info().rss for p in [process, *children]) > limit:
                     raise ValueError("Парсер превысил лимит памяти")
             except psutil.NoSuchProcess:
                 pass
@@ -136,8 +159,12 @@ def extract_file(
     timeout: float = 120,
     ocr: OCR | None = None,
     model_dir: Path | None = None,
+    correction_dir: Path | None = None,
+    checkpoint_dir: Path | None = None,
 ) -> Document:
     """Извлекает документ с локальными моделями или переданным обработчиком областей."""
+    if checkpoint_dir is not None and correction_dir is None:
+        raise ValueError("Для контрольных точек нужен каталог коррекции")
     if model_dir is not None:
         from .ocr_pipeline import LocalOCR
 
@@ -160,7 +187,34 @@ def extract_file(
                     raise ValueError("Превышен лимит размера источника")
                 snapshot.write(data)
                 digest.update(data)
-        _run(source, dest, path.name, digest.hexdigest(), document_id or str(uuid4()), timeout, ocr)
+        identifier = document_id or str(uuid4())
+        _run(source, dest, path.name, digest.hexdigest(), identifier, timeout, ocr)
+        if correction_dir is not None:
+            from .correction_pass import checkpoint, private_path, verify_checkpoint
+
+            models = correction_dir.resolve(strict=True)
+            if not models.is_dir():
+                raise ValueError("Некорректный каталог коррекции")
+            directory = checkpoint_dir or Path(temp)
+            private_path(directory, directory=True)
+            for method in ("rules", "sage", "qwen", "verify"):
+                saved = checkpoint(directory, method, dest, models)
+                if saved.exists():
+                    verify_checkpoint(saved, source, method)
+                else:
+                    with TemporaryDirectory(dir=directory) as work:
+                        pending = Path(work) / saved.name
+                        _run(
+                            source,
+                            pending,
+                            path.name,
+                            digest.hexdigest(),
+                            identifier,
+                            timeout,
+                            correction=(dest, models, method),
+                        )
+                        pending.replace(saved)
+                dest = saved
         with dest.open("rb") as result:
             header = Document.model_validate_json(result.readline(16 << 20))
             result.seek(0)
