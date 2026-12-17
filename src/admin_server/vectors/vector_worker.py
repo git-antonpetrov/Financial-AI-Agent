@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import chromadb
@@ -718,52 +719,113 @@ def fetch_task_reliable() -> str | None:
     return redis_client.brpoplpush(QUEUE_NAME, PROCESSING_QUEUE_NAME, timeout=_QUEUE_WAIT_SECONDS)
 
 
+def _next_task(pending: str | None, owner) -> str | None:
+    """Завершает индексацию v2 прежде, чем запросить место для очереди первого поколения."""
+    if __package__ == "src.admin_server.vectors":
+        from ..core.document_slots import claim, finish, legacy_slot, supervise
+        from ..core.worker_store import connect, open_store
+        from .reindex import reindex
+    else:
+        from core.document_slots import claim, finish, legacy_slot, supervise
+        from core.worker_store import connect, open_store
+        from reindex import reindex
+
+    with closing(connect()) as session:
+        job = claim(session)
+        if job:
+            try:
+                with supervise(session, job, _record_progress), closing(connect()) as db:
+                    store = open_store(db, minio_client)
+                    with db, db.cursor() as cur:
+                        cur.execute(
+                            """SELECT 1 FROM document_registry.publications p
+                               JOIN document_registry.index_generations g USING (generation_id, revision_id)
+                               WHERE p.revision_id=%s AND g.result_id=%s""",
+                            (job.revision, job.result),
+                        )
+                        published = cur.fetchone()
+                    if not published:
+                        reindex(get_chroma_client(), store, job.revision, get_embeddings_google)
+            except Exception as error:
+                log_error("Индексация редакции", type(error).__name__)
+                finish(session, job, "retry")
+            else:
+                finish(session, job, "completed")
+            return pending
+        if owner is None:
+            time.sleep(1)
+            return None
+        if pending is not None:
+            with legacy_slot(session) as acquired:
+                if acquired:
+                    with supervise(owner, None, _record_progress):
+                        _process_message(pending)
+                    return None
+            time.sleep(1)
+            return pending
+    return fetch_task_reliable()
+
+
 def main() -> None:
     """Запускает обработку документов только при успешной аутентификации индексатора в Redis."""
     if redis_client is None:
         raise RuntimeError("Нет доступа к очереди Redis от имени vector_app.")
     init_resources()
     log_success("Запуск воркера", f"Воркер запущен и слушает Redis ({QUEUE_NAME})...")
-    recover_abandoned_tasks()
+    if __package__ == "src.admin_server.vectors":
+        from ..core.worker_store import connect
+    else:
+        from core.worker_store import connect
 
-    while True:
-        try:
-            # Атомарное получение задачи с помещением в PROCESSING_QUEUE_NAME
-            message_json = fetch_task_reliable()
-            _record_progress()
-            if not message_json:
-                continue
-
+    with closing(connect()) as owner:
+        active = False
+        pending = None
+        while True:
+            with owner, owner.cursor() as cur:
+                if active:
+                    cur.execute("SELECT 1")
+                else:
+                    cur.execute("SELECT pg_try_advisory_lock(127040764,1)")
+                    if cur.fetchone()[0]:
+                        recover_abandoned_tasks()
+                        active = True
             try:
-                task = json.loads(message_json)
-                process_task(task)
-            except json.JSONDecodeError as e:
-                log_error("Ошибка воркера", f"Некорректный JSON задачи: {e}")
+                pending = _next_task(pending,owner if active else None)
+                _record_progress()
             except Exception as e:
-                safe_error = sanitize_llm_error_text(e)
-                log_error(
-                    "Ошибка воркера",
-                    f"Необработанная ошибка при выполнении задачи: {safe_error}",
-                )
-                if "task" in locals() and isinstance(task, dict):
-                    update_document_status(
-                        task.get("file_hash"),
-                        task.get("agent"),
-                        "error",
-                        f"Unhandled worker error: {safe_error}",
-                    )
-            finally:
-                # Удаляет задачу из очереди только после завершения process_task.
-                try:
-                    redis_client.lrem(PROCESSING_QUEUE_NAME, 1, message_json)
-                except Exception as e:
-                    log_error(
-                        "Redis",
-                        f"Не удалось удалить задачу из {PROCESSING_QUEUE_NAME}: {e}",
-                    )
+                log_error("Ошибка воркера", f"Ошибка в главном цикле воркера: {sanitize_llm_error_text(e)}")
+                time.sleep(5)
+
+
+def _process_message(message_json: str) -> None:
+    """Подтверждает исходное сообщение после завершения обработки."""
+    try:
+        task = json.loads(message_json)
+        process_task(task)
+    except json.JSONDecodeError as e:
+        log_error("Ошибка воркера", f"Некорректный JSON задачи: {e}")
+    except Exception as e:
+        safe_error = sanitize_llm_error_text(e)
+        log_error(
+            "Ошибка воркера",
+            f"Необработанная ошибка при выполнении задачи: {safe_error}",
+        )
+        if "task" in locals() and isinstance(task, dict):
+            update_document_status(
+                task.get("file_hash"),
+                task.get("agent"),
+                "error",
+                f"Unhandled worker error: {safe_error}",
+            )
+    finally:
+        # Удаляет задачу из очереди только после завершения process_task.
+        try:
+            redis_client.lrem(PROCESSING_QUEUE_NAME, 1, message_json)
         except Exception as e:
-            log_error("Ошибка воркера", f"Ошибка в главном цикле воркера: {sanitize_llm_error_text(e)}")
-            time.sleep(5)
+            log_error(
+                "Redis",
+                f"Не удалось удалить задачу из {PROCESSING_QUEUE_NAME}: {e}",
+            )
 
 
 if __name__ == "__main__":

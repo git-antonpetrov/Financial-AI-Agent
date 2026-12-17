@@ -222,6 +222,8 @@ public sealed partial class MainWindow
                     && result.ValueKind == JsonValueKind.Object && result.TryGetProperty("processing_state", out var state))
                     item.Message = state.GetString() switch
                     {
+                        "RAW" when result.TryGetProperty("fallback", out var fallback)
+                            && fallback.ValueKind == JsonValueKind.True => "Документ передан на сервер для завершения обработки",
                         "RAW" => "Оригинал отправлен на сервер",
                         "PROCESSED" => "Результат локальной обработки отправлен",
                         _ => item.Message
@@ -283,6 +285,7 @@ public sealed partial class MainWindow
             "Передача результата" => "Sending the result…",
             "Передача оригинала на сервер" => "Sending the original to the server…",
             "Оригинал отправлен на сервер" => "Original sent to the server",
+            "Документ передан на сервер для завершения обработки" => "Document sent to the server to finish processing",
             "Результат локальной обработки отправлен" => "Local processing result sent",
             "Соединение прервано" => "Connection lost",
             "Ошибка загрузки" => "Upload failed",

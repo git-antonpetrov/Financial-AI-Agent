@@ -7,6 +7,7 @@ set -eu
 : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
 : "${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}"
 : "${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}"
+: "${DOCUMENT_DB_PASSWORD:?DOCUMENT_DB_PASSWORD is required}"
 : "${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}"
 [ "$POSTGRES_DB" = admin_db ] || { echo "Ожидается admin_db" >&2; exit 1; }
 export POSTGRES_PREVIOUS_DB="${POSTGRES_PREVIOUS_DB:-financial_agent}"
@@ -20,15 +21,17 @@ case "$POSTGRES_PREVIOUS_DB" in
         exit 1 ;;
 esac
 case "$POSTGRES_USER" in
-    admin_app|vector_app|runtime_app|bank_app|invest_app|digital_app)
+    admin_app|vector_app|document_app|runtime_app|bank_app|invest_app|digital_app)
         echo "Требуется отдельная роль владельца кластера PostgreSQL" >&2
         exit 1 ;;
 esac
 for password in "$POSTGRES_PASSWORD" "$ADMIN_DB_PASSWORD" "$VECTOR_DB_PASSWORD" "$RUNTIME_DB_PASSWORD"; do
+    [ "$password" != "$DOCUMENT_DB_PASSWORD" ] || { echo "Одинаковые пароли PostgreSQL" >&2; exit 1; }
     case "$password" in
         change_this_*) echo "Замени шаблонные пароли PostgreSQL" >&2; exit 1 ;;
     esac
 done
+case "$DOCUMENT_DB_PASSWORD" in change_this_*) exit 1 ;; esac
 if [ "$RUNTIME_DB_PASSWORD" = "$POSTGRES_PASSWORD" ] ||
    [ "$RUNTIME_DB_PASSWORD" = "$ADMIN_DB_PASSWORD" ] ||
    [ "$RUNTIME_DB_PASSWORD" = "$VECTOR_DB_PASSWORD" ] ||

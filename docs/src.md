@@ -1,5 +1,7 @@
 # Каталог src
 
+Серверная обработка документов начинается в [document_worker.py](../src/admin_server/document_worker.py). Модули в `admin_server/core` координируют [очередь и допуск](document-processing.md#серверная-очередь). `document_processing` выполняет извлечение и коррекцию, `admin_server/vectors` публикует готовые поколения индекса.
+
 | Каталог | Ответственность |
 | --- | --- |
 | `src/agent_runtime` | [Внутренний API](runtime-api.md), [Supervisor и CLI](runtime.md#локальный-запуск-supervisor), доменные правила, аналитика и privacy |

@@ -209,7 +209,8 @@ class DocumentStore:
             """Отмечает страницы с извлечённым содержимым."""
             nonlocal has_content, missing
             missing |= block.corrected_text is None
-            _verify_readings(block)
+            if not obsolete:
+                _verify_readings(block)
             if _contains_text(block) or (document.actual_format != "pdf" and (block.raw_text.strip() or block.table)):
                 has_content = True
                 if block.page_number is not None:

@@ -1,5 +1,9 @@
 # Переменные окружения
 
+Для `document-worker` скрипт подготовки окружения создаёт три независимых пароля. `DOCUMENT_DB_PASSWORD` относится к PostgreSQL, `REDIS_DOCUMENT_PASSWORD` — к пользователю очереди, `DOCUMENT_MINIO_PASSWORD` — к учётной записи бакета. При обновлении существующей установки добавь их до проверки Compose. Общий ключ шифрования данных должен совпадать с ключом приёмника.
+
+`DOCUMENT_MODELS_DIR` задаёт путь к моделям на хосте. `DOCUMENT_TIMEOUT_SECONDS` ограничивает каждую попытку на этапе обработки и индексации (1800 секунд), `DOCUMENT_MAX_ATTEMPTS` задаёт число попыток на этап (3). [Лимит файлов](document-processing.md#серверная-очередь) хранится в PostgreSQL.
+
 [Внешние коннекторы](connectors.md) используют `AGENT_RUNTIME_CONNECTOR_KEY` (открытый ключ каталога, пустое значение отключает обнаружение), `AGENT_RUNTIME_CONNECTOR_WRITES` (по умолчанию `false`), `CONNECTOR_BROWSER_ORIGINS` (JSON с разрешёнными HTTPS-источниками по провайдерам). Compose задаёт `AGENT_RUNTIME_CONNECTOR_DIR=/app/connectors` и `CONNECTOR_KIND` отдельно для каждого сервиса.
 
 Настоящий документ перечисляет переменные из `.env.example`. Файл `.env` в git не входит. На VDS его создаёт выпуск в каталоге на LUKS. Локально его создают копированием примера и `scripts/setup_vds_security_env.py`.

@@ -1,7 +1,7 @@
 -- Реестр не использует идентификаторы, статусы и журнал отмен старого корпуса.
 CREATE SCHEMA IF NOT EXISTS document_registry;
-REVOKE ALL ON SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app;
-GRANT USAGE ON SCHEMA document_registry TO admin_app, vector_app;
+REVOKE ALL ON SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app, document_app;
+GRANT USAGE ON SCHEMA document_registry TO admin_app, vector_app, document_app;
 
 CREATE TABLE IF NOT EXISTS document_registry.documents (
     document_id uuid PRIMARY KEY,
@@ -136,7 +136,21 @@ CREATE TABLE IF NOT EXISTS document_registry.upload_chunks (
     PRIMARY KEY (upload_id, kind, byte_offset)
 );
 
-REVOKE ALL ON ALL TABLES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app;
+CREATE TABLE IF NOT EXISTS document_registry.worker_settings (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    file_limit integer NOT NULL DEFAULT 1 CHECK (file_limit BETWEEN 1 AND 32)
+);
+INSERT INTO document_registry.worker_settings DEFAULT VALUES ON CONFLICT DO NOTHING;
+ALTER TABLE document_registry.uploads
+    ADD COLUMN IF NOT EXISTS slot integer CHECK (slot BETWEEN 1 AND 32),
+    ADD COLUMN IF NOT EXISTS index_result uuid,
+    ADD COLUMN IF NOT EXISTS pending_result uuid,
+    ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS reserved_document_slot ON document_registry.uploads(slot)
+    WHERE slot IS NOT NULL AND status='running';
+
+REVOKE ALL ON ALL TABLES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app, document_app;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app;
 GRANT SELECT ON document_registry.revisions, document_registry.artifacts,
     document_registry.index_generations, document_registry.publications TO admin_app, vector_app;
@@ -152,3 +166,18 @@ GRANT INSERT (generation_id, revision_id) ON document_registry.publications TO v
 GRANT SELECT, INSERT, UPDATE (original_offset, artifact_offset, status, queued_at, result_id, lease_until, lease_token)
     ON document_registry.uploads TO admin_app;
 GRANT SELECT, INSERT, UPDATE (encrypted_data) ON document_registry.upload_chunks TO admin_app;
+GRANT SELECT ON document_registry.worker_settings TO vector_app, document_app;
+GRANT SELECT (upload_id,revision_id,result_id,index_result,status,queued_at,slot,lease_token,lease_until,attempts,retry_at),
+    UPDATE (slot,lease_token,lease_until,status,attempts,retry_at)
+    ON document_registry.uploads TO vector_app, document_app;
+GRANT UPDATE (pending_result) ON document_registry.uploads TO admin_app;
+GRANT SELECT (pending_result) ON document_registry.uploads TO vector_app;
+GRANT SELECT (pending_result,owner_hash,encrypted_manifest,document_id),
+    UPDATE (index_result,pending_result,result_id) ON document_registry.uploads TO document_app;
+GRANT SELECT (upload_id,kind,byte_offset,encrypted_data), UPDATE (encrypted_data)
+    ON document_registry.upload_chunks TO document_app;
+GRANT SELECT ON document_registry.revisions, document_registry.artifacts,
+    document_registry.processing_results TO document_app;
+GRANT INSERT ON document_registry.artifacts, document_registry.processing_jobs,
+    document_registry.processing_results, document_registry.sections,
+    document_registry.chunks, document_registry.corrections, document_registry.quality_issues TO document_app;

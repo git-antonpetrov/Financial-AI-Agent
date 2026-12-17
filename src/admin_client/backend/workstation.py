@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from tempfile import gettempdir
 from tempfile import NamedTemporaryFile
 from threading import Lock
 from time import monotonic, perf_counter
@@ -203,6 +204,24 @@ def _sample() -> float:
     if bytes(data)[-1] != 1:
         raise ValueError("Не прошла проверка памяти")
     return perf_counter() - start
+
+
+def resources_available(settings: dict, source_bytes: int) -> bool:
+    """Проверяет текущий запас перед файлом независимо от рекомендации первого запуска."""
+    import psutil
+
+    from src.document_processing.correction_models import QWEN_MODELS
+
+    model = settings["model"]
+    peak = QWEN_MODELS[model][1] + _GIB
+    measured = settings.get("measurement", {})
+    if measured.get("model") == model and measured.get("stable"):
+        peak = max(peak, measured["peak"])
+    return (
+        psutil.virtual_memory().available >= peak + 2 * _GIB
+        and shutil.disk_usage(gettempdir()).free >= _GIB + 2 * source_bytes
+        and psutil.cpu_percent(interval=0.2) < 95
+    )
 
 
 def diagnose(root: Path) -> dict:

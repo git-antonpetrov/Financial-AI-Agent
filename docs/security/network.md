@@ -9,7 +9,7 @@
 | `agent_runtime_net` (10.90.40.0/24, internal) | Caddy, agent-runtime, vertex-egress | RAG через 10.90.40.10 и выход к Google через 10.90.40.20 |
 | `vertex_net` | vertex-egress | [Передача TLS по SNI](../gramine.md) к OAuth и Vertex AI |
 | `runtime_pg_net` (internal, 10.90.50.0/24) | agent-runtime, postgres-db | TLS к runtime_db от роли runtime_app |
-| `data_net` (internal) | admin-server, vector-worker, postgres-db, redis, minio, chromadb, опционально pgadmin | [Хранилища](../storage.md) без опубликованных портов |
+| `data_net` (internal) | admin-server, document-worker, document-storage-init, vector-worker, postgres-db, redis, minio, chromadb, опционально pgadmin | [Хранилища](../storage.md) без опубликованных портов |
 | `pki_net` (internal) | root-ca | Однократный выпуск в выделенные тома |
 
 ## Как читать нативную карту Docker

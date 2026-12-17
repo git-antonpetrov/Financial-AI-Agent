@@ -24,8 +24,9 @@ def test_transport_requires_tls(origin: str, verify: bool) -> None:
 
 
 @pytest.mark.parametrize("fault", ["nonce", "request", "manifest", "signature", "partial", None])
-def test_signed_retry(tmp_path: Path, fault: str | None) -> None:
+def test_signed_retry(tmp_path: Path, fault: str | None, monkeypatch) -> None:
     """Проверяет квитанцию завершённой загрузки до возврата из повторного запроса."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     original = tmp_path / "input.txt"
     original.write_bytes(b"body")
     pipeline = DocumentPipeline.__new__(DocumentPipeline)
@@ -35,6 +36,7 @@ def test_signed_retry(tmp_path: Path, fault: str | None) -> None:
     pipeline.session.get.return_value.status_code = 200
     pipeline.session.get.return_value.json.return_value = {"public_key": "trusted"}
     pipeline.signer = Mock()
+    pipeline.signer.get_certificate_pem.return_value = "-----BEGIN CERTIFICATE-----YWJj-----END CERTIFICATE-----"
     pipeline.signer.create_rag_request_headers.return_value = {"X-Nonce": "current"}
     pipeline.signer.verify_server_receipt.return_value = fault != "signature"
     upload_id, receipt_id = str(uuid4()), str(uuid4())
@@ -87,3 +89,76 @@ def test_tls_error_is_not_retried(tmp_path: Path) -> None:
     with pytest.raises(requests.exceptions.SSLError):
         uploader.upload(original, str(uuid4()), "txt", None, None, None)
     session.post.assert_called_once()
+
+
+@pytest.mark.parametrize("code", [None, 502, 504, 403, 500, 409])
+def test_lost_finish_response(tmp_path: Path, code: int | None) -> None:
+    """После потери ответа finish сверяет статус по исходному ID без второй отправки."""
+    original = tmp_path / "input.txt"
+    original.write_bytes(b"data")
+    job = str(uuid4())
+    uploader = UploadClient("https://test.invalid", requests.Session(), {}, Mock())
+    calls = []
+
+    def send(manifest, request):
+        assert request.upload_id == job == manifest.upload_id
+        calls.append(request.operation)
+        if code == 500 and calls == ["begin", "finish", "status"]:
+            raise requests.Timeout()
+        if code == 409 and request.operation == "status":
+            return Mock(status="uploading")
+        if code == 409 and calls == ["begin", "finish", "status", "finish"]:
+            return Mock(status="queued")
+        if request.operation == "finish":
+            if code is None:
+                raise requests.Timeout()
+            raise requests.HTTPError(response=Mock(status_code=code))
+        return Mock(
+            status="queued" if request.operation == "status" else "uploading", original_offset=4, artifact_offset=0
+        )
+
+    uploader._send = send
+    if code == 403:
+        with pytest.raises(requests.HTTPError):
+            uploader.upload(original, job, "txt", None, None, None)
+        assert calls == ["begin", "finish"]
+    else:
+        assert uploader.upload(original, job, "txt", None, None, None).status == "queued"
+        assert calls == ["begin", "finish", "status"] + {500: ["status"], 409: ["finish"]}.get(code, [])
+
+
+def test_resume_after_unconfirmed_finish(tmp_path: Path, monkeypatch) -> None:
+    """После потери связи и перезапуска сверяет старый UUID без второго begin."""
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    original = tmp_path / "sample.txt"
+    original.write_bytes(b"data")
+    first = str(uuid4())
+    calls = []
+
+    def send(manifest, request):
+        """Имитирует потерю подтверждения и недоступность всех запросов состояния."""
+        calls.append(request.operation)
+        if request.operation == "begin":
+            return Mock(status="uploading", original_offset=4, artifact_offset=0)
+        raise requests.Timeout()
+
+    client = UploadClient("https://test.invalid", requests.Session(), {}, Mock())
+    client.pending_dir = tmp_path / "state"
+    client.signer.get_certificate_pem.return_value = "-----BEGIN CERTIFICATE-----YWJj-----END CERTIFICATE-----"
+    client._send = send
+    with pytest.raises(requests.Timeout):
+        client.upload(original, first, "txt", None, None, None)
+    assert calls == ["begin", "finish", "status", "status", "status"]
+    restarted = UploadClient(client.origin, requests.Session(), {}, Mock())
+    restarted.pending_dir = client.pending_dir
+    restarted.signer.get_certificate_pem.return_value = "-----BEGIN CERTIFICATE-----ZGVm-----END CERTIFICATE-----"
+    restarted._send = Mock(return_value=Mock(status="completed"))
+    restarted.upload(original, str(uuid4()), "txt", None, None, None)
+    assert restarted._send.call_args.args[1].operation == "begin"
+    assert len(list(client.pending_dir.iterdir())) == 1
+    restarted.signer.get_certificate_pem.return_value = client.signer.get_certificate_pem.return_value
+    restarted._send = Mock(return_value=Mock(status="completed", upload_id=first))
+    assert restarted.upload(original, str(uuid4()), "txt", None, None, None).upload_id == first
+    restarted._send.assert_called_once()
+    assert restarted._send.call_args.args[1] == Request(operation="status", upload_id=first)
+    assert not list(client.pending_dir.iterdir())

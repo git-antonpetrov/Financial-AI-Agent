@@ -7,6 +7,25 @@ import pytest
 import yaml
 
 
+def test_document_worker_isolation() -> None:
+    """Ограничивает воркер внутренней сетью, собственными ролями и временным диском."""
+    root = Path(__file__).resolve().parents[1]
+    services = yaml.safe_load((root / "docker-compose.yml").read_text("utf-8"))["services"]
+    worker = services["document-worker"]
+    assert worker["networks"] == ["data_net"]
+    assert worker["read_only"] and worker["cap_drop"] == ["ALL"]
+    assert worker["user"] == "10001:10001" and "ports" not in worker
+    assert all(volume.endswith(":ro") for volume in worker["volumes"])
+    assert "size=1g" in worker["tmpfs"][0]
+    assert worker["mem_limit"] == worker["memswap_limit"] == "3584m"
+    env = dict(item.split("=", 1) for item in worker["environment"])
+    assert env["POSTGRES_USER"] == "document_app"
+    assert env["MINIO_ACCESS_KEY"] == "document-worker"
+    assert "REDIS_DOCUMENT_PASSWORD" in env["REDIS_PASSWORD"]
+    assert not {"GOOGLE_APPLICATION_CREDENTIALS", "CHROMA_AUTH_TOKEN", "MINIO_ROOT_PASSWORD"}.intersection(env)
+    assert "user document_app reset on #%s ~document_jobs -@all" in services["redis"]["command"][-1]
+
+
 def test_storage_services_and_application_roles() -> None:
     """Проверяет изоляцию хранилищ и передачу только собственных паролей прикладным ролям."""
     root = Path(__file__).parent.parent

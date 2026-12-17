@@ -34,7 +34,87 @@ class Claim:
     token: str
 
 
-class UploadQueue:
+@dataclass
+class _Parts:
+    db: Connection
+    cipher: AESGCM
+
+    def _open(self, encrypted: memoryview, context: str) -> bytes:
+        """Сверяет привязку к загрузке до возврата содержимого."""
+        data = bytes(encrypted)
+        return self.cipher.decrypt(data[:12], data[12:], context.encode())
+
+    def _manifest(self, row: DictRow) -> Manifest:
+        """Восстанавливает исходные параметры без повторного доверия данным запроса."""
+        aad = f"upload:{row['upload_id']}:{row['owner_hash']}"
+        return Manifest.model_validate_json(self._open(row["encrypted_manifest"], aad))
+
+    def _assemble(self, identifier: str, kind: str, output: BinaryIO, size: int, expected: str) -> None:
+        """Собирает файл через серверный курсор, проверяя позиции, размер и контрольную сумму."""
+        digest = sha256()
+        with self.db.cursor(name="upload_parts") as parts:
+            parts.itersize = 1
+            parts.execute(
+                """SELECT byte_offset,encrypted_data FROM document_registry.upload_chunks
+                   WHERE upload_id=%s AND kind=%s ORDER BY byte_offset""",
+                (identifier, kind),
+            )
+            for offset, encrypted in parts:
+                if output.tell() != offset:
+                    raise ValueError("Нарушена последовательность частей")
+                data = self._open(encrypted, f"part:{identifier}:{kind}:{offset}")
+                digest.update(data)
+                if output.write(data) != len(data):
+                    raise OSError("Неполная запись временного файла")
+        if output.tell() != size or digest.hexdigest() != expected:
+            raise ValueError("Размер или SHA-256 файла не совпадает с манифестом")
+        output.seek(0)
+
+
+def materialize(store: DocumentStore, revision_id: str, result_id: str) -> None:
+    """Проверяет PDF и сохраняет результат клиента только под занятым местом."""
+    db = store.registry.db
+    parts = _Parts(db, store.registry.cipher)
+    with TemporaryFile() as artifact:
+        with db, db.cursor(cursor_factory=DictCursor) as cur:
+            cur.execute(
+                """SELECT upload_id,owner_hash,encrypted_manifest,document_id
+                           FROM document_registry.uploads WHERE revision_id=%s AND pending_result=%s
+                           AND status='running' AND slot IS NOT NULL""",
+                (revision_id, result_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                return
+            identifier = str(row["upload_id"])
+            manifest = parts._manifest(row)
+            parts._assemble(identifier, "artifact", artifact, manifest.artifact_size, manifest.artifact_sha256)
+        document = Document(
+            document_id=str(row["document_id"]),
+            filename=manifest.filename,
+            actual_format=manifest.actual_format,
+            original_sha256=manifest.original_sha256,
+        )
+        with store.original(revision_id) as original:
+            store.validate(document, original, artifact, manifest.quality_report)
+        artifact.seek(0)
+        store.save(revision_id, artifact, result_id=result_id)
+        with db, db.cursor() as cur:
+            cur.execute(
+                """UPDATE document_registry.uploads SET result_id=pending_result,pending_result=NULL
+                           WHERE upload_id=%s AND pending_result=%s AND status='running'""",
+                (identifier, result_id),
+            )
+            if cur.rowcount != 1:
+                raise UploadConflict("Обработка прервана")
+            cur.execute(
+                """UPDATE document_registry.upload_chunks SET encrypted_data=NULL
+                           WHERE upload_id=%s AND kind='artifact'""",
+                (identifier,),
+            )
+
+
+class UploadQueue(_Parts):
     """Ведёт загрузку и аренду задания на выделенном соединении административной роли."""
 
     def __init__(self, connection: Connection, key: bytes, store: DocumentStore) -> None:
@@ -50,23 +130,12 @@ class UploadQueue:
         nonce = os.urandom(12)
         return nonce + self.cipher.encrypt(nonce, data, context.encode())
 
-    def _open(self, encrypted: memoryview, context: str) -> bytes:
-        """Сверяет привязку к загрузке до возврата содержимого."""
-        data = bytes(encrypted)
-        return self.cipher.decrypt(data[:12], data[12:], context.encode())
-
-    def _manifest(self, row: DictRow) -> Manifest:
-        """Восстанавливает исходные параметры без повторного доверия данным запроса."""
-        aad = f"upload:{row['upload_id']}:{row['owner_hash']}"
-        return Manifest.model_validate_json(self._open(row["encrypted_manifest"], aad))
-
     def _receipt(self, row: DictRow) -> Receipt:
         """Возвращает неизменяемые идентификаторы и подтверждённые смещения."""
         manifest = self._manifest(row)
         processed = manifest.processing_state == "PROCESSED"
-        fallback = processed and (
-            not manifest.compatible() if row["status"] == "uploading" else row["result_id"] is None
-        )
+        result_id = row["result_id"] or row["pending_result"]
+        fallback = processed and (not manifest.compatible() if row["status"] == "uploading" else result_id is None)
         return Receipt(
             upload_id=str(row["upload_id"]),
             receipt_id=str(row["receipt_id"]),
@@ -78,7 +147,7 @@ class UploadQueue:
             reason="obsolete_pipeline" if fallback else None,
             document_id=str(row["document_id"]),
             revision_id=str(row["revision_id"]),
-            result_id=str(row["result_id"]) if row["result_id"] else None,
+            result_id=str(result_id) if result_id else None,
         )
 
     def handle(self, owner: str, request: Request) -> Receipt:
@@ -160,27 +229,6 @@ class UploadQueue:
             (len(data) if kind == "original" else 0, len(data) if kind == "artifact" else 0, identifier),
         )
 
-    def _assemble(self, identifier: str, kind: str, output: BinaryIO, size: int, expected: str) -> None:
-        """Собирает файл через серверный курсор, проверяя позиции, размер и контрольную сумму."""
-        digest = sha256()
-        with self.db.cursor(name="upload_parts") as parts:
-            parts.itersize = 1
-            parts.execute(
-                """SELECT byte_offset,encrypted_data FROM document_registry.upload_chunks
-                   WHERE upload_id=%s AND kind=%s ORDER BY byte_offset""",
-                (identifier, kind),
-            )
-            for offset, encrypted in parts:
-                if output.tell() != offset:
-                    raise ValueError("Нарушена последовательность частей")
-                data = self._open(encrypted, f"part:{identifier}:{kind}:{offset}")
-                digest.update(data)
-                if output.write(data) != len(data):
-                    raise OSError("Неполная запись временного файла")
-        if output.tell() != size or digest.hexdigest() != expected:
-            raise ValueError("Размер или SHA-256 файла не совпадает с манифестом")
-        output.seek(0)
-
     def _finish(self, cur: DictCursor, row: DictRow, manifest: Manifest) -> None:
         """Проверяет обе части и атомарно ставит задачу в очередь с очисткой временных данных."""
         identifier, revision = str(row["upload_id"]), str(row["revision_id"])
@@ -197,23 +245,24 @@ class UploadQueue:
             self._assemble(identifier, "original", original, manifest.original_size, manifest.original_sha256)
             if manifest.processing_state == "PROCESSED":
                 self._assemble(identifier, "artifact", artifact, manifest.artifact_size, manifest.artifact_sha256)
-                self.store.validate(
-                    document, original, artifact, manifest.quality_report, obsolete=not manifest.compatible()
-                )
+                self.store.validate(document, original, artifact, manifest.quality_report, obsolete=True)
                 original.seek(0)
             try:
                 self.store.register(document, revision, original, new_document=True)
             except DocumentConflict as error:
                 raise UploadConflict(str(error)) from error
             if manifest.processing_state == "PROCESSED" and manifest.compatible():
-                artifact.seek(0)
-                result_id = self.store.save(revision, artifact, result_id=str(uuid5(UUID(revision), "result")))
+                result_id = str(uuid5(UUID(revision), "result"))
         cur.execute(
-            """UPDATE document_registry.uploads SET status='queued', queued_at=clock_timestamp(), result_id=%s
+            """UPDATE document_registry.uploads SET status='queued', queued_at=clock_timestamp(), pending_result=%s
                WHERE upload_id=%s""",
             (result_id, identifier),
         )
-        cur.execute("UPDATE document_registry.upload_chunks SET encrypted_data=NULL WHERE upload_id=%s", (identifier,))
+        cur.execute(
+            """UPDATE document_registry.upload_chunks SET encrypted_data=NULL
+                    WHERE upload_id=%s AND (kind='original' OR %s)""",
+            (identifier, result_id is None),
+        )
 
     def claim(self, *, lease_seconds: int = 300) -> Claim | None:
         """Передаёт одну задачу обработчику, включая повтор после истечения аренды."""
@@ -224,7 +273,8 @@ class UploadQueue:
             cur.execute(
                 """WITH candidate AS (
                        SELECT upload_id FROM document_registry.uploads
-                       WHERE status='queued' OR (status='running' AND lease_until <= clock_timestamp())
+                       WHERE slot IS NULL AND (status='queued' OR
+                           (status='running' AND lease_until <= clock_timestamp()))
                        ORDER BY queued_at, upload_id LIMIT 1 FOR UPDATE SKIP LOCKED
                    )
                    UPDATE document_registry.uploads u SET status='running', lease_token=%s,
