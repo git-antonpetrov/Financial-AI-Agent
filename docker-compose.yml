@@ -565,8 +565,6 @@ services:
       - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}
       - CHUNK_BATCH_SIZE=${CHUNK_BATCH_SIZE:-10}
       - CHUNK_SLEEP_SECONDS=${CHUNK_SLEEP_SECONDS:-10}
-      - CHUNK_SIZE=${CHUNK_SIZE:-1000}
-      - CHUNK_OVERLAP=${CHUNK_OVERLAP:-100}
     tmpfs:
       - /run/vector-health:size=64k,mode=1777,noexec,nosuid,nodev
     healthcheck:

@@ -7,6 +7,8 @@ from hashlib import sha256
 import hmac
 import json
 import re
+from tempfile import TemporaryFile
+from typing import BinaryIO
 from uuid import uuid5, NAMESPACE_URL
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -15,6 +17,7 @@ from psycopg2.extras import execute_values
 
 from src.document_processing import Block
 
+from . import categories, structure
 from .legal_extract import Key, Legal, extract
 from .registry import Registry, index_text
 
@@ -47,17 +50,33 @@ def _terms(secret: bytes, text: str) -> list[str]:
     )
 
 
-def stage(registry: Registry, generation: str, blocks: Iterable[Block]) -> None:
+def stage(registry: Registry, generation: str, blocks: Iterable[Block]) -> list[structure.Chunk]:
+    """Принимает поток блоков для построения обоих индексов."""
+    with TemporaryFile() as stream:
+        for block in blocks:
+            stream.write(block.model_dump_json().encode() + b"\n")
+        return stage_stream(registry, generation, stream)
+
+
+def stage_stream(registry: Registry, generation: str, stream: BinaryIO) -> list[structure.Chunk]:
     """Фиксирует факты до внешней индексации. Неудавшееся поколение не выдаёт фрагменты."""
-    lines = [
-        (f"{sha256(b.block_id.encode()).hexdigest()}:{n}", line.strip())
-        for b in blocks
-        for n, line in enumerate(index_text(b).splitlines())
-        if line.strip()
-    ]
-    law = extract(lines)
+    stream.seek(0)
+    lines = []
+    for block in map(Block.model_validate_json, stream):
+        if block.table:
+            # Подпись блока может не содержать ни одного значения из сетки.
+            categories.validate_public("\n".join(cell.text for cell in block.table.cells))
+        digest = sha256(block.block_id.encode()).hexdigest()
+        lines.extend(
+            (f"{digest}:{n}", line.strip()) for n, line in enumerate(index_text(block).splitlines()) if line.strip()
+        )
+    law = None if categories.is_reference(lines) else extract(lines)
     if not law:
         law = Legal(None, "", None, None, None, None, None, None, False, {}, (), ("unknown_identity",))
+    profile = categories.classify(lines, law)
+    chunks = structure.build(stream, law.provisions)
+    for chunk in chunks:
+        categories.validate_public(chunk.search)
     keys = {key for key in (law.key, *(change.target for change in law.changes)) if key}
     with registry.db, registry.db.cursor() as cur:
         for key in sorted(keys, key=_id):
@@ -73,7 +92,7 @@ def stage(registry: Registry, generation: str, blocks: Iterable[Block]) -> None:
             (
                 generation,
                 _id(law.key) if law.key else None,
-                law.alias,
+                profile.title if profile.informational else law.alias,
                 law.adopted,
                 law.published,
                 law.edition,
@@ -81,9 +100,10 @@ def stage(registry: Registry, generation: str, blocks: Iterable[Block]) -> None:
                 law.end,
                 law.repealed,
                 law.consolidated,
-                list(law.issues),
+                [] if profile.informational else list(law.issues),
             ),
         )
+        categories.save(cur, registry, generation, profile)
         for change in law.changes:
             cur.execute(
                 """INSERT INTO document_registry.legal_effects
@@ -104,23 +124,28 @@ def stage(registry: Registry, generation: str, blocks: Iterable[Block]) -> None:
         execute_values(
             cur,
             """INSERT INTO document_registry.legal_fragments
-                       (generation_id,position,block_id,provision,encrypted_text,terms) VALUES %s""",
+                       (generation_id,position,block_id,provision,encrypted_text,terms,encrypted_context) VALUES %s""",
             (
                 (
                     generation,
                     n,
-                    block,
-                    law.provisions.get(block),
-                    registry._seal(line, f"legal:{generation}:{n}"),
-                    _terms(registry.search_key, line),
+                    chunk.source_id,
+                    law.provisions.get(chunk.source_id),
+                    registry._seal(chunk.text, f"legal:{generation}:{n}"),
+                    _terms(registry.search_key, chunk.text + "\n" + chunk.path),
+                    registry._seal(
+                        json.dumps([chunk.path, chunk.locator, chunk.links], ensure_ascii=False),
+                        f"context:{generation}:{n}",
+                    ),
                 )
-                for n, (block, line) in enumerate(lines)
+                for n, chunk in enumerate(chunks)
             ),
-            template="(%s,%s,%s,%s,%s,array_to_tsvector(%s::text[]))",
+            template="(%s,%s,%s,%s,%s,array_to_tsvector(%s::text[]),%s)",
         )
         cur.execute("""SELECT count(*) FROM document_registry.legal_fragments WHERE generation_id=%s""", (generation,))
-        if not lines or cur.fetchone()[0] != len(lines):
+        if not chunks or cur.fetchone()[0] != len(chunks):
             raise ValueError("Неполный полнотекстовый индекс")
+    return chunks
 
 
 # Сначала определяется последняя вступившая в силу редакция, включая ещё не опубликованные.
@@ -164,8 +189,18 @@ WITH facts AS (
         AND e.provision IS NULL AND e.starts<=s.valid_to AND e.ends>%(day)s))
     ORDER BY s.act_id,g.ordinal DESC
 )
-SELECT p.act_id,p.revision_id,p.ready_id,p.alias,f.position,f.encrypted_text
-FROM published p JOIN document_registry.legal_fragments f ON f.generation_id=p.ready_id
+SELECT coalesce(p.act_id,p.revision_id),p.revision_id,p.ready_id,p.alias,f.position,f.encrypted_text,
+       f.encrypted_context
+FROM (
+    SELECT act_id,revision_id,ready_id,alias,generation_id,valid_from FROM published
+    UNION ALL
+    SELECT NULL,s.revision_id,s.generation_id,s.alias,s.generation_id,NULL
+    FROM facts s
+    JOIN document_registry.source_profiles c USING(generation_id)
+    JOIN document_registry.publications pub USING(revision_id,generation_id)
+    JOIN document_registry.index_generations g USING(revision_id,generation_id)
+    WHERE c.informational AND s.act_id IS NULL AND g.status='ready'
+) p JOIN document_registry.legal_fragments f ON f.generation_id=p.ready_id
 WHERE NOT EXISTS (
     SELECT FROM effects e WHERE e.target_id=p.act_id
     AND (e.provision IS NULL OR f.provision=e.provision OR starts_with(f.provision,e.provision||' '))
@@ -181,10 +216,10 @@ WHERE NOT EXISTS (
 """
 
 
-def _decrypt(key: bytes, generation: str, position: int, data: memoryview) -> str:
+def _decrypt(key: bytes, generation: str, position: int, data: memoryview, kind: str = "legal") -> str:
     """Проверяет принадлежность текста позиции внутри поколения."""
     blob = bytes(data)
-    return AESGCM(key).decrypt(blob[:12], blob[12:], f"legal:{generation}:{position}".encode()).decode()
+    return AESGCM(key).decrypt(blob[:12], blob[12:], f"{kind}:{generation}:{position}".encode()).decode()
 
 
 def search(db: connection, key: bytes, query: str, as_of: date) -> list[Hit] | None:
@@ -206,38 +241,78 @@ def search(db: connection, key: bytes, query: str, as_of: date) -> list[Hit] | N
         )
         return [
             Hit(str(act), str(rev), str(gen), alias, _decrypt(key, str(gen), pos, data), pos)
-            for act, rev, gen, alias, pos, data in cur
+            for act, rev, gen, alias, pos, data, _ in cur
         ]
 
 
 def read(
     db: connection, key: bytes, revision_id: str, generation_id: str, as_of: date, position: int | None = None
 ) -> str | None:
-    """Сверяет применимость и собирает до 1 МиБ вокруг найденного положения."""
+    """Проверяет каждую связь на дату запроса и сохраняет точный адрес каждого отрывка."""
     marker = "[Выдержка из источника]\n"
     remaining = 1024 * 1024 - len(marker.encode())
-    lines: list[tuple[int, str]] = []
-    with db, db.cursor(name="legal_source") as cur:
+    lines: dict[int, str] = {}
+    anchor = position or 0
+    with db, db.cursor() as cur:
+        if position is None:
+            return _whole_source(db, key, revision_id, generation_id, as_of)
+        frontier = [anchor]
+        for depth in range(3):
+            # Два перехода позволяют прочитать сноску таблицы, указанной в найденном пункте.
+            cur.execute(
+                _APPLICABLE
+                + """
+                AND p.revision_id=%(rev)s AND p.ready_id=%(gen)s AND f.position=ANY(%(positions)s)
+                ORDER BY array_position(%(positions)s::bigint[],f.position)
+                """,
+                dict(day=as_of, rev=revision_id, gen=generation_id, positions=frontier),
+            )
+            linked = {}
+            for _, _, gen, alias, pos, data, context in cur:
+                text = _decrypt(key, str(gen), pos, data)
+                if context:
+                    path, locator, links = json.loads(_decrypt(key, str(gen), pos, context, "context"))
+                    address = " / ".join(filter(None, [alias, path, locator]))
+                    url = f"/api/v1/rag/sources/{revision_id}/{gen}.{pos}.{as_of}"
+                    text = f"[{address} · {url}]\n{text}"
+                    linked.update(dict.fromkeys(links))
+                size = len(text.encode()) + 1
+                if size > remaining:
+                    if not lines:
+                        return marker + text.encode()[:remaining].decode(errors="ignore")
+                    break
+                remaining -= size
+                lines[pos] = text
+            if depth == 0:
+                if anchor not in lines:
+                    return None
+                linked.update(dict.fromkeys(range(max(0, anchor - 2), anchor + 3)))
+            frontier = [i for i in linked if i not in lines][:256]
+            if not frontier:
+                break
+    return marker + "\n".join(lines[i] for i in sorted(lines)) if lines else None
+
+
+def _whole_source(db: connection, key: bytes, revision: str, generation: str, day: date) -> str | None:
+    """Сохраняет чтение прежних ссылок без позиции в пределах одного МиБ."""
+    marker = "[Выдержка из источника]\n"
+    remaining = 1024 * 1024 - len(marker.encode())
+    lines = []
+    with db.cursor(name="legal_source") as cur:
         cur.itersize = 16
         cur.execute(
-            _APPLICABLE
-            + """
-            AND p.revision_id=%(rev)s AND p.ready_id=%(gen)s
-            ORDER BY abs(f.position-%(anchor)s),f.position
-            """,
-            dict(day=as_of, rev=revision_id, gen=generation_id, anchor=position or 0),
+            _APPLICABLE + " AND p.revision_id=%(rev)s AND p.ready_id=%(gen)s ORDER BY f.position",
+            dict(day=day, rev=revision, gen=generation),
         )
-        for _, _, gen, _, pos, data in cur:
-            if not lines and position is not None and pos != position:
-                return None
+        for _, _, gen, _, pos, data, _ in cur:
             text = _decrypt(key, str(gen), pos, data)
             encoded = text.encode()
             if len(encoded) > remaining:
                 if not lines:
                     return marker + encoded[:remaining].decode(errors="ignore")
                 break
-            lines.append((pos, text))
+            lines.append(text)
             remaining -= len(encoded) + 1
         else:
             marker = ""
-    return marker + "\n".join(line for _, line in sorted(lines)) if lines else None
+    return marker + "\n".join(lines) if lines else None

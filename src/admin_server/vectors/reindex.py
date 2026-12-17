@@ -10,16 +10,15 @@ from chromadb.api import ClientAPI
 from chromadb.api.models.Collection import Collection
 
 from src.document_processing import Block
-from src.document_processing.presentation import present
 
 if __package__:
-    from ..core.legal import stage
+    from ..core.legal import stage_stream
     from ..core.document_store import DocumentStore
-    from ..core.registry import StaleGenerationError, index_text
+    from ..core.registry import StaleGenerationError
 else:
-    from core.legal import stage
+    from core.legal import stage_stream
     from core.document_store import DocumentStore
-    from core.registry import StaleGenerationError, index_text
+    from core.registry import StaleGenerationError
 
 
 def collection_name(generation: str) -> str:
@@ -70,17 +69,15 @@ def reindex(
             metadata.clear()
             texts.clear()
 
-        def collect(block: Block, text: str) -> None:
+        def collect(block: Block, text: str, chunk_id: str) -> None:
             """Включает в открытые фильтры только служебные идентификаторы и номера страниц."""
-            if not index_text(block):
-                return
             item: dict[str, str | int] = {
                 "document_id": revision.document_id,
                 "revision_id": revision.revision_id,
                 "result_id": result_id,
                 "generation_id": generation,
                 "section_id": sha256((block.parent_id or block.block_id).encode()).hexdigest(),
-                "chunk_id": sha256(block.block_id.encode()).hexdigest(),
+                "chunk_id": chunk_id,
             }
             if block.page_number is not None:
                 item.update(page_start=block.page_number, page_end=block.page_number)
@@ -95,12 +92,16 @@ def reindex(
                 blocks.write(block.model_dump_json().encode() + b"\n")
 
             store.read(revision_id, result_id, spool)
-            blocks.seek(0)
-            stage(registry, generation, (Block.model_validate_json(line) for line in blocks))
+            chunks = stage_stream(registry, generation, blocks)
             collection = client.create_collection(name=name, embedding_function=None)
             created = True
-            for view in present(blocks):
-                collect(view.block, view.search)
+            previous = None
+            for position, chunk in enumerate(chunks):
+                block_id = chunk.block.block_id
+                # Первому фрагменту оставляет прежний идентификатор блока.
+                key = block_id.encode() if previous != block_id else b"\xff" + str(position).encode()
+                collect(chunk.block, chunk.search, sha256(key).hexdigest())
+                previous = block_id
         flush()
         if not count or collection.count() != count:
             raise ValueError("Неполное или пустое поколение индекса.")

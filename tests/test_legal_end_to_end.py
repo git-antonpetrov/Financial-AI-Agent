@@ -19,6 +19,7 @@ from src.admin_server.core.registry import Registry
 from src.admin_server.core.uploads import materialize
 from src.admin_server.vectors.reindex import reindex
 from src.document_processing import Block, Document, Result, Stage, write_artifact
+from src.document_processing.tables import Cell, Table
 from src.document_processing.upload import PIPELINE_VERSION, SIGNATURE_PREFIX, UPLOAD_PATH, Request
 from tests.test_admin_mtls_and_rag import client_keypair, client_x509_cert, root_ca_fixture  # noqa: F401
 from tests.test_admin_rag_search import _SEARCH, _authorized_headers, _verify_receipt, rag_system  # noqa: F401
@@ -64,7 +65,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
             response = client.post(UPLOAD_PATH, content=body, headers=headers)
         assert response.status_code == 200, response.text
 
-    def publish(lines, *, fail=False):
+    def publish(lines, *, fail=False, excluded=False, table=None):
         """Загружает комплект, повторяет finish и проверяет результат выдачи задания."""
         data = "\n".join(lines).encode()
         document = Document(
@@ -77,6 +78,8 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
             Block(block_id=str(i), source_address=f"/{i}", reading_order=i, raw_text=line, corrected_text=line)
             for i, line in enumerate(lines)
         ]
+        if table is not None:
+            blocks[-1] = blocks[-1].model_copy(update={"block_type": "table", "table": table})
         report = Result(
             stages=tuple(Stage(name=n, status="completed") for n in ("extraction", "rules", "sage", "qwen", "verify"))
         )
@@ -106,7 +109,12 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
         with closing(_db(database, roles["vector_app"])) as indexer:
             job = claim(indexer)
             assert job.revision == task.revision
-            if fail:
+            if excluded:
+                with pytest.raises(ValueError, match="общий корпус"):
+                    reindex(chroma, store, task.revision, lambda texts: pytest.fail("Передан закрытый документ"))
+                assert store.registry.published(task.revision) is None
+                finish(indexer, job, "retry")
+            elif fail:
                 with pytest.raises(ValueError, match="векторов"):
                     reindex(chroma, store, task.revision, lambda texts: [])
                 finish(indexer, job, "retry")
@@ -205,3 +213,65 @@ def test_effective_edition_and_ambiguous_scope(legal_api):
     for day in ("2025-05-01", "2025-06-01"):
         (hit,) = fetch("Переводы", day)
         assert "Переводы" in fetch(hit["source_url"])
+
+
+def test_structural_source(legal_api):
+    """Возвращает родителя, исключение и удалённое приложение с привязкой к позиции в редакции."""
+    publish, fetch = legal_api
+    publish(
+        [
+            "Федеральный закон от 07.08.2001 № 115-ФЗ",
+            "Статья 7. Переводы.",
+            "1. Условие предоставления услуги.",
+            "1) Идентификация согласно приложению 1.",
+            "Исключение для тестовых переводов.",
+            *[f"Пояснение {i}." for i in range(10)],
+            "Приложение 1.",
+            "1. Порядок проверки.",
+            "2. Тарифы юридических лиц.",
+            "3. Тарифы ИП.",
+            "Вступает в силу с 01.01.2002.",
+        ]
+    )
+    hit = fetch("Идентификация", "2025-01-01")[0]
+    source = fetch(hit["source_url"])
+    assert hit["source_url"] in source
+    assert "Статья 7 / Часть 1 / Пункт 1" in source
+    assert "Тарифы юридических лиц" in source and "Тарифы ИП" in source
+    assert all(part in source for part in ("Условие предоставления", "Исключение", "Порядок проверки", "/3"))
+
+
+def test_reference_material(legal_api):
+    """Допускает справочный материал без придумывания реквизитов закона."""
+    publish, fetch = legal_api
+    publish(
+        [
+            "Памятка Банка России о цифровом рубле",
+            "Федеральный закон от 07.08.2001 № 115-ФЗ",
+            "Особенности подключения кошелька.",
+        ]
+    )
+    hit = fetch("подключения", "2026-12-17")[0]
+    assert "Памятка" in fetch(hit["source_url"])
+
+
+def test_private_statement(legal_api):
+    """Отказывает в публикации выписки до передачи текста модели."""
+    publish, fetch = legal_api
+    publish(["Выписка по счёту клиента Иванова", "Текущий баланс: 120 руб."], excluded=True)
+    assert fetch("Иванова", "2026-12-17") == []
+
+
+def test_private_table_after_public_batch(legal_api):
+    """Блокирует первую отправку, если баланс встречается лишь в сетке последней таблицы."""
+    publish, fetch = legal_api
+    table = Table(
+        rows=2,
+        columns=1,
+        cells=(
+            Cell(row=0, column=0, text="Показатель", header=True),
+            Cell(row=1, column=0, text="Текущий баланс: 120 руб."),
+        ),
+    )
+    publish(["Памятка", *(["Описание"] * 32), "Данные"], table=table, excluded=True)
+    assert fetch("Памятка", "2026-12-17") == []
