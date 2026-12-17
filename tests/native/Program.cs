@@ -45,6 +45,7 @@ internal static class Program
     private static void TestScreens(MainWindow window, ApiStub stub, string? output)
     {
         Pump(window);
+        TestWorkstation(window, stub);
         Capture(window, output, "login");
         if (Descendants(window).OfType<TextBox>().Any(field => field.IsVisible && field.Text.Length > 0))
             throw new InvalidOperationException("Unexpected sign-in defaults");
@@ -54,6 +55,12 @@ internal static class Program
         password.Password = "example";
         Click(window, "Подключиться");
         if (!stub.LoggedIn || !stub.Renewed) throw new InvalidOperationException("Login or renewal failed");
+        Click(window, "Настройки");
+        if (Descendants(window).OfType<RadioButton>().Single(b => b.Content as string == "На этом компьютере").IsChecked != true
+            || Descendants(window).OfType<TextBox>().Single(b => AutomationProperties.GetName(b).StartsWith("Одновременно")).Text != "2"
+            || Descendants(window).OfType<ComboBox>().Single().SelectedIndex != 2)
+            throw new InvalidOperationException("Lost workstation settings");
+        Click(window, "Домой");
         Expect(window, "Активные диалоги");
         foreach (string name in new[] { "RAG", "Bank", "Invest", "Digital", "Analytics" })
             Expect(window, name);
@@ -78,6 +85,7 @@ internal static class Program
         Expect(window, "Активные диалоги");
         Click(window, "Загрузка в RAG");
         Click(window, "Банк");
+        Expect(window, "Группа действует только в локальной очереди и не влияет на выбор коллекции RAG. Основание не передаётся в серверный журнал.");
         Capture(window, output, "documents");
         TestQueue(window, stub, output);
         Click(window, "Заявки RAG");
@@ -108,6 +116,33 @@ internal static class Program
         Expect(window, "Вход администратора");
         if (stub.LoggedIn || Descendants(window).OfType<PasswordBox>().Single().Password.Length != 0)
             throw new InvalidOperationException("Session data retained after sign-out");
+    }
+
+    /// <summary>Проверяет первый запуск, ручной выбор, валидацию и повторное открытие настроек.</summary>
+    private static void TestWorkstation(MainWindow window, ApiStub stub)
+    {
+        RadioButton Option(string label) => Descendants(window).OfType<RadioButton>()
+            .Single(b => b.Content as string == label);
+        TextBox Limit() => Descendants(window).OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b).StartsWith("Одновременно"));
+        ComboBox Models() => Descendants(window).OfType<ComboBox>().Single();
+
+        Expect(window, "Рекомендуется — На сервере");
+        if (Option("На сервере").IsChecked != true || Limit().Text != "1" || Models().Items.Count != 4)
+            throw new InvalidOperationException("Invalid workstation defaults");
+        Option("На этом компьютере").IsChecked = true;
+        Models().SelectedIndex = 2;
+        Limit().Text = "0";
+        Click(window, "Сохранить выбор");
+        Expect(window, "Укажи число файлов от 1 до 32.");
+        if (stub.Configured) throw new InvalidOperationException("Saved invalid limit");
+        Limit().Text = "2";
+        Click(window, "Установить");
+        if (!stub.Installed) throw new InvalidOperationException("Package selection not submitted");
+        Click(window, "Проверить пакет");
+        Click(window, "Сохранить выбор");
+        if (!stub.Configured) throw new InvalidOperationException("Missing preferences");
+        Expect(window, "Вход администратора");
     }
 
     /// <summary>Проверяет отображение снимка, отказов API, фильтров и истории RAG.</summary>
@@ -270,7 +305,7 @@ internal static class Program
             throw new InvalidOperationException("Внешнее нажатие не закрыло легенду или было перехвачено.");
     }
 
-    /// <summary>Проверяет состав multipart-запросов и ограничение трёх параллельных документов.</summary>
+    /// <summary>Проверяет состав multipart-запросов и заданный на первом запуске локальный лимит.</summary>
     private static void TestQueue(MainWindow window, ApiStub stub, string? output)
     {
         var directory = Directory.CreateTempSubdirectory();
@@ -281,8 +316,13 @@ internal static class Program
             foreach (var path in files) File.WriteAllText(path, "sample");
             window.QueueFiles(files.Select(path => (path, "bank")));
             Pump(window);
-            if (stub.UploadCount != 3) throw new InvalidOperationException($"Parallel upload limit: {stub.UploadCount}");
+            if (stub.UploadCount != 2) throw new InvalidOperationException($"Parallel upload limit: {stub.UploadCount}");
             Expect(window, "В ожидании");
+            Click(window, "Настройки");
+            Descendants(window).OfType<RadioButton>().Single(b => b.Content as string == "На сервере").IsChecked = true;
+            Click(window, "Сохранить выбор");
+            Click(window, "Назад");
+            if (stub.UploadCount != 3) throw new InvalidOperationException("Server upload limit not applied");
             stub.Complete.SetResult();
             var timeout = System.Diagnostics.Stopwatch.StartNew();
             while (timeout.Elapsed < TimeSpan.FromSeconds(5))
@@ -292,6 +332,8 @@ internal static class Program
             }
             if (stub.UploadCount != 4 || Descendants(window).OfType<TextBlock>().Count(t => t.Text == "Отправлено") != 4)
                 throw new InvalidOperationException($"Queue did not finish: {stub.UploadCount}");
+            Expect(window, "Оригинал отправлен на сервер");
+            Expect(window, "Результат локальной обработки отправлен");
             Capture(window, output, "queue");
         }
         finally
@@ -480,6 +522,9 @@ internal static class Program
         public string ReportState { get; set; } = "ok";
         public bool HideIngressFromCatalog { get; set; }
         public int UploadCount { get; private set; }
+        public bool Configured { get; private set; }
+        public bool Installed { get; private set; }
+        private string location = "server";
         public TaskCompletionSource Complete { get; } = new();
 
         /// <summary>Проверяет адрес, метод, секрет и содержание формы входа.</summary>
@@ -492,6 +537,33 @@ internal static class Program
             string result;
             switch ($"{request.Method} {uri.PathAndQuery}")
             {
+                case "POST /api/local/workstation":
+                    var settings = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
+                    if (settings.GetProperty("model").GetString() != "qwen2.5-7b"
+                        || settings.GetProperty("location").GetString() != (LoggedIn ? "server" : "local")
+                        || settings.GetProperty("limit").GetInt32() != 2) InvalidRequest = true;
+                    switch (settings.GetProperty("action").GetString())
+                    {
+                        case "save":
+                            Configured = true;
+                            location = settings.GetProperty("location").GetString()!;
+                            break;
+                        case "install": Installed = true; break;
+                        case "verify": break;
+                        default: InvalidRequest = true; break;
+                    }
+                    goto case "GET /api/local/workstation";
+                case "GET /api/local/workstation":
+                    result = JsonSerializer.Serialize(new
+                    {
+                        configured = Configured, location,
+                        model = Configured ? "qwen2.5-7b" : "qwen3-1.7b", limit = Configured ? 2 : 1,
+                        recommended_location = "server", recommended_model = "qwen3-1.7b",
+                        summary = "Тест", message = "", benchmark = "",
+                        models = new[] { "qwen3-1.7b", "qwen3-4b", "qwen2.5-7b", "qwen3-8b" }.Select(id =>
+                            new { id, name = id, size = 5000000000L, installed = Installed && id == "qwen2.5-7b", available = true })
+                    });
+                    break;
                 case "GET /api/local/auth/status":
                     result = """{"is_authenticated":false}""";
                     break;
@@ -568,17 +640,22 @@ internal static class Program
                     result = "data: {\"status\":\"processing\"}\n\ndata: {\"status\":\"completed\"}\n\n";
                     break;
                 case "POST /api/local/process":
-                    UploadCount++;
+                    var uploadIndex = ++UploadCount;
                     var multipart = (MultipartFormDataContent)request.Content!;
                     var encoded = System.Text.Encoding.UTF8.GetString(await multipart.ReadAsByteArrayAsync(token));
                     if (multipart.Count() != 2 || !encoded.Contains("\r\n\r\nbank\r\n")
                         || !encoded.Contains(".pdf\"\r\n") || !encoded.Contains("\r\n\r\nsample\r\n")
                         || encoded.Contains("=?") || !encoded.Any(c => c is >= 'А' and <= 'я')) InvalidRequest = true;
-                    result = """{"job_id":"test-upload"}""";
+                    result = uploadIndex == 1 ? """{"job_id":"test-raw"}""" : """{"job_id":"test-upload"}""";
                     break;
+                case "GET /api/local/progress/test-raw":
                 case "GET /api/local/progress/test-upload":
                     await Complete.Task.WaitAsync(token);
-                    result = "data: {\"status\":\"completed\",\"message\":\"Документ отправлен в очередь на обработку.\"}\n\n";
+                    var mode = uri.AbsolutePath.EndsWith("test-raw") ? "RAW" : "PROCESSED";
+                    result = "data: " + JsonSerializer.Serialize(new
+                    {
+                        status = "done", message = "Pipeline finished.", result = new { processing_state = mode }
+                    }) + "\n\n";
                     break;
                 default:
                     InvalidRequest = true;

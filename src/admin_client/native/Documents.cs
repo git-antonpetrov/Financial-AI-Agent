@@ -9,9 +9,11 @@ namespace FinancialAdmin;
 /// <summary>Сохраняет очередь документов при переключении вкладок до завершения сессии.</summary>
 public sealed partial class MainWindow
 {
-    private const int ParallelUploads = 3;
+    private const int ServerUploads = 3;
     private readonly List<Upload> uploads = [];
-    private readonly SemaphoreSlim slots = new(ParallelUploads);
+    private readonly Queue<Upload> waiting = new();
+    private int activeUploads;
+    private int uploadLimit = 1;
     private CancellationTokenSource queueLifetime = new();
     private string selectedAgent = "main";
 
@@ -60,7 +62,7 @@ public sealed partial class MainWindow
             });
         }
 
-        var reasonLabel = T("Основание загрузки для журнала (необязательно, без секретов)", "Upload reason for the audit log (optional, no secrets)");
+        var reasonLabel = T("Основание для локальной очереди (необязательно, без секретов)", "Local queue reason (optional, no secrets)");
         var reason = new TextBox { MaxLength = 500 };
         System.Windows.Automation.AutomationProperties.SetName(reason, reasonLabel);
         var choose = Btn(T("Выбрать файлы", "Select files"), () =>
@@ -105,7 +107,8 @@ public sealed partial class MainWindow
         };
         queue.Loaded += (_, _) => timer.Start();
         queue.Unloaded += (_, _) => timer.Stop();
-        return Stack(LabelText(T("Коллекция RAG для загрузки", "Target RAG collection"), 14, "Muted"), tabs, upload, heading, queue);
+        return Stack(LabelText(T("Группа действует только в локальной очереди и не влияет на выбор коллекции RAG. Основание не передаётся в серверный журнал.",
+            "The group only labels the local queue and does not affect the RAG collection. The reason is not sent to the server log."), 14, "Muted"), tabs, upload, heading, queue);
     }
 
     /// <summary>Отображает данные одного документа без пересоздания списка при каждом событии.</summary>
@@ -164,7 +167,26 @@ public sealed partial class MainWindow
         var batch = files.Select(file => new Upload(file.Path, file.Agent, reason)).ToList();
         uploads.AddRange(batch);
         _ = NavigateAsync(Section.Documents);
-        foreach (var file in batch) _ = ProcessAsync(file, queueLifetime.Token);
+        foreach (var file in batch) waiting.Enqueue(file);
+        StartWaitingUploads();
+    }
+
+    /// <summary>Применяет подтверждённый лимит к новым задачам без прерывания запущенных файлов.</summary>
+    private void ApplyUploadLimit(JsonElement state)
+    {
+        uploadLimit = state.GetProperty("location").GetString() == "server"
+            ? ServerUploads : Math.Clamp(state.GetProperty("limit").GetInt32(), 1, 32);
+        StartWaitingUploads();
+    }
+
+    /// <summary>Запускает задачи из очереди на потоке окна, не отправляя лишние файлы на сервер.</summary>
+    private void StartWaitingUploads()
+    {
+        while (Authenticated && !closed && activeUploads < uploadLimit && waiting.TryDequeue(out var file))
+        {
+            activeUploads++;
+            _ = ProcessAsync(file, queueLifetime.Token);
+        }
     }
 
     /// <summary>Отменяет ожидание событий и запуск оставшихся задач при смене пользователя.</summary>
@@ -174,18 +196,16 @@ public sealed partial class MainWindow
         queueLifetime.Dispose();
         if (!closed) queueLifetime = new();
         uploads.Clear();
+        waiting.Clear();
         selectedAgent = "main";
     }
 
     /// <summary>Загружает файл и удерживает место в очереди до получения терминального статуса SSE.</summary>
     private async Task ProcessAsync(Upload item, CancellationToken token)
     {
-        bool acquired = false;
         bool listening = false;
         try
         {
-            await slots.WaitAsync(token);
-            acquired = true;
             token.ThrowIfCancellationRequested();
             item.Elapsed.Start();
             UpdateHealth();
@@ -198,6 +218,14 @@ public sealed partial class MainWindow
             {
                 item.Status = update.GetProperty("status").GetString() ?? throw new JsonException();
                 item.Message = update.GetProperty("message").GetString() ?? "";
+                if (item.Status == "done" && update.TryGetProperty("result", out var result)
+                    && result.ValueKind == JsonValueKind.Object && result.TryGetProperty("processing_state", out var state))
+                    item.Message = state.GetString() switch
+                    {
+                        "RAW" => "Оригинал отправлен на сервер",
+                        "PROCESSED" => "Результат локальной обработки отправлен",
+                        _ => item.Message
+                    };
                 item.Refresh?.Invoke();
                 if (item.Status is "done" or "completed" or "skipped" or "error") return;
             }
@@ -214,7 +242,8 @@ public sealed partial class MainWindow
         }
         finally
         {
-            if (acquired) slots.Release();
+            activeUploads--;
+            if (!closed && waiting.Count > 0) _ = Dispatcher.InvokeAsync(StartWaitingUploads);
             item.Elapsed.Stop();
             if (Authenticated && !closed) UpdateHealth();
             if (!token.IsCancellationRequested) item.Refresh?.Invoke();
@@ -251,6 +280,10 @@ public sealed partial class MainWindow
         {
             "В очереди..." => "In queue…",
             "Отправка файла..." => "Sending file…",
+            "Передача результата" => "Sending the result…",
+            "Передача оригинала на сервер" => "Sending the original to the server…",
+            "Оригинал отправлен на сервер" => "Original sent to the server",
+            "Результат локальной обработки отправлен" => "Local processing result sent",
             "Соединение прервано" => "Connection lost",
             "Ошибка загрузки" => "Upload failed",
             _ when message.StartsWith("Пропущен: Точная копия файла уже находится") => "Already processing a local copy",
@@ -258,7 +291,7 @@ public sealed partial class MainWindow
             _ when message.StartsWith("Пропущен: У нас уже загружена") => "A newer version is already loaded",
             _ when message.StartsWith("Шаг 1:") => "Step 1: MD5 hash and duplicate check…",
             _ when message.StartsWith("Шаг 2:") => "Step 2: Text extraction…",
-            _ when message.StartsWith("Шаг 3:") => "Step 3: OCR (Content AI)…",
+            _ when message.StartsWith("Шаг 3:") => "Step 3: OCR…",
             _ when message.StartsWith("Шаг 4:") => "Step 4: Title and type analysis…",
             _ when message.StartsWith("Шаг 5:") => "Step 5: Version validation…",
             _ when message.StartsWith("Шаг 6:") => "Step 6: Searching for repealed acts…",

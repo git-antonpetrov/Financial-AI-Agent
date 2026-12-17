@@ -6,7 +6,7 @@ namespace FinancialAdmin;
 /// <summary>Управляет сеансом, жизненным циклом локального сервиса и переходами между разделами.</summary>
 public sealed partial class MainWindow : Window
 {
-    private enum Section { Home, Resources, Services, Network, Logs, Checks, Enclave, Catalog, Documents, Requests, Audit }
+    private enum Section { Home, Resources, Services, Network, Logs, Checks, Enclave, Catalog, Documents, Requests, Audit, Workstation }
 
     private Section section;
     private bool English { get; set; }
@@ -59,7 +59,7 @@ public sealed partial class MainWindow : Window
             if (closed) return;
             if (status.GetProperty("is_authenticated").GetBoolean())
                 SessionStarted();
-            else Render();
+            await CheckWorkstationAsync();
         }
         catch (Exception)
         {
@@ -102,6 +102,7 @@ public sealed partial class MainWindow : Window
     {
         if (!Authenticated) return;
         Authenticated = false;
+        firstDiagnosis = null;
         history.Clear();
         healthTimer.Stop();
         SessionId++;
@@ -255,7 +256,8 @@ public sealed partial class MainWindow : Window
         var home = CommandButton(T("Домой", "Home"), LineArt("M1 9L10 1L19 9M4 7V18H8V12H12V18H16V7", 16, "Muted", 1.55),
             () => NavigateAsync(Section.Home));
         back.Height = home.Height = 36;
-        var head = DashboardRow(Row(back, home), Row(language, Btn(T("Выйти", "Sign out"), LogoutAsync)));
+        var settings = Btn(T("Настройки", "Settings"), () => NavigateAsync(Section.Workstation));
+        var head = DashboardRow(Row(back, home), Row(settings, language, Btn(T("Выйти", "Sign out"), LogoutAsync)));
         head.Margin = new Thickness(0, 0, 14, 28);
         DockPanel.SetDock(head, Dock.Top);
         panel.Children.Add(head);
@@ -263,11 +265,12 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(warning);
         var (title, subtitle, page) = section switch
         {
+            Section.Workstation => (SectionTitle(section), T("Выбери, где обрабатывать документы перед индексацией.", "Choose where to process documents before indexing."), WorkstationPage()),
             Section.Home => (T("Обзор", "Overview"), T("Состояние системы и последние события.", "System status and recent events."), HomePage()),
             Section.Resources or Section.Services or Section.Network or Section.Logs or Section.Checks or Section.Enclave
                 => (SectionTitle(section), MonitoringHint(section), MonitoringPanel(section)),
             Section.Catalog => (SectionTitle(section), T("Документы в базе и история поступления заявок на индексацию и удаление.", "Documents and the history of indexing and deletion requests."), CatalogPage()),
-            Section.Documents => (SectionTitle(section), T("Выбери коллекцию и добавь документы в базу знаний.", "Choose a collection and add files to the knowledge base."), DocumentsPage()),
+            Section.Documents => (SectionTitle(section), T("Добавь документы в базу знаний.", "Add files to the knowledge base."), DocumentsPage()),
             Section.Requests => (SectionTitle(section), T("Проверь обоснования и прикрепи документы перед одобрением.", "Review the requests and attach documents to approve them."), RequestsPage()),
             _ => (SectionTitle(section), T("Последние действия и проверка целостности журнала.", "Recent actions and verification of the audit chain."), AuditPage())
         };
@@ -292,6 +295,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Переводит название рабочего раздела для навигации.</summary>
     private string SectionTitle(Section item) => item switch
     {
+        Section.Workstation => T("Обработка документов", "Document processing"),
         Section.Home => T("Обзор", "Overview"),
         Section.Resources => T("Ресурсы", "Resources"),
         Section.Services => T("Контейнеры", "Containers"),
