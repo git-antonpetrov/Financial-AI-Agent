@@ -1,5 +1,6 @@
 """Проверяет повторную обработку и индексацию на одноразовых сервисах из smoke_document_services."""
 
+from datetime import date
 from hashlib import sha256
 from io import BytesIO
 from secrets import token_bytes
@@ -13,6 +14,7 @@ from psycopg2.errors import InsufficientPrivilege
 from psycopg2.extensions import connection
 
 from src.admin_server.core.document_store import DocumentStore
+from src.admin_server.core.legal import read, search
 from src.admin_server.core.registry import Registry, StaleGenerationError
 from src.admin_server.vectors.reindex import published_collection, reindex
 from src.document_processing import Block, Document, Page, Result, Stage, write_artifact
@@ -228,3 +230,32 @@ def run(
 
     reindex(chroma_client, vector, revision, verify_context)
     assert published_collection(chroma_client, vector, revision).count() == 2
+
+    passage = (
+        "Федеральный закон от 07.08.2001 № 115-ФЗ\n"
+        "Статья 7. Цифровой рубль.\n"
+        "1. Условие открытия кошелька.\n"
+        "1) Идентификация обязательна согласно приложению 1.\n"
+        "Исключение для тестовых кошельков.\n"
+        "Приложение 1. Порядок проверки.\n"
+        "Вступает в силу с 01.01.2002."
+    )
+    data = BytesIO()
+    body = Block(block_id="act", page_number=1, reading_order=0, raw_text=passage)
+    write_artifact(data, BytesIO(original), document, [body], result)
+    data.seek(0)
+    admin.save(revision, data)
+    generation = reindex(chroma_client, vector, revision, lambda texts: [[1.0, 0.5] for _ in texts])
+    assert published_collection(chroma_client, vector, revision).count() == 7
+    day = date(2025, 1, 1)
+    hit = search(admin_connection, key, "Идентификация", day)[0]
+    assert hit.generation_id == generation
+    source = read(admin_connection, key, revision, generation, day, hit.position)
+    assert all(token in source for token in ("Условие открытия", "Исключение", "Порядок проверки", generation))
+    with admin_connection, admin_connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM document_registry.source_categories WHERE generation_id=%s", (generation,))
+        assert cursor.fetchone()[0] >= 2
+        cursor.execute(
+            "SELECT count(*) FROM document_registry.artifacts WHERE revision_id=%s AND kind='original'", (revision,)
+        )
+        assert cursor.fetchone()[0] == 1

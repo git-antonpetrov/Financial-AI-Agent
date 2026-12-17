@@ -25,7 +25,6 @@ except ImportError:
     from common.llm.client import sanitize_llm_error_text
     from common.logger import log_error, log_info, log_success, log_warning
     from common.production_secrets import reject_known_placeholder_secrets, strict_security_enabled
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from psycopg2.pool import SimpleConnectionPool
 from redis import Redis
 from redis.exceptions import ResponseError
@@ -127,8 +126,6 @@ POSTGRES_SSLMODE = os.getenv("POSTGRES_SSLMODE", "").strip()
 # Лимиты и Чанкинг
 CHUNK_BATCH_SIZE = int(os.getenv("CHUNK_BATCH_SIZE", "10"))
 CHUNK_SLEEP_SECONDS = int(os.getenv("CHUNK_SLEEP_SECONDS", "10"))
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1000"))
-CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "100"))
 
 # --- Инициализация клиентов ---
 log_info("Worker Init", "Инициализация клиентов...")
@@ -537,6 +534,19 @@ def process_task(task: dict):
             task_success = True
 
         elif action == "upsert":
+            if __package__:
+                from ..core.categories import validate_public
+                from ..core.structure import markdown
+            else:
+                from core.categories import validate_public
+                from core.structure import markdown
+
+            try:
+                validate_public(markdown_text)
+            except ValueError:
+                update_document_status(file_hash, agent, "error", "Материал не допускается в общий корпус")
+                return
+
             # 2. Парсинг и санитизация метаданных для ChromaDB
             raw_metadata = extract_metadata_from_markdown(markdown_text)
             if task.get("metadata") and isinstance(task.get("metadata"), dict):
@@ -561,30 +571,14 @@ def process_task(task: dict):
             if "system_name" not in metadata and task.get("system_name"):
                 metadata["system_name"] = str(task["system_name"])
 
-            # 3. Очистка старых векторов перед записью новых
-            try:
-                collection.delete(where={"short_name": short_name})
-                log_info(
-                    "ChromaDB",
-                    f"Удалены старые записи с short_name='{short_name}' из коллекции {collection_name} перед upsert",
-                )
-            except Exception as e:
-                log_warning("ChromaDB", f"Предупреждение при удалении старых векторов: {e}")
-
-            # 4. Нарезка на чанки
+            # 3. Нарезка на чанки
             clean_text = markdown_text
             if clean_text.startswith("---"):
                 parts = clean_text.split("---", 2)
                 if len(parts) >= 3:
                     clean_text = parts[2].strip()
 
-            splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
-            chunks = splitter.split_text(clean_text)
-            if not isinstance(chunks, list) or len(chunks) == 0:
-                if clean_text and clean_text.strip():
-                    chunks = [clean_text.strip()]
-                else:
-                    chunks = []
+            chunks = markdown(clean_text)
             log_info("Разбивка текста", f"Текст разбит на {len(chunks)} чанков.")
             if not chunks or len(chunks) == 0:
                 log_warning(
@@ -598,6 +592,16 @@ def process_task(task: dict):
                     "Документ не содержит текстовых данных",
                 )
                 return
+
+            # 4. Очистка старых векторов перед записью новых
+            try:
+                collection.delete(where={"short_name": short_name})
+                log_info(
+                    "ChromaDB",
+                    f"Удалены старые записи с short_name='{short_name}' из коллекции {collection_name} перед upsert",
+                )
+            except Exception as e:
+                log_warning("ChromaDB", f"Предупреждение при удалении старых векторов: {e}")
 
             # 5. Батчинг и векторизация с откатом при ошибках
             try:

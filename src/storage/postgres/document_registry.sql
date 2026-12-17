@@ -175,6 +175,46 @@ CREATE TABLE IF NOT EXISTS document_registry.legal_fragments (
     PRIMARY KEY (generation_id,position)
 );
 CREATE INDEX IF NOT EXISTS legal_terms ON document_registry.legal_fragments USING gin(terms);
+ALTER TABLE document_registry.legal_fragments ADD COLUMN IF NOT EXISTS encrypted_context bytea;
+
+ALTER TABLE document_registry.categories
+    ADD COLUMN IF NOT EXISTS section text,
+    ADD COLUMN IF NOT EXISTS code text UNIQUE;
+INSERT INTO document_registry.categories (category_id, code, section, name)
+SELECT gen_random_uuid(), code, section, name FROM (VALUES
+    ('laws', 'Законодательство', 'Федеральные законы'),
+    ('codes', 'Законодательство', 'Кодексы'),
+    ('bylaws', 'Законодательство', 'Подзаконные акты'),
+    ('cbr', 'Регулирование', 'Банк России'),
+    ('fms', 'Регулирование', 'Росфинмониторинг'),
+    ('fts', 'Регулирование', 'ФНС'),
+    ('memos', 'Официальные разъяснения', 'Памятки'),
+    ('answers', 'Официальные разъяснения', 'Ответы'),
+    ('guidance', 'Официальные разъяснения', 'Методические рекомендации'),
+    ('banking', 'Процедуры', 'Банковские'),
+    ('investment', 'Процедуры', 'Инвестиционные'),
+    ('digital_ruble', 'Процедуры', 'Цифровой рубль'),
+    ('tax', 'Процедуры', 'Налоговые'),
+    ('banks', 'Финансовые организации', 'Банки'),
+    ('brokers', 'Финансовые организации', 'Брокеры'),
+    ('exchanges', 'Финансовые организации', 'Биржи'),
+    ('forms', 'Формы и методические материалы', 'Формы'),
+    ('samples', 'Формы и методические материалы', 'Образцы'),
+    ('instructions', 'Формы и методические материалы', 'Инструкции'),
+    ('methods', 'Формы и методические материалы', 'Методики')
+) AS catalog(code,section,name)
+ON CONFLICT (name) DO UPDATE SET section=EXCLUDED.section, code=EXCLUDED.code;
+
+CREATE TABLE IF NOT EXISTS document_registry.source_profiles (
+    generation_id uuid PRIMARY KEY REFERENCES document_registry.legal_records,
+    informational boolean NOT NULL,
+    encrypted_profile bytea NOT NULL
+);
+CREATE TABLE IF NOT EXISTS document_registry.source_categories (
+    generation_id uuid NOT NULL REFERENCES document_registry.source_profiles,
+    category_id uuid NOT NULL REFERENCES document_registry.categories,
+    PRIMARY KEY (generation_id, category_id)
+);
 CREATE TABLE IF NOT EXISTS document_registry.worker_settings (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     file_limit integer NOT NULL DEFAULT 1 CHECK (file_limit BETWEEN 1 AND 32)
@@ -210,6 +250,9 @@ GRANT SELECT ON document_registry.acts, document_registry.legal_records, documen
     document_registry.legal_fragments TO admin_app;
 GRANT SELECT,INSERT ON document_registry.acts, document_registry.legal_records, document_registry.legal_effects,
     document_registry.legal_fragments TO vector_app;
+GRANT SELECT ON document_registry.categories, document_registry.source_profiles,
+    document_registry.source_categories TO admin_app, vector_app;
+GRANT INSERT ON document_registry.source_profiles, document_registry.source_categories TO vector_app;
 GRANT SELECT (upload_id,revision_id,result_id,index_result,status,queued_at,slot,lease_token,lease_until,attempts,retry_at),
     UPDATE (slot,lease_token,lease_until,status,attempts,retry_at)
     ON document_registry.uploads TO vector_app, document_app;

@@ -123,8 +123,6 @@ CLI читает настройки из окружения процесса. Д
 | `EMBEDDING_MODEL_NAME` | Модель эмбеддингов Vertex AI. В примере `vertex_ai/gemini-embedding-2` |
 | `CHUNK_BATCH_SIZE` | Размер пакета нарезки |
 | `CHUNK_SLEEP_SECONDS` | Пауза между пакетами |
-| `CHUNK_SIZE` | Длина чанка |
-| `CHUNK_OVERLAP` | Перехлёст чанков |
 | `CHROMA_AUTH_TOKEN` | Токен ChromaDB |
 | `CHROMA_ENVELOPE_ENCRYPTION_ENABLED` | Шифровать чанки до записи в ChromaDB |
 
