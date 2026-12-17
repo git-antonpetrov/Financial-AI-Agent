@@ -1,0 +1,99 @@
+"""Собирает подписанный пакет локального обработчика из подготовленных компонентов."""
+
+import argparse
+from base64 import b64encode
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from PIL import Image, ImageDraw, ImageFont
+
+from src.document_processing.correction_models import QWEN_MODELS, SAGE_FILES, verify
+from src.document_processing.model_packages import target
+from src.document_processing.ocr_models import verify_models
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def publish(destination: Path, model: str, key: Ed25519PrivateKey, files: dict[str, Path]) -> Path:
+    """Подписывает список файлов, хеш потока и платформу. Ключ не попадает в пакет."""
+    for path in files.values():
+        if path.stat().st_size == 32 and path.read_bytes() == key.private_bytes_raw():
+            raise ValueError("Ключ подписи внутри пакета")
+    destination.mkdir(parents=True, exist_ok=True)
+    entries = []
+    total = sha256()
+    with NamedTemporaryFile(dir=destination, delete=False) as output:
+        for name, path in sorted(files.items()):
+            digest = sha256()
+            length = 0
+            with path.open("rb") as stream:
+                while chunk := stream.read(1 << 20):
+                    digest.update(chunk)
+                    total.update(chunk)
+                    output.write(chunk)
+                    length += len(chunk)
+            entries.append([name, length, digest.hexdigest(), bool(path.stat().st_mode & 0o111)])
+    Path(output.name).replace(destination / (total.hexdigest() + ".bin"))
+    manifest = dict(schema=1, target=target(), model=model, files=entries, sha256=total.hexdigest())
+    raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    envelope = dict(manifest=manifest, signature=b64encode(key.sign(raw)).decode())
+    path = destination / f"{target()}-{model}.json"
+    with NamedTemporaryFile(dir=destination, delete=False) as header:
+        header.write(json.dumps(envelope, separators=(",", ":")).encode())
+    Path(header.name).replace(path)
+    return path
+
+
+def build(
+    destination: Path,
+    model: str,
+    key: Ed25519PrivateKey,
+    runtime: Path,
+    ocr: Path,
+    correction: Path,
+    poi: Path,
+    font: Path,
+) -> Path:
+    """Проверяет совместимость весов и включает локальный эталон для первого запуска."""
+    verify_models(ocr)
+    verify(correction / "qwen.gguf", QWEN_MODELS[model][2])
+    for name, digest in SAGE_FILES.items():
+        verify(correction / "sage" / name, digest)
+    files = {"processor.py": ROOT / "scripts/workstation_processor.py"}
+    for prefix, folder in (
+        ("runtime", runtime),
+        ("ocr", ocr),
+        ("correction", correction),
+        ("poi", poi),
+        ("src/document_processing", ROOT / "src/document_processing"),
+    ):
+        if not folder.is_dir():
+            raise ValueError("Отсутствует компонент " + prefix)
+        if destination.resolve().is_relative_to(folder.resolve()):
+            raise ValueError("Каталог публикации внутри компонента " + prefix)
+        for path in folder.rglob("*"):
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
+                files[prefix + "/" + path.relative_to(folder).as_posix()] = path
+    with TemporaryDirectory() as temp:
+        sample = Path(temp) / "sample.png"
+        image = Image.new("RGB", (1100, 500), "white")
+        pen = ImageDraw.Draw(image)
+        face = ImageFont.truetype(str(font), 44)
+        pen.text((90, 100), "Банковский договор", "black", font=face)
+        pen.text((90, 260), "Сумма платежа 12500 рублей", "black", font=face)
+        image.save(sample)
+        files["sample.png"] = sample
+        return publish(destination, model, key, files)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", choices=QWEN_MODELS)
+    for arg in ("destination", "key", "runtime", "ocr", "correction", "poi", "font"):
+        parser.add_argument("--" + arg, required=True, type=Path)
+    args = vars(parser.parse_args())
+    args["key"] = Ed25519PrivateKey.from_private_bytes(args["key"].read_bytes())
+    print(build(**args))

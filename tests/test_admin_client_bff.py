@@ -406,7 +406,11 @@ def test_frontend_zero_trust_strict_static_analysis():
     assert "/api/local/progress/" in transport
 
 
-@pytest.mark.parametrize(("filename", "saved_name"), [("reglament.pdf", "reglament.pdf"), ("Тарифы.pdf", "file.pdf")])
+@pytest.mark.parametrize(("filename", "saved_name"), [
+    ("reglament.pdf", "reglament.pdf"),
+    ("Тарифы банка.pdf", "Тарифы банка.pdf"),
+    ("../CON.pdf", "_CON.pdf"),
+])
 def test_bff_process_endpoint_injects_credentials(filename: str, saved_name: str, tmp_path: Path) -> None:
     """Проверяет подстановку реквизитов и сохранение расширения при передаче файла в pipeline."""
     import io
@@ -419,7 +423,7 @@ def test_bff_process_endpoint_injects_credentials(filename: str, saved_name: str
              "username": "ocr_sys",
              "password": "ocr_password_vault",
              "api_uri": "https://ocr.bank.internal"
-         }), \
+         }) as credentials, \
          patch.object(main, "TEMP_DIR", str(tmp_path)), \
          patch.object(main.pipeline_executor, "submit") as submit, \
          patch.dict(main.job_queues), patch.dict(main.job_statuses), patch.dict(main.job_creation_times):
@@ -444,12 +448,10 @@ def test_bff_process_endpoint_injects_credentials(filename: str, saved_name: str
         submit.assert_called_once()
         target, *args = submit.call_args.args
         assert target is main.run_pipeline
-        assert Path(args[1]) == tmp_path / f"{res.json()['job_id']}_{saved_name}"
-        # args: (job_id, file_path, agent_name, server_url, admin_token, contentai_username, contentai_password, ...)
+        assert Path(args[1]) == tmp_path / res.json()["job_id"] / saved_name
+        # Секреты внешнего OCR не запрашиваются.
         assert args[2] == "digital"
         assert args[-1] == "Новая редакция"
         assert args[3] == "https://localhost:8000"
         assert args[4] == "header.admin_token.sig"
-        assert args[5] == "ocr_sys"
-        assert args[6] == "ocr_password_vault"
-        assert args[7] == "https://ocr.bank.internal"
+        credentials.assert_not_called()
