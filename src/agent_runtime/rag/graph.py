@@ -65,7 +65,7 @@ def redact_rag_text_safe(
 class RagHit:
     """Содержит выдержку и реквизиты источника, полученные от сервиса поиска."""
 
-    document_id: Annotated[str, Field(min_length=1, max_length=19)]
+    document_id: Annotated[str, Field(min_length=1, max_length=36)]
     title: Annotated[str, Field(min_length=1, max_length=160)]
     version: Annotated[str, Field(min_length=1, max_length=64)]
     snippet: Annotated[str, Field(min_length=1, max_length=600)]

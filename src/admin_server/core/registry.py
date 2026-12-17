@@ -89,6 +89,7 @@ class Registry:
             raise ValueError("Ожидается ключ AES-256")
         self.db = connection
         self.cipher = AESGCM(key)
+        self.search_key = key
 
     def _seal(self, value: str, aad: str) -> bytes:
         """Привязывает зашифрованное значение к назначению и владельцу записи."""

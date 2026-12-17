@@ -12,7 +12,7 @@ from db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from security import CurrentUser, Permission, Role, require_permission
-from sqlalchemy import Result, Select, case, func, or_, select
+from sqlalchemy import Result, Select, case, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -128,6 +128,29 @@ async def documents(
 ) -> DocumentPage:
     """Возвращает страницу каталога с фильтром по статусу."""
     return await _document_page(db, limit, offset, status, "")
+
+
+@router.get("/documents/legal-issues", dependencies=[Depends(require_permission(Permission.DOCUMENTS_READ))])
+async def legal_issues(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=2**31 - 1),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """Возвращает проблемы последней проверки каждой редакции без раскрытия текста."""
+    statement = text("""
+        WITH latest AS (
+            SELECT DISTINCT ON (revision_id) revision_id,generation_id,checked_at,issues
+            FROM document_registry.legal_records JOIN document_registry.index_generations USING(generation_id)
+            ORDER BY revision_id,ordinal DESC
+        )
+        SELECT revision_id,generation_id,checked_at,issues[1:100] AS issues FROM latest
+        WHERE cardinality(issues)>0 ORDER BY checked_at DESC,revision_id LIMIT :limit OFFSET :offset
+    """)
+    try:
+        rows = await db.execute(statement, {"limit": limit, "offset": offset})
+        return [dict(row) for row in rows.mappings()]
+    except (SQLAlchemyError, PostgresError, OSError):
+        raise HTTPException(status_code=503, detail="Данные проверок временно недоступны") from None
 
 
 @router.post("/documents/search", dependencies=[Depends(require_permission(Permission.DOCUMENTS_READ))])
