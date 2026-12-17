@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -459,6 +460,47 @@ def test_cli_read_source_sends_signed_get_without_model_or_stdin(
     assert not response.err
 
 
+def test_hybrid_search_and_signed_page(monkeypatch, client_key, receipt_key):
+    """Проверяет подпись порции и перенос режима, пути и страницы в длинную выдержку."""
+    revision, generation = str(uuid4()), str(uuid4())
+    day = datetime(2026, 1, 1).date()
+    version = f"{generation}.27.{day}"
+    source = f"/api/v1/rag/sources/{revision}/"
+    wire = dict(
+        document_id=revision,
+        title="Памятка",
+        version=version,
+        path="Глава первая",
+        page=8,
+        locator="/27",
+        snippet="Условия. " * 100 + "Заключение.",
+        source_url=source + version,
+    )
+
+    def handle(request):
+        """Отвечает только на ожидаемые подписанные запросы поиска и чтения."""
+        _assert_request_signature(request, client_key)
+        if request.method == "POST":
+            assert json.loads(request.content) == {"query": "условия", "as_of": str(day), "category": "memos"}
+            return _json_reply(request, receipt_key, {"status": "partial", "unavailable": ["fts"], "hits": [wire]})
+        assert request.url.path == source + f"{generation}.27.33.{day}"
+        data = b"next page"
+        headers = {
+            "content-type": "text/plain",
+            "x-server-signature": _receipt_signature(request, receipt_key, 200, data),
+        }
+        return httpx.Response(200, headers=headers, stream=httpx.ByteStream(data))
+
+    _mock_http_client(monkeypatch, handle)
+    client = _client(client_key, receipt_key)
+    (hit,) = client.search("условия", as_of=day, category="memos")
+    assert hit.snippet.startswith("Упрощённый поиск · Глава первая · стр. 8")
+    assert hit.snippet.endswith("Заключение.")
+    assert client.read_source(revision, version, offset=33) == "next page"
+    with pytest.raises(RagSearchError):
+        client.read_source(revision, version, offset=-1)
+
+
 def test_source_accepts_ecdsa_receipt(monkeypatch: pytest.MonkeyPatch, client_key: rsa.RSAPrivateKey) -> None:
     """Читает источник, подписанный доверенным ключом ECDSA."""
     key = ec.generate_private_key(ec.SECP256R1())
@@ -585,7 +627,9 @@ def test_rag_configuration_strips_env_and_validates_client_certificate(
 
 
 def test_http_missing_law_forwards_only_fixed_topic(
-    monkeypatch: pytest.MonkeyPatch, client_key: rsa.RSAPrivateKey, receipt_key: rsa.RSAPrivateKey,
+    monkeypatch: pytest.MonkeyPatch,
+    client_key: rsa.RSAPrivateKey,
+    receipt_key: rsa.RSAPrivateKey,
 ) -> None:
     """Отделяет отсутствие результатов от заявки с ограниченным набором полей."""
     topics = []

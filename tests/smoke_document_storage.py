@@ -3,6 +3,7 @@
 from datetime import date
 from hashlib import sha256
 from io import BytesIO
+import os
 from secrets import token_bytes
 from typing import BinaryIO
 from unittest.mock import patch
@@ -13,8 +14,9 @@ from minio import Minio
 from psycopg2.errors import InsufficientPrivilege
 from psycopg2.extensions import connection
 
+from src.admin_server.core import hybrid, semantic
 from src.admin_server.core.document_store import DocumentStore
-from src.admin_server.core.legal import read, search
+from src.admin_server.core.legal import generations, read, search
 from src.admin_server.core.registry import Registry, StaleGenerationError
 from src.admin_server.vectors.reindex import published_collection, reindex
 from src.document_processing import Block, Document, Page, Result, Stage, write_artifact
@@ -250,6 +252,18 @@ def run(
     day = date(2025, 1, 1)
     hit = search(admin_connection, key, "Идентификация", day)[0]
     assert hit.generation_id == generation
+    with patch.dict(os.environ, CHROMA_AUTH_TOKEN=token_bytes(32).hex()), patch.object(
+        semantic, "embed_query", return_value=[1.0, 0.5]
+    ):
+        allowed = generations(admin_connection, day, "digital_ruble")
+        assert generation in allowed
+        candidates = semantic.nearest("Как установить личность?", "digital_ruble", allowed)
+        assert (generation, hit.position) in candidates
+        assert all(gen == generation for gen, _ in candidates)
+        assert not semantic.nearest("Как установить личность?", "tax", allowed)
+        result = hybrid.search(admin_connection, key, "Как установить личность?", day, "digital_ruble", "test")
+        assert not result.unavailable and result.hits
+        assert all(item.generation_id == generation for item in result.hits)
     source = read(admin_connection, key, revision, generation, day, hit.position)
     assert all(token in source for token in ("Условие открытия", "Исключение", "Порядок проверки", generation))
     with admin_connection, admin_connection.cursor() as cursor:

@@ -176,6 +176,25 @@ CREATE TABLE IF NOT EXISTS document_registry.legal_fragments (
 );
 CREATE INDEX IF NOT EXISTS legal_terms ON document_registry.legal_fragments USING gin(terms);
 ALTER TABLE document_registry.legal_fragments ADD COLUMN IF NOT EXISTS encrypted_context bytea;
+ALTER TABLE document_registry.legal_fragments ADD COLUMN IF NOT EXISTS facets text[] NOT NULL DEFAULT '{}';
+CREATE INDEX IF NOT EXISTS legal_facets ON document_registry.legal_fragments USING gin(facets);
+CREATE TABLE IF NOT EXISTS document_registry.search_epoch (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    epoch uuid NOT NULL DEFAULT gen_random_uuid()
+);
+INSERT INTO document_registry.search_epoch DEFAULT VALUES ON CONFLICT DO NOTHING;
+CREATE OR REPLACE FUNCTION document_registry.invalidate_search() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    UPDATE document_registry.search_epoch SET epoch=gen_random_uuid();
+    RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION document_registry.invalidate_search() FROM PUBLIC;
+CREATE OR REPLACE TRIGGER publication_epoch AFTER INSERT OR UPDATE OR DELETE ON document_registry.publications
+    FOR EACH STATEMENT EXECUTE FUNCTION document_registry.invalidate_search();
+CREATE OR REPLACE TRIGGER legal_epoch AFTER INSERT OR UPDATE OR DELETE ON document_registry.legal_records
+    FOR EACH STATEMENT EXECUTE FUNCTION document_registry.invalidate_search();
 
 ALTER TABLE document_registry.categories
     ADD COLUMN IF NOT EXISTS section text,
@@ -246,6 +265,7 @@ GRANT SELECT, INSERT, UPDATE (original_offset, artifact_offset, status, queued_a
     ON document_registry.uploads TO admin_app;
 GRANT SELECT, INSERT, UPDATE (encrypted_data) ON document_registry.upload_chunks TO admin_app;
 GRANT SELECT ON document_registry.worker_settings TO vector_app, document_app;
+GRANT SELECT ON document_registry.search_epoch TO admin_app;
 GRANT SELECT ON document_registry.acts, document_registry.legal_records, document_registry.legal_effects,
     document_registry.legal_fragments TO admin_app;
 GRANT SELECT,INSERT ON document_registry.acts, document_registry.legal_records, document_registry.legal_effects,
