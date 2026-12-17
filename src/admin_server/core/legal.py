@@ -4,9 +4,7 @@ from collections.abc import Iterable
 from dataclasses import astuple, dataclass
 from datetime import date
 from hashlib import sha256
-import hmac
 import json
-import re
 from tempfile import TemporaryFile
 from typing import BinaryIO
 from uuid import uuid5, NAMESPACE_URL
@@ -19,6 +17,7 @@ from src.document_processing import Block
 
 from . import categories, structure
 from .legal_extract import Key, Legal, extract
+from .lexical import Index
 from .registry import Registry, index_text
 
 
@@ -32,22 +31,14 @@ class Hit:
     alias: str
     text: str
     position: int
+    path: str = ""
+    page: int | None = None
+    locator: str = ""
 
 
 def _id(key: Key) -> str:
     """Получает один UUID независимо от порядка регистрации основания и адресата."""
     return str(uuid5(NAMESPACE_URL, "urn:faa:act:" + json.dumps(astuple(key), default=str)))
-
-
-def _terms(secret: bytes, text: str) -> list[str]:
-    """Защищает точные лексемы полнотекстового индекса от чтения без ключа."""
-    salt = hmac.digest(secret, b"registry:terms:v1", "sha256")
-    return sorted(
-        {
-            hmac.digest(salt, term.encode(), "sha256").hex()
-            for term in re.findall(r"\d+(?:\.\d+)*|[^\W\d_]+", text.casefold().replace("ё", "е"))
-        }
-    )
 
 
 def stage(registry: Registry, generation: str, blocks: Iterable[Block]) -> list[structure.Chunk]:
@@ -121,10 +112,12 @@ def stage_stream(registry: Registry, generation: str, stream: BinaryIO) -> list[
                     registry._seal(change.fragment, f"basis:{generation}:{change.block_id}"),
                 ),
             )
+        index = Index(registry.search_key)
+        issuer = " ".join(filter(None, (profile.publisher, profile.organization)))
         execute_values(
             cur,
             """INSERT INTO document_registry.legal_fragments
-                       (generation_id,position,block_id,provision,encrypted_text,terms,encrypted_context) VALUES %s""",
+                (generation_id,position,block_id,provision,encrypted_text,terms,facets,encrypted_context) VALUES %s""",
             (
                 (
                     generation,
@@ -132,15 +125,18 @@ def stage_stream(registry: Registry, generation: str, stream: BinaryIO) -> list[
                     chunk.source_id,
                     law.provisions.get(chunk.source_id),
                     registry._seal(chunk.text, f"legal:{generation}:{n}"),
-                    _terms(registry.search_key, chunk.text + "\n" + chunk.path),
+                    index.vector(chunk.path, issuer, chunk.text),
+                    index.facets(law.key, chunk.path),
                     registry._seal(
-                        json.dumps([chunk.path, chunk.locator, chunk.links], ensure_ascii=False),
+                        json.dumps(
+                            [chunk.path, chunk.locator, chunk.links, chunk.block.page_number], ensure_ascii=False
+                        ),
                         f"context:{generation}:{n}",
                     ),
                 )
                 for n, chunk in enumerate(chunks)
             ),
-            template="(%s,%s,%s,%s,%s,array_to_tsvector(%s::text[]),%s)",
+            template="(%s,%s,%s,%s,%s,%s::tsvector,%s::text[],%s)",
         )
         cur.execute("""SELECT count(*) FROM document_registry.legal_fragments WHERE generation_id=%s""", (generation,))
         if not chunks or cur.fetchone()[0] != len(chunks):
@@ -150,7 +146,7 @@ def stage_stream(registry: Registry, generation: str, stream: BinaryIO) -> list[
 
 # Сначала определяется последняя вступившая в силу редакция, включая ещё не опубликованные.
 # Только затем проверяются окончание действия и пригодность к выдаче.
-_APPLICABLE = """
+_PUBLISHED = """
 WITH facts AS (
     SELECT DISTINCT ON (g.revision_id) g.revision_id,g.ordinal,l.*,a.sha256,
            coalesce(l.edition,k.act_date) AS edition_date
@@ -188,10 +184,7 @@ WITH facts AS (
         SELECT FROM effects e WHERE e.target_id=s.act_id AND e.kind='extend'
         AND e.provision IS NULL AND e.starts<=s.valid_to AND e.ends>%(day)s))
     ORDER BY s.act_id,g.ordinal DESC
-)
-SELECT coalesce(p.act_id,p.revision_id),p.revision_id,p.ready_id,p.alias,f.position,f.encrypted_text,
-       f.encrypted_context
-FROM (
+), available AS (
     SELECT act_id,revision_id,ready_id,alias,generation_id,valid_from FROM published
     UNION ALL
     SELECT NULL,s.revision_id,s.generation_id,s.alias,s.generation_id,NULL
@@ -200,7 +193,14 @@ FROM (
     JOIN document_registry.publications pub USING(revision_id,generation_id)
     JOIN document_registry.index_generations g USING(revision_id,generation_id)
     WHERE c.informational AND s.act_id IS NULL AND g.status='ready'
-) p JOIN document_registry.legal_fragments f ON f.generation_id=p.ready_id
+)
+"""
+_APPLICABLE = (
+    _PUBLISHED
+    + """
+SELECT coalesce(p.act_id,p.revision_id),p.revision_id,p.ready_id,p.alias,f.position,f.encrypted_text,
+       f.encrypted_context
+FROM available p JOIN document_registry.legal_fragments f ON f.generation_id=p.ready_id
 WHERE NOT EXISTS (
     SELECT FROM effects e WHERE e.target_id=p.act_id
     AND (e.provision IS NULL OR f.provision=e.provision OR starts_with(f.provision,e.provision||' '))
@@ -214,6 +214,7 @@ WHERE NOT EXISTS (
          OR (e.kind='amend' AND e.provision IS NOT NULL AND e.starts<=%(day)s AND e.starts>p.valid_from))
 )
 """
+)
 
 
 def _decrypt(key: bytes, generation: str, position: int, data: memoryview, kind: str = "legal") -> str:
@@ -222,31 +223,109 @@ def _decrypt(key: bytes, generation: str, position: int, data: memoryview, kind:
     return AESGCM(key).decrypt(blob[:12], blob[12:], f"{kind}:{generation}:{position}".encode()).decode()
 
 
-def search(db: connection, key: bytes, query: str, as_of: date) -> list[Hit] | None:
-    """Ищет только действующие фрагменты и отличает пустой новый реестр от пустой выдачи."""
-    terms = _terms(key, query)
+_SCOPE = """
+    AND (%(category)s IS NULL OR EXISTS (
+        SELECT FROM document_registry.source_categories sc
+        JOIN document_registry.categories c USING(category_id)
+        WHERE sc.generation_id=p.ready_id AND c.code=%(category)s
+    ))
+"""
+
+
+def generations(db: connection, as_of: date, category: str | None) -> list[str]:
+    """Определяет допуск до ANN только по метаданным, без перебора фрагментов и без усечения списка."""
+    with db, db.cursor() as cur:
+        cur.execute(
+            _PUBLISHED
+            + """
+            SELECT p.ready_id FROM available p
+            WHERE NOT EXISTS (
+                SELECT FROM effects e WHERE e.target_id=p.act_id AND e.provision IS NULL
+                AND e.kind IN ('repeal','partial_repeal','suspend','replace')
+                AND e.starts<=%(day)s AND (e.ends IS NULL OR %(day)s<e.ends)
+            )
+            """
+            + _SCOPE,
+            dict(day=as_of, category=category),
+        )
+        return [str(row[0]) for row in cur]
+
+
+def _hit(key: bytes, row: tuple) -> Hit:
+    """Восстанавливает адрес и страницу, включая прежние поколения без поля страницы."""
+    act, rev, gen, alias, pos, data, context = row
+    path, locator, page = "", "", None
+    if context:
+        path, locator, _, *extra = json.loads(_decrypt(key, str(gen), pos, context, "context"))
+        page = extra[0] if extra else None
+    return Hit(str(act), str(rev), str(gen), alias, _decrypt(key, str(gen), pos, data), pos, path, page, locator)
+
+
+def search(db: connection, key: bytes, query: str, as_of: date, *, category: str | None = None) -> list[Hit] | None:
+    """Ищет по обязательным реквизитам и позиционному индексу только действующих фрагментов."""
+    facets, terms, proximity = Index(key).query(query)
     with db, db.cursor() as cur:
         cur.execute("SELECT EXISTS(SELECT 1 FROM document_registry.revisions)")
         if not cur.fetchone()[0]:
             return None
-        if not terms:
+        if not facets and not terms:
             return []
+        sql = _APPLICABLE + _SCOPE
+        if facets:
+            sql += " AND f.facets @> %(facets)s::text[]"
+        if terms:
+            sql += """
+                AND f.terms @@ %(terms)s::tsquery
+                ORDER BY ts_rank_cd(f.terms,%(proximity)s::tsquery,32) DESC,
+                         ts_rank_cd(f.terms,%(terms)s::tsquery,32) DESC,
+            """
+        else:
+            sql += " ORDER BY "
         cur.execute(
-            _APPLICABLE
-            + """
-            AND f.terms @@ %(terms)s::tsquery
-            ORDER BY ts_rank(f.terms,%(terms)s::tsquery) DESC,p.act_id,f.position LIMIT 20
-            """,
-            dict(day=as_of, terms=" | ".join(terms)),
+            sql + " p.ready_id,f.position LIMIT 64",
+            dict(day=as_of, terms=terms, proximity=proximity, facets=facets, category=category),
         )
-        return [
-            Hit(str(act), str(rev), str(gen), alias, _decrypt(key, str(gen), pos, data), pos)
-            for act, rev, gen, alias, pos, data, _ in cur
-        ]
+        return [_hit(key, row) for row in cur]
+
+
+def candidates(
+    db: connection,
+    key: bytes,
+    query: str,
+    as_of: date,
+    positions: list[tuple[str, int]],
+    *,
+    category: str | None = None,
+) -> list[Hit]:
+    """Подтверждает позиции векторного поиска с сохранением порядка и проверкой ссылок."""
+    if not positions:
+        return []
+    generations, numbers = zip(*dict.fromkeys(positions))
+    facets, _, _ = Index(key).query(query)
+    with db, db.cursor() as cur:
+        cur.execute(
+            "SELECT x.* FROM ("
+            + _APPLICABLE
+            + _SCOPE
+            + (" AND f.facets @> %(facets)s::text[]" if facets else "")
+            + """) x
+                JOIN unnest(%(gens)s::uuid[],%(numbers)s::bigint[]) WITH ORDINALITY AS u(gen,pos,rank)
+                    ON u.gen=x.ready_id AND u.pos=x.position
+                ORDER BY u.rank""",
+            dict(day=as_of, gens=list(generations), numbers=list(numbers), facets=facets, category=category),
+        )
+        return [_hit(key, row) for row in cur]
 
 
 def read(
-    db: connection, key: bytes, revision_id: str, generation_id: str, as_of: date, position: int | None = None
+    db: connection,
+    key: bytes,
+    revision_id: str,
+    generation_id: str,
+    as_of: date,
+    position: int | None = None,
+    *,
+    offset: int = 0,
 ) -> str | None:
     """Проверяет каждую связь на дату запроса и сохраняет точный адрес каждого отрывка."""
     marker = "[Выдержка из источника]\n"
@@ -257,7 +336,7 @@ def read(
         if position is None:
             return _whole_source(db, key, revision_id, generation_id, as_of)
         frontier = [anchor]
-        for depth in range(3):
+        for depth in range(2 if offset else 3):
             # Два перехода позволяют прочитать сноску таблицы, указанной в найденном пункте.
             cur.execute(
                 _APPLICABLE
@@ -271,7 +350,7 @@ def read(
             for _, _, gen, alias, pos, data, context in cur:
                 text = _decrypt(key, str(gen), pos, data)
                 if context:
-                    path, locator, links = json.loads(_decrypt(key, str(gen), pos, context, "context"))
+                    path, locator, links, *_ = json.loads(_decrypt(key, str(gen), pos, context, "context"))
                     address = " / ".join(filter(None, [alias, path, locator]))
                     url = f"/api/v1/rag/sources/{revision_id}/{gen}.{pos}.{as_of}"
                     text = f"[{address} · {url}]\n{text}"
@@ -286,6 +365,11 @@ def read(
             if depth == 0:
                 if anchor not in lines:
                     return None
+                if offset:
+                    lines.clear()
+                    remaining = 1024 * 1024 - len(marker.encode())
+                    frontier = list(range(anchor + offset, anchor + offset + 32))
+                    continue
                 linked.update(dict.fromkeys(range(max(0, anchor - 2), anchor + 3)))
             frontier = [i for i in linked if i not in lines][:256]
             if not frontier:

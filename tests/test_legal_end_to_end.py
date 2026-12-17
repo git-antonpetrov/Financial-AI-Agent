@@ -25,6 +25,7 @@ from tests.test_admin_mtls_and_rag import client_keypair, client_x509_cert, root
 from tests.test_admin_rag_search import _SEARCH, _authorized_headers, _verify_receipt, rag_system  # noqa: F401
 from tests.test_document_registry import registries, registry_sessions  # noqa: F401
 from tests.test_document_slots import _db
+from tests.test_hybrid_semantic import local_chroma
 from tests.test_upload_queue import _chunk, _manifest, queue  # noqa: F401
 
 
@@ -46,6 +47,19 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
         mode="software", key_pem=client_keypair[1], cert_pem=client_x509_cert[1], ca_cert_pem=root_ca_fixture[2]
     )
     chroma = chromadb.EphemeralClient()
+    semantic = import_module("core.semantic" if api.__package__ == "routers" else "src.admin_server.core.semantic")
+    # EphemeralClient разделяет хранилище в процессе. Каждой временной PostgreSQL
+    # нужен собственный ANN, иначе HNSW строит граф по данным предыдущих тестов.
+    index = "test-" + uuid4().hex
+    monkeypatch.setattr(semantic, "INDEX", index)
+    monkeypatch.setattr(import_module(reindex.__module__), "INDEX", index)
+
+    def offline(query, category, generations):
+        """Исключает обращения к сети в проверках дат и прав."""
+        raise ConnectionError
+
+    online = semantic.nearest
+    monkeypatch.setattr(semantic, "nearest", offline)
     store = DocumentStore(Registry(sessions[1], key), queue.store.client, "uploads")
 
     def post(request):
@@ -65,7 +79,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
             response = client.post(UPLOAD_PATH, content=body, headers=headers)
         assert response.status_code == 200, response.text
 
-    def publish(lines, *, fail=False, excluded=False, table=None):
+    def publish(lines, *, embed=None, fail=False, excluded=False, table=None):
         """Загружает комплект, повторяет finish и проверяет результат выдачи задания."""
         data = "\n".join(lines).encode()
         document = Document(
@@ -119,21 +133,28 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
                     reindex(chroma, store, task.revision, lambda texts: [])
                 finish(indexer, job, "retry")
             else:
-                reindex(chroma, store, task.revision, lambda texts: [[1.0, 0.0] for _ in texts])
+                reindex(chroma, store, task.revision, embed or (lambda texts: [[1.0, 0.0] for _ in texts]))
                 finish(indexer, job, "completed")
 
-    def fetch(query, day=None, status=200):
+    def fetch(query, day=None, status=200, *, category=None, full=False):
         """Проверяет ответ поиска или повторного чтения через подписанный канал."""
         method, path, body = (
-            ("POST", _SEARCH, json.dumps(dict(query=query, as_of=day)).encode()) if day else ("GET", query, b"")
+            ("POST", _SEARCH, json.dumps(dict(query=query, as_of=day, category=category)).encode())
+            if day
+            else ("GET", query, b"")
         )
         headers, canonical = _authorized_headers(cert, reader, method, path, body)
         response = client.request(method, path, content=body, headers=headers)
         assert response.status_code == status, response.text
         if status == 200:
             _verify_receipt(public, response, headers, canonical)
+            if full:
+                return response.json()
             return response.json()["hits"] if day else response.text
 
+    fetch.chroma = chroma
+    fetch.semantic = semantic
+    fetch.online = online
     return publish, fetch
 
 
@@ -275,3 +296,82 @@ def test_private_table_after_public_batch(legal_api):
     )
     publish(["Памятка", *(["Описание"] * 32), "Данные"], table=table, excluded=True)
     assert fetch("Памятка", "2026-12-17") == []
+
+
+@pytest.mark.parametrize("repeated", [True, False])
+def test_semantic_api(legal_api, monkeypatch, repeated):
+    """Проверяет реальную Chroma и подписанный поиск перефразировки, кеш и порционное чтение."""
+    publish, fetch = legal_api
+    target = "При утере платёжного средства незамедлительно уведомите эмитента."
+    question = "Кому позвонить, когда пропала карточка?"
+    day = "2026-01-01"
+
+    def encode(texts):
+        """Имитирует векторизацию разных абзацев, не передавая их внешней модели."""
+        return [
+            [0.0, 1.0] if target in text else [1.0, int(sha256(text.encode()).hexdigest()[:4], 16) / 131072]
+            for text in texts
+        ]
+
+    intro = ["Пояснение"] * 250 if repeated else [f"Пояснение {i}" for i in range(250)]
+    publish(["Памятка", *intro, target, *[f"Описание {i}" for i in range(65)]], embed=encode)
+    shared = fetch.chroma.get_collection(fetch.semantic.INDEX, embedding_function=None)
+    assert shared.count() == (68 if repeated else 317)
+    monkeypatch.setattr(fetch.semantic, "nearest", fetch.online)
+    monkeypatch.setattr(fetch.semantic, "client", lambda: local_chroma(fetch.semantic, fetch.chroma))
+    embedding = Mock(return_value=[0.0, 1.0])
+    monkeypatch.setattr(fetch.semantic, "embed_query", embedding)
+    result = fetch(question, day, category="memos", full=True)
+    assert result["status"] == "ok" and not result["unavailable"]
+    (hit,) = result["hits"]
+    assert target in hit["snippet"] and "/251" in hit["locator"]
+    assert target in fetch(hit["source_url"])
+    page = fetch(hit["source_url"].replace("." + day, ".33." + day))
+    assert "Описание 32" in page and "Описание 31" not in page
+    assert fetch(question, day, category="memos") == [hit]
+    embedding.assert_called_once_with(question)
+    assert fetch(question, day, category="brokers", full=True)["status"] == "empty"
+    assert fetch(question, "2025-01-01", category="memos")
+    assert embedding.call_count == 2
+    publish(["Памятка", "Новые правила."])
+    assert fetch(question, day, category="memos")
+    assert embedding.call_count == 3
+
+
+def test_lexical_api(legal_api, monkeypatch):
+    """Разделяет статьи и различает частичную выдачу, пустой результат и отказ обоих каналов."""
+    publish, fetch = legal_api
+    day = "2026-01-01"
+    publish(
+        [
+            "Федеральный закон от 07.08.2001 № 115-ФЗ",
+            "Статья 7. Условия вклада.",
+            "Статья 7.7. Условия вкладов.",
+            "Вступает в силу с 01.01.2002.",
+        ]
+    )
+    result = fetch("депозиты ст. 7 115-ФЗ от 07.08.2001", day, full=True)
+    assert result["status"] == "partial" and result["unavailable"] == ["semantic"]
+    (hit,) = result["hits"]
+    assert hit["path"] == "Статья 7"
+    assert fetch("ст. 7.7 115-ФЗ", day)[0]["path"] == "Статья 7.7"
+    legal = import_module(fetch.semantic.__package__ + ".legal")
+    monkeypatch.setattr(legal, "search", Mock(side_effect=RuntimeError))
+    fetch("депозит", day, status=503)
+    monkeypatch.setattr(fetch.semantic, "nearest", lambda *args: [(hit["version"].split(".")[0], 1)])
+    assert fetch("вклады", day, full=True)["unavailable"] == ["fts"]
+
+
+def test_large_registry_api(legal_api, registries):  # noqa: F811
+    """Подтверждает выдачу за пределами прежних 200 документов и 8 МиБ текста."""
+    from tests.test_legal_registry import _index
+
+    publish, fetch = legal_api
+    publish(["Памятка", "Аккредитив"])
+    for number in range(200):
+        _index(registries, f"Памятка {number}\n" + "Справочныйматериал " * 1200)
+    with registries[0].db as db, db.cursor() as cursor:
+        cursor.execute("SELECT count(*),sum(size) FROM document_registry.artifacts WHERE kind='original'")
+        count, size = cursor.fetchone()
+        assert count > 200 and size > 8 * 1024 * 1024
+    assert fetch("Аккредитив", "2026-01-01")[0]["snippet"] == "Аккредитив"

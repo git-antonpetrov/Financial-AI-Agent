@@ -138,12 +138,13 @@ class HttpRagSearch:
             server_certificate=materials.server_certificate,
         )
 
-    def search(self, query: str, *, as_of: date | None = None) -> tuple[RagHit, ...]:
+    def search(self, query: str, *, as_of: date | None = None, category: str | None = None) -> tuple[RagHit, ...]:
         """Вызывает поиск и возвращает проверенные выдержки без раскрытия ошибок транспорта.
 
         Аргументы:
             query: Поисковый запрос пользователя.
             as_of: Дата применимости, по умолчанию текущая.
+            category: Код раздела общего корпуса.
 
         Возвращает:
             Кортеж проверенных фрагментов ``RagHit``.
@@ -157,6 +158,8 @@ class HttpRagSearch:
             payload = {"query": query}
             if as_of is not None:
                 payload["as_of"] = as_of.isoformat()
+            if category is not None:
+                payload["category"] = category
             content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             body = self._request("POST", _SEARCH_PATH, content, "application/json", _MAX_RESPONSE_BYTES)
             hits = self._parse_reply(body)
@@ -186,12 +189,13 @@ class HttpRagSearch:
         content = json.dumps(metrics, allow_nan=False).encode()
         self._request("POST", REPORT_PATH, content, "application/json", 1024)
 
-    def read_source(self, document_id: str, version: str) -> str:
+    def read_source(self, document_id: str, version: str, *, offset: int = 0) -> str:
         """Возвращает проверенный UTF-8-текст конкретной версии источника.
 
         Аргументы:
             document_id: UUID редакции либо старый числовой идентификатор.
             version: Поколение с позицией и датой применимости либо старый SHA-256 версии.
+            offset: Смещение начала порции от позиции найденного блока. Ноль возвращает контекст.
 
         Возвращает:
             Текстовое содержимое источника в кодировке UTF-8.
@@ -200,6 +204,13 @@ class HttpRagSearch:
             RagSearchError: Идентификаторы неверны или сервер не подтвердил подпись ответа.
         """
         try:
+            if type(offset) is not int or not 0 <= offset <= 999999999:
+                raise ValueError
+            if offset:
+                if not isinstance(version, str) or version.count(".") != 2:
+                    raise ValueError
+                prefix, day = version.rsplit(".", 1)
+                version = f"{prefix}.{offset}.{day}"
             path = _source_path(document_id, version)
             body = self._request("GET", path, b"", "text/plain", _MAX_SOURCE_BYTES)
             return body.decode("utf-8")
@@ -255,14 +266,22 @@ class HttpRagSearch:
     def _parse_reply(self, body: bytes) -> tuple[RagHit, ...]:
         """Проверяет форму ответа и не разрешает ссылки за пределами сервиса поиска."""
         payload = json.loads(body.decode("utf-8"))
-        if not isinstance(payload, dict) or set(payload) != {"hits"}:
+        if not isinstance(payload, dict) or set(payload) not in ({"hits"}, {"hits", "status", "unavailable"}):
             raise ValueError
         hits = payload["hits"]
         if not isinstance(hits, list) or len(hits) > MAX_RAG_HITS:
             raise ValueError
-        return tuple(self._parse_hit(hit) for hit in hits)
+        if "status" in payload:
+            unavailable = payload["unavailable"]
+            if not isinstance(unavailable, list) or any(v not in ("semantic", "fts", "rerank") for v in unavailable):
+                raise ValueError
+            if payload["status"] != ("partial" if unavailable else ("ok" if hits else "empty")):
+                raise ValueError
+            if unavailable and not hits:
+                raise RagSearchError(_SEARCH_ERROR)
+        return tuple(self._parse_hit(hit, bool(payload.get("unavailable"))) for hit in hits)
 
-    def _parse_hit(self, hit: object) -> RagHit:
+    def _parse_hit(self, hit: object, partial: bool = False) -> RagHit:
         """Привязывает ссылку к идентификатору, версии и origin и редактирует ПДн/секреты."""
         if not isinstance(hit, dict):
             raise ValueError
@@ -270,6 +289,20 @@ class HttpRagSearch:
         if hit.get("source_url") != path:
             raise ValueError
         doc_id = str(hit["document_id"])
+        if "." in hit["version"]:
+            # Служебные координаты доступны по подписанной ссылке. В граф передаётся очищенный путь.
+            hit = hit.copy()
+            section = hit.pop("path", "")
+            page = hit.pop("page", None)
+            locator = hit.pop("locator", "")
+            if (
+                not isinstance(section, str)
+                or not isinstance(locator, str)
+                or (page is not None and (type(page) is not int or page < 1))
+            ):
+                raise ValueError
+        else:
+            section, page = "", None
         raw_title = hit.get("title")
         raw_snippet = hit.get("snippet")
         if not isinstance(raw_title, str) or not isinstance(raw_snippet, str):
@@ -281,10 +314,20 @@ class HttpRagSearch:
             max_length=160,
         )
         safe_snippet = redact_rag_text_safe(
-            raw_snippet,
+            " · ".join(
+                filter(
+                    None,
+                    (
+                        "Упрощённый поиск" if partial else "",
+                        section,
+                        f"стр. {page}" if page else "",
+                        raw_snippet,
+                    ),
+                )
+            ),
             privacy_engine=self._privacy_engine,
             scope_id=doc_id,
-            max_length=600,
+            max_length=8192,
         )
         try:
             return RagHit(
@@ -304,7 +347,10 @@ class HttpRagSearch:
 def _source_path(document_id: object, version: object) -> str:
     """Принимает только согласованные пары идентификаторов и версий."""
     if isinstance(document_id, str) and re.fullmatch(_UUID, document_id) and isinstance(version, str):
-        if not re.fullmatch(rf"{_UUID}\.(?:[0-9]{{1,12}}\.)?(?:current|[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})", version):
+        if not re.fullmatch(
+            rf"{_UUID}\.(?:[0-9]{{1,12}}\.(?:[1-9][0-9]{{0,8}}\.)?)?(?:current|[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})",
+            version,
+        ):
             raise ValueError
         when = version.split(".")[-1]
         if when != "current":

@@ -60,7 +60,7 @@ SOURCE_PATH = "/api/v1/rag/sources/{document_id}/{version}"
 _SOURCE_REQUEST = re.compile(r"/api/v1/rag/sources/[1-9][0-9]{0,9}/[0-9a-f]{64}")
 _UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _REGISTRY_SOURCE = re.compile(
-    rf"/api/v1/rag/sources/{_UUID}/{_UUID}\.(?:[0-9]{{1,12}}\.)?(?:current|[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})"
+    rf"/api/v1/rag/sources/{_UUID}/{_UUID}\.(?:[0-9]{{1,12}}\.(?:[1-9][0-9]{{0,8}}\.)?)?(?:current|[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})"
 )
 _MOSCOW = timezone(timedelta(hours=3))
 _VERSION = re.compile(r"[0-9a-f]{64}")
@@ -75,7 +75,7 @@ _MAX_STORED_DOCUMENT_SIZE = ((_MAX_DOCUMENT_SIZE + 64 + 2) // 3) * 4
 _MAX_STORED_CORPUS_SIZE = ((_MAX_CORPUS_SIZE + (_MAX_DOCUMENTS * 64) + 2) // 3) * 4
 _MAX_DELETE_EVENTS = 1000
 _MAX_HITS = 5
-_MAX_SNIPPET = 600
+_MAX_SNIPPET = 8192
 _MAX_REQUEST_SIZE = 64 * 1024
 _MAX_CERTIFICATE_HEADER = 16 * 1024
 _CLOCK_SKEW_SECONDS = 60
@@ -90,6 +90,7 @@ class SearchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     query: Annotated[str, StringConstraints(min_length=1, max_length=8192, strict=True)]
+    category: Annotated[str, StringConstraints(pattern=r"^[a-z_]{1,32}$", strict=True)] | None = None
     as_of: Annotated[date, Field(strict=True)] | None = None
 
 
@@ -101,11 +102,16 @@ class SearchHit(BaseModel):
     version: str
     snippet: str
     source_url: str
+    path: str | None = None
+    locator: str | None = None
+    page: int | None = None
 
 
 class SearchResponse(BaseModel):
     """Ограничивает выдачу пятью выдержками."""
 
+    status: str = "ok"
+    unavailable: tuple[str, ...] = ()
     hits: list[SearchHit] = Field(max_length=_MAX_HITS)
 
 
@@ -171,6 +177,7 @@ def _signed_request(request: Request, body: bytes) -> tuple[str, bytes]:
         ) from None
     if not accepted:
         raise HTTPException(status_code=409, detail="Повтор подписанного запроса", headers=_NO_STORE)
+    request.state.rag_principal = fingerprint
     return nonce, canonical
 
 
@@ -373,12 +380,21 @@ def _snippet(document: _ApprovedDocument, terms: set[str]) -> tuple[int, str]:
     return len(matches), text[start : start + _MAX_SNIPPET].strip()
 
 
-def _lookup(day: date, query: str | None, revision: str | None, generation: str | None, position: int | None):
+def _lookup(
+    day: date,
+    query: str | None,
+    revision: str | None,
+    generation: str | None,
+    position: int | None,
+    category: str | None,
+    principal: str,
+    offset: int,
+):
     """Читает реестр отдельным сеансом с проверкой имени сервера PostgreSQL."""
     if __package__ == "routers":
-        from core import legal
+        from core import hybrid, legal
     else:
-        from src.admin_server.core import legal
+        from src.admin_server.core import hybrid, legal
 
     with closing(
         psycopg2.connect(
@@ -394,20 +410,30 @@ def _lookup(day: date, query: str | None, revision: str | None, generation: str 
     ) as conn:
         conn.set_session(readonly=True, isolation_level="REPEATABLE READ")
         if query is not None:
-            return legal.search(conn, resolve_encryption_key(), query, day)
-        if revision is not None:
-            return legal.read(conn, resolve_encryption_key(), revision, generation, day, position)
-        with conn.cursor() as cur:
-            cur.execute("SELECT EXISTS(SELECT 1 FROM document_registry.revisions)")
-            return cur.fetchone()[0]
+            return hybrid.search(conn, resolve_encryption_key(), query, day, category, principal)
+        if revision is None or generation is None:
+            raise ValueError("Не указаны координаты источника.")
+        return legal.read(conn, resolve_encryption_key(), revision, generation, day, position, offset=offset)
 
 
-async def _registry(db: AsyncSession, day: date, *, query=None, revision=None, generation=None, position=None):
+async def _registry(
+    db: AsyncSession,
+    day: date,
+    *,
+    query=None,
+    revision=None,
+    generation=None,
+    position=None,
+    category=None,
+    principal="",
+    offset=0,
+):
     """Не подменяет отказ нового хранилища старой выдачей."""
+    # Только автономный адаптер SQLite читает прежние документы. PostgreSQL всегда использует реестр.
     if db.get_bind().dialect.name == "sqlite":
         return None
     try:
-        return await run_in_threadpool(_lookup, day, query, revision, generation, position)
+        return await run_in_threadpool(_lookup, day, query, revision, generation, position, category, principal, offset)
     except Exception:
         raise HTTPException(503, _UNAVAILABLE, headers=_NO_STORE) from None
 
@@ -423,10 +449,13 @@ async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depe
         raise HTTPException(status_code=422, detail="Некорректные параметры поиска", headers=_NO_STORE) from None
     query = params.query
     day = params.as_of or datetime.now(_MOSCOW).date()
-    found = await _registry(db, day, query=query)
-    if found is not None or params.as_of is not None:
+    found = await _registry(db, day, query=query, category=params.category, principal=request.state.rag_principal)
+    if found is None and db.get_bind().dialect.name != "sqlite":
+        raise HTTPException(503, _UNAVAILABLE, headers=_NO_STORE)
+    if found is not None or params.as_of is not None or params.category is not None:
         hits = []
-        for item in (found or [])[:_MAX_HITS]:
+        unavailable = getattr(found, "unavailable", ())
+        for item in (getattr(found, "hits", found) or [])[:_MAX_HITS]:
             version = f"{item.generation_id}.{item.position}.{params.as_of or 'current'}"
             hits.append(
                 SearchHit(
@@ -434,10 +463,22 @@ async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depe
                     title=item.alias[:160],
                     version=version,
                     snippet=item.text[:_MAX_SNIPPET],
+                    path=getattr(item, "path", None),
+                    locator=getattr(item, "locator", None),
+                    page=getattr(item, "page", None),
                     source_url=SOURCE_PATH.format(document_id=item.revision_id, version=version),
                 )
             )
-        return _sign_response(JSONResponse(SearchResponse(hits=hits).model_dump()), nonce, canonical)
+        status = "partial" if unavailable else ("ok" if hits else "empty")
+        result = SearchResponse(hits=hits, status=status, unavailable=unavailable)
+        while True:
+            response = JSONResponse(result.model_dump(exclude_none=True))
+            if len(response.body) <= 64 * 1024:
+                return _sign_response(response, nonce, canonical)
+            if len(result.hits) > 1:
+                result.hits.pop()
+            else:
+                raise HTTPException(503, _UNAVAILABLE, headers=_NO_STORE)
     terms = _terms(query)
     if not terms:
         return _sign_response(JSONResponse({"hits": []}), nonce, canonical)
@@ -459,14 +500,14 @@ async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depe
             for _, _, doc, snippet in scored[:_MAX_HITS]
         ]
     )
-    return _sign_response(JSONResponse(response.model_dump()), nonce, canonical)
+    return _sign_response(JSONResponse(response.model_dump(include={"hits"}, exclude_none=True)), nonce, canonical)
 
 
 @router.get(SOURCE_PATH, response_class=PlainTextResponse)
 async def read_rag_source(
     request: Request,
     document_id: Annotated[str, Path(max_length=36)],
-    version: Annotated[str, Path(max_length=64)],
+    version: Annotated[str, Path(max_length=80)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     """Возвращает точную редакцию источника после повторной проверки её актуальности."""
@@ -481,14 +522,19 @@ async def read_rag_source(
         except ValueError:
             raise HTTPException(422, "Некорректная дата", headers=_NO_STORE) from None
         source = await _registry(
-            db, day, revision=document_id, generation=generation, position=int(anchor[0]) if anchor else None
+            db,
+            day,
+            revision=document_id,
+            generation=generation,
+            position=int(anchor[0]) if anchor else None,
+            **({"offset": int(anchor[1])} if len(anchor) == 2 else {}),
         )
         if not source:
             raise HTTPException(404, "Источник недоступен", headers=_NO_STORE)
         return _sign_response(PlainTextResponse(source), nonce, canonical)
     if not _SOURCE_REQUEST.fullmatch(request.url.path) or int(document_id) > 2_147_483_647:
         raise HTTPException(422, "Некорректная ссылка", headers=_NO_STORE)
-    if await _registry(db, day):
+    if db.get_bind().dialect.name != "sqlite":
         raise HTTPException(404, "Источник недоступен", headers=_NO_STORE)
     docs = await _approved_documents(db, int(document_id))
     if not docs or docs[0].version != version:

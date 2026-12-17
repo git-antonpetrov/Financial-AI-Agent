@@ -3,6 +3,7 @@ colorama==0.4.6
 cryptography==49.0.0
 google-auth[requests]==2.55.1
 google-cloud-aiplatform==1.158.0
+httpx==0.28.1
 litellm==1.83.7
 minio==7.2.20
 numpy==1.26.4
