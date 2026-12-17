@@ -333,6 +333,7 @@ internal static class Program
             if (stub.UploadCount != 4 || Descendants(window).OfType<TextBlock>().Count(t => t.Text == "Отправлено") != 4)
                 throw new InvalidOperationException($"Queue did not finish: {stub.UploadCount}");
             Expect(window, "Оригинал отправлен на сервер");
+            Expect(window, "Документ передан на сервер для завершения обработки");
             Expect(window, "Результат локальной обработки отправлен");
             Capture(window, output, "queue");
         }
@@ -646,15 +647,22 @@ internal static class Program
                     if (multipart.Count() != 2 || !encoded.Contains("\r\n\r\nbank\r\n")
                         || !encoded.Contains(".pdf\"\r\n") || !encoded.Contains("\r\n\r\nsample\r\n")
                         || encoded.Contains("=?") || !encoded.Any(c => c is >= 'А' and <= 'я')) InvalidRequest = true;
-                    result = uploadIndex == 1 ? """{"job_id":"test-raw"}""" : """{"job_id":"test-upload"}""";
+                    result = uploadIndex switch
+                    {
+                        1 => """{"job_id":"test-raw"}""",
+                        2 => """{"job_id":"test-fallback"}""",
+                        _ => """{"job_id":"test-upload"}"""
+                    };
                     break;
+                case "GET /api/local/progress/test-fallback":
                 case "GET /api/local/progress/test-raw":
                 case "GET /api/local/progress/test-upload":
                     await Complete.Task.WaitAsync(token);
-                    var mode = uri.AbsolutePath.EndsWith("test-raw") ? "RAW" : "PROCESSED";
+                    var fallback = uri.AbsolutePath.EndsWith("test-fallback");
+                    var mode = fallback || uri.AbsolutePath.EndsWith("test-raw") ? "RAW" : "PROCESSED";
                     result = "data: " + JsonSerializer.Serialize(new
                     {
-                        status = "done", message = "Pipeline finished.", result = new { processing_state = mode }
+                        status = "done", message = "Pipeline finished.", result = new { processing_state = mode, fallback }
                     }) + "\n\n";
                     break;
                 default:

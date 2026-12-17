@@ -2,7 +2,11 @@
 
 import base64
 import hashlib
+import json
+import os
 import time
+from dataclasses import asdict, dataclass
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import urlsplit
@@ -23,6 +27,30 @@ from src.document_processing.upload import (
 
 if TYPE_CHECKING:
     from .core.crypto.signer import ZeroTrustClientSigner
+
+
+@dataclass(frozen=True)
+class _Pending:
+    """Хранит только идентификаторы и данные для проверки квитанции после сбоя."""
+
+    upload_id: str
+    document_id: str | None
+    original_size: int
+    artifact_size: int | None
+    checksum: str
+
+    def digest(self) -> str:
+        """Возвращает контрольную сумму исходного манифеста."""
+        return self.checksum
+
+    def save(self, path: Path) -> None:
+        """Атомарно создаёт запись, исключая перезапись параллельной передачи."""
+        with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            file.write(json.dumps(asdict(self)).encode())
+        try:
+            os.link(file.name, path)
+        finally:
+            Path(file.name).unlink(missing_ok=True)
 
 
 class UploadClient:
@@ -47,6 +75,7 @@ class UploadClient:
         self.headers = headers
         self.signer = signer
         self._server_key: str | None = None
+        self.pending_dir: Path | None = None
 
     def _key(self) -> str:
         """Получает ключ через доверенный маршрут отдельно от подписанного сообщения."""
@@ -64,7 +93,7 @@ class UploadClient:
             self._server_key = key
         return self._server_key
 
-    def _send(self, manifest: Manifest, request: Request) -> Receipt:
+    def _send(self, manifest: Manifest | _Pending, request: Request) -> Receipt:
         """Проверяет подпись ответа и привязку к текущему запросу до чтения смещений."""
         body = request.model_dump_json().encode()
         auth = self.signer.create_rag_request_headers(SIGNATURE_PREFIX + body)
@@ -100,15 +129,42 @@ class UploadClient:
             raise ValueError("Квитанция не подтверждает полный объём загрузки.")
         return receipt
 
-    def _exchange(self, manifest: Manifest, request: Request) -> Receipt:
+    def _status(self, manifest: Manifest | _Pending) -> Receipt:
+        """Повторяет только запрос состояния при временной недоступности API."""
+        status = Request(operation="status", upload_id=manifest.upload_id)
+        for delay in (0, 0.25, 1):
+            if delay:
+                time.sleep(delay)
+            try:
+                return self._send(manifest, status)
+            except requests.exceptions.SSLError:
+                raise
+            except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+                if delay == 1:
+                    raise
+            except requests.HTTPError as exc:
+                if delay == 1 or exc.response is None or exc.response.status_code not in {408, 500, 502, 503, 504}:
+                    raise
+        raise RuntimeError("Нет ответа о состоянии загрузки")
+
+    def _exchange(self, manifest: Manifest | _Pending, request: Request) -> Receipt:
         """Сверяет состояние после потери ответа и разрешает один идемпотентный повтор."""
         try:
             return self._send(manifest, request)
         except requests.exceptions.SSLError:
             raise
-        except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+        except (
+            requests.Timeout,
+            requests.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+            requests.HTTPError,
+        ) as error:
+            if isinstance(error, requests.HTTPError) and (
+                error.response is None or error.response.status_code not in {408, 500, 502, 503, 504}
+            ):
+                raise
             try:
-                current = self._send(manifest, Request(operation="status", upload_id=manifest.upload_id))
+                current = self._status(manifest)
             except requests.HTTPError as exc:
                 if request.operation != "begin" or exc.response is None or exc.response.status_code != 404:
                     raise
@@ -120,8 +176,47 @@ class UploadClient:
                     return current
             return self._send(manifest, request)
 
+    def _finish(self, manifest: Manifest | _Pending, marker: Path | None) -> Receipt:
+        """Оставляет контрольные данные при неизвестном результате передачи."""
+        try:
+            result = self._exchange(manifest, Request(operation="finish", upload_id=manifest.upload_id))
+        except requests.HTTPError as error:
+            if error.response is None or error.response.status_code != 409:
+                if marker and error.response is not None and error.response.status_code == 422:
+                    marker.unlink(missing_ok=True)
+                raise
+            # При конфликте nonce сервер ещё не разбирал тело запроса.
+            result = self._status(manifest)
+            if result.status == "uploading":
+                try:
+                    result = self._send(manifest, Request(operation="finish", upload_id=manifest.upload_id))
+                except requests.HTTPError as retry:
+                    if marker and retry.response is not None and retry.response.status_code in {409, 422}:
+                        marker.unlink(missing_ok=True)
+                    raise
+        if result.status == "uploading":
+            raise ValueError("Сервер не подтвердил завершение загрузки.")
+        if marker:
+            marker.unlink(missing_ok=True)
+        return result
+
     def _transfer(self, manifest: Manifest, original: BinaryIO, artifact: BinaryIO | None) -> Receipt:
         """Читает части с подтверждённых позиций и завершает только полностью переданный комплект."""
+        marker = None
+        if self.pending_dir is not None:
+            self.pending_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            pem = self.signer.get_certificate_pem()
+            leaf = pem.split("-----BEGIN CERTIFICATE-----", 1)[1].split("-----END CERTIFICATE-----", 1)[0]
+            fingerprint = hashlib.sha256(base64.b64decode("".join(leaf.split()), validate=True)).hexdigest()
+            identity = [self.origin, fingerprint, manifest.filename, manifest.original_sha256]
+            marker = self.pending_dir / hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            if marker.exists():
+                pending = _Pending(**json.loads(marker.read_bytes()))
+                previous = self._status(pending)
+                if previous.status == "uploading":
+                    return self._finish(pending, marker)
+                marker.unlink(missing_ok=True)
+                return previous
         receipt = self._exchange(manifest, Request(operation="begin", upload_id=manifest.upload_id, manifest=manifest))
         for kind, stream, size in (
             ("original", original, manifest.original_size),
@@ -149,9 +244,15 @@ class UploadClient:
                 if updated < offset + len(data):
                     raise ValueError("Сервер не подтвердил передачу части файла.")
         if receipt.status == "uploading":
-            receipt = self._exchange(manifest, Request(operation="finish", upload_id=manifest.upload_id))
-            if receipt.status == "uploading":
-                raise ValueError("Сервер не подтвердил завершение загрузки.")
+            if marker:
+                _Pending(
+                    manifest.upload_id,
+                    manifest.document_id,
+                    manifest.original_size,
+                    manifest.artifact_size,
+                    manifest.digest(),
+                ).save(marker)
+            return self._finish(manifest, marker)
         return receipt
 
     def upload(

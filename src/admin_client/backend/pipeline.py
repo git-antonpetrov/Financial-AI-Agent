@@ -551,6 +551,7 @@ class DocumentPipeline:
         if self.signer is None:
             raise RuntimeError("Для загрузки v2 требуется подпись документа.")
         client = UploadClient(self.server_url, self.session, self.headers, self.signer)
+        client.pending_dir = Path.home() / ".financial-ai-agent" / "pending-receipts"
         return client.upload(original, upload_id, actual_format, artifact, pipeline_version, document_id)
 
     def submit_zero_trust_document(

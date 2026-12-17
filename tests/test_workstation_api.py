@@ -68,7 +68,7 @@ def test_pre_activation_check(client, tmp_path, monkeypatch, action):
 
 
 @pytest.mark.parametrize(
-    "scenario", ["server", "busy", "crash", "mismatch", "pending", "success", "network", "rejected"]
+    "scenario", ["server", "busy", "overload", "crash", "mismatch", "pending", "success", "network", "rejected"]
 )
 def test_upload_route(client, tmp_path, monkeypatch, scenario):
     """Сохраняет оригинал при локальном сбое и не повторяет отправку после сетевой ошибки."""
@@ -104,6 +104,8 @@ def test_upload_route(client, tmp_path, monkeypatch, scenario):
 
     if scenario != "server":
         api.station.save(tmp_path, "local", _MODEL, 1)
+    resources = Mock(return_value=scenario != "overload")
+    monkeypatch.setattr(api.station, "resources_available", resources)
     monkeypatch.setattr(api.PackageManager, "lease", lambda self, model: nullcontext(tmp_path))
     monkeypatch.setattr(api, "processor_command", lambda path: ["processor"])
     runner = Mock(side_effect=run)
@@ -117,5 +119,28 @@ def test_upload_route(client, tmp_path, monkeypatch, scenario):
         else:
             response = api.upload(pipeline, source, job, Mock())
             assert response["processing_state"] == ("PROCESSED" if local else "RAW")
-    assert runner.call_count == int(scenario not in {"server", "busy"})
+            assert response["fallback"] == (scenario != "server" and not local)
+    assert resources.call_count == int(scenario not in {"server", "busy"})
+    assert runner.call_count == int(scenario not in {"server", "busy", "overload"})
     pipeline.upload_document_v2.assert_called_once()
+    if scenario == "overload":
+        assert api.station.load(tmp_path)["location"] == "local"
+        resources.return_value = True
+        job = str(uuid4())
+        local = True
+        assert api.upload(pipeline, source, job, Mock())["processing_state"] == "PROCESSED"
+
+
+@pytest.mark.parametrize("failure", ["ram", "disk", "cpu", "benchmark", None])
+def test_live_resources(monkeypatch, failure):
+    """Учитывает пик памяти выбранной модели, временные файлы и текущую загрузку."""
+    import psutil
+
+    gib = 1 << 30
+    settings = {"model": _MODEL, "measurement": {"model": _MODEL, "stable": True, "peak": 6 * gib}}
+    ram = {"ram": 2, "benchmark": 7}.get(failure, 10) * gib
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=ram))
+    monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 99 if failure == "cpu" else 40)
+    free = gib if failure == "disk" else 3 * gib
+    monkeypatch.setattr(api.station.shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
+    assert api.station.resources_available(settings, 1024) == (failure is None)

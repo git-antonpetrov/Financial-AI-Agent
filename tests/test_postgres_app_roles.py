@@ -18,8 +18,8 @@ def test_hba_only_accepts_application_roles_over_tls() -> None:
         ["hostssl", "runtime_db", "runtime_app", "127.0.0.1/32", "scram-sha-256"],
         ["hostssl", "runtime_db", "runtime_app", "10.90.50.0/24", "scram-sha-256"],
         ["host", "all", "all", "10.90.50.0/24", "reject"],
-        ["hostssl", "admin_db", "admin_app,vector_app", "0.0.0.0/0", "scram-sha-256"],
-        ["hostssl", "admin_db", "admin_app,vector_app", "::/0", "scram-sha-256"],
+        ["hostssl", "admin_db", "admin_app,vector_app,document_app", "0.0.0.0/0", "scram-sha-256"],
+        ["hostssl", "admin_db", "admin_app,vector_app,document_app", "::/0", "scram-sha-256"],
         ["host", "all", "all", "0.0.0.0/0", "reject"],
         ["host", "all", "all", "::/0", "reject"],
     ]
@@ -95,6 +95,7 @@ def test_upgrade_keeps_tcp_closed_until_permissions_commit(tmp_path: Path, case:
         "RUNTIME_DB_PASSWORD": {"runtime_missing": "", "runtime_same": "test-admin"}.get(case, "test-runtime"),
         "POSTGRES_PASSWORD": "test-owner",
         "ADMIN_DB_PASSWORD": "test-admin",
+        "DOCUMENT_DB_PASSWORD": "test-document",
         "VECTOR_DB_PASSWORD": {"same_secret": "test-admin", "placeholder": "change_this_test"}.get(case, "test-vector"),
         "CASE": case,
         "EVENTS": str(log),

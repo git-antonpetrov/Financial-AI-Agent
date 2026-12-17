@@ -88,13 +88,13 @@ def change(request: Operation) -> dict:
         raise HTTPException(422, "Не удалось выполнить операцию. Проверь пакет, доступ и свободное место.") from exc
 
 
-def _process(root: Path, source: Path, output: Path, actual_format: str) -> bool:
+def _process(root: Path, source: Path, output: Path, actual_format: str, settings: dict) -> bool:
     """Проверяет артефакт до отправки. Сетевые ошибки загрузки здесь не перехватываются."""
-    settings = station.load(root)
-    if settings["location"] != "local":
-        return False
-    with station.slot(root), PackageManager(root / "packages").lease(settings["model"]) as directory:
-        station.run([*processor_command(directory), str(source), str(output)], timeout=3600, cwd=directory)
+    with station.slot(root):
+        if not station.resources_available(settings, source.stat().st_size):
+            return False
+        with PackageManager(root / "packages").lease(settings["model"]) as directory:
+            station.run([*processor_command(directory), str(source), str(output)], timeout=3600, cwd=directory)
         with source.open("rb") as original, output.open("rb") as stream:
             document, report, _ = read_artifact(stream, original, lambda _: None)
         if document.filename != source.name or document.actual_format != actual_format:
@@ -107,8 +107,12 @@ def upload(pipeline, source: Path, job: str, progress) -> dict:
     with TemporaryDirectory() as temporary:
         artifact = Path(temporary) / "output.jsonl"
         actual_format = detect_format(source)
+        requested = False
         try:
-            local = _process(root_path(), source, artifact, actual_format)
+            root = root_path()
+            settings = station.load(root)
+            requested = settings["location"] == "local"
+            local = requested and _process(root, source, artifact, actual_format, settings)
         except Exception:
             local = False
         mode = "PROCESSED" if local else "RAW"
@@ -122,4 +126,9 @@ def upload(pipeline, source: Path, job: str, progress) -> dict:
         )
         if receipt.status == "failed":
             raise ValueError("Сервер отклонил обработку документа")
-        return {"upload_id": receipt.upload_id, "processing_state": mode, "route": receipt.route}
+        return {
+            "upload_id": receipt.upload_id,
+            "processing_state": mode,
+            "route": receipt.route,
+            "fallback": requested and not local,
+        }

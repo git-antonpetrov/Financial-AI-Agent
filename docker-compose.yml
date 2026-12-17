@@ -119,6 +119,7 @@ services:
       RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}
       ADMIN_DB_PASSWORD: ${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}
       VECTOR_DB_PASSWORD: ${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}
+      DOCUMENT_DB_PASSWORD: ${DOCUMENT_DB_PASSWORD:?DOCUMENT_DB_PASSWORD is required}
     entrypoint: ["/bin/sh", "/usr/local/bin/postgres-wrapper.sh"]
     command:
       - postgres
@@ -249,12 +250,17 @@ services:
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
       - REDIS_VECTOR_PASSWORD=${REDIS_VECTOR_PASSWORD:?REDIS_VECTOR_PASSWORD is required}
+      - REDIS_DOCUMENT_PASSWORD=${REDIS_DOCUMENT_PASSWORD:?REDIS_DOCUMENT_PASSWORD is required}
     command:
       - /bin/sh
       - -ec
       - >-
         umask 077;
         test "$$REDIS_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
+        test "$$REDIS_DOCUMENT_PASSWORD" != "$$REDIS_PASSWORD";
+        test "$$REDIS_DOCUMENT_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
+        case "$$REDIS_DOCUMENT_PASSWORD" in change_this_*) exit 1;; esac;
+        document_digest="$$(printf '%s' "$$REDIS_DOCUMENT_PASSWORD" | sha256sum | cut -d' ' -f1)";
         case "$$REDIS_PASSWORD" in change_this_*) exit 1;; esac;
         case "$$REDIS_VECTOR_PASSWORD" in change_this_*) exit 1;; esac;
         digest="$$(printf '%s' "$$REDIS_PASSWORD" | sha256sum | cut -d' ' -f1)";
@@ -264,6 +270,9 @@ services:
         printf 'user default on #%s ~* &* +@all\n' "$$digest" >/run/redis-private/auth.conf;
         printf 'user vector_app reset on #%s ~document_tasks ~document_tasks_processing -@all +ping +rpoplpush +blmove +brpoplpush +lrem\n'
         "$$vector_digest" >>/run/redis-private/auth.conf;
+        printf 'user document_app reset on #%s ~document_jobs -@all +ping +lpush +rpop +llen\n'
+        "$$document_digest" >>/run/redis-private/auth.conf;
+        unset REDIS_DOCUMENT_PASSWORD document_digest;
         chown redis:redis /run/redis-private /run/redis-private/auth.conf;
         unset REDIS_PASSWORD REDIS_VECTOR_PASSWORD digest vector_digest;
         exec docker-entrypoint.sh redis-server /run/redis-private/auth.conf
@@ -422,6 +431,88 @@ services:
     cpus: 1.5
     pids_limit: 150
 
+  document-storage-init:
+    image: ${MINIO_IMAGE:-elestio/minio:latest}
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks: [data_net]
+    environment:
+      - HOME=/tmp
+      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
+      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
+      - DOCUMENT_MINIO_PASSWORD=${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}
+    volumes:
+      - ca_public:/certs:ro
+      - ./src/storage/minio/document-policy.json:/policy.json:ro
+      - ./src/storage/minio/document-user.sh:/setup.sh:ro
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 48
+    restart: "no"
+
+  document-worker:
+    build:
+      context: .
+      dockerfile: src/admin_server/documents/Dockerfile
+    depends_on:
+      document-storage-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      postgres-db:
+        condition: service_healthy
+    networks: [data_net]
+    environment:
+      - DB_HOST=postgres-db
+      - POSTGRES_DB=admin_db
+      - POSTGRES_USER=document_app
+      - POSTGRES_PASSWORD=${DOCUMENT_DB_PASSWORD:?DOCUMENT_DB_PASSWORD is required}
+      - POSTGRES_SSLMODE=verify-full
+      - SSL_CERT_FILE=/certs/ca.crt
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_SSL=true
+      - REDIS_SSL_CA_CERTS=/certs/ca.crt
+      - REDIS_PASSWORD=${REDIS_DOCUMENT_PASSWORD:?REDIS_DOCUMENT_PASSWORD is required}
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=document-worker
+      - MINIO_SECRET_KEY=${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}
+      - MINIO_SSE_TYPE=${MINIO_SSE_TYPE:-s3}
+      - MINIO_SSE_C_KEY=${MINIO_SSE_C_KEY:-}
+      - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY:?DATA_ENCRYPTION_KEY is required}
+      - DOCUMENT_OCR_DIR=/models/ocr
+      - DOCUMENT_CORRECTION_DIR=/models/correction
+      - DOCUMENT_POI_HOME=/models/poi
+      - DOCUMENT_TIMEOUT_SECONDS=${DOCUMENT_TIMEOUT_SECONDS:-1800}
+      - DOCUMENT_MAX_ATTEMPTS=${DOCUMENT_MAX_ATTEMPTS:-3}
+      - DOCUMENT_WORK_DIR=/tmp
+      - DOCUMENT_MIN_FREE_BYTES=268435456
+      - DOCUMENT_MIN_MEMORY_BYTES=2684354560
+      - DOCUMENT_HOST_RESERVE_BYTES=1610612736
+    volumes:
+      - ca_public:/certs:ro
+      - ${DOCUMENT_MODELS_DIR:-./data/document-models}:/models:ro
+    user: "10001:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=1g,mode=1777,noexec,nosuid,nodev
+    mem_limit: 3584m
+    memswap_limit: 3584m
+    cpus: 1.5
+    pids_limit: 96
+    restart: unless-stopped
+
   vector-worker:
     build:
       context: .
@@ -450,6 +541,8 @@ services:
       - CHROMA_AUTH_TOKEN=${CHROMA_AUTH_TOKEN}
       - DB_HOST=postgres-db
       - POSTGRES_USER=vector_app
+      - DOCUMENT_TIMEOUT_SECONDS=${DOCUMENT_TIMEOUT_SECONDS:-1800}
+      - DOCUMENT_MAX_ATTEMPTS=${DOCUMENT_MAX_ATTEMPTS:-3}
       - POSTGRES_PASSWORD=${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}
       - CHROMA_ENVELOPE_KEY=${CHROMA_ENVELOPE_KEY:-}
       - MINIO_SSE_ENABLED=true

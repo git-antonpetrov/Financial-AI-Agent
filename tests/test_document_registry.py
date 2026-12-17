@@ -17,10 +17,10 @@ from tests.pg_support import _connection
 
 
 @pytest.fixture
-def registries() -> Iterator[tuple[Registry, Registry]]:
+def registry_sessions():
     """Применяет миграцию дважды в одноразовой БД и включает реальные ограничения ролей."""
     database = "registry_" + uuid4().hex
-    roles = {name: name + uuid4().hex for name in ("admin_app", "vector_app", "runtime_app")}
+    roles = {name: name + uuid4().hex for name in ("admin_app", "vector_app", "runtime_app", "document_app")}
     ddl = Path("src/storage/postgres/document_registry.sql").read_text("utf-8")
     with closing(_connection()) as owner, owner.cursor() as cur:
         cur.execute(f"CREATE DATABASE {database}")
@@ -43,11 +43,18 @@ def registries() -> Iterator[tuple[Registry, Registry]]:
                 with pytest.raises(psycopg2.errors.InsufficientPrivilege), sessions[2], sessions[2].cursor() as query:
                     query.execute("SELECT * FROM document_registry.documents")
                 key = os.urandom(32)
-                yield Registry(sessions[0], key), Registry(sessions[1], key)
+                yield sessions, key, roles, database
         finally:
             cur.execute(f"DROP DATABASE {database}")
             for role in roles.values():
                 cur.execute(f"DROP ROLE IF EXISTS {role}")
+
+
+@pytest.fixture
+def registries(registry_sessions) -> tuple[Registry, Registry]:
+    """Предоставляет роли оригинала и индексатора."""
+    sessions, key, _, _ = registry_sessions
+    return Registry(sessions[0], key), Registry(sessions[1], key)
 
 
 def _register(

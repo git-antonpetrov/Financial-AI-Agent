@@ -47,6 +47,30 @@ def _linux_filter() -> None:
 
 def offline() -> None:
     """Применяет необратимые ограничения только внутри одноразового процесса."""
+    allowed = {
+        "PATH",
+        "HOME",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PROGRAMFILES",
+        "PROGRAMDATA",
+        "LANG",
+        "LC_ALL",
+        "DOCUMENT_POI_HOME",
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+    }
+    for name in tuple(os.environ):
+        if name.upper() not in allowed:
+            del os.environ[name]
     os.environ.update(
         HF_HUB_OFFLINE="1",
         TRANSFORMERS_OFFLINE="1",

@@ -89,7 +89,8 @@ class Cluster:
         stack.callback(docker, "volume", "rm", self.volume)
         self.network = network
         self.certs = certs
-        self.passwords = {name: secrets.token_hex(32) for name in (OWNER, "admin_app", "vector_app", "runtime_app")}
+        roles = (OWNER, "admin_app", "vector_app", "document_app", "runtime_app")
+        self.passwords = {name: secrets.token_hex(32) for name in roles}
         self.container = ""
         stack.callback(self.stop)
 
@@ -122,6 +123,7 @@ class Cluster:
             env.update(
                 ADMIN_DB_PASSWORD=self.passwords["admin_app"],
                 VECTOR_DB_PASSWORD=self.passwords["vector_app"],
+                DOCUMENT_DB_PASSWORD=self.passwords["document_app"],
                 RUNTIME_DB_PASSWORD=self.passwords["runtime_app"],
             )
             for mount in self.service["volumes"]:
@@ -196,7 +198,10 @@ class Cluster:
         assert self.sql("INSERT INTO system_settings(value) VALUES ('next') RETURNING id").isdigit()
         assert self.sql("SELECT count(*) FROM pg_database WHERE datname='financial_agent'") == "0"
         self.sql("SELECT 1", "runtime_app", failure="rejects connection")
-        for user in ("admin_app", "vector_app"):
+        self.sql("SELECT file_limit FROM document_registry.worker_settings", "document_app")
+        self.sql("SELECT * FROM public.documents", "document_app", failure="permission denied")
+        self.sql("UPDATE document_registry.worker_settings SET file_limit=2", "document_app", failure="permission denied")
+        for user in ("admin_app", "vector_app", "document_app"):
             self.sql("SELECT 1", user, database="runtime_db", failure="rejects connection")
         runtime = {"user": "runtime_app", "database": "runtime_db"}
         assert self.sql("SELECT version FROM security.schema_migrations ORDER BY version", **runtime) == "1\n2"

@@ -20,14 +20,15 @@ import pytest
 
 from src.admin_server.core.document_store import DocumentStore
 from src.admin_server.core.registry import Registry
-from src.admin_server.core.uploads import UploadConflict, UploadNotFound, UploadQueue
+from src.admin_server.core.uploads import UploadConflict, UploadNotFound, UploadQueue, materialize
+from src.admin_server.core.document_slots import claim
 from src.document_processing import Block, Document, Result, Stage, write_artifact
 from src.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION, Manifest, Request
-from tests.test_document_registry import registries  # noqa: F401
+from tests.test_document_registry import registries, registry_sessions  # noqa: F401
 
 
 @pytest.fixture
-def queue(registries: tuple[Registry, Registry]) -> Iterator[UploadQueue]:  # noqa: F811
+def queue(registries: tuple[Registry, Registry], registry_sessions) -> Iterator[UploadQueue]:  # noqa: F811
     """Выделяет второе соединение той же роли и проверяемые объекты в памяти."""
     admin, vector = registries
     with admin.db, admin.db.cursor() as cur:
@@ -56,7 +57,7 @@ def queue(registries: tuple[Registry, Registry]) -> Iterator[UploadQueue]:  # no
     with closing(psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)) as db:
         with db, db.cursor() as cur:
             cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
-        yield UploadQueue(db, os.urandom(32), store)
+        yield UploadQueue(db, registry_sessions[1], store)
 
 
 def _manifest(original: bytes, **fields) -> Manifest:
@@ -132,7 +133,7 @@ def test_resume_and_lease(queue: UploadQueue) -> None:
 
 
 @pytest.mark.parametrize("version", [PIPELINE_VERSION, "0.9"])
-def test_processed(queue: UploadQueue, version: str) -> None:
+def test_processed(queue: UploadQueue, version: str, registry_sessions) -> None:  # noqa: F811
     """Сверяет комплект и для устаревшей версии, исключая её из индексации."""
     data = b"source"
     document = Document(
@@ -160,6 +161,12 @@ def test_processed(queue: UploadQueue, version: str) -> None:
     assert queue.handle("a", finish) == receipt
     if version == PIPELINE_VERSION:
         assert receipt.route == "metadata" and receipt.result_id
+        assert queue.store.registry.artifacts(receipt.revision_id, receipt.result_id) == []
+        sessions, key, _, _ = registry_sessions
+        worker = DocumentStore(Registry(sessions[3], key), queue.store.client, "uploads")
+        task = claim(sessions[3], uid)
+        assert task.result == receipt.result_id
+        materialize(worker, task.revision, task.result)
         assert len(queue.store.registry.artifacts(receipt.revision_id, receipt.result_id)) == 6
     else:
         assert receipt.route == "extraction" and receipt.reason == "obsolete_pipeline"
