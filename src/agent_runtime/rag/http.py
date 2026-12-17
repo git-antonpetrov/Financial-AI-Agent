@@ -1,7 +1,7 @@
 """Подключает подграф к чтению документов по mTLS с подписями запросов и квитанций."""
 
 import base64
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 import json
 import os
 import re
@@ -39,6 +39,7 @@ _KEY_ENV = "AGENT_RUNTIME_RAG_CLIENT_KEY"
 _SERVER_CERT_ENV = "AGENT_RUNTIME_RAG_SERVER_CERT"
 _SEARCH_PATH = "/api/v1/rag/search"
 _SOURCE_PATH = "/api/v1/rag/sources/{document_id}/{version}"
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _MAX_QUERY_LENGTH = 8192
 _MAX_RESPONSE_BYTES = 64 * 1024
 _MAX_SOURCE_BYTES = 1024 * 1024
@@ -137,11 +138,12 @@ class HttpRagSearch:
             server_certificate=materials.server_certificate,
         )
 
-    def search(self, query: str) -> tuple[RagHit, ...]:
+    def search(self, query: str, *, as_of: date | None = None) -> tuple[RagHit, ...]:
         """Вызывает поиск и возвращает проверенные выдержки без раскрытия ошибок транспорта.
 
         Аргументы:
             query: Поисковый запрос пользователя.
+            as_of: Дата применимости, по умолчанию текущая.
 
         Возвращает:
             Кортеж проверенных фрагментов ``RagHit``.
@@ -152,9 +154,16 @@ class HttpRagSearch:
         if not isinstance(query, str) or len(query) > _MAX_QUERY_LENGTH or not query.strip():
             raise RagSearchError(_SEARCH_ERROR)
         try:
-            content = json.dumps({"query": query}, ensure_ascii=False).encode("utf-8")
+            payload = {"query": query}
+            if as_of is not None:
+                payload["as_of"] = as_of.isoformat()
+            content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             body = self._request("POST", _SEARCH_PATH, content, "application/json", _MAX_RESPONSE_BYTES)
             hits = self._parse_reply(body)
+            for hit in hits:
+                if as_of is not None or "." in hit.version:
+                    if not hit.version.endswith(f".{as_of or 'current'}"):
+                        raise ValueError
             if not hits:
                 self._suggest_topic(query)
             return hits
@@ -181,8 +190,8 @@ class HttpRagSearch:
         """Возвращает проверенный UTF-8-текст конкретной версии источника.
 
         Аргументы:
-            document_id: Строковый числовой идентификатор документа.
-            version: SHA-256-хэш версии документа.
+            document_id: UUID редакции либо старый числовой идентификатор.
+            version: Поколение с позицией и датой применимости либо старый SHA-256 версии.
 
         Возвращает:
             Текстовое содержимое источника в кодировке UTF-8.
@@ -293,7 +302,14 @@ class HttpRagSearch:
 
 
 def _source_path(document_id: object, version: object) -> str:
-    """Составляет путь из положительного идентификатора и хеша версии."""
+    """Принимает только согласованные пары идентификаторов и версий."""
+    if isinstance(document_id, str) and re.fullmatch(_UUID, document_id) and isinstance(version, str):
+        if not re.fullmatch(rf"{_UUID}\.(?:[0-9]{{1,12}}\.)?(?:current|[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})", version):
+            raise ValueError
+        when = version.split(".")[-1]
+        if when != "current":
+            date.fromisoformat(when)
+        return _SOURCE_PATH.format(document_id=document_id, version=version)
     if (
         not isinstance(document_id, str)
         or re.fullmatch(r"[1-9][0-9]{0,18}", document_id) is None

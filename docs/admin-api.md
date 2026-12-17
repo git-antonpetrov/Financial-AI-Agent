@@ -9,6 +9,7 @@
 | --- | --- | --- |
 | `GET /api/monitoring` | `monitoring:read` | superadmin, auditor |
 | `GET /api/documents` | `documents:read` | superadmin, operator, auditor |
+| `GET /api/documents/legal-issues` | `documents:read` | superadmin, operator, auditor |
 | `POST /api/documents/search` | `documents:read` | superadmin, operator, auditor |
 | `GET /api/documents/history` | `audit:read` | superadmin, auditor |
 

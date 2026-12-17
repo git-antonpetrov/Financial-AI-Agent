@@ -1,0 +1,243 @@
+"""Связывает правовое действие акта с проверенным поколением поисковых данных."""
+
+from collections.abc import Iterable
+from dataclasses import astuple, dataclass
+from datetime import date
+from hashlib import sha256
+import hmac
+import json
+import re
+from uuid import uuid5, NAMESPACE_URL
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from psycopg2.extensions import connection
+from psycopg2.extras import execute_values
+
+from src.document_processing import Block
+
+from .legal_extract import Key, Legal, extract
+from .registry import Registry, index_text
+
+
+@dataclass(frozen=True)
+class Hit:
+    """Описывает привязанный к редакции фрагмент для подписанного ответа."""
+
+    act_id: str
+    revision_id: str
+    generation_id: str
+    alias: str
+    text: str
+    position: int
+
+
+def _id(key: Key) -> str:
+    """Получает один UUID независимо от порядка регистрации основания и адресата."""
+    return str(uuid5(NAMESPACE_URL, "urn:faa:act:" + json.dumps(astuple(key), default=str)))
+
+
+def _terms(secret: bytes, text: str) -> list[str]:
+    """Защищает точные лексемы полнотекстового индекса от чтения без ключа."""
+    salt = hmac.digest(secret, b"registry:terms:v1", "sha256")
+    return sorted(
+        {
+            hmac.digest(salt, term.encode(), "sha256").hex()
+            for term in re.findall(r"\d+(?:\.\d+)*|[^\W\d_]+", text.casefold().replace("ё", "е"))
+        }
+    )
+
+
+def stage(registry: Registry, generation: str, blocks: Iterable[Block]) -> None:
+    """Фиксирует факты до внешней индексации. Неудавшееся поколение не выдаёт фрагменты."""
+    lines = [
+        (f"{sha256(b.block_id.encode()).hexdigest()}:{n}", line.strip())
+        for b in blocks
+        for n, line in enumerate(index_text(b).splitlines())
+        if line.strip()
+    ]
+    law = extract(lines)
+    if not law:
+        law = Legal(None, "", None, None, None, None, None, None, False, {}, (), ("unknown_identity",))
+    keys = {key for key in (law.key, *(change.target for change in law.changes)) if key}
+    with registry.db, registry.db.cursor() as cur:
+        for key in sorted(keys, key=_id):
+            cur.execute(
+                """INSERT INTO document_registry.acts(act_id,jurisdiction,kind,issuer,number,act_date)
+                        VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (act_id) DO NOTHING""",
+                (_id(key), *astuple(key)),
+            )
+        cur.execute(
+            """INSERT INTO document_registry.legal_records
+                    (generation_id,act_id,alias,adopted,published,edition,valid_from,valid_to,repealed,consolidated,issues)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                generation,
+                _id(law.key) if law.key else None,
+                law.alias,
+                law.adopted,
+                law.published,
+                law.edition,
+                law.start,
+                law.end,
+                law.repealed,
+                law.consolidated,
+                list(law.issues),
+            ),
+        )
+        for change in law.changes:
+            cur.execute(
+                """INSERT INTO document_registry.legal_effects
+                        (generation_id,block_id,kind,target_id,provision,starts,ends,ambiguous,encrypted_fragment)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (
+                    generation,
+                    change.block_id,
+                    change.kind,
+                    _id(change.target) if change.target else None,
+                    change.provision,
+                    change.start,
+                    change.end,
+                    change.ambiguous,
+                    registry._seal(change.fragment, f"basis:{generation}:{change.block_id}"),
+                ),
+            )
+        execute_values(
+            cur,
+            """INSERT INTO document_registry.legal_fragments
+                       (generation_id,position,block_id,provision,encrypted_text,terms) VALUES %s""",
+            (
+                (
+                    generation,
+                    n,
+                    block,
+                    law.provisions.get(block),
+                    registry._seal(line, f"legal:{generation}:{n}"),
+                    _terms(registry.search_key, line),
+                )
+                for n, (block, line) in enumerate(lines)
+            ),
+            template="(%s,%s,%s,%s,%s,array_to_tsvector(%s::text[]))",
+        )
+        cur.execute("""SELECT count(*) FROM document_registry.legal_fragments WHERE generation_id=%s""", (generation,))
+        if not lines or cur.fetchone()[0] != len(lines):
+            raise ValueError("Неполный полнотекстовый индекс")
+
+
+# Сначала определяется последняя вступившая в силу редакция, включая ещё не опубликованные.
+# Только затем проверяются окончание действия и пригодность к выдаче.
+_APPLICABLE = """
+WITH facts AS (
+    SELECT DISTINCT ON (g.revision_id) g.revision_id,g.ordinal,l.*,a.sha256,
+           coalesce(l.edition,k.act_date) AS edition_date
+    FROM document_registry.legal_records l
+    JOIN document_registry.index_generations g USING(generation_id)
+    LEFT JOIN document_registry.acts k USING(act_id)
+    LEFT JOIN document_registry.publications confirmed USING(generation_id)
+    JOIN document_registry.artifacts a ON a.revision_id=g.revision_id AND a.kind='original'
+    ORDER BY g.revision_id,(confirmed.generation_id IS NOT NULL) DESC,g.ordinal DESC
+), ranked AS (
+    SELECT *,dense_rank() OVER (
+        PARTITION BY act_id ORDER BY valid_from DESC,edition_date DESC
+    ) AS priority FROM facts WHERE valid_from<=%(day)s AND act_id IS NOT NULL
+), candidates AS (
+    SELECT * FROM ranked WHERE priority=1
+), selected AS (
+    SELECT s.* FROM candidates s WHERE NOT EXISTS (
+        SELECT 1 FROM candidates x WHERE x.act_id=s.act_id AND x.sha256<>s.sha256
+    )
+), effects AS (
+    SELECT e.*,s.act_id AS basis FROM document_registry.legal_effects e
+    JOIN ranked s USING(generation_id)
+    WHERE NOT e.ambiguous AND e.target_id IS NOT NULL AND e.starts IS NOT NULL
+      AND (s.priority=1 OR (e.kind IN ('repeal','partial_repeal','amend','replace') AND EXISTS (
+          SELECT FROM selected later WHERE later.act_id=s.act_id AND later.valid_from>e.starts
+      )))
+      AND NOT EXISTS (SELECT FROM ranked x WHERE x.act_id=s.act_id AND x.priority=s.priority AND x.sha256<>s.sha256)
+), published AS (
+    SELECT DISTINCT ON (s.act_id) s.*, p.generation_id AS ready_id
+    FROM selected s
+    JOIN document_registry.publications p USING(revision_id,generation_id)
+    JOIN document_registry.index_generations g ON g.generation_id=p.generation_id AND g.status='ready'
+    WHERE (s.repealed IS NULL OR s.repealed>%(day)s)
+      AND (s.valid_to IS NULL OR s.valid_to>%(day)s OR EXISTS (
+        SELECT FROM effects e WHERE e.target_id=s.act_id AND e.kind='extend'
+        AND e.provision IS NULL AND e.starts<=s.valid_to AND e.ends>%(day)s))
+    ORDER BY s.act_id,g.ordinal DESC
+)
+SELECT p.act_id,p.revision_id,p.ready_id,p.alias,f.position,f.encrypted_text
+FROM published p JOIN document_registry.legal_fragments f ON f.generation_id=p.ready_id
+WHERE NOT EXISTS (
+    SELECT FROM effects e WHERE e.target_id=p.act_id
+    AND (e.provision IS NULL OR f.provision=e.provision OR starts_with(f.provision,e.provision||' '))
+    AND ((e.kind IN ('repeal','partial_repeal','suspend','replace') AND e.starts<=%(day)s
+           AND (e.ends IS NULL OR %(day)s<e.ends))
+         OR (e.kind='commence' AND e.generation_id=p.generation_id AND (
+            %(day)s<e.starts OR (e.ends<=%(day)s AND NOT EXISTS (
+                SELECT FROM effects x WHERE x.kind='extend' AND x.target_id=e.target_id
+                AND x.provision=e.provision AND x.starts<=e.ends AND x.ends>%(day)s
+            ))))
+         OR (e.kind='amend' AND e.provision IS NOT NULL AND e.starts<=%(day)s AND e.starts>p.valid_from))
+)
+"""
+
+
+def _decrypt(key: bytes, generation: str, position: int, data: memoryview) -> str:
+    """Проверяет принадлежность текста позиции внутри поколения."""
+    blob = bytes(data)
+    return AESGCM(key).decrypt(blob[:12], blob[12:], f"legal:{generation}:{position}".encode()).decode()
+
+
+def search(db: connection, key: bytes, query: str, as_of: date) -> list[Hit] | None:
+    """Ищет только действующие фрагменты и отличает пустой новый реестр от пустой выдачи."""
+    terms = _terms(key, query)
+    with db, db.cursor() as cur:
+        cur.execute("SELECT EXISTS(SELECT 1 FROM document_registry.revisions)")
+        if not cur.fetchone()[0]:
+            return None
+        if not terms:
+            return []
+        cur.execute(
+            _APPLICABLE
+            + """
+            AND f.terms @@ %(terms)s::tsquery
+            ORDER BY ts_rank(f.terms,%(terms)s::tsquery) DESC,p.act_id,f.position LIMIT 20
+            """,
+            dict(day=as_of, terms=" | ".join(terms)),
+        )
+        return [
+            Hit(str(act), str(rev), str(gen), alias, _decrypt(key, str(gen), pos, data), pos)
+            for act, rev, gen, alias, pos, data in cur
+        ]
+
+
+def read(
+    db: connection, key: bytes, revision_id: str, generation_id: str, as_of: date, position: int | None = None
+) -> str | None:
+    """Сверяет применимость и собирает до 1 МиБ вокруг найденного положения."""
+    marker = "[Выдержка из источника]\n"
+    remaining = 1024 * 1024 - len(marker.encode())
+    lines: list[tuple[int, str]] = []
+    with db, db.cursor(name="legal_source") as cur:
+        cur.itersize = 16
+        cur.execute(
+            _APPLICABLE
+            + """
+            AND p.revision_id=%(rev)s AND p.ready_id=%(gen)s
+            ORDER BY abs(f.position-%(anchor)s),f.position
+            """,
+            dict(day=as_of, rev=revision_id, gen=generation_id, anchor=position or 0),
+        )
+        for _, _, gen, _, pos, data in cur:
+            if not lines and position is not None and pos != position:
+                return None
+            text = _decrypt(key, str(gen), pos, data)
+            encoded = text.encode()
+            if len(encoded) > remaining:
+                if not lines:
+                    return marker + encoded[:remaining].decode(errors="ignore")
+                break
+            lines.append((pos, text))
+            remaining -= len(encoded) + 1
+        else:
+            marker = ""
+    return marker + "\n".join(line for _, line in sorted(lines)) if lines else None

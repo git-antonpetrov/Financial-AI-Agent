@@ -337,6 +337,7 @@ def test_catalog_and_history(catalog) -> None:
     """Проверяет фильтры, пагинацию, разделение ролей и исключение внутренних данных."""
     operator = _headers("operator")
     assert catalog.get("/api/documents?limit=101", headers=operator).status_code == 422
+    assert catalog.get("/api/documents/legal-issues?limit=101", headers=operator).status_code == 422
     page = catalog.get("/api/documents?limit=1&offset=1", headers=operator)
     assert page.json()["total"] == 3 and page.json()["items"][0]["filename"] == "lawBa.md"
     assert "private-" not in page.text and "raw_content" not in page.text
@@ -376,6 +377,10 @@ def test_database_errors_hide_dashboard_parameters(monkeypatch, failed: str) -> 
     ):
         assert response.status_code == 503
         assert response.json() == {"detail": "Данные каталога временно недоступны"}
+    if failed == "execute":
+        response = client.get("/api/documents/legal-issues")
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Данные проверок временно недоступны"}
 
 
 @pytest.mark.anyio

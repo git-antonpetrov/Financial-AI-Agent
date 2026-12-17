@@ -136,6 +136,45 @@ CREATE TABLE IF NOT EXISTS document_registry.upload_chunks (
     PRIMARY KEY (upload_id, kind, byte_offset)
 );
 
+CREATE TABLE IF NOT EXISTS document_registry.acts (
+    act_id uuid PRIMARY KEY,
+    jurisdiction text NOT NULL,
+    kind text NOT NULL,
+    issuer text NOT NULL,
+    number text NOT NULL,
+    act_date date NOT NULL,
+    UNIQUE (jurisdiction,kind,issuer,number,act_date)
+);
+CREATE TABLE IF NOT EXISTS document_registry.legal_records (
+    generation_id uuid PRIMARY KEY REFERENCES document_registry.index_generations,
+    act_id uuid REFERENCES document_registry.acts,
+    alias text NOT NULL,
+    adopted date, published date, edition date, valid_from date, valid_to date, repealed date,
+    consolidated boolean NOT NULL,
+    checked_at timestamptz NOT NULL DEFAULT now(),
+    issues text[] NOT NULL
+);
+CREATE TABLE IF NOT EXISTS document_registry.legal_effects (
+    generation_id uuid NOT NULL REFERENCES document_registry.legal_records,
+    block_id text NOT NULL,
+    kind text NOT NULL,
+    target_id uuid REFERENCES document_registry.acts,
+    provision text,
+    starts date, ends date,
+    ambiguous boolean NOT NULL,
+    encrypted_fragment bytea NOT NULL
+);
+CREATE INDEX IF NOT EXISTS legal_targets ON document_registry.legal_effects(target_id,starts);
+CREATE TABLE IF NOT EXISTS document_registry.legal_fragments (
+    generation_id uuid NOT NULL REFERENCES document_registry.legal_records,
+    position bigint NOT NULL,
+    block_id text NOT NULL,
+    provision text,
+    encrypted_text bytea NOT NULL,
+    terms tsvector NOT NULL,
+    PRIMARY KEY (generation_id,position)
+);
+CREATE INDEX IF NOT EXISTS legal_terms ON document_registry.legal_fragments USING gin(terms);
 CREATE TABLE IF NOT EXISTS document_registry.worker_settings (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     file_limit integer NOT NULL DEFAULT 1 CHECK (file_limit BETWEEN 1 AND 32)
@@ -167,6 +206,10 @@ GRANT SELECT, INSERT, UPDATE (original_offset, artifact_offset, status, queued_a
     ON document_registry.uploads TO admin_app;
 GRANT SELECT, INSERT, UPDATE (encrypted_data) ON document_registry.upload_chunks TO admin_app;
 GRANT SELECT ON document_registry.worker_settings TO vector_app, document_app;
+GRANT SELECT ON document_registry.acts, document_registry.legal_records, document_registry.legal_effects,
+    document_registry.legal_fragments TO admin_app;
+GRANT SELECT,INSERT ON document_registry.acts, document_registry.legal_records, document_registry.legal_effects,
+    document_registry.legal_fragments TO vector_app;
 GRANT SELECT (upload_id,revision_id,result_id,index_result,status,queued_at,slot,lease_token,lease_until,attempts,retry_at),
     UPDATE (slot,lease_token,lease_until,status,attempts,retry_at)
     ON document_registry.uploads TO vector_app, document_app;

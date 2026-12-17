@@ -13,9 +13,11 @@ from src.document_processing import Block
 from src.document_processing.presentation import present
 
 if __package__:
+    from ..core.legal import stage
     from ..core.document_store import DocumentStore
     from ..core.registry import StaleGenerationError, index_text
 else:
+    from core.legal import stage
     from core.document_store import DocumentStore
     from core.registry import StaleGenerationError, index_text
 
@@ -46,8 +48,6 @@ def reindex(
     name = collection_name(generation)
     created = False
     try:
-        collection = client.create_collection(name=name, embedding_function=None)
-        created = True
         texts: list[str] = []
         metadata: list[dict[str, str | int]] = []
         count = 0
@@ -95,6 +95,10 @@ def reindex(
                 blocks.write(block.model_dump_json().encode() + b"\n")
 
             store.read(revision_id, result_id, spool)
+            blocks.seek(0)
+            stage(registry, generation, (Block.model_validate_json(line) for line in blocks))
+            collection = client.create_collection(name=name, embedding_function=None)
+            created = True
             for view in present(blocks):
                 collect(view.block, view.search)
         flush()

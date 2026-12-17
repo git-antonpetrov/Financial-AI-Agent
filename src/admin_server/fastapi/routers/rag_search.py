@@ -4,13 +4,16 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import re
 import time
+from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Annotated
 
 from cryptography import x509
+import psycopg2
 from cryptography.hazmat.primitives import hashes
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import Integer, Text, and_, case, cast, func, select, type_coerce
@@ -25,10 +28,12 @@ from src.common.crl import parse_serial_number
 from src.common.rag_wire import REPORT_PATH, REQUEST_PATH, SUBGRAPHS, TOPICS, request_payload, response_receipt
 
 try:
+    from db import database
     from db.database import get_db
     from db.models import MAX_RAG_EVENT_CHARS, AgentRequest, AuditLog, Document
     from security import (
         ReplayStoreUnavailable,
+        resolve_encryption_key,
         record_admin_nonce_if_new,
         sign_server_receipt,
         validate_x509_certificate_chain,
@@ -36,10 +41,12 @@ try:
         verify_rag_client_certificate,
     )
 except ImportError:
+    from ..db import database
     from ..db.database import get_db
     from ..db.models import MAX_RAG_EVENT_CHARS, AgentRequest, AuditLog, Document
     from ..security import (
         ReplayStoreUnavailable,
+        resolve_encryption_key,
         record_admin_nonce_if_new,
         sign_server_receipt,
         validate_x509_certificate_chain,
@@ -51,6 +58,11 @@ except ImportError:
 SEARCH_PATH = "/api/v1/rag/search"
 SOURCE_PATH = "/api/v1/rag/sources/{document_id}/{version}"
 _SOURCE_REQUEST = re.compile(r"/api/v1/rag/sources/[1-9][0-9]{0,9}/[0-9a-f]{64}")
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_REGISTRY_SOURCE = re.compile(
+    rf"/api/v1/rag/sources/{_UUID}/{_UUID}\.(?:[0-9]{{1,12}}\.)?(?:current|[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})"
+)
+_MOSCOW = timezone(timedelta(hours=3))
 _VERSION = re.compile(r"[0-9a-f]{64}")
 _WORD = re.compile(r"[^\W_]{3,}")
 _CORPUS = "main"
@@ -78,6 +90,7 @@ class SearchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     query: Annotated[str, StringConstraints(min_length=1, max_length=8192, strict=True)]
+    as_of: Annotated[date, Field(strict=True)] | None = None
 
 
 class SearchHit(BaseModel):
@@ -109,7 +122,7 @@ class _ApprovedDocument:
 def is_rag_read(method: str, path: str) -> bool:
     """Определяет точные методы и пути выделенного клиента поиска."""
     return (method == "POST" and path in (SEARCH_PATH, REPORT_PATH, REQUEST_PATH)) or (
-        method == "GET" and _SOURCE_REQUEST.fullmatch(path) is not None
+        method == "GET" and any(rule.fullmatch(path) for rule in (_SOURCE_REQUEST, _REGISTRY_SOURCE))
     )
 
 
@@ -360,15 +373,71 @@ def _snippet(document: _ApprovedDocument, terms: set[str]) -> tuple[int, str]:
     return len(matches), text[start : start + _MAX_SNIPPET].strip()
 
 
+def _lookup(day: date, query: str | None, revision: str | None, generation: str | None, position: int | None):
+    """Читает реестр отдельным сеансом с проверкой имени сервера PostgreSQL."""
+    if __package__ == "routers":
+        from core import legal
+    else:
+        from src.admin_server.core import legal
+
+    with closing(
+        psycopg2.connect(
+            host=database.DB_HOST,
+            dbname=database.POSTGRES_DB,
+            user=database.POSTGRES_USER,
+            password=database.POSTGRES_PASSWORD,
+            sslmode="verify-full",
+            sslrootcert=os.getenv("SSL_CERT_FILE", "/certs/ca.crt"),
+            connect_timeout=5,
+            options="-c statement_timeout=10000",
+        )
+    ) as conn:
+        conn.set_session(readonly=True, isolation_level="REPEATABLE READ")
+        if query is not None:
+            return legal.search(conn, resolve_encryption_key(), query, day)
+        if revision is not None:
+            return legal.read(conn, resolve_encryption_key(), revision, generation, day, position)
+        with conn.cursor() as cur:
+            cur.execute("SELECT EXISTS(SELECT 1 FROM document_registry.revisions)")
+            return cur.fetchone()[0]
+
+
+async def _registry(db: AsyncSession, day: date, *, query=None, revision=None, generation=None, position=None):
+    """Не подменяет отказ нового хранилища старой выдачей."""
+    if db.get_bind().dialect.name == "sqlite":
+        return None
+    try:
+        return await run_in_threadpool(_lookup, day, query, revision, generation, position)
+    except Exception:
+        raise HTTPException(503, _UNAVAILABLE, headers=_NO_STORE) from None
+
+
 @router.post(SEARCH_PATH, response_model=SearchResponse)
 async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> Response:
     """Возвращает наиболее релевантные выдержки из актуальных документов корпуса."""
     body = await _request_body(request, _MAX_REQUEST_SIZE)
     nonce, canonical = await _verified_request(request, body)
     try:
-        query = SearchRequest.model_validate_json(body).query
+        params = SearchRequest.model_validate_json(body)
     except ValidationError:
         raise HTTPException(status_code=422, detail="Некорректные параметры поиска", headers=_NO_STORE) from None
+    query = params.query
+    day = params.as_of or datetime.now(_MOSCOW).date()
+    found = await _registry(db, day, query=query)
+    if found is not None or params.as_of is not None:
+        hits = []
+        for item in (found or [])[:_MAX_HITS]:
+            version = f"{item.generation_id}.{item.position}.{params.as_of or 'current'}"
+            hits.append(
+                SearchHit(
+                    document_id=item.revision_id,
+                    title=item.alias[:160],
+                    version=version,
+                    snippet=item.text[:_MAX_SNIPPET],
+                    source_url=SOURCE_PATH.format(document_id=item.revision_id, version=version),
+                )
+            )
+        return _sign_response(JSONResponse(SearchResponse(hits=hits).model_dump()), nonce, canonical)
     terms = _terms(query)
     if not terms:
         return _sign_response(JSONResponse({"hits": []}), nonce, canonical)
@@ -396,14 +465,32 @@ async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depe
 @router.get(SOURCE_PATH, response_class=PlainTextResponse)
 async def read_rag_source(
     request: Request,
-    document_id: Annotated[int, Path(gt=0, le=2_147_483_647)],
-    version: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")],
+    document_id: Annotated[str, Path(max_length=36)],
+    version: Annotated[str, Path(max_length=64)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     """Возвращает точную редакцию источника после повторной проверки её актуальности."""
     body = await _request_body(request, 0)
     nonce, canonical = await _verified_request(request, body)
-    docs = await _approved_documents(db, document_id)
+    day = datetime.now(_MOSCOW).date()
+    if _REGISTRY_SOURCE.fullmatch(request.url.path):
+        generation, *anchor, when = version.split(".")
+        try:
+            if when != "current":
+                day = date.fromisoformat(when)
+        except ValueError:
+            raise HTTPException(422, "Некорректная дата", headers=_NO_STORE) from None
+        source = await _registry(
+            db, day, revision=document_id, generation=generation, position=int(anchor[0]) if anchor else None
+        )
+        if not source:
+            raise HTTPException(404, "Источник недоступен", headers=_NO_STORE)
+        return _sign_response(PlainTextResponse(source), nonce, canonical)
+    if not _SOURCE_REQUEST.fullmatch(request.url.path) or int(document_id) > 2_147_483_647:
+        raise HTTPException(422, "Некорректная ссылка", headers=_NO_STORE)
+    if await _registry(db, day):
+        raise HTTPException(404, "Источник недоступен", headers=_NO_STORE)
+    docs = await _approved_documents(db, int(document_id))
     if not docs or docs[0].version != version:
         raise HTTPException(status_code=404, detail="Источник недоступен", headers=_NO_STORE)
     return _sign_response(PlainTextResponse(docs[0].body), nonce, canonical)
@@ -491,16 +578,24 @@ async def suggest_document(request: Request, db: Annotated[AsyncSession, Depends
     async with db.begin():
         if db.get_bind().dialect.name == "postgresql":
             await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("rag-topic:" + topic))))
-        pending = await db.execute(select(AgentRequest.id).where(
-            AgentRequest.agent_name == _CORPUS,
-            AgentRequest.document_name_ru == topic,
-            AgentRequest.status == "pending",
-        ).limit(1))
+        pending = await db.execute(
+            select(AgentRequest.id)
+            .where(
+                AgentRequest.agent_name == _CORPUS,
+                AgentRequest.document_name_ru == topic,
+                AgentRequest.status == "pending",
+            )
+            .limit(1)
+        )
         if pending.first() is None:
-            db.add(AgentRequest(
-                agent_name=_CORPUS, document_name_ru=topic, document_name_en=topic.replace("ФЗ", "FZ"),
-                justification_ru="Ядро не нашло выдержок по запросу с упоминанием закона.",
-                justification_en="The core found no excerpts for a query mentioning this law.",
-                status="pending",
-            ))
+            db.add(
+                AgentRequest(
+                    agent_name=_CORPUS,
+                    document_name_ru=topic,
+                    document_name_en=topic.replace("ФЗ", "FZ"),
+                    justification_ru="Ядро не нашло выдержок по запросу с упоминанием закона.",
+                    justification_en="The core found no excerpts for a query mentioning this law.",
+                    status="pending",
+                )
+            )
     return _sign_response(JSONResponse({"ok": True}), nonce, canonical)
