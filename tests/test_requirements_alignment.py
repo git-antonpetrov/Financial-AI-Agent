@@ -16,6 +16,7 @@ REQUIREMENT_FILES = (
     ROOT / "src" / "connectors" / "requirements.txt",
     ROOT / "src" / "document_processing" / "requirements.txt",
     ROOT / "src" / "document_processing" / "ocr-requirements.txt",
+    ROOT / "src" / "document_processing" / "correction-requirements.txt",
 )
 
 

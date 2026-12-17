@@ -13,6 +13,7 @@ from minio.error import S3Error
 from minio.sse import SseCustomerKey, SseS3
 
 from src.document_processing import Block, Document, Result, read_artifact, source_sha256
+from src.document_processing.correction_guard import allowed, ambiguous, normalize
 from src.document_processing.ocr import MIN_CONFIDENCE
 from src.document_processing.presentation import present
 
@@ -24,14 +25,44 @@ _BUFFER = 1024 * 1024
 
 def _verify_readings(block: Block) -> None:
     """Отклоняет спорное чтение даже при успешном статусе всего документа."""
+    if "correction_uncertain" in block.quality_flags:
+        raise ValueError("Не подтверждена коррекция текста.")
+    if block.normalized_text is not None or block.corrected_text is not None or block.corrections:
+        text = block.raw_text
+        if block.normalized_text is not None:
+            if block.normalized_text != (text if block.table else normalize(text)):
+                raise ValueError("Непроверенная нормализация текста.")
+            text = block.normalized_text
+        for change in block.corrections:
+            if change.accepted and not allowed(text, change.offset, change.original, change.replacement):
+                raise ValueError("Недопустимая коррекция текста.")
+            text = change.replay(text)
+        if ambiguous(text):
+            raise ValueError("Не подтверждена коррекция текста.")
     if "ocr_uncertain" in block.quality_flags or any(
         item.uncertain or item.confidence < MIN_CONFIDENCE for item in block.readings
     ):
         raise ValueError("Не подтверждена строка OCR.")
 
 
-def _verify_report(document: Document, result: Result) -> None:
+def _verify_report(document: Document, result: Result, *, missing_correction: bool) -> None:
     """Проверяет сигнал неопределённости OCR во всех форматах."""
+    risk = "correction_uncertain"
+    statuses = {stage.name: stage.status for stage in result.stages}
+    if {"rules", "sage", "qwen", "verify"}.intersection(statuses) and (
+        missing_correction or statuses.get("rules") != "completed" or statuses.get("verify") != "completed"
+    ):
+        raise ValueError("Не завершена коррекция текста.")
+    if (
+        risk in document.warnings
+        or risk in result.warnings
+        or any(
+            risk in stage.warnings
+            or (stage.name in {"rules", "sage", "qwen", "verify"} and stage.status not in {"completed", "skipped"})
+            for stage in result.stages
+        )
+    ):
+        raise ValueError("Не завершена коррекция текста.")
     unresolved = {"ocr_uncertain", "ocr_failed", "ocr_required"}
     if (
         unresolved.intersection(document.warnings)
@@ -172,10 +203,12 @@ class DocumentStore:
         """Сверяет результат с манифестом и оригиналом до регистрации редакции."""
         pages: set[int] = set()
         has_content = False
+        missing = False
 
         def observe(block: Block) -> None:
             """Отмечает страницы с извлечённым содержимым."""
-            nonlocal has_content
+            nonlocal has_content, missing
+            missing |= block.corrected_text is None
             _verify_readings(block)
             if _contains_text(block) or (document.actual_format != "pdf" and (block.raw_text.strip() or block.table)):
                 has_content = True
@@ -183,7 +216,7 @@ class DocumentStore:
                     pages.add(block.page_number)
 
         header, result, _ = read_artifact(stream, original, observe)
-        _verify_report(header, result)
+        _verify_report(header, result, missing_correction=missing)
         if (
             header.document_id != document.document_id
             or header.filename != document.filename
@@ -219,9 +252,12 @@ class DocumentStore:
             snapshot.seek(0)
             blocks = stack.enter_context(TemporaryFile())
             populated: set[int] = set()
+            missing = False
 
             def collect(block: Block) -> None:
                 """Раскладывает проверенный блок по представлениям для последующей обработки."""
+                nonlocal missing
+                missing |= block.corrected_text is None
                 _verify_readings(block)
                 if block.page_number and _contains_text(block):
                     populated.add(block.page_number)
@@ -238,7 +274,7 @@ class DocumentStore:
 
             with self._open(revision.original) as source:
                 document, result, _ = read_artifact(snapshot, source, collect)
-                _verify_report(document, result)
+                _verify_report(document, result, missing_correction=missing)
                 verify_pdf(source, document, result, populated)
             _check_header(document, revision)
             _line(files["quality"], warnings=document.warnings, result=result.model_dump())
@@ -290,15 +326,18 @@ class DocumentStore:
             # До выдачи первого блока проверяются в том числе чтения в конце документа.
             snapshot.seek(0)
             populated: set[int] = set()
+            missing = False
 
             def observe(block: Block) -> None:
                 """Сверяет чтения и учитывает страницы с содержимым."""
+                nonlocal missing
+                missing |= block.corrected_text is None
                 _verify_readings(block)
                 if block.page_number and _contains_text(block):
                     populated.add(block.page_number)
 
             _, result, _ = read_artifact(snapshot, source, observe)
-            _verify_report(header, result)
+            _verify_report(header, result, missing_correction=missing)
             verify_pdf(source, header, result, populated)
             source.seek(0)
             snapshot.seek(0)

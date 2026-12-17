@@ -11,6 +11,7 @@ minio==7.2.20
 psycopg2-binary==2.9.13
 pydantic==2.12.5
 pyjwt[crypto]==2.15.1
+pymorphy3==2.0.6
 pyotp==2.10.0
 pypdfium2==5.15.2
 python-multipart==0.0.33
