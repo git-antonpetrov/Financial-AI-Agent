@@ -86,10 +86,17 @@ class _Markup:
         self.column = self.skip = self.order = self.offset = 0
         self.in_cell = False
         self.active_table = False
+        self.list_ids: dict[int, str] = {}
 
     def _emit(self, kind, text, table=None):
         if text:
-            self.blocks.append(_block(self.order, kind, text, f"element:{self.offset}:{self.order}", table))
+            block = _block(self.order, kind, text, f"element:{self.offset}:{self.order}", table)
+            if kind == "list_item":
+                depth = len(self.stack)
+                parent = max((i for i in self.list_ids if i < depth), default=0)
+                block = block.model_copy(update={"parent_id": self.list_ids.get(parent)})
+                self.list_ids[depth] = block.block_id
+            self.blocks.append(block)
             self.order += 1
 
     def _flush(self):
@@ -169,7 +176,7 @@ class _Markup:
                     row=self.row,
                     column=self.column,
                     text="".join(self.fragments).strip(),
-                    header=name == "th",
+                    header=name == "th" or any(tag == "thead" for tag, _, _ in self.stack),
                     column_span=span,
                     row_span=height,
                 )
@@ -187,6 +194,7 @@ class _Markup:
                 self._emit("table", "\n".join(c.text for c in self.cells), table)
                 self.cells.clear()
             self.active_table = False
+        self.list_ids.pop(len(self.stack), None)
         self.stack.pop()
 
     def close(self) -> None:

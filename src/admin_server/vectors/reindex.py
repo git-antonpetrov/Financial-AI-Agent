@@ -3,12 +3,14 @@
 from collections.abc import Callable
 from hashlib import sha256
 from math import isfinite
+from tempfile import TemporaryFile
 from uuid import UUID
 
 from chromadb.api import ClientAPI
 from chromadb.api.models.Collection import Collection
 
 from src.document_processing import Block
+from src.document_processing.presentation import present
 
 if __package__:
     from ..core.document_store import DocumentStore
@@ -68,10 +70,9 @@ def reindex(
             metadata.clear()
             texts.clear()
 
-        def collect(block: Block) -> None:
+        def collect(block: Block, text: str) -> None:
             """Включает в открытые фильтры только служебные идентификаторы и номера страниц."""
-            text = index_text(block)
-            if not text:
+            if not index_text(block):
                 return
             item: dict[str, str | int] = {
                 "document_id": revision.document_id,
@@ -88,7 +89,14 @@ def reindex(
             if len(texts) == 32:
                 flush()
 
-        store.read(revision_id, result_id, collect)
+        with TemporaryFile() as blocks:
+
+            def spool(block: Block) -> None:
+                blocks.write(block.model_dump_json().encode() + b"\n")
+
+            store.read(revision_id, result_id, spool)
+            for view in present(blocks):
+                collect(view.block, view.search)
         flush()
         if not count or collection.count() != count:
             raise ValueError("Неполное или пустое поколение индекса.")

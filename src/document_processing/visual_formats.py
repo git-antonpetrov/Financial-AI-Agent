@@ -17,7 +17,7 @@ from .pdf import Page, ProblemArea
 from .preprocessing import Preparation
 from .pdf_analysis import OCR, analyze_page
 from .pdf_inventory import check_size, pdf_inventory, matches
-from .tables import Cell, Table
+from .pdf_tables import borderless, ruled
 
 _MAX_PAGES = 10_000
 _MAX_PIXELS = 50_000_000
@@ -163,17 +163,15 @@ def _raster(path: Path, fmt: str, spool: BinaryIO, ocr: OCR | None) -> _Output:
 
 def _tables(page) -> Iterator[tuple]:
     """Возвращает сетки с исходными координатами без повторного вывода их текста."""
-    for found in page.find_tables():
-        rows = found.extract()
-        if not rows or not rows[0]:
-            continue
-        if len(rows) * len(rows[0]) > 100_000:
-            raise _Rejected("Слишком большая таблица PDF.")
-        cells = tuple(
-            Cell(row=i, column=j, text=text or "") for i, row in enumerate(rows) for j, text in enumerate(row)
-        )
-        table = Table(rows=len(rows), columns=len(rows[0]), cells=cells)
-        yield found.bbox, table, "\n".join("\t".join(text or "" for text in row) for row in rows)
+    found = page.find_tables()
+    try:
+        for grid in found:
+            result = ruled(grid)
+            if result:
+                yield result
+        yield from borderless(page, [grid.bbox for grid in found])
+    except OverflowError as error:
+        raise _Rejected("Слишком большая таблица PDF.") from error
 
 
 def _text_kind(text: str, size: float, normal: float) -> str:
