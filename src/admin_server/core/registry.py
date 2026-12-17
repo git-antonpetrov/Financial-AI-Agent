@@ -12,6 +12,7 @@ from psycopg2.extensions import connection as Connection
 from psycopg2.extensions import cursor as Cursor
 
 from src.document_processing.contracts import Block, Result
+from src.document_processing.presentation import value
 
 
 @dataclass(frozen=True)
@@ -38,10 +39,9 @@ class Revision:
 
 def index_text(block: Block) -> str:
     """Выбирает текст одинаково для реестра и векторного индекса."""
-    for value in (block.corrected_text, block.normalized_text, block.raw_text):
-        if value is not None:
-            return value.strip()
-    return ""
+    if block.block_type in {"header", "footer"}:
+        return ""
+    return value(block) or ("\n".join(cell.text for cell in block.table.cells).strip() if block.table else "")
 
 
 def _lock(cur: Cursor, revision_id: str) -> None:

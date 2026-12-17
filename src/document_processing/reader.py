@@ -15,6 +15,7 @@ from .contracts import Block, Document, Result, Stage
 from .formats import MAX_SOURCE, detect_format
 from .pdf_analysis import OCR
 from .pipeline import write_artifact
+from .reading_order import structure
 
 _MAX_OUTPUT = 512 << 20
 _MAX_RSS = 1536 << 20
@@ -68,7 +69,8 @@ def _worker(source: Path, dest: Path, name: str, digest: str, identifier: str, o
             )
             stages.append(Stage(name="pdf_validation", status=state))
         with source.open("rb") as original, dest.open("wb") as output:
-            write_artifact(output, original, header, _bounded(blocks, output), Result(stages=tuple(stages)))
+            ordered = structure(blocks, pages)
+            write_artifact(output, original, header, _bounded(ordered, output), Result(stages=tuple(stages)))
     except Exception as exc:
         # Между процессами передаётся только имя класса ошибки, без произвольных данных парсера.
         dest.with_suffix(".error").write_text(type(exc).__name__, encoding="utf-8")

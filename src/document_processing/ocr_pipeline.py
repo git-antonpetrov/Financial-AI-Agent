@@ -194,41 +194,40 @@ def _table(engine, image, box: "Box", lines: list["Line"]) -> tuple[Table, str, 
 
     x, y, r, s = box
     patch = image[y:s, x:r]
-    xs, ys = grid(patch, engine.table(patch))
+    layout = grid(patch, engine.table(patch))
+    xs, ys = layout.xs, layout.ys
     cells = []
     chosen = []
-    rows = []
+    rows = [[""] * (len(xs) - 1) for _ in range(len(ys) - 1)]
     assigned = 0
-    for row, (b, d) in enumerate(zip(ys, ys[1:])):
-        values = []
-        for column, (a, c) in enumerate(zip(xs, xs[1:])):
-            located = [line for line in lines if _inside(line.box, (x + a, y + b, x + c, y + d))]
-            assigned += len(located)
-            if not located or any(line.uncertain for line in located):
-                again = read_lines(engine, patch[b:d, a:c])
-                if again:
-                    previous = " ".join(line.text for line in located)
-                    current = " ".join(line.text for line in again)
-                    if not previous or previous == current:
-                        located = [
-                            replace(
-                                line,
-                                box=(x + a + u, y + b + v, x + a + w, y + b + h),
-                                filters=("cell_crop",) + line.filters,
-                            )
-                            for line in again
-                            for u, v, w, h in [line.box]
-                        ]
-                    else:
-                        located = [
-                            replace(line, alternatives=(*line.alternatives, current), uncertain=True)
-                            for line in located
-                        ]
-            value = " ".join(line.text for line in located)
-            chosen.extend(located)
-            values.append(value)
-            cells.append(Cell(row=row, column=column, text=value))
-        rows.append("\t".join(values))
+    for column, row, last, end in layout.spans:
+        a, b, c, d = xs[column], ys[row], xs[last], ys[end]
+        located = [line for line in lines if _inside(line.box, (x + a, y + b, x + c, y + d))]
+        assigned += len(located)
+        if not located or any(line.uncertain for line in located):
+            again = read_lines(engine, patch[b:d, a:c])
+            if again:
+                previous = " ".join(line.text for line in located)
+                current = " ".join(line.text for line in again)
+                if not previous or previous == current:
+                    located = [
+                        replace(
+                            line,
+                            box=(x + a + u, y + b + v, x + a + w, y + b + h),
+                            filters=("cell_crop",) + line.filters,
+                        )
+                        for line in again
+                        for u, v, w, h in [line.box]
+                    ]
+                else:
+                    located = [
+                        replace(line, alternatives=(*line.alternatives, current), uncertain=True) for line in located
+                    ]
+        value = " ".join(line.text for line in located)
+        chosen.extend(located)
+        rows[row][column] = value
+        cells.append(Cell(row=row, column=column, row_span=end - row, column_span=last - column, text=value))
     if not chosen or assigned != len(lines):
         raise ValueError("Ячейки не покрывают текст таблицы")
-    return Table(rows=len(ys) - 1, columns=len(xs) - 1, cells=tuple(cells)), "\n".join(rows), chosen
+    text = "\n".join("\t".join(row) for row in rows)
+    return Table(rows=len(rows), columns=len(xs) - 1, cells=tuple(cells)), text, chosen

@@ -14,6 +14,7 @@ from minio.sse import SseCustomerKey, SseS3
 
 from src.document_processing import Block, Document, Result, read_artifact, source_sha256
 from src.document_processing.ocr import MIN_CONFIDENCE
+from src.document_processing.presentation import present
 
 from .pdf_publication import verify_pdf
 from .registry import Artifact, Registry, Revision
@@ -233,6 +234,16 @@ class DocumentStore:
                     corrected=block.corrected_text,
                     corrections=[entry.model_dump() for entry in block.corrections],
                 )
+                _line(files["quality"], id=block.block_id, confidence=block.confidence, flags=block.quality_flags)
+
+            with self._open(revision.original) as source:
+                document, result, _ = read_artifact(snapshot, source, collect)
+                _verify_report(document, result)
+                verify_pdf(source, document, result, populated)
+            _check_header(document, revision)
+            _line(files["quality"], warnings=document.warnings, result=result.model_dump())
+            for view in present(blocks):
+                block = view.block
                 _line(
                     files["structure"],
                     **block.model_dump(
@@ -246,19 +257,10 @@ class DocumentStore:
                             "readings",
                         }
                     ),
+                    markdown=view.markdown,
+                    search=view.search,
+                    related=view.related,
                 )
-                _line(files["quality"], id=block.block_id, confidence=block.confidence, flags=block.quality_flags)
-
-            with self._open(revision.original) as source:
-                document, result, _ = read_artifact(snapshot, source, collect)
-                _verify_report(document, result)
-                verify_pdf(source, document, result, populated)
-            _check_header(document, revision)
-            _line(files["quality"], warnings=document.warnings, result=result.model_dump())
-            _line(files["structure"], pages=[page.model_dump() for page in document.pages])
-            blocks.seek(0)
-            for line in blocks:
-                block = Block.model_validate_json(line)
                 if block.page_number and document.pages[block.page_number - 1].method in ("ocr", "mixed"):
                     _line(
                         files["ocr"],
@@ -267,6 +269,7 @@ class DocumentStore:
                         confidence=block.confidence,
                         readings=[item.model_dump() for item in block.readings],
                     )
+            _line(files["structure"], pages=[page.model_dump() for page in document.pages])
             artifacts = [self._put(prefix, kind, data) for kind, data in files.items()]
             blocks.seek(0)
             self.registry.save_result(

@@ -191,3 +191,40 @@ def run(
     server_encryption.register(document.model_copy(update={"document_id": str(uuid4())}), separate, BytesIO(original))
     with server_encryption.original(separate) as stored:
         assert stored.read() == original
+
+    import json
+    from src.document_processing.tables import Cell, Table
+
+    grid = Table(
+        rows=2,
+        columns=1,
+        cells=(Cell(row=0, column=0, text="Тариф, руб.", header=True), Cell(row=1, column=0, text="120¹")),
+    )
+    rows = [
+        Block(
+            block_id="grid",
+            reading_order=0,
+            page_number=1,
+            raw_text="Тариф, руб.\n120¹",
+            block_type="table",
+            table=grid,
+        ),
+        Block(block_id="note", reading_order=1, page_number=1, raw_text="¹ За месяц", block_type="footnote"),
+    ]
+    data = BytesIO()
+    write_artifact(data, BytesIO(original), document, rows, result)
+    data.seek(0)
+    structured = admin.save(revision, data)
+    artifact = next(a for a in admin.registry.artifacts(revision, structured) if a.kind == "structure")
+    with admin._open(artifact) as stream:
+        record = json.loads(stream.readline())
+    assert record["related"] == ["note"] and "| 120¹ |" in record["markdown"]
+    assert record["table"]["cells"][1]["text"] == "120¹"
+    assert record["search"] == "Тариф, руб.: 120¹\n¹ За месяц"
+
+    def verify_context(texts: list[str]) -> list[list[float]]:
+        assert texts == [record["search"], "¹ За месяц"]
+        return [[1.0, 0.5], [0.5, 1.0]]
+
+    reindex(chroma_client, vector, revision, verify_context)
+    assert published_collection(chroma_client, vector, revision).count() == 2
