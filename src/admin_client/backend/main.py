@@ -403,7 +403,7 @@ def validate_server_url(server_url: str) -> None:
     if hostname.lower() in allowed_hostnames:
         return
 
-    # Разрешенные корпоративные подсети (например, для внутренних VDS/on-premise серверов)
+    # Разрешенные корпоративные подсети (например, для внутренних VPS/on-premise серверов)
     enterprise_subnets_env = os.getenv("ENTERPRISE_SUBNETS", "")
     enterprise_networks = []
     if enterprise_subnets_env:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Скрипт первоначальной инициализации обязательных переменных окружения безопасности на сервере (VDS):
+Скрипт первоначальной инициализации обязательных переменных окружения безопасности на сервере (VPS):
 - Генерация 2048-битной RSA-пары для асимметричной подписи JWT (RS256);
 - Генерация 256-битного мастер-ключа шифрования Data at Rest (DATA_ENCRYPTION_KEY);
 - Генерация секрета 2FA TOTP (ADMIN_TOTP_SECRET);
@@ -311,7 +311,7 @@ def store_initial_admin_password(project_dir: str, password: str, explicit_path:
     return str(path)
 
 
-def setup_vds(
+def setup_vps(
     project_dir: str | None = None,
     initial_password_file: str | None = None,
     rag_client_cert_sha256: str | None = None,
@@ -549,4 +549,4 @@ def setup_vds(
 
 
 if __name__ == "__main__":
-    setup_vds()
+    setup_vps()

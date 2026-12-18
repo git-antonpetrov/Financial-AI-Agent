@@ -112,7 +112,7 @@ git_site merge --ff-only "$revision"
 while IFS=$'\t' read -r service target image backup; do
     docker image tag "$image" "$target"
 done < "$stage/images.tsv"
-.venv/bin/python scripts/deploy_vds_prod.py --skip-build --timeout 260
+.venv/bin/python scripts/deploy_vps_prod.py --skip-build --timeout 260
 
 for service in "${services[@]}"; do
     container=$("${live[@]}" ps --all --quiet "$service")

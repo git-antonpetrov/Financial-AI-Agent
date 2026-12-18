@@ -42,4 +42,4 @@ fi
 
 systemctl start fin-agent-storage.service
 systemctl start docker
-echo "[+] Том открыт, Docker запущен. Дальше: bash scripts/deploy_vds_prod.sh"
+echo "[+] Том открыт, Docker запущен. Дальше: bash scripts/deploy_vps_prod.sh"

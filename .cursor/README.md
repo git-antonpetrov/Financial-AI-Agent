@@ -6,4 +6,4 @@
 
 Профили в [`agents`](agents) соответствуют [профилям Codex](../.codex/agents) и [профилям Antigravity](../.gemini/agents). Для четырёх проверяющих включён `readonly`. Лиды и исполнители работают в пределах полномочий задачи. При изменении роли синхронизируй инструкции во всех трёх каталогах.
 
-Вложенные вызовы требуют Cursor 2.5 или новее и доступа к Task в текущем режиме. Сценарии и состав обеих команд описаны в [docs/agents.md](../docs/agents.md). [Документация Cursor](https://cursor.com/docs/subagents)
+Вложенные вызовы требуют Cursor 2.5 или новее и доступа к Task в текущем режиме. Сценарии и состав обеих команд описаны в [docs/development/agents.md](../docs/development/agents.md). [Документация Cursor](https://cursor.com/docs/subagents)

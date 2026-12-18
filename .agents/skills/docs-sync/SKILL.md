@@ -9,9 +9,9 @@ description: Сверка документации Financial-AI-Agent с код�
 
 - Сети, порты, протоколы — docs/security/network.md.
 - PKI, TLS и шифрование данных — части I и II docs/security/pki.md. Часть III описывает целевую модель HSM и аппаратного анклава.
-- VDS и workflow выпуска — docs/deploy/vds.md. Локальный Compose — docs/local.md.
-- Настройки окружения — docs/env.md, .env.example и фактическое чтение в коде.
-- Границы сервисов — docs/src.md.
-- Работа агентов — AGENTS.md для обязательных правил, docs/agents.md для объяснения сценариев. Описание роли сверяй с конфигурацией соответствующей среды.
+- VPS и workflow выпуска — docs/deploy/vps.md. Локальный Compose — docs/deploy/local.md.
+- Настройки окружения — docs/deploy/env.md, .env.example и фактическое чтение в коде.
+- Границы сервисов — docs/architecture/src.md.
+- Работа агентов — AGENTS.md для обязательных правил, docs/development/agents.md для объяснения сценариев. Описание роли сверяй с конфигурацией соответствующей среды.
 
 Открывай изменённые ссылки и проверяй команды в подходящей среде, когда это уместно. Для примеров используй фиктивные значения.

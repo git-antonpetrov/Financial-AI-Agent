@@ -1,28 +1,28 @@
 # Агентская разработка
 
-[AGENTS.md](../AGENTS.md) задаёт общие правила и критерии готовности. В [.agents/skills](../.agents/skills) лежат предметные инструкции. Постоянные роли хранятся в [.codex/agents](../.codex/agents) для Codex, [.cursor/agents](../.cursor/agents) для Cursor и [.gemini/agents](../.gemini/agents) для Antigravity. При изменении роли синхронизируй её описание и инструкции во всех трёх форматах. Личные настройки, черновики прогонов и секреты остаются вне общих инструкций.
+[AGENTS.md](../../AGENTS.md) задаёт общие правила и критерии готовности. В [.agents/skills](../../.agents/skills) лежат предметные инструкции. Постоянные роли хранятся в [.codex/agents](../../.codex/agents) для Codex, [.cursor/agents](../../.cursor/agents) для Cursor и [.gemini/agents](../../.gemini/agents) для Antigravity. При изменении роли синхронизируй её описание и инструкции во всех трёх форматах. Личные настройки, черновики прогонов и секреты остаются вне общих инструкций.
 
 ## Работа в разных средах
 
 | Среда | Как подключается проект |
 | --- | --- |
-| Antigravity | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. Манифест [`.agents/agents.json`](../.agents/agents.json) подключает роли из [`.gemini/agents`](../.gemini/agents). Детали входов, прав и проверки описаны в [`.gemini/README.md`](../.gemini/README.md). |
-| Codex | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. В доверенном проекте применяет [`.codex/config.toml`](../.codex/config.toml) и загружает роли из [`.codex/agents`](../.codex/agents). Детали описаны в [`.codex/README.md`](../.codex/README.md). |
-| Cursor | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. [Правило проекта](../.cursor/rules/project.mdc) подключает команды из [`.cursor/agents`](../.cursor/agents). Вложенные вызовы требуют Cursor 2.5 или новее и доступа к Task в текущем режиме. Детали описаны в [`.cursor/README.md`](../.cursor/README.md). |
+| Antigravity | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. Манифест [`.agents/agents.json`](../../.agents/agents.json) подключает роли из [`.gemini/agents`](../../.gemini/agents). Детали входов, прав и проверки описаны в [`.gemini/README.md`](../../.gemini/README.md). |
+| Codex | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. В доверенном проекте применяет [`.codex/config.toml`](../../.codex/config.toml) и загружает роли из [`.codex/agents`](../../.codex/agents). Детали описаны в [`.codex/README.md`](../../.codex/README.md). |
+| Cursor | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. [Правило проекта](../../.cursor/rules/project.mdc) подключает команды из [`.cursor/agents`](../../.cursor/agents). Вложенные вызовы требуют Cursor 2.5 или новее и доступа к Task в текущем режиме. Детали описаны в [`.cursor/README.md`](../../.cursor/README.md). |
 | Любая другая среда | Используй `AGENTS.md` как инструкцию проекта. Если навыки не обнаружены автоматически, открывай их по указанным в нём путям. |
 
 Проектный навык стиля называется `financial-ai-code-style`. Персональный `code-style` может быть установлен на той же машине и использоваться в других проектах.
 
 ## Команда разработки
 
-Основной агент передаёт критерии задачи [`dev-lead`](../.codex/agents/dev-lead.toml). Лид назначает одного исполнителя для задачи в одной области. Для межконтурной задачи он согласует контракт и владельцев общих файлов, запускает независимые части параллельно и проверяет стыки. Исполнители возвращают лиду изменения и результаты профильных проверок.
+Основной агент передаёт критерии задачи [`dev-lead`](../../.codex/agents/dev-lead.toml). Лид назначает одного исполнителя для задачи в одной области. Для межконтурной задачи он согласует контракт и владельцев общих файлов, запускает независимые части параллельно и проверяет стыки. Исполнители возвращают лиду изменения и результаты профильных проверок.
 
 | Разработчик | Ответственность | Профильные навыки |
 | --- | --- | --- |
-| [`backend-developer`](../.codex/agents/backend-developer.toml) | Python-рантайм агента и его инструменты, `src/admin_server` и `src/connectors`. Серверный API, RAG, данные, банк, инвестиции, цифровой рубль и воркеры. | `ledger` для денежных операций, `service-boundaries` для контрактов, `security-baseline` и `pki-and-tls` для доверия и TLS. |
-| [`desktop-developer`](../.codex/agents/desktop-developer.toml) | `src/admin_client`. WPF на .NET 10, IPC и локальный Python sidecar. | `desktop-client` для рабочего стола, `service-boundaries` для стыков с сервером, `security-baseline`, `pki-and-tls` и `secrets` по области изменения. |
-| [`platform-developer`](../.codex/agents/platform-developer.toml) | Compose, Caddy, PKI, шлюзы, CI, скрипты эксплуатации и выпуска. | `security-baseline`, `pki-and-tls` и `secrets` для границ доверия, `deploy` и `local-run` для разных сред, `dependencies` для образов и пакетов. |
-| [`enclave-developer`](../.codex/agents/enclave-developer.toml) | Манифест и шаблоны Gramine, сборка и запуск анклава, разрешения его файлов и сети, будущая аттестация. Первый этап использует `gramine-direct` на Linux с учебными данными. | `local-run` для запуска, `service-boundaries` для стыков, `security-baseline`, `pki-and-tls` и `secrets` для границы доверия. |
+| [`backend-developer`](../../.codex/agents/backend-developer.toml) | Python-рантайм агента и его инструменты, `src/admin_server` и `src/connectors`. Серверный API, RAG, данные, банк, инвестиции, цифровой рубль и воркеры. | `ledger` для денежных операций, `service-boundaries` для контрактов, `security-baseline` и `pki-and-tls` для доверия и TLS. |
+| [`desktop-developer`](../../.codex/agents/desktop-developer.toml) | `src/admin_client`. WPF на .NET 10, IPC и локальный Python sidecar. | `desktop-client` для рабочего стола, `service-boundaries` для стыков с сервером, `security-baseline`, `pki-and-tls` и `secrets` по области изменения. |
+| [`platform-developer`](../../.codex/agents/platform-developer.toml) | Compose, Caddy, PKI, шлюзы, CI, скрипты эксплуатации и выпуска. | `security-baseline`, `pki-and-tls` и `secrets` для границ доверия, `deploy` и `local-run` для разных сред, `dependencies` для образов и пакетов. |
+| [`enclave-developer`](../../.codex/agents/enclave-developer.toml) | Манифест и шаблоны Gramine, сборка и запуск анклава, разрешения его файлов и сети, будущая аттестация. Сейчас используется `gramine-direct` на Linux с учебными данными. | `local-run` для запуска, `service-boundaries` для стыков, `security-baseline`, `pki-and-tls` и `secrets` для границы доверия. |
 
 При разработке рантайма и анклава лид согласует контракт запуска между `backend-developer` и `enclave-developer`. Настройки манифеста и доступа принадлежат `enclave-developer`. Изменения общего периметра и инфраструктуры платформы проходят через `platform-developer` с назначением одного владельца каждого общего файла.
 
@@ -39,12 +39,12 @@
 | `code-reviewer` | Проверяет контракты и регрессии. В обычной работе получает diff и требования. В полном аудите проверяет текущий снимок без истории реализации. |
 | `bank-auditor` | Проверяет банк, инвестиции и цифровой рубль, включая подтверждения, повторную отправку, сверку статуса и контракты. |
 | `security-auditor` | Проверяет периметр и доверие запросам, PKI/TLS и криптографию, обращение с секретами. |
-| `deploy-auditor` | Сверяет документацию, скрипты VDS, workflow выпуска и критерии готовности. |
+| `deploy-auditor` | Сверяет документацию, скрипты VPS, workflow выпуска и критерии готовности. |
 | `test-author` | Добавляет целевой регрессионный тест по подтверждённому пробелу, если задача разрешает запись. |
 
 Лид назначает аудиторов по риску. При полном аудите он охватывает все области и при необходимости запускает сотрудников по очереди. Автор тестов подключается по конкретной находке. В пределах одного рабочего дерева лид разводит права записи по файлам и запускает итоговую проверку после окончания записи.
 
-[Настройка Codex](../.codex/config.toml) разрешает два уровня вложенности на механизме V1. Механизм V2 игнорирует параметр глубины. Фактическая параллельность зависит от среды. Если вложенные вызовы недоступны, лид выполняет доступную часть и сообщает, какие работы не делегировал.
+[Настройка Codex](../../.codex/config.toml) разрешает два уровня вложенности на механизме V1. Механизм V2 игнорирует параметр глубины. Фактическая параллельность зависит от среды. Если вложенные вызовы недоступны, лид выполняет доступную часть и сообщает, какие работы не делегировал.
 
 В Cursor у рецензента и трёх аудиторов включён `readonly`. В Codex нередактирование входит в инструкции этих ролей, а технические права наследуются от основной сессии. Для технической блокировки записи выбери режим только чтения в родительской сессии Codex. В Antigravity у `code-reviewer`, `bank-auditor`, `security-auditor` и `deploy-auditor` отключены инструменты записи и командной строки (`read_file`, `manage_task`, `search_web`, `send_message`), у `qa-lead` отключены `edit_file` и `write_file`, а ограничения на пути и `run_command` заданы инструкциями ролей; при недоступности `invoke_subagent` основной агент вызывает роли по плану лида и возвращает ему результаты для сводки. Проверки, которые создают кэш или артефакты, запускай в разрешённой изолированной среде, если исходное дерево должно остаться в режиме чтения. [Права субагентов Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents#approvals-and-sandbox-controls) · [Поля ролей Cursor](https://cursor.com/docs/subagents#configuration-fields) · [Субагенты Antigravity](https://antigravity.google/docs/subagents)
 

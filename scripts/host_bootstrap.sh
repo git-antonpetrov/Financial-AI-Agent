@@ -133,5 +133,5 @@ if [[ ! -d "${FIN_AGENT_APP_DIR}/.git" ]]; then
 fi
 echo "    Положите ключ GCP командой: sudo install -D -o 10001 -g 10001 -m 0400 <path/to/gcp-service-account.json> ${FIN_AGENT_APP_LINK}/data/gcp-service-account.json"
 echo "    Переподключитесь по SSH, чтобы применились группы docker и ${FIN_AGENT_GROUP}."
-echo "    Затем из клона: bash scripts/deploy_vds_prod.sh"
+echo "    Затем из клона: bash scripts/deploy_vps_prod.sh"
 echo "    После перезагрузки: sudo bash scripts/unlock_volumes.sh"

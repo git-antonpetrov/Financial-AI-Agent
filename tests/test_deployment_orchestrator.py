@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from scripts.setup_vds_security_env import setup_vds
-from scripts.deploy_vds_prod import find_docker_compose_cmd
+from scripts.setup_vps_security_env import setup_vps
+from scripts.deploy_vps_prod import find_docker_compose_cmd
 
 
-def test_setup_vds_security_env_creates_and_hardens_env(tmp_path):
+def test_setup_vps_security_env_creates_and_hardens_env(tmp_path):
     """
     Проверяет корректность инициализации переменных окружения и ключей:
     - генерация RSA пары для JWT подписи в оперативной памяти и запись в .env;
@@ -25,7 +25,7 @@ def test_setup_vds_security_env_creates_and_hardens_env(tmp_path):
     # Копируем .env.example во временную директорию
     shutil.copy(example_env, tmp_path / ".env.example")
 
-    info = setup_vds(str(tmp_path))
+    info = setup_vps(str(tmp_path))
     assert isinstance(info, dict)
 
     # 1. Проверяем генерацию RSA ключей в .env и отсутствие создания certs/ на хосте
@@ -56,18 +56,18 @@ def test_setup_vds_security_env_creates_and_hardens_env(tmp_path):
     assert "minio_secret_key_placeholder" not in env_content
 
 
-def test_deploy_vds_prod_bash_script_structure():
+def test_deploy_vps_prod_bash_script_structure():
     """Проверяет, что shell-вход только готовит интерпретатор и вызывает один оркестратор."""
     root_dir = Path(__file__).resolve().parent.parent
-    shell_path = root_dir / "scripts" / "deploy_vds_prod.sh"
-    python_path = root_dir / "scripts" / "deploy_vds_prod.py"
+    shell_path = root_dir / "scripts" / "deploy_vps_prod.sh"
+    python_path = root_dir / "scripts" / "deploy_vps_prod.py"
     content = shell_path.read_text(encoding="utf-8")
     program = python_path.read_text(encoding="utf-8")
 
     assert content.startswith("#!/usr/bin/env bash\n")
     assert "set -euo pipefail" in content
     assert "host-requirements.txt" in content
-    assert 'exec "${VENV}/bin/python" "${SCRIPT_DIR}/deploy_vds_prod.py" "$@"' in content
+    assert 'exec "${VENV}/bin/python" "${SCRIPT_DIR}/deploy_vps_prod.py" "$@"' in content
     assert "cryptsetup" not in content
     assert "aes-xts" in program
     assert "512" in program
@@ -80,16 +80,16 @@ def test_deploy_vds_prod_bash_script_structure():
     assert "sys.exit(1)" in program
 
 
-def test_deploy_vds_prod_python_orchestrator_no_docker(tmp_path, monkeypatch):
+def test_deploy_vps_prod_python_orchestrator_no_docker(tmp_path, monkeypatch):
     """
-    Проверяет выполнение сценария развертывания через Python скрипт deploy_vds_prod.py
+    Проверяет выполнение сценария развертывания через Python скрипт deploy_vps_prod.py
     в режиме --no-docker без запуска контейнеров (Strict Only-Docker Mode).
     """
     root_dir = Path(__file__).resolve().parent.parent
     example_env = root_dir / ".env.example"
     shutil.copy(example_env, tmp_path / ".env.example")
 
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
     monkeypatch.setattr(deploy_mod, "PROJECT_ROOT", tmp_path)
 
     # Запуск этапов подготовки без вызова Docker
@@ -115,11 +115,11 @@ def _env_value(content: str, key: str) -> str:
     raise AssertionError(f"Ключ {key} отсутствует")
 
 
-def test_setup_vds_quotes_new_bcrypt_hash_and_keeps_the_initial_password(tmp_path: Path) -> None:
+def test_setup_vps_quotes_new_bcrypt_hash_and_keeps_the_initial_password(tmp_path: Path) -> None:
     """Сохраняет сгенерированный bcrypt буквально и оставляет его при повторном запуске."""
     import bcrypt
 
-    setup_vds(str(tmp_path))
+    setup_vps(str(tmp_path))
     env_path = tmp_path / ".env"
     initial_file = tmp_path / ".secrets" / "initial_admin_password"
     password = initial_file.read_text(encoding="utf-8").strip()
@@ -127,13 +127,13 @@ def test_setup_vds_quotes_new_bcrypt_hash_and_keeps_the_initial_password(tmp_pat
     assert value.startswith("'$2b$") and value.endswith("'")
     assert bcrypt.checkpw(password.encode(), value[1:-1].encode())
 
-    report = setup_vds(str(tmp_path))
+    report = setup_vps(str(tmp_path))
     assert _env_value(env_path.read_text(encoding="utf-8"), "ADMIN_PASSWORD_HASH") == value
     assert initial_file.read_text(encoding="utf-8").strip() == password
     assert "INITIAL_ADMIN_PASSWORD" not in report
 
 
-def test_setup_vds_preserves_existing_bcrypt_hashes_as_compose_literals(tmp_path: Path) -> None:
+def test_setup_vps_preserves_existing_bcrypt_hashes_as_compose_literals(tmp_path: Path) -> None:
     """Сохраняет хеши трёх ролей при переводе прежних форматов к литералу Compose."""
     values = {
         "ADMIN_PASSWORD_HASH": "$2b$04$" + "A" * 53,
@@ -150,7 +150,7 @@ def test_setup_vds_preserves_existing_bcrypt_hashes_as_compose_literals(tmp_path
     )
 
     for _ in range(2):
-        report = setup_vds(str(tmp_path))
+        report = setup_vps(str(tmp_path))
         content = env_path.read_text(encoding="utf-8")
         for key, hash_value in values.items():
             assert _env_value(content, key) == f"'{hash_value}'"
@@ -182,7 +182,7 @@ def test_setup_keeps_random_secrets_and_fills_empty_mtls_subjects(tmp_path):
         encoding="utf-8",
     )
 
-    setup_vds(str(tmp_path))
+    setup_vps(str(tmp_path))
     first = (tmp_path / ".env").read_text(encoding="utf-8")
     assert f"MINIO_KMS_SECRET_KEY={good_kms}" in first
     assert "ALLOWED_MTLS_SUBJECTS=superadmin-workstation" in first
@@ -195,7 +195,7 @@ def test_setup_keeps_random_secrets_and_fills_empty_mtls_subjects(tmp_path):
     postgres_password = _env_value(first, "POSTGRES_PASSWORD")
     encryption_key = _env_value(first, "DATA_ENCRYPTION_KEY")
 
-    setup_vds(str(tmp_path))
+    setup_vps(str(tmp_path))
     second = (tmp_path / ".env").read_text(encoding="utf-8")
     assert f"MINIO_KMS_SECRET_KEY={good_kms}" in second
     assert _env_value(second, "POSTGRES_PASSWORD") == postgres_password
@@ -240,7 +240,7 @@ def test_allowed_mtls_subjects_use_issued_client_cn(tmp_path):
         encoding="utf-8",
     )
 
-    setup_vds(str(tmp_path))
+    setup_vps(str(tmp_path))
     content = (tmp_path / ".env").read_text(encoding="utf-8")
     assert "ALLOWED_MTLS_SUBJECTS=desk-workstation" in content
 
@@ -258,7 +258,7 @@ def test_custom_mtls_subjects_stay_untouched(tmp_path):
         + "\n",
         encoding="utf-8",
     )
-    setup_vds(str(tmp_path))
+    setup_vps(str(tmp_path))
     content = (tmp_path / ".env").read_text(encoding="utf-8")
     assert "ALLOWED_MTLS_SUBJECTS=custom-operator" in content
     assert "ALLOWED_MTLS_SUBJECTS=superadmin-workstation" not in content
@@ -266,7 +266,7 @@ def test_custom_mtls_subjects_stay_untouched(tmp_path):
 
 def test_luks_gate_rejects_plain_disk(monkeypatch):
     """Проверяет отказ запуска, если корень Docker лежит не на mapper LUKS."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -291,7 +291,7 @@ def test_luks_gate_rejects_plain_disk(monkeypatch):
 
 def test_luks_gate_accepts_open_mapper(monkeypatch):
     """Проверяет пропуск запуска, когда cryptsetup видит открытый LUKS."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -325,7 +325,7 @@ def test_luks_gate_accepts_open_mapper(monkeypatch):
 
 def test_luks_gate_accepts_other_mapper_name(monkeypatch):
     """Проверяет, что политика смотрит на шифр, а не на имя encrypted_docker_volumes."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -356,7 +356,7 @@ def test_luks_gate_accepts_other_mapper_name(monkeypatch):
 
 def test_luks_gate_rejects_weak_cipher(monkeypatch):
     """Проверяет отказ, если открытый LUKS использует не aes-xts или ключ короче 512 бит."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -388,7 +388,7 @@ def test_luks_gate_rejects_weak_cipher(monkeypatch):
 
 def test_luks_status_rejects_non_luks_and_non_xts():
     """Проверяет разбор текста cryptsetup без привязки к имени mapper."""
-    from scripts.deploy_vds_prod import evaluate_luks_status
+    from scripts.deploy_vps_prod import evaluate_luks_status
 
     accepted, reason = evaluate_luks_status(
         "type: LUKS1\ncipher: aes-xts-plain\nkeysize: 512 bits\n"
@@ -458,7 +458,7 @@ def test_luks_docker_config_places_fresh_image_store_under_data_root(tmp_path, f
 
 def test_luks_gate_rejects_closed_mapper(monkeypatch):
     """Проверяет отказ, если mapper есть, но cryptsetup не подтверждает открытый том."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -496,7 +496,7 @@ def test_luks_gate_rejects_closed_mapper(monkeypatch):
 )
 def test_run_deployment_requires_a_confirmed_classic_docker_store(tmp_path, monkeypatch, capsys, docker_info, reason):
     """Прерывает выпуск до записи окружения, если каталог слоёв Docker не подтверждён."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     def fake_command(args):
         """Возвращает ответ Docker и фиксирует преждевременный переход к проверке LUKS."""
@@ -517,7 +517,7 @@ def test_run_deployment_stops_before_compose_up_without_luks(tmp_path, monkeypat
     """Проверяет, что docker compose up не стартует без открытого LUKS."""
     root_dir = Path(__file__).resolve().parent.parent
     shutil.copy(root_dir / ".env.example", tmp_path / ".env.example")
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     monkeypatch.setattr(deploy_mod, "PROJECT_ROOT", tmp_path)
 
@@ -548,7 +548,7 @@ def test_run_deployment_stops_before_compose_up_without_luks(tmp_path, monkeypat
 
 def test_container_ready_requires_healthy_when_healthcheck_exists():
     """Проверяет, что running не подменяет неготовый healthcheck."""
-    from scripts.deploy_vds_prod import container_is_ready, deployment_succeeded
+    from scripts.deploy_vps_prod import container_is_ready, deployment_succeeded
 
     assert container_is_ready("health:healthy") is True
     assert container_is_ready("health:starting") is False
@@ -559,14 +559,14 @@ def test_container_ready_requires_healthy_when_healthcheck_exists():
     assert deployment_succeeded({"api": "health:healthy", "worker": "state:running"}, edge_ok=True) is True
 
 
-def test_setup_vds_does_not_print_admin_password(tmp_path, capsys):
+def test_setup_vps_does_not_print_admin_password(tmp_path, capsys):
     """Проверяет, что первичный пароль попадает в файл и не попадает в журнал."""
     pytest.importorskip("bcrypt")
     pytest.importorskip("cryptography")
     root_dir = Path(__file__).resolve().parent.parent
     shutil.copy(root_dir / ".env.example", tmp_path / ".env.example")
 
-    setup_vds(str(tmp_path))
+    setup_vps(str(tmp_path))
     captured = capsys.readouterr()
     secret_file = tmp_path / ".secrets" / "initial_admin_password"
     assert secret_file.is_file()
@@ -592,7 +592,7 @@ def test_qr_html_stays_out_of_tracked_tree(tmp_path):
 
 def test_project_must_share_mount_with_docker(monkeypatch):
     """Проверяет отказ, если репозиторий лежит не на томе Docker."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     def fake_mount(path: str) -> str:
         if path.endswith("repo"):
@@ -604,7 +604,7 @@ def test_project_must_share_mount_with_docker(monkeypatch):
         deploy_mod.assert_project_on_mount("/srv/repo", "/mnt/fin_agent_encrypted_volumes")
 
 
-def test_setup_vds_populates_runtime_defaults_and_rag_sha_without_worker_secrets(tmp_path):
+def test_setup_vps_populates_runtime_defaults_and_rag_sha_without_worker_secrets(tmp_path):
     """Проверяет параметры рантайма, отпечаток RAG и отсутствие секретов Workers в новом окружении."""
     pytest.importorskip("bcrypt")
     pytest.importorskip("cryptography")
@@ -612,7 +612,7 @@ def test_setup_vds_populates_runtime_defaults_and_rag_sha_without_worker_secrets
     shutil.copy(root_dir / ".env.example", tmp_path / ".env.example")
 
     sha_value = "a" * 64
-    info = setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
+    info = setup_vps(str(tmp_path), rag_client_cert_sha256=sha_value)
     content = (tmp_path / ".env").read_text(encoding="utf-8")
 
     for variable in ("VERTEX_BASE_URL", "GATEWAY_SECRET", "TAVILY_API_KEY", "TAVILY_BASE_URL"):
@@ -636,14 +636,14 @@ def test_setup_vds_populates_runtime_defaults_and_rag_sha_without_worker_secrets
     old = [line for line in content.splitlines() if line.partition("=")[0] not in (*added, "POSTGRES_DB")]
     old.extend(("POSTGRES_DB=custom_admin", "AGENT_RUNTIME_STATE_DB=/app/var/agent_runtime.db"))
     env_file.write_text("\n".join(old) + "\n", encoding="utf-8")
-    setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
+    setup_vps(str(tmp_path), rag_client_cert_sha256=sha_value)
     migrated = env_file.read_text(encoding="utf-8")
     for key in ("POSTGRES_PASSWORD", "REDIS_PASSWORD"):
         assert _env_value(migrated, key) == _env_value(content, key)
     keys = (*added, "POSTGRES_PASSWORD", "REDIS_PASSWORD")
     values = [_env_value(migrated, key) for key in keys]
     assert all(values) and len(set(values)) == len(keys)
-    setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
+    setup_vps(str(tmp_path), rag_client_cert_sha256=sha_value)
     restarted = env_file.read_text(encoding="utf-8")
     assert [_env_value(restarted, key) for key in keys] == values
     assert "AGENT_RUNTIME_STATE_DB=" not in restarted
@@ -653,13 +653,13 @@ def test_setup_vds_populates_runtime_defaults_and_rag_sha_without_worker_secrets
     custom_state = restarted + "\nAGENT_RUNTIME_STATE_DB=/custom/runtime.db\n"
     env_file.write_text(custom_state, encoding="utf-8")
     with pytest.raises(ValueError, match="AGENT_RUNTIME_STATE_DB"):
-        setup_vds(str(tmp_path), rag_client_cert_sha256=sha_value)
+        setup_vps(str(tmp_path), rag_client_cert_sha256=sha_value)
     assert env_file.read_text(encoding="utf-8") == custom_state
 
 
 def test_luks_gate_accepts_non_root_open_mapper_via_sysfs(monkeypatch):
     """Проверяет fallback через sysfs, если cryptsetup недоступен без прав root."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -682,7 +682,7 @@ def test_luks_gate_accepts_non_root_open_mapper_via_sysfs(monkeypatch):
 def test_require_gcp_service_account_posix_uid_10001_rules(tmp_path, monkeypatch):
     """Проверяет правила владельца и прав ключа GCP для контейнеров uid/gid 10001."""
     import stat
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -731,7 +731,7 @@ def test_require_gcp_service_account_posix_uid_10001_rules(tmp_path, monkeypatch
 
 def test_critical_services_and_sync_rag_client_cert_sha256(tmp_path, monkeypatch):
     """Проверяет наличие agent-runtime в CRITICAL_SERVICES и автосинхронизацию отпечатка RAG."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     assert "agent-runtime" in deploy_mod.CRITICAL_SERVICES
     assert deploy_mod.SERVICE_ALIASES["agent-runtime"] == "agent-runtime"
@@ -774,7 +774,7 @@ def test_critical_services_and_sync_rag_client_cert_sha256(tmp_path, monkeypatch
 
 def test_query_cryptsetup_status_tries_sbin_after_sudo_name_fails(monkeypatch):
     """Проверяет, что при ошибке sudo -n cryptsetup проверяются пути /usr/sbin/cryptsetup и /sbin/cryptsetup."""
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     attempted: list[list[str]] = []
 
@@ -806,17 +806,17 @@ def test_query_cryptsetup_status_tries_sbin_after_sudo_name_fails(monkeypatch):
 
 
 def test_gcp_install_hint_uses_dash_d_and_matches_host_bootstrap_and_docs(tmp_path, monkeypatch, capsys):
-    """Проверяет согласованность флага install -D и прав 10001:10001 в оркестраторе, host_bootstrap.sh и vds.md."""
+    """Проверяет согласованность флага install -D и прав 10001:10001 в оркестраторе, host_bootstrap.sh и vps.md."""
     import stat
-    import scripts.deploy_vds_prod as deploy_mod
+    import scripts.deploy_vps_prod as deploy_mod
 
     root_dir = Path(__file__).resolve().parent.parent
     host_bootstrap = (root_dir / "scripts" / "host_bootstrap.sh").read_text(encoding="utf-8")
-    vds_doc = (root_dir / "docs" / "deploy" / "vds.md").read_text(encoding="utf-8")
+    vps_doc = (root_dir / "docs" / "deploy" / "vps.md").read_text(encoding="utf-8")
 
     expected_cmd = "sudo install -D -o 10001 -g 10001 -m 0400"
     assert expected_cmd in host_bootstrap
-    assert vds_doc.count(expected_cmd) >= 2
+    assert vps_doc.count(expected_cmd) >= 2
     assert "chown 10001:10001" in host_bootstrap
     assert "chmod 0400" in host_bootstrap
     assert "chmod 755" in host_bootstrap
@@ -858,7 +858,7 @@ def test_gcp_install_hint_uses_dash_d_and_matches_host_bootstrap_and_docs(tmp_pa
     assert expected_cmd in out
 
 
-def test_setup_vds_fills_empty_admin_domains_and_preserves_custom_domains(tmp_path: Path) -> None:
+def test_setup_vps_fills_empty_admin_domains_and_preserves_custom_domains(tmp_path: Path) -> None:
     """Проверяет заполнение пустых доменов дефолтами и сохранение уже заданных доменов."""
     pytest.importorskip("bcrypt")
     pytest.importorskip("cryptography")
@@ -877,7 +877,7 @@ def test_setup_vds_fills_empty_admin_domains_and_preserves_custom_domains(tmp_pa
         encoding="utf-8",
     )
 
-    setup_vds(str(tmp_path))
+    setup_vps(str(tmp_path))
     content_default = env_path.read_text(encoding="utf-8")
     assert _env_value(content_default, "ADMIN_DOMAIN") == "admin.fin-ai-agent.ru"
     assert _env_value(content_default, "ADMIN_LOCAL_DOMAIN") == "admin.fin-ai-agent.local"
@@ -898,19 +898,19 @@ def test_setup_vds_fills_empty_admin_domains_and_preserves_custom_domains(tmp_pa
         encoding="utf-8",
     )
 
-    setup_vds(str(custom_dir))
-    setup_vds(str(custom_dir))
+    setup_vps(str(custom_dir))
+    setup_vps(str(custom_dir))
     content_custom = custom_env.read_text(encoding="utf-8")
     assert _env_value(content_custom, "ADMIN_DOMAIN") == "admin.finance-ai.site"
     assert _env_value(content_custom, "ADMIN_LOCAL_DOMAIN") == "intranet.finance-ai.local"
 
 
 @pytest.mark.parametrize("setting", ["ADMIN_DOMAIN=https://admin.example.com", "CORS_ALLOWED_ORIGINS=*"])
-def test_setup_vds_rejects_invalid_admin_origins_before_writing(tmp_path: Path, setting: str) -> None:
+def test_setup_vps_rejects_invalid_admin_origins_before_writing(tmp_path: Path, setting: str) -> None:
     """Отклоняет неверное имя или CORS origin до записи окружения."""
     env_path = tmp_path / ".env"
     env_path.write_text(f"{setting}\n", encoding="utf-8")
     with pytest.raises(ValueError):
-        setup_vds(str(tmp_path))
+        setup_vps(str(tmp_path))
     assert env_path.read_text(encoding="utf-8") == f"{setting}\n"
     assert not (tmp_path / ".secrets").exists()

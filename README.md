@@ -4,10 +4,11 @@ Financial AI Agent объединяет рантайм на LangGraph, обра�
 
 ## Запуск и устройство
 
-- [Локальная среда](docs/local.md) и [переменные окружения](docs/env.md)
-- [Ядро и CLI](docs/runtime.md), [подписанный API](docs/runtime-api.md) и [защита данных](docs/privacy.md)
-- [Подключение инструментов без пересборки ядра](docs/connectors.md)
-- [Хранилища и переход с предыдущей версии](docs/storage.md)
-- [Сеть](docs/security/network.md), [PKI](docs/security/pki.md) и [выпуск на сервере](docs/deploy/vds.md)
+- [Документация](docs/README.md): [локальная среда](docs/deploy/local.md) и [переменные окружения](docs/deploy/env.md)
+- [Ядро и CLI](docs/architecture/runtime.md), [подписанный API](docs/architecture/runtime-api.md) и [защита данных](docs/security/privacy.md)
+- [RAG и обработка документов](docs/rag/rag.md)
+- [Подключение инструментов без пересборки ядра](docs/architecture/connectors.md)
+- [Хранилища и резервное копирование](docs/architecture/storage.md)
+- [Сеть](docs/security/network.md), [PKI](docs/security/pki.md) и [выпуск на VPS](docs/deploy/vps.md)
 
-В текущей поставке отсутствуют банковские симуляторы, реальные банковские драйверы, пользовательский сервер и Wallet. Ядро запускается в [Gramine Direct](docs/gramine.md) на Linux x86-64. Аппаратная изоляция SGX и аттестация пока не подключены.
+В текущей поставке отсутствуют банковские симуляторы, реальные банковские драйверы, пользовательский сервер и Wallet. Ядро запускается в [Gramine Direct](docs/architecture/gramine.md) на Linux x86-64. Аппаратная изоляция SGX и аттестация пока не подключены.

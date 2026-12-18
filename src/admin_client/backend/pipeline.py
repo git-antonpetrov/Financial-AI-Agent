@@ -69,7 +69,7 @@ class DocumentPipeline:
         Инициализирует экземпляр пайплайна с параметрами подключения к серверу по mTLS.
 
         Аргументы:
-            server_url: Базовый URL сервера, например https://api.my-vds.com.
+            server_url: Базовый URL сервера, например https://api.my-vps.com.
             admin_token: JWT администратора для авторизации запросов.
             ca_cert_path: Путь к доверенному корневому сертификату ca.crt.
             client_cert_path: Путь к клиентскому сертификату mTLS admin_client.crt.

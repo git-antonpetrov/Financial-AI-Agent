@@ -7,7 +7,7 @@
 | Компонент | Путь | Как загружается в Antigravity |
 | --- | --- | --- |
 | Правила проекта | [`AGENTS.md`](../AGENTS.md) | Автоматически как постоянное правило рабочей области (`always_on`). |
-| Проектные навыки | [`.agents/skills/*/SKILL.md`](../.agents/skills) | Автоматически (13 навыков в одном источнике без дублирования). |
+| Проектные навыки | [`.agents/skills/*/SKILL.md`](../.agents/skills) | Автоматически (14 навыков в одном источнике без дублирования). |
 | Манифест субагентов | [`.agents/agents.json`](../.agents/agents.json) | Подключает каталог `.gemini/agents` к стандартному обнаружению. |
 | Профили субагентов | [`.gemini/agents/*.md`](agents) | 11 ролей в Markdown с YAML frontmatter, согласованных с `.codex/agents` и `.cursor/agents`. |
 
@@ -22,7 +22,7 @@
 
 ## Команды и маршрутизация
 
-Сохранена иерархия из [AGENTS.md](../AGENTS.md) и [docs/agents.md](../docs/agents.md):
+Сохранена иерархия из [AGENTS.md](../AGENTS.md) и [docs/development/agents.md](../docs/development/agents.md):
 
 - **Разработка:** `основной агент → dev-lead → {backend-developer, desktop-developer, platform-developer, enclave-developer}`.
 - **QA:** `основной агент → qa-lead → {code-reviewer, bank-auditor, security-auditor, deploy-auditor, test-author}`.
@@ -48,9 +48,9 @@ Antigravity App v2.36.0 поддерживает вложенную делега
 1. Открой корень `Financial-AI-Agent` как активный проект в Antigravity App (**Settings > Projects > Financial AI Agent > Customizations**).
 2. Убедись, что отображаются:
    - **Rules:** `user_global` и проектный `AGENTS.md`.
-   - **Skills:** 13 проектных навыков из `.agents/skills` и глобальные `code-style`, `tech-stack`, `test-writer`.
+   - **Skills:** 14 проектных навыков из `.agents/skills` и глобальные `code-style`, `tech-stack`, `test-writer`.
    - **Custom Agents:** все 11 ролей (`dev-lead`, `backend-developer`, `desktop-developer`, `platform-developer`, `enclave-developer`, `qa-lead`, `code-reviewer`, `bank-auditor`, `security-auditor`, `deploy-auditor`, `test-author`).
    - **Plugins / MCP:** `GitHub MCP` (и `Cloudflare` после установки из Marketplace) в **Customizations > Installed**.
 3. Проведи два пробных вызова без записи в код:
-   - «Попроси `dev-lead` через `backend-developer` в режиме только чтения проверить контракт в `tests/test_requirements_alignment.py` и `docs/src.md`».
+   - «Попроси `dev-lead` через `backend-developer` в режиме только чтения проверить контракт в `tests/test_requirements_alignment.py` и `docs/architecture/src.md`».
    - «Попроси `qa-lead` через `code-reviewer` в режиме только чтения проверить `.agents/agents.json` и `.gemini/agents/code-reviewer.md`».

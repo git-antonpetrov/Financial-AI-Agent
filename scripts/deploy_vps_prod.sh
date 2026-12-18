@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Создаёт виртуальное окружение хоста и передаёт запуск оркестратору Python.
-# Политика LUKS, секретов и healthcheck живёт в scripts/deploy_vds_prod.py.
+# Политика LUKS, секретов и healthcheck живёт в scripts/deploy_vps_prod.py.
 
 set -euo pipefail
 
@@ -20,4 +20,4 @@ fi
 
 "${VENV}/bin/python" -m pip install --upgrade pip
 "${VENV}/bin/python" -m pip install -r "${SCRIPT_DIR}/host-requirements.txt"
-exec "${VENV}/bin/python" "${SCRIPT_DIR}/deploy_vds_prod.py" "$@"
+exec "${VENV}/bin/python" "${SCRIPT_DIR}/deploy_vps_prod.py" "$@"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Поднимает боевой контур на VDS после того, как проект уже лежит на открытом LUKS.
+"""Поднимает боевой контур на VPS после того, как проект уже лежит на открытом LUKS.
 
 Секреты пишет в .env и не печатает. Сертификаты PKI выпускает контейнер root-ca,
 а не хостовый каталог certs.
@@ -28,7 +28,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from setup_vds_security_env import setup_vds, upsert_env_value  # noqa: E402
+from setup_vps_security_env import setup_vps, upsert_env_value  # noqa: E402
 
 CONTAINER_UID = 10001
 CONTAINER_GID = 10001
@@ -224,7 +224,7 @@ def _read_docker_storage_root(docker_bin: str) -> str:
                 print(
                     "[-] Docker использует отдельное хранилище образов containerd вне проверки data-root. "
                     "Выпуск требует классическое хранилище на LUKS. "
-                    "См. docs/deploy/vds.md перед сменой драйвера."
+                    "См. docs/deploy/vps.md перед сменой драйвера."
                 )
                 sys.exit(1)
             return root
@@ -716,7 +716,7 @@ def run_deployment(skip_build: bool = False, no_docker: bool = False, timeout: i
         этот диск уже является открытым LUKS-томом.
     """
     print("=" * 78)
-    print("    FINANCIAL AI AGENT — РАЗВЁРТЫВАНИЕ НА VDS")
+    print("    FINANCIAL AI AGENT — РАЗВЁРТЫВАНИЕ НА VPS")
     print("=" * 78)
 
     if not no_docker:
@@ -728,7 +728,7 @@ def run_deployment(skip_build: bool = False, no_docker: bool = False, timeout: i
 
     print("\n[2/4] Секреты окружения и устаревшие хостовые ключи...")
     remove_legacy_host_certs(PROJECT_ROOT)
-    sec_info = setup_vds(str(PROJECT_ROOT))
+    sec_info = setup_vps(str(PROJECT_ROOT))
     print(f"      Инициализировано параметров: {len(sec_info)}")
     if no_docker:
         print("\n[+] Флаг --no-docker установлен. Конфигурация .env готова, запуск Docker пропущен.")
@@ -810,7 +810,7 @@ def run_deployment(skip_build: bool = False, no_docker: bool = False, timeout: i
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Zero-Trust VDS Production Deployment Orchestrator")
+    parser = argparse.ArgumentParser(description="Zero-Trust VPS Production Deployment Orchestrator")
     parser.add_argument("--skip-build", action="store_true", help="Пропустить сборку Docker образов")
     parser.add_argument(
         "--no-docker",
