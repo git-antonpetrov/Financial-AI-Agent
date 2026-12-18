@@ -16,6 +16,7 @@ from .ocr import Retry
 from .pdf import Page, ProblemArea
 from .preprocessing import Preparation
 from .pdf_analysis import OCR, analyze_page
+from .progress import mark
 from .pdf_inventory import check_size, pdf_inventory, matches
 from .pdf_tables import borderless, ruled
 
@@ -89,6 +90,7 @@ def _raster(path: Path, fmt: str, spool: BinaryIO, ocr: OCR | None) -> _Output:
                 buffer = BytesIO()
                 frame.save(buffer, format="PNG")
                 found = []
+                mark("ocr")
                 for item in ocr(buffer.getvalue(), number, box):
                     item = Block.model_validate(item)
                     if item.page_number != number or not item.bounding_box or len(found) >= 10000:

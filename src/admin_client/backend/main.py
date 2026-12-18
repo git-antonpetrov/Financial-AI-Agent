@@ -355,7 +355,6 @@ def run_pipeline(
             client_key_path=client_key_path or None,
             use_zero_trust=use_zero_trust,
         )
-        pipeline.set_progress_callback(progress_callback)
 
         result = workstation_api.upload(pipeline, Path(file_path).resolve(), job_id, progress_callback)
 
@@ -513,6 +512,74 @@ def _dashboard_report(
 def local_monitoring() -> dict:
     """Читает диагностический снимок вне цикла событий локального сервера."""
     return _dashboard_report("/api/monitoring")
+
+
+class ServerLimit(BaseModel):
+    """Проверяет значение общего допуска."""
+
+    limit: int = Field(strict=True, ge=1, le=32)
+
+
+def _registry_request(method: str, path: str, **options) -> requests.Response:
+    """Скрывает детали отказа."""
+    try:
+        return get_remote_client().document_request(method, "/api/documents/" + path, **options)
+    except SessionExpiredError:
+        raise HTTPException(401, "Session expired") from None
+    except requests.HTTPError as exc:
+        code = exc.response.status_code if exc.response is not None else 502
+        raise HTTPException(code, "Document operation unavailable") from None
+    except (RemoteClientError, requests.RequestException, ValueError):
+        raise HTTPException(502, "Document operation unavailable") from None
+
+
+@app.get("/api/local/documents/processing-limit")
+def get_processing_limit() -> dict:
+    """Читает подтверждённый сервером допуск."""
+    return _registry_request("GET", "processing-limit").json()
+
+
+@app.post("/api/local/documents/processing-limit")
+def set_processing_limit(value: ServerLimit) -> dict:
+    """Меняет лимит для всех администраторов."""
+    return _registry_request("PUT", "processing-limit", json=value.model_dump()).json()
+
+
+@app.get("/api/local/documents/registry")
+def registry_page(limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0)) -> dict:
+    """Запрашивает страницу редакций."""
+    return _registry_request("GET", "registry", params={"limit": limit, "offset": offset}).json()
+
+
+@app.get("/api/local/documents/registry/{revision}")
+def registry_entry(revision: uuid.UUID) -> dict:
+    """Получает карточку редакции."""
+    return _registry_request("GET", f"registry/{revision}").json()
+
+
+@app.get("/api/local/documents/registry/{revision}/status")
+def registry_progress(revision: uuid.UUID) -> dict:
+    """Читает стадию обработки и статус публикации."""
+    return _registry_request("GET", f"registry/{revision}/status").json()
+
+
+@app.get("/api/local/documents/registry/{revision}/original")
+def registry_original(revision: uuid.UUID) -> StreamingResponse:
+    """Передаёт оригинал потоком без заголовков сервера."""
+    from starlette.background import BackgroundTask
+
+    response = _registry_request("GET", f"registry/{revision}/original", stream=True)
+    return StreamingResponse(
+        response.iter_content(65536), media_type="application/octet-stream", background=BackgroundTask(response.close),
+    )
+
+
+@app.post("/api/local/documents/registry/{revision}/{action}")
+def registry_action(revision: uuid.UUID, action: str) -> dict:
+    """Разрешает только обработку и переиндексацию."""
+    if action not in {"reprocess", "reindex"}:
+        raise HTTPException(404)
+    return _registry_request("POST", f"registry/{revision}/{action}").json()
 
 
 _DOCUMENT_STATUS = "^(|checking|processing|completed|error|repealed|old_version)$"

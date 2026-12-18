@@ -57,9 +57,20 @@ internal static class Program
         if (!stub.LoggedIn || !stub.Renewed) throw new InvalidOperationException("Login or renewal failed");
         Click(window, "Настройки");
         if (Descendants(window).OfType<RadioButton>().Single(b => b.Content as string == "На этом компьютере").IsChecked != true
-            || Descendants(window).OfType<TextBox>().Single(b => AutomationProperties.GetName(b).StartsWith("Одновременно")).Text != "2"
+            || Descendants(window).OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Одновременно на этом компьютере").Text != "2"
             || Descendants(window).OfType<ComboBox>().Single().SelectedIndex != 2)
             throw new InvalidOperationException("Lost workstation settings");
+        TextBox ServerLimit() => Descendants(window).OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b) == "Одновременно на сервере");
+        if (ServerLimit().Text != "1") throw new InvalidOperationException("Invalid server default");
+        ServerLimit().Text = "2.5";
+        Click(window, "Сохранить на сервере");
+        Expect(window, "Укажи число файлов от 1 до 32.");
+        ServerLimit().Text = "3";
+        Click(window, "Сохранить на сервере");
+        Click(window, "Домой");
+        Click(window, "Настройки");
+        if (ServerLimit().Text != "3") throw new InvalidOperationException("Lost server setting");
         Click(window, "Домой");
         Expect(window, "Активные диалоги");
         foreach (string name in new[] { "RAG", "Bank", "Invest", "Digital", "Analytics" })
@@ -124,7 +135,7 @@ internal static class Program
         RadioButton Option(string label) => Descendants(window).OfType<RadioButton>()
             .Single(b => b.Content as string == label);
         TextBox Limit() => Descendants(window).OfType<TextBox>()
-            .Single(b => AutomationProperties.GetName(b).StartsWith("Одновременно"));
+            .Single(b => AutomationProperties.GetName(b) == "Одновременно на этом компьютере");
         ComboBox Models() => Descendants(window).OfType<ComboBox>().Single();
 
         Expect(window, "Рекомендуется — На сервере");
@@ -254,6 +265,16 @@ internal static class Program
         Expect(window, "Нет записей");
         Click(window, "Ошибка");
         Expect(window, "Нет записей");
+        Click(window, "Редакции");
+        Expect(window, "Договор.pdf");
+        Click(window, "Карточка");
+        Expect(window, "Показана только часть документа. Чтобы получить полный файл, нажми «Сохранить оригинал».");
+        if (!Descendants(window).OfType<Expander>().Any(e => e.Header as string == "Замечания"))
+            throw new InvalidOperationException("Missing document details");
+        Click(window, "Повторить обработку");
+        Expect(window, "Принято в очередь. Обнови карточку для проверки.");
+        Click(window, "Переиндексировать");
+        Expect(window, "Принято в очередь. Обнови карточку для проверки.");
         Click(window, "История RAG");
         Expect(window, "Основание   Изменение регламента");
         Capture(window, output, "history");
@@ -525,6 +546,7 @@ internal static class Program
         public int UploadCount { get; private set; }
         public bool Configured { get; private set; }
         public bool Installed { get; private set; }
+        private int serverLimit = 1;
         private string location = "server";
         public TaskCompletionSource Complete { get; } = new();
 
@@ -538,6 +560,14 @@ internal static class Program
             string result;
             switch ($"{request.Method} {uri.PathAndQuery}")
             {
+                case "POST /api/local/documents/processing-limit":
+                    serverLimit = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token))
+                        .GetProperty("limit").GetInt32();
+                    if (!LoggedIn || serverLimit != 3) InvalidRequest = true;
+                    goto case "GET /api/local/documents/processing-limit";
+                case "GET /api/local/documents/processing-limit":
+                    result = JsonSerializer.Serialize(new { limit = serverLimit });
+                    break;
                 case "POST /api/local/workstation":
                     var settings = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
                     if (settings.GetProperty("model").GetString() != "qwen2.5-7b"
@@ -603,6 +633,21 @@ internal static class Program
                     if (search.GetProperty("q").GetString() != string.Concat(Enumerable.Repeat("Тарифы", 15)))
                         InvalidRequest = true;
                     result = """{"total":0,"items":[]}""";
+                    break;
+                case "GET /api/local/documents/registry?limit=20&offset=0":
+                case "GET /api/local/documents/registry/12345678-1234-1234-1234-123456789abc":
+                    var revision = new
+                    {
+                        revision_id = "12345678-1234-1234-1234-123456789abc", filename = "Договор.pdf",
+                        stage = "publication", publication = "published", legal_status = "applicable",
+                        text = "Договор", truncated = true, issues = new[] { "Проверить" }
+                    };
+                    result = uri.Query == "" ? JsonSerializer.Serialize(revision)
+                        : JsonSerializer.Serialize(new { total = 1, items = new[] { revision } });
+                    break;
+                case "POST /api/local/documents/registry/12345678-1234-1234-1234-123456789abc/reprocess":
+                case "POST /api/local/documents/registry/12345678-1234-1234-1234-123456789abc/reindex":
+                    result = """{"status":"queued"}""";
                     break;
                 case "GET /api/local/documents/history?limit=20&offset=0":
                     result = """

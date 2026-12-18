@@ -1,5 +1,6 @@
 """Завершает обработку одной редакции до передачи в индексатор."""
 
+from collections.abc import Callable
 import errno
 import os
 from pathlib import Path
@@ -60,8 +61,11 @@ def process(
     work: Path,
     *,
     job_id: str = "initial",
+    progress: Callable[[str], None] | None = None,
 ) -> str:
     """Повторно использует сохранённый результат при восстановлении того же задания."""
+    if progress:
+        progress("validation")
     revision = store.registry.original(revision_id)
     fmt = revision.actual_format
     server_id = str(uuid5(UUID(revision_id), "server:" + job_id))
@@ -70,6 +74,8 @@ def process(
             raise ValueError("Сохранён неполный результат обработки")
         return server_id
     if result_id == str(uuid5(UUID(revision_id), "result")):
+        if progress:
+            progress("revision")
         materialize(store, revision_id, result_id)
     if result_id and _complete(store.read(revision_id, result_id, lambda _: None), fmt):
         return result_id
@@ -92,7 +98,10 @@ def process(
                 model_dir=ocr,
                 correction_dir=correction,
                 checkpoint_dir=work / "checkpoints",
+                progress=progress,
             )
+            if progress:
+                progress("revision")
             output.seek(0)
             with path.open("rb") as original:
                 header, report, _ = read_artifact(output, original, lambda _: None)

@@ -9,6 +9,7 @@ from .contracts import Block
 from .layout import BoundingBox
 from .ocr import Retry
 from .ocr_pipeline import LocalOCR, label_figures
+from .progress import mark
 from .pdf import Page, ProblemArea
 from .pdf_inventory import check_size
 from .preprocessing import Preparation
@@ -69,6 +70,7 @@ def _read_area(page, area: ProblemArea, ocr: OCR) -> list[Block]:
     clip = pymupdf.Rect(box.left, box.top, box.right, box.bottom)
     png = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False, annots=False).tobytes("png")
     items = []
+    mark("ocr")
     response = (
         ocr.recognize(png, page.number + 1, box, table=area.reason == "scanned_table")
         if isinstance(ocr, LocalOCR)

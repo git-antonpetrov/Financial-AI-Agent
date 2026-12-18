@@ -429,7 +429,6 @@ def setup_vds(
         "MINIO_SECRET_KEY": ("minio_secret_key_placeholder", lambda: secrets.token_urlsafe(32)),
         "CHROMA_AUTH_TOKEN": ("chroma_token_secret_placeholder", lambda: secrets.token_urlsafe(24)),
         "PROXY_INTERNAL_SECRET": ("change_this_proxy_internal_secret", lambda: secrets.token_urlsafe(32)),
-        "CONTENTAI_PASSWORD": ("contentai_password", lambda: secrets.token_urlsafe(24)),
     }
 
     for key, (placeholder_val, gen_fn) in placeholders.items():

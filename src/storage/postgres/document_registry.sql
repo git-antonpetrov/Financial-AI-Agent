@@ -240,6 +240,7 @@ CREATE TABLE IF NOT EXISTS document_registry.worker_settings (
 );
 INSERT INTO document_registry.worker_settings DEFAULT VALUES ON CONFLICT DO NOTHING;
 ALTER TABLE document_registry.uploads
+    ADD COLUMN IF NOT EXISTS progress text,
     ADD COLUMN IF NOT EXISTS slot integer CHECK (slot BETWEEN 1 AND 32),
     ADD COLUMN IF NOT EXISTS index_result uuid,
     ADD COLUMN IF NOT EXISTS pending_result uuid,
@@ -265,6 +266,9 @@ GRANT SELECT, INSERT, UPDATE (original_offset, artifact_offset, status, queued_a
     ON document_registry.uploads TO admin_app;
 GRANT SELECT, INSERT, UPDATE (encrypted_data) ON document_registry.upload_chunks TO admin_app;
 GRANT SELECT ON document_registry.worker_settings TO vector_app, document_app;
+GRANT SELECT, UPDATE (file_limit) ON document_registry.worker_settings TO admin_app;
+GRANT UPDATE (progress,index_result,attempts,retry_at) ON document_registry.uploads TO admin_app;
+GRANT UPDATE (progress) ON document_registry.uploads TO document_app;
 GRANT SELECT ON document_registry.search_epoch TO admin_app;
 GRANT SELECT ON document_registry.acts, document_registry.legal_records, document_registry.legal_effects,
     document_registry.legal_fragments TO admin_app;
