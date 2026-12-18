@@ -311,7 +311,7 @@ def publish_tools(directory: Path, key: Ed25519PrivateKey, revision: int, tools:
 def verify_knowledge(api: RuntimeClient, driver: str, catalog: Path, key: Ed25519PrivateKey) -> None:
     """Сверяет вызовы подграфа в Gramine с журналом изолированного UDS-драйвера."""
     tools = json.loads(subprocess.check_output(
-        [sys.executable, "-m", "scripts.knowledge_catalog", "client-1"], cwd=_ROOT,
+        [sys.executable, "-m", "scripts.security.build_knowledge_catalog", "client-1"], cwd=_ROOT,
     ))
     for tool in tools:
         tool.update(provider_id="demo", tool_id="fixture." + tool["knowledge_action"])

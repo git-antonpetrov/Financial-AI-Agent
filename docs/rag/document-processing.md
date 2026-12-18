@@ -46,7 +46,7 @@ if __name__ == "__main__":
 
 ```shell
 python -m pip install -r src/document_processing/requirements.txt -r src/document_processing/ocr-requirements.txt
-python -m scripts.prepare_ocr .cache/ocr-models
+python -m scripts.workstation.prepare_ocr .cache/ocr-models
 ```
 
 В каталог загружаются четыре модели PaddlePaddle с закреплёнными ревизиями. Сборщик и загрузчик проверяют SHA-256 графов, параметров и словарей по `ocr_models.py`. Повреждённый пакет отклоняется. Для восстановления собери новый каталог. Во время обработки каталог должен быть доступен только для чтения и защищён от подмены. На рабочую машину перенеси каталог целиком и установи ту же среду. Для запуска не нужны сеть и GPU. У процесса должен быть доступ к записи в собственный пользовательский кэш Paddle.
@@ -75,7 +75,7 @@ python -m scripts.prepare_ocr .cache/ocr-models
 python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
 python -m pip install llama-cpp-python==0.3.38 --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 python -m pip install -r src/document_processing/requirements.txt -r src/document_processing/correction-requirements.txt
-python -m scripts.prepare_correction .cache/correction
+python -m scripts.workstation.prepare_correction .cache/correction
 python -m tests.smoke_correction .cache/correction
 ```
 
@@ -120,8 +120,8 @@ python -m tests.smoke_correction .cache/correction
 Для выпуска пакета подготовь на целевой ОС переносимый CPU Python 3.11 с библиотеками из `src/document_processing/{requirements,ocr-requirements,correction-requirements}.txt` и их нативными зависимостями. В корне среды должен находиться `python.exe` на Windows или `bin/python3` на POSIX. Используй самодостаточную среду без ссылок на системную установку. Сборщику дополнительно нужны зависимости локального API. В отдельном каталоге подготовь Apache POI вместе с Java, модели OCR и шрифт с кириллицей. Пример для Qwen3 4B Instruct 2507 на машине сборки
 
 ```shell
-python -m scripts.prepare_correction .cache/correction-4b --model qwen3-4b
-python -m scripts.prepare_workstation qwen3-4b --destination .cache/packages --key /private/signing.key --runtime .cache/runtime --ocr .cache/ocr-models --correction .cache/correction-4b --poi .cache/poi --font /fonts/regular.ttf
+python -m scripts.workstation.prepare_correction .cache/correction-4b --model qwen3-4b
+python -m scripts.workstation.build_signed_package qwen3-4b --destination .cache/packages --key /private/signing.key --runtime .cache/runtime --ocr .cache/ocr-models --correction .cache/correction-4b --poi .cache/poi --font /fonts/regular.ttf
 ```
 
 Для других пакетов замени идентификатор в обеих командах на `qwen3-1.7b`, `qwen2.5-7b` или `qwen3-8b`. Закрытый ключ Ed25519 в формате raw (32 байта) держи вне репозитория и сборочных каталогов. В доверенной конфигурации клиента задай `FAA_MODELS_PUBLIC_KEY` (Base64 открытого ключа raw) и `FAA_MODELS_SOURCE` (абсолютный путь или адрес HTTPS без перенаправлений). Размести там поток `<sha256>.bin`, затем манифест `<платформа>-<модель>.json`. Для докачки по HTTPS включи Range. До обращения к HTTPS клиент показывает оценку размера. Для установки нужно место под загрузку и распакованные файлы с учётом уже установленных версий.
@@ -140,7 +140,7 @@ python -m scripts.prepare_workstation qwen3-4b --destination .cache/packages --k
 
 ### Сборка и распространение
 
-Для [сборки компонента Office](../../scripts/poi/build.py) на целевой ОС нужны JDK 21 в `JAVA_HOME` и Maven 3.9 в `PATH`. Выполни `python scripts/poi/build.py`. По умолчанию результат помещается в `.cache/poi/bundle`. Для повторной сборки задай новый каталог через `DOCUMENT_POI_HOME`. Переноси каталоги `runtime` и `lib` вместе и укажи их общий родитель в этой переменной. При чтении используются только поставляемая JVM и локальные JAR. Установка системной Java, LibreOffice или Microsoft Office на машине чтения не требуется.
+Для [сборки компонента Office](../../scripts/workstation/poi/build.py) на целевой ОС нужны JDK 21 в `JAVA_HOME` и Maven 3.9 в `PATH`. Выполни `python scripts/workstation/poi/build.py`. По умолчанию результат помещается в `.cache/poi/bundle`. Для повторной сборки задай новый каталог через `DOCUMENT_POI_HOME`. Переноси каталоги `runtime` и `lib` вместе и укажи их общий родитель в этой переменной. При чтении используются только поставляемая JVM и локальные JAR. Установка системной Java, LibreOffice или Microsoft Office на машине чтения не требуется.
 
 Перед распространением сверяй лицензии конкретной сборки и сохраняй уведомления. [PyMuPDF](https://artifex.com/blog/pymupdf-acquired-by-artifex) предлагает AGPL-3.0 или коммерческую лицензию. Для закрытой поставки требуется отдельно решить вопрос совместимости. У [pikepdf](https://github.com/pikepdf/pikepdf) лицензия MPL-2.0. Учитывай лицензии вложенных библиотек [PDFium](https://github.com/pypdfium2-team/pypdfium2) и [OpenCV](https://github.com/opencv/opencv-python), включая мультимедийные компоненты. [Apache POI](https://poi.apache.org/download.html) поставляется под Apache-2.0. Сохраняй LICENSE и NOTICE из JAR и каталог `runtime/legal` конкретной [сборки OpenJDK](https://openjdk.org/legal/gplv2+ce.html). Набор лицензий и условия выдачи исходников проверяются для фактически распространяемого комплекта.
 
@@ -242,7 +242,7 @@ with TemporaryDirectory() as directory:
 
 Для [семантического поиска](../../src/admin_server/core/semantic.py) API и индексатор используют одну настройку `EMBEDDING_MODEL_NAME` и общий клиент Gemini. Имя коллекции зависит от модели. При смене модели или переходе с прежнего формата индекса переиндексируй документы из сохранённых материалов. Пока новое поколение не опубликовано, поиск по новым меткам и векторам для старых записей не гарантирован.
 
-[Объединение](../../src/admin_server/core/hybrid.py) использует RRF с константой 60. Повторное ранжирование первых 20 кандидатов учитывает совпадения буквенных триграмм и точные числа. Для воспроизводимого сравнения запусти `python scripts/benchmark_rag.py`. Учебные пары с заданным порядком кандидатов измеряют только повторное ранжирование. Они не оценивают качество Gemini и задержку всего API.
+[Объединение](../../src/admin_server/core/hybrid.py) использует RRF с константой 60. Повторное ранжирование первых 20 кандидатов учитывает совпадения буквенных триграмм и точные числа. Для воспроизводимого сравнения запусти `python scripts/workstation/benchmark_rag.py`. Учебные пары с заданным порядком кандидатов измеряют только повторное ранжирование. Они не оценивают качество Gemini и задержку всего API.
 
 PostgreSQL определяет допустимые поколения до запроса Chroma и подтверждает фрагменты перед выдачей. Кеш в памяти процесса содержит до 128 списков адресов на 30 секунд. Ключ учитывает отпечаток сертификата, дату, категорию, модель, HMAC запроса и версию реестра. Изменение публикаций или юридических записей меняет версию в той же транзакции. [Чтение источника](../architecture/runtime.md#база-знаний) повторно проверяет подпись и актуальность.
 

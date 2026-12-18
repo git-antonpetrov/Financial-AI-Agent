@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from scripts import collect_monitoring as collector
+from scripts.monitoring import collect_metrics as collector
 from src.admin_server.fastapi.routers import snapshot
 
 
@@ -64,7 +64,7 @@ def test_documented_map_channels_match_compose() -> None:
 
 def test_systemd_socket_check() -> None:
     """Проверяет наличие сокета до обращения к Docker через CLI."""
-    unit = collector.ROOT / "scripts/systemd/financial-monitoring@.service"
+    unit = collector.ROOT / "scripts/monitoring/systemd/financial-monitoring@.service"
     lines = unit.read_text(encoding="utf-8").splitlines()
     assert "ConditionPathExists=/run/docker.sock" in lines
     assert "ExecCondition=/usr/bin/test -S /run/docker.sock" in lines
@@ -557,7 +557,7 @@ def test_collect_validates_details_and_blocks_leaks(monkeypatch: pytest.MonkeyPa
 
 def test_isolated_python_import_and_cli(tmp_path: Path) -> None:
     """Подтверждает импорт src.common.log_details и запуск сборщика в режиме python -I -B без PYTHONPATH."""
-    script = collector.ROOT / "scripts" / "collect_monitoring.py"
+    script = collector.ROOT / "scripts" / "monitoring" / "collect_metrics.py"
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     cli = subprocess.run(
         [sys.executable, "-I", "-B", "-X", "utf8", str(script), "--help"],

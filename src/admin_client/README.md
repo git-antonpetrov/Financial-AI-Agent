@@ -41,7 +41,7 @@
 
 ## Сборка из корня репозитория
 
-Нужны Windows x64, PowerShell, Python 3.14 x64, .NET 10 SDK и NSIS 3 с Unicode. Для сборки обработчика нужны JDK 21 в `JAVA_HOME`, Maven 3.9, CMake и инструменты сборки C++ для llama.cpp. [Сборщик](../../scripts/prepare_processor.py) получает переносимый Python 3.11.9 из NuGet, проверяет SHA-256 архива, устанавливает CPU-зависимости и собирает компонент Office. Для повторной сборки можно передать `-ProcessorRuntime` с путём к подготовленному каталогу с python.exe и `-PoiBundle` с путём к комплекту Office с подкаталогами runtime и lib. Используй доверенные компоненты и проверь [условия распространения](../../docs/rag/document-processing.md#сборка-и-распространение).
+Нужны Windows x64, PowerShell, Python 3.14 x64, .NET 10 SDK и NSIS 3 с Unicode. Для сборки обработчика нужны JDK 21 в `JAVA_HOME`, Maven 3.9, CMake и инструменты сборки C++ для llama.cpp. [Сборщик](../../scripts/workstation/build_processor.py) получает переносимый Python 3.11.9 из NuGet, проверяет SHA-256 архива, устанавливает CPU-зависимости и собирает компонент Office. Для повторной сборки можно передать `-ProcessorRuntime` с путём к подготовленному каталогу с python.exe и `-PoiBundle` с путём к комплекту Office с подкаталогами runtime и lib. Используй доверенные компоненты и проверь [условия распространения](../../docs/rag/document-processing.md#сборка-и-распространение).
 
 ```powershell
 python -m venv src/admin_client/backend/build/pack-env

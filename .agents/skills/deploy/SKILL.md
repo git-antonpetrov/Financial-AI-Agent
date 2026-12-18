@@ -5,7 +5,7 @@ description: Выпуск Financial-AI-Agent на VPS. Применять при
 
 # Выпуск на VPS
 
-Документ процесса — docs/deploy/vps.md. Сверяй его со скриптами host_bootstrap.sh, setup_encrypted_volumes.sh, unlock_volumes.sh, deploy_vps_prod.sh, deploy_vps_prod.py и .github/workflows/cd.yml.
+Документ процесса — docs/deploy/vps.md. Сверяй его со скриптами bootstrap_host.sh, setup_volumes.sh, unlock_volumes.sh, deploy_prod.sh, deploy_prod.py и .github/workflows/cd.yml.
 
 Подготовка диска — отдельный интерактивный шаг root. Он настраивает LUKS2 aes-xts с ключом 512 бит, переносит Docker data-root на шифрованный том и готовит /opt/financial-ai-agent. После перезагрузки том открывают через unlock_volumes.sh. Парольную фразу не сохраняют. Docker стартует после разблокировки.
 

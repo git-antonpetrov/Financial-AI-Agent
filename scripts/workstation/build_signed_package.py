@@ -14,7 +14,7 @@ from src.document_processing.correction_models import QWEN_MODELS, SAGE_FILES, v
 from src.document_processing.model_packages import target
 from src.document_processing.ocr_models import verify_models
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def publish(destination: Path, model: str, key: Ed25519PrivateKey, files: dict[str, Path]) -> Path:
@@ -62,7 +62,7 @@ def build(
     verify(correction / "qwen.gguf", QWEN_MODELS[model][2])
     for name, digest in SAGE_FILES.items():
         verify(correction / "sage" / name, digest)
-    files = {"processor.py": ROOT / "scripts/workstation_processor.py"}
+    files = {"processor.py": ROOT / "scripts/workstation/processor.py"}
     for prefix, folder in (
         ("runtime", runtime),
         ("ocr", ocr),

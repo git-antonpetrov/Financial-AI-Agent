@@ -8,6 +8,6 @@ if [[ "$#" != "1" || ! "$1" =~ ^[[:xdigit:]]{64}$ ]]; then
     exit 2
 fi
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 exec docker compose run --rm --no-deps -T --entrypoint python root-ca \
     /app/issue_admin_device.py --approved-sha256 "$1"

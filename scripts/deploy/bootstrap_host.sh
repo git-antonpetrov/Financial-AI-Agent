@@ -5,7 +5,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 # shellcheck source=lib/paths.sh
 source "${SCRIPT_DIR}/lib/paths.sh"
 
@@ -67,7 +67,7 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet docker; t
     done
 fi
 
-bash "${SCRIPT_DIR}/setup_encrypted_volumes.sh" "${storage_setup_args[@]}"
+bash "${SCRIPT_DIR}/setup_volumes.sh" "${storage_setup_args[@]}"
 
 mkdir -p "${FIN_AGENT_APP_DIR}"
 source_root="$(realpath "${PROJECT_ROOT}")"
@@ -133,5 +133,5 @@ if [[ ! -d "${FIN_AGENT_APP_DIR}/.git" ]]; then
 fi
 echo "    Положите ключ GCP командой: sudo install -D -o 10001 -g 10001 -m 0400 <path/to/gcp-service-account.json> ${FIN_AGENT_APP_LINK}/data/gcp-service-account.json"
 echo "    Переподключитесь по SSH, чтобы применились группы docker и ${FIN_AGENT_GROUP}."
-echo "    Затем из клона: bash scripts/deploy_vps_prod.sh"
+echo "    Затем из клона: bash scripts/deploy/deploy_prod.sh"
 echo "    После перезагрузки: sudo bash scripts/unlock_volumes.sh"

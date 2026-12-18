@@ -9,7 +9,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
-from scripts.prepare_workstation import publish
+from scripts.workstation.build_signed_package import publish
 from src.document_processing import model_packages as packages
 
 MODEL = "qwen3-1.7b"

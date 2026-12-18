@@ -14,7 +14,7 @@ from zipfile import ZipFile
 
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "src/admin_client/backend/dist"
 DOCUMENTS = ROOT / "src/document_processing"
 PYTHON_URL = "https://api.nuget.org/v3-flatcontainer/python/3.11.9/python.3.11.9.nupkg"
@@ -62,7 +62,7 @@ def _poi(work: Path) -> Path:
     """Собирает изолированную среду Apache POI во временном каталоге."""
     destination = work / "poi"
     subprocess.run(
-        [sys.executable, ROOT / "scripts/poi/build.py"], check=True,
+        [sys.executable, ROOT / "scripts/workstation/poi/build.py"], check=True,
         env={**os.environ, "DOCUMENT_POI_HOME": str(destination)},
     )
     return destination
@@ -83,7 +83,7 @@ def _assemble(destination: Path, runtime: Path, poi: Path) -> None:
     shutil.copytree(runtime, destination / "runtime", ignore=ignore_runtime)
     shutil.copytree(poi, destination / "poi", ignore=ignore)
     shutil.copytree(DOCUMENTS, destination / "src/document_processing", ignore=ignore)
-    shutil.copyfile(ROOT / "scripts/workstation_processor.py", destination / "processor.py")
+    shutil.copyfile(ROOT / "scripts/workstation/processor.py", destination / "processor.py")
     image = Image.new("RGB", (1100, 500), "white")
     pen = ImageDraw.Draw(image)
     face = ImageFont.truetype(str(Path(os.environ["WINDIR"]) / "Fonts/arial.ttf"), 44)

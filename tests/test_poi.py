@@ -24,7 +24,7 @@ def samples(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Создаёт синтетические документы с помощью POI на машине сборки."""
     lib = bundle_path() / "lib"
     if not (lib / "OfficeReader.class").is_file() or not os.getenv("JAVA_HOME"):
-        pytest.skip("Для создания образцов нужны JDK 21 и сборка scripts/poi/build.py")
+        pytest.skip("Для создания образцов нужны JDK 21 и сборка scripts/workstation/poi/build.py")
     folder = tmp_path_factory.mktemp("poi")
     source = folder / "Examples.java"
     source.write_text("""

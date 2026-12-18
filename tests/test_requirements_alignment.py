@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 REQUIREMENT_FILES = (
     ROOT / "requirements.txt",
-    ROOT / "scripts" / "host-requirements.txt",
+    ROOT / "scripts" / "requirements.txt",
     ROOT / "src" / "pki" / "requirements.txt",
     ROOT / "src" / "admin_client" / "backend" / "requirements.txt",
     ROOT / "src" / "admin_server" / "fastapi" / "requirements.txt",

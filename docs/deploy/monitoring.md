@@ -4,11 +4,11 @@
 
 ## Как подключить показатели хоста
 
-[Сборщик](../../scripts/collect_monitoring.py) запускается на доверенном хосте Docker с Python 3.10 или новее. У проекта отдельный каталог `.monitoring`, исключённый из Git. После обновления Compose контейнер admin-server получает его как `/monitoring:ro`. Сборщик не принимает задания от панели. В API нет маршрута для управления Docker, чтения файлов по переданному имени или проверки произвольного адреса.
+[Сборщик](../../scripts/monitoring/collect_metrics.py) запускается на доверенном хосте Docker с Python 3.10 или новее. У проекта отдельный каталог `.monitoring`, исключённый из Git. После обновления Compose контейнер admin-server получает его как `/monitoring:ro`. Сборщик не принимает задания от панели. В API нет маршрута для управления Docker, чтения файлов по переданному имени или проверки произвольного адреса.
 
 На Linux выполни команды из корня развёрнутого проекта под администратором хоста. Убедись, что Docker CLI использует локальный движок. Сверь имя проекта в выводе `docker compose ls`, в том числе если при запуске задавался `-p`.
 
-После повторного запуска [host_bootstrap.sh](../../scripts/host_bootstrap.sh) через `sudo` от обычного пользователя владелец существующего каталога `.monitoring` меняется вместе с владельцем клона. Перед сбором от root проверь физический путь и доверенность клона. Из его корня восстанови владельца `root:10001` и режим `0750` для существующего каталога. Команда открывает каталог без перехода по ссылке и проверяет его содержимое. При ошибке остановись и проверь каталог вручную. Если каталога ещё нет, его создаст сборщик.
+После повторного запуска [bootstrap_host.sh](../../scripts/deploy/bootstrap_host.sh) через `sudo` от обычного пользователя владелец существующего каталога `.monitoring` меняется вместе с владельцем клона. Перед сбором от root проверь физический путь и доверенность клона. Из его корня восстанови владельца `root:10001` и режим `0750` для существующего каталога. Команда открывает каталог без перехода по ссылке и проверяет его содержимое. При ошибке остановись и проверь каталог вручную. Если каталога ещё нет, его создаст сборщик.
 
 ```bash
 sudo python3 -I -B - <<'PY'
@@ -33,25 +33,25 @@ PY
 ```bash
 docker compose ls
 project=financial-ai-agent
-python3 -I -B scripts/collect_monitoring.py --project "$project"
+python3 -I -B scripts/monitoring/collect_metrics.py --project "$project"
 docker compose exec -T admin-server python -c 'from routers.snapshot import read_snapshot; print(read_snapshot()[0])'
 ```
 
-Успех чтения даёт `ok`. На Windows для разовой проверки используется `python -X utf8 scripts/collect_monitoring.py --project financial-ai-agent`. Если отсутствует Linux `/proc`, недоступны загрузка CPU, потребление памяти, время работы и данные интерфейсов. Ёмкость диска и число процессоров относятся к хосту сборщика.
+Успех чтения даёт `ok`. На Windows для разовой проверки используется `python -X utf8 scripts/monitoring/collect_metrics.py --project financial-ai-agent`. Если отсутствует Linux `/proc`, недоступны загрузка CPU, потребление памяти, время работы и данные интерфейсов. Ёмкость диска и число процессоров относятся к хосту сборщика.
 
 ## Автоматический сбор на Linux
 
 Для установки на [VPS](vps.md) проверь, что `/opt/financial-ai-agent` указывает на доверенный клон на открытом зашифрованном томе. Применяй команды только после успешной ручной проверки. Установку выполняет оператор хоста один раз, обновление unit-файлов требует повторной установки.
 
 ```bash
-install -m 0644 scripts/systemd/financial-monitoring@.{service,timer} /etc/systemd/system/
+install -m 0644 scripts/monitoring/systemd/financial-monitoring@.{service,timer} /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now "financial-monitoring@${project}.timer"
 systemctl start "financial-monitoring@${project}.service"
 systemctl status "financial-monitoring@${project}.timer"
 ```
 
-[Таймер](../../scripts/systemd/financial-monitoring@.timer) запускает [службу](../../scripts/systemd/financial-monitoring@.service) каждые 30 секунд при наличии сокета Docker и каталога снимков. Служба не запускает Docker и не открывает зашифрованный диск. Отключение выполняет `systemctl disable --now "financial-monitoring@${project}.timer"`. Сам скрипт, каталог развёртывания и Docker CLI должны оставаться под исключительным контролем оператора хоста. Доступ к сокету Docker даёт широкие полномочия, ограничения systemd не превращают сокет в канал только для чтения.
+[Таймер](../../scripts/monitoring/systemd/financial-monitoring@.timer) запускает [службу](../../scripts/monitoring/systemd/financial-monitoring@.service) каждые 30 секунд при наличии сокета Docker и каталога снимков. Служба не запускает Docker и не открывает зашифрованный диск. Отключение выполняет `systemctl disable --now "financial-monitoring@${project}.timer"`. Сам скрипт, каталог развёртывания и Docker CLI должны оставаться под исключительным контролем оператора хоста. Доступ к сокету Docker даёт широкие полномочия, ограничения systemd не превращают сокет в канал только для чтения.
 
 ## Что показывает карта сети
 

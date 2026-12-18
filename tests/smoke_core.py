@@ -37,7 +37,7 @@ def _snapshot(root: Path) -> None:
     """Копирует рабочие версии отслеживаемых исходников без данных и локальных настроек."""
     tracked = subprocess.check_output(
         [
-            "git", "ls-files", "-z", "--", "src", "scripts/setup_vps_security_env.py",
+            "git", "ls-files", "-z", "--", "src", "scripts/deploy/setup_env.py",
             "docker-compose.yml", ".env.example", ".dockerignore", "docs/security/docker-links.json",
         ],
         cwd=_REPOSITORY,
@@ -90,7 +90,7 @@ class CoreStack:
             raise RuntimeError("Для проверки нужен локальный Docker Engine")
         _snapshot(self.root)
         subprocess.run(
-            [sys.executable, "scripts/setup_vps_security_env.py"], cwd=self.root, env=self._env,
+            [sys.executable, "scripts/deploy/setup_env.py"], cwd=self.root, env=self._env,
             stdout=subprocess.DEVNULL, check=True, timeout=60,
         )
         (self.root / "data").chmod(0o755)
@@ -156,7 +156,7 @@ class CoreStack:
             built = True
             print(f"{self.project}: up", flush=True)
             tools = json.loads(subprocess.check_output(
-                [sys.executable, "-m", "scripts.knowledge_catalog", "client-1"], cwd=_REPOSITORY, env=self._env,
+                [sys.executable, "-m", "scripts.security.build_knowledge_catalog", "client-1"], cwd=_REPOSITORY, env=self._env,
             ))
             catalog = {
                 "protocol": 1, "revision": 1, "kind": "api", "expires_at": int(time.time()) + 900,

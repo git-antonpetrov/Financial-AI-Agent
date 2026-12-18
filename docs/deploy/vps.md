@@ -1,6 +1,6 @@
 # Развёртывание на VPS
 
-Настоящий документ описывает, как платформа ставится на один Linux-сервер с `apt`. Подготовка диска выполняется один раз и только человеком. Повторный выпуск кода выполняет `scripts/deploy_vps_prod.sh` или GitHub Action. Пароли и ключи в журнал и в git не попадают.
+Настоящий документ описывает, как платформа ставится на один Linux-сервер с `apt`. Подготовка диска выполняется один раз и только человеком. Повторный выпуск кода выполняет `scripts/deploy/deploy_prod.sh` или GitHub Action. Пароли и ключи в журнал и в git не попадают.
 
 ---
 
@@ -9,10 +9,10 @@
 ```mermaid
 flowchart TD
     Operator["Оператор, интерактивный SSH"]
-    Bootstrap["sudo bash scripts/host_bootstrap.sh"]
+    Bootstrap["sudo bash scripts/deploy/bootstrap_host.sh"]
     Volume["LUKS2 aes-xts, ключ 512 бит<br/>/mnt/fin_agent_encrypted_volumes"]
     Link["/opt/financial-ai-agent"]
-    Deploy["bash scripts/deploy_vps_prod.sh"]
+    Deploy["bash scripts/deploy/deploy_prod.sh"]
     Action["GitHub Action: CD Pipeline"]
     Stack["docker compose up --build"]
 
@@ -21,7 +21,7 @@ flowchart TD
     Action --> Link
 ```
 
-`host_bootstrap.sh` спрашивает парольную фразу LUKS и не сохраняет её. Action эту фразу не знает и скрипт подготовки не запускает. Если том закрыт, выпуск останавливается.
+`bootstrap_host.sh` спрашивает парольную фразу LUKS и не сохраняет её. Action эту фразу не знает и скрипт подготовки не запускает. Если том закрыт, выпуск останавливается.
 
 ---
 
@@ -29,13 +29,13 @@ flowchart TD
 
 | Путь | Содержимое | Кто создаёт |
 | --- | --- | --- |
-| `/var/lib/secure_volumes/fin_agent_secure_data.img` | Файл-контейнер LUKS2 | `setup_encrypted_volumes.sh` |
+| `/var/lib/secure_volumes/fin_agent_secure_data.img` | Файл-контейнер LUKS2 | `setup_volumes.sh` |
 | `/dev/mapper/dm_fin_agent_secure_data` | Открытое блочное устройство | `unlock_volumes.sh` или первичная подготовка |
 | `/mnt/fin_agent_encrypted_volumes` | Точка монтирования, режим `750`, группа `finagent` | подготовка |
 | `/mnt/fin_agent_encrypted_volumes/docker` | `data-root` Docker: базы, объекты, сертификаты | подготовка |
 | `/mnt/fin_agent_encrypted_volumes/app` | Клон репозитория | подготовка |
 | `/opt/financial-ai-agent` | Ссылка на клон | подготовка |
-| `.env` | Секреты приложения, режим `0600` | `setup_vps_security_env.py` |
+| `.env` | Секреты приложения, режим `0600` | `setup_env.py` |
 | `.secrets/initial_admin_password` | Первичный пароль администратора, режим `0600` | тот же скрипт |
 | `data/gcp-service-account.json` | Ключ учётной записи GCP, владелец `10001:10001` и режим `0400` (или группа `10001`, режим `0640`) | оператор |
 
@@ -50,10 +50,10 @@ flowchart TD
 Команды выполняются на сервере из уже склонированного репозитория. Пользователь, под которым потом ходит Action, должен быть тем же `SUDO_USER`: скрипт добавит его в группы `docker` и `finagent`.
 
 ```bash
-sudo bash scripts/host_bootstrap.sh
+sudo bash scripts/deploy/bootstrap_host.sh
 ```
 
-Скрипт ставит Docker, Compose, Buildx, Python 3, `cryptsetup` и `rsync`, останавливает Docker и вызывает `scripts/setup_encrypted_volumes.sh`. Если `/opt/financial-ai-agent` уже является обычным каталогом, ссылка не подменяется. Тогда каталог нужно убрать вручную и создать ссылку командой, которую скрипт печатает.
+Скрипт ставит Docker, Compose, Buildx, Python 3, `cryptsetup` и `rsync`, останавливает Docker и вызывает `scripts/deploy/setup_volumes.sh`. Если `/opt/financial-ai-agent` уже является обычным каталогом, ссылка не подменяется. Тогда каталог нужно убрать вручную и создать ссылку командой, которую скрипт печатает.
 
 При первой установке Docker на пустом хосте скрипт выбирает классическое хранилище Docker, чтобы образы и слои контейнеров располагались в каталоге Docker на LUKS. Перед первым выпуском проверь хранилище командой `docker info --format '{{.DockerRootDir}} {{.Driver}} {{json .DriverStatus}}'`. Если Docker был установлен заранее или подготовка прервалась после установки пакетов, проверь признак отдельного хранилища `io.containerd.snapshotter.v1`. При включённом отдельном хранилище выпуск остановится. На новом сервере до сборки или загрузки образов можно явно выбрать классическое хранилище через `features.containerd-snapshotter=false` в `/etc/docker/daemon.json` и перезапустить Docker. Смена драйвера на используемом сервере делает старые образы и контейнеры недоступными текущему драйверу. [Хранилище Docker Engine](https://docs.docker.com/engine/daemon/#daemon-data-directory)
 
@@ -75,10 +75,10 @@ sudo install -D -o 10001 -g 10001 -m 0400 /path/to/gcp-service-account.json \
 Из клона на открытом томе:
 
 ```bash
-bash scripts/deploy_vps_prod.sh
+bash scripts/deploy/deploy_prod.sh
 ```
 
-`deploy_vps_prod.sh` создаёт `.venv`, ставит только `cryptography` и `bcrypt` из `scripts/host-requirements.txt` и передаёт управление `scripts/deploy_vps_prod.py`. Оркестратор делает четыре шага.
+`deploy_prod.sh` создаёт `.venv`, ставит только `cryptography` и `bcrypt` из `scripts/requirements.txt` и передаёт управление `scripts/deploy/deploy_prod.py`. Оркестратор делает четыре шага.
 
 1. Проверяет классическое хранилище Docker и общий открытый LUKS `aes-xts` для каталога Docker и проекта с ключом не короче 512 бит. Если `cryptsetup status` запущен не от `root` (например, пользователем в группах `docker` и `finagent` без `sudo`), оркестратор подтверждает открытый LUKS-маппер через `sysfs` (`CRYPT-LUKS1/2`) и точку монтирования, выводя предупреждение.
 2. Удаляет устаревший хостовый `certs/`, если режим ключей позволяет, и заполняет `.env` (включая значения `AGENT_RUNTIME_*` по умолчанию и отпечаток `RAG_CLIENT_CERT_SHA256`, если файл `rag_runtime.sha256` уже доступен). Первичный пароль администратора пишется в `.secrets/initial_admin_password`. В стандартный вывод попадает только путь к файлу.
@@ -91,9 +91,9 @@ bash scripts/deploy_vps_prod.sh
 
 ### GitHub Action
 
-Перед первым переходом на реестр документов проверь состав действующего стека. [Скрипт GitHub](../../scripts/deploy_github_vps.sh) перед сборкой сохраняет образ каждого собираемого сервиса по идентификатору существующего контейнера. Если в прежней установке нет `document-worker`, этот шаг остановит выпуск до сборки. Для первого перехода потребуется отдельно согласовать миграцию и подготовить новые сервисы с [настройками доступа и моделями](env.md).
+Перед первым переходом на реестр документов проверь состав действующего стека. [Скрипт GitHub](../../scripts/deploy/deploy_github.sh) перед сборкой сохраняет образ каждого собираемого сервиса по идентификатору существующего контейнера. Если в прежней установке нет `document-worker`, этот шаг остановит выпуск до сборки. Для первого перехода потребуется отдельно согласовать миграцию и подготовить новые сервисы с [настройками доступа и моделями](env.md).
 
-В [список критичных сервисов](../../scripts/deploy_vps_prod.py) не входит `document-worker`. В [Compose](../../docker-compose.yml) у него нет healthcheck. После перехода отдельно проверь обработку RAW. В [клиенте](../rag/rag.md) выбери «На сервере», передай контрольный документ, дождись статуса `completed` и проверь публикацию и поиск по известному фрагменту. Квитанция о постановке в очередь и доступность административного API сами по себе не подтверждают готовность обработчика.
+В [список критичных сервисов](../../scripts/deploy/deploy_prod.py) не входит `document-worker`. В [Compose](../../docker-compose.yml) у него нет healthcheck. После перехода отдельно проверь обработку RAW. В [клиенте](../rag/rag.md) выбери «На сервере», передай контрольный документ, дождись статуса `completed` и проверь публикацию и поиск по известному фрагменту. Квитанция о постановке в очередь и доступность административного API сами по себе не подтверждают готовность обработчика.
 
 Выпуск запускается вручную из вкладки Actions или командой `gh workflow run cd.yml --ref main`.
 
@@ -101,7 +101,7 @@ Workflow принимает только `main` и ждёт успешного C
 Нужны секреты репозитория `VPS_HOST`, `VPS_SSH_KEY` (отдельный ключ развёртывания)
 и `VPS_KNOWN_HOSTS` (проверенная строка OpenSSH для Ed25519-ключа сервера).
 
-На VPS установи `scripts/deploy_github_vps.sh` как `/usr/local/sbin/financial-ai-agent-github-deploy`
+На VPS установи `scripts/deploy/deploy_github.sh` как `/usr/local/sbin/financial-ai-agent-github-deploy`
 с владельцем `root:root` и режимом 0755. В `/root/.ssh/authorized_keys` добавь только публичный
 ключ развёртывания с префиксом `restrict,command="/usr/local/sbin/financial-ai-agent-github-deploy"`.
 Команда `probe` через этот ключ проверяет подключение без деплоя. Обычный административный
@@ -128,7 +128,7 @@ SSH-ключ в GitHub не загружается.
 2. Передай `admin-device.req` на VPS через настроенный SSH. В доверенной сессии из `/opt/financial-ai-agent` выполни команду, указав отпечаток, который показало приложение. Оператор сверяет отпечаток с ноутбуком до запуска выпуска.
 
    ```bash
-   bash scripts/issue_admin_device_cert.sh SHA256_DER_CSR < admin-device.req > admin-device.cer
+   bash scripts/security/issue_admin_device_cert.sh SHA256_DER_CSR < admin-device.req > admin-device.cer
    ```
 
 3. Передай открытый ответ `admin-device.cer` на ноутбук и выбери его в приложении. Windows связывает сертификат с созданным ключом, после чего приложение использует сертификат для mTLS. Войди с обычным паролем и 2FA.
@@ -142,7 +142,7 @@ SSH-ключ в GitHub не загружается.
 Том закрыт, Docker не запущен. Оператор открывает его в интерактивной сессии:
 
 ```bash
-sudo bash scripts/unlock_volumes.sh
+sudo bash scripts/deploy/unlock_volumes.sh
 ```
 
 Скрипт читает парольную фразу, открывает mapper, монтирует том и запускает Docker. После этого обычный выпуск можно повторить.
@@ -150,7 +150,7 @@ sudo bash scripts/unlock_volumes.sh
 Двухфакторная аутентификация настраивается отдельно и тоже не из Action:
 
 ```bash
-.venv/bin/python scripts/setup_2fa.py
+.venv/bin/python scripts/security/setup_2fa.py
 ```
 
 HTML с QR-кодом создаётся только при явном `--html`. Путь внутри репозитория, кроме каталога `.secrets`, скрипт отклоняет.
@@ -161,7 +161,7 @@ HTML с QR-кодом создаётся только при явном `--html`
 
 | Условие | Что сделать |
 | --- | --- |
-| Каталог Docker не на открытом LUKS | `sudo bash scripts/host_bootstrap.sh` или `sudo bash scripts/unlock_volumes.sh` |
+| Каталог Docker не на открытом LUKS | `sudo bash scripts/deploy/bootstrap_host.sh` или `sudo bash scripts/deploy/unlock_volumes.sh` |
 | Клон лежит не на том же томе | Работать из `/opt/financial-ai-agent` |
 | Нет `data/gcp-service-account.json`, права слишком широкие или нет чтения для `10001:10001` | Положить ключ с `sudo install -D -o 10001 -g 10001 -m 0400 ...` (или `gid=10001` и `0640`) и проходным каталогом `data/` |
 | Хостовый `*.key` в `certs/` имеет режим не `0600` | Исправить режим. Каталог после проверки удаляется: боевые сертификаты живут в томах Docker |

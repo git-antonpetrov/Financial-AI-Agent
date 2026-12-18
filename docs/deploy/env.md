@@ -8,7 +8,7 @@
 
 [Внешние коннекторы](../architecture/connectors.md) используют `AGENT_RUNTIME_CONNECTOR_KEY` (открытый ключ каталога, пустое значение отключает обнаружение), `AGENT_RUNTIME_CONNECTOR_WRITES` (по умолчанию `false`), `CONNECTOR_BROWSER_ORIGINS` (JSON с разрешёнными HTTPS-источниками по провайдерам). Compose задаёт `AGENT_RUNTIME_CONNECTOR_DIR=/app/connectors` и `CONNECTOR_KIND` отдельно для каждого сервиса.
 
-Настоящий документ перечисляет переменные из `.env.example`. Файл `.env` в git не входит. На VPS его создаёт выпуск в каталоге на LUKS. Локально его создают копированием примера и `scripts/setup_vps_security_env.py`.
+Настоящий документ перечисляет переменные из `.env.example`. Файл `.env` в git не входит. На VPS его создаёт выпуск в каталоге на LUKS. Локально его создают копированием примера и `scripts/deploy/setup_env.py`.
 
 Скрипт заменяет известные плейсхолдеры и не печатает пароль администратора. Уже случайные значения он не перезаписывает. Плейсхолдеры из примера в боевой `.env` оставлять нельзя: строгий режим их отклоняет.
 
@@ -32,7 +32,7 @@
 
 | Переменная | Где задаётся и для чего |
 | --- | --- |
-| `RAG_CLIENT_CERT_SHA256` | На админ-сервере. SHA-256-отпечаток DER клиентского сертификата `rag_runtime.crt` (64 hex). При пустом значении `admin-server` читает `/certs/rag_runtime.sha256`, а `setup_vps_security_env.py` и `deploy_vps_prod.py` синхронизируют значение автоматически |
+| `RAG_CLIENT_CERT_SHA256` | На админ-сервере. SHA-256-отпечаток DER клиентского сертификата `rag_runtime.crt` (64 hex). При пустом значении `admin-server` читает `/certs/rag_runtime.sha256`, а `setup_env.py` и `deploy_prod.py` синхронизируют значение автоматически |
 | `AGENT_RUNTIME_RAG_PROVIDER` | Управляет служебным каналом отчётов и заявок. `disabled` или `none` отключает канал, `http`, `http_mtls` или `admin` требуют все пять параметров ниже. Пустое значение сохраняет автовыбор по комплекту |
 | `TAVILY_API_KEY` | Передай отдельно через окружение Compose для `tavily-driver` при включении профиля `web` вместе с `connectors`. Шаблон и автоматическая подготовка окружения этот ключ не задают |
 | `AGENT_RUNTIME_RAG_URL` | В окружении CLI/контейнера. HTTPS-адрес Caddy без пути, по умолчанию в Compose и примере `https://admin-server.internal` |

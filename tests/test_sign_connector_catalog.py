@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 import pytest
 
-from scripts.sign_connector_catalog import publish_catalog
+from scripts.security.sign_connector_catalog import publish_catalog
 from src.common.connector_wire import verify_catalog
 
 

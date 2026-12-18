@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
-CACHE = HERE.parents[1] / ".cache" / "poi"
+CACHE = HERE.parents[2] / ".cache" / "poi"
 
 
 def main() -> None:

@@ -8,7 +8,7 @@ import sqlite3
 
 import pytest
 
-from scripts.migrate_runtime_sqlite import MigrationError, migrate, snapshot_digest
+from scripts.maintenance.migrate_runtime_sqlite import MigrationError, migrate, snapshot_digest
 from src.agent_runtime.shared.postgres import open_postgres
 
 

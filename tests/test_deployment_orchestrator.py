@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.setup_vps_security_env import setup_vps
-from scripts.deploy_vps_prod import find_docker_compose_cmd
+from scripts.deploy.setup_env import setup_vps
+from scripts.deploy.deploy_prod import find_docker_compose_cmd
 
 
 def test_setup_vps_security_env_creates_and_hardens_env(tmp_path):
@@ -59,15 +59,15 @@ def test_setup_vps_security_env_creates_and_hardens_env(tmp_path):
 def test_deploy_vps_prod_bash_script_structure():
     """Проверяет, что shell-вход только готовит интерпретатор и вызывает один оркестратор."""
     root_dir = Path(__file__).resolve().parent.parent
-    shell_path = root_dir / "scripts" / "deploy_vps_prod.sh"
-    python_path = root_dir / "scripts" / "deploy_vps_prod.py"
+    shell_path = root_dir / "scripts" / "deploy" / "deploy_prod.sh"
+    python_path = root_dir / "scripts" / "deploy" / "deploy_prod.py"
     content = shell_path.read_text(encoding="utf-8")
     program = python_path.read_text(encoding="utf-8")
 
     assert content.startswith("#!/usr/bin/env bash\n")
     assert "set -euo pipefail" in content
-    assert "host-requirements.txt" in content
-    assert 'exec "${VENV}/bin/python" "${SCRIPT_DIR}/deploy_vps_prod.py" "$@"' in content
+    assert "requirements.txt" in content
+    assert 'exec "${VENV}/bin/python" "${SCRIPT_DIR}/deploy_prod.py" "$@"' in content
     assert "cryptsetup" not in content
     assert "aes-xts" in program
     assert "512" in program
@@ -82,14 +82,14 @@ def test_deploy_vps_prod_bash_script_structure():
 
 def test_deploy_vps_prod_python_orchestrator_no_docker(tmp_path, monkeypatch):
     """
-    Проверяет выполнение сценария развертывания через Python скрипт deploy_vps_prod.py
+    Проверяет выполнение сценария развертывания через Python скрипт deploy_prod.py
     в режиме --no-docker без запуска контейнеров (Strict Only-Docker Mode).
     """
     root_dir = Path(__file__).resolve().parent.parent
     example_env = root_dir / ".env.example"
     shutil.copy(example_env, tmp_path / ".env.example")
 
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
     monkeypatch.setattr(deploy_mod, "PROJECT_ROOT", tmp_path)
 
     # Запуск этапов подготовки без вызова Docker
@@ -266,7 +266,7 @@ def test_custom_mtls_subjects_stay_untouched(tmp_path):
 
 def test_luks_gate_rejects_plain_disk(monkeypatch):
     """Проверяет отказ запуска, если корень Docker лежит не на mapper LUKS."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -291,7 +291,7 @@ def test_luks_gate_rejects_plain_disk(monkeypatch):
 
 def test_luks_gate_accepts_open_mapper(monkeypatch):
     """Проверяет пропуск запуска, когда cryptsetup видит открытый LUKS."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -325,7 +325,7 @@ def test_luks_gate_accepts_open_mapper(monkeypatch):
 
 def test_luks_gate_accepts_other_mapper_name(monkeypatch):
     """Проверяет, что политика смотрит на шифр, а не на имя encrypted_docker_volumes."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -356,7 +356,7 @@ def test_luks_gate_accepts_other_mapper_name(monkeypatch):
 
 def test_luks_gate_rejects_weak_cipher(monkeypatch):
     """Проверяет отказ, если открытый LUKS использует не aes-xts или ключ короче 512 бит."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -388,7 +388,7 @@ def test_luks_gate_rejects_weak_cipher(monkeypatch):
 
 def test_luks_status_rejects_non_luks_and_non_xts():
     """Проверяет разбор текста cryptsetup без привязки к имени mapper."""
-    from scripts.deploy_vps_prod import evaluate_luks_status
+    from scripts.deploy.deploy_prod import evaluate_luks_status
 
     accepted, reason = evaluate_luks_status(
         "type: LUKS1\ncipher: aes-xts-plain\nkeysize: 512 bits\n"
@@ -412,8 +412,8 @@ def test_luks_status_rejects_non_luks_and_non_xts():
 def test_encrypted_volume_script_refuses_live_docker_and_prints_move():
     """Проверяет, что подготовка тома не хранит ключ и не трогает живой Docker."""
     root_dir = Path(__file__).resolve().parent.parent
-    content = (root_dir / "scripts" / "setup_encrypted_volumes.sh").read_text(encoding="utf-8")
-    unlock = (root_dir / "scripts" / "unlock_volumes.sh").read_text(encoding="utf-8")
+    content = (root_dir / "scripts" / "deploy" / "setup_volumes.sh").read_text(encoding="utf-8")
+    unlock = (root_dir / "scripts" / "deploy" / "unlock_volumes.sh").read_text(encoding="utf-8")
     assert "docker_daemon_is_running" in content
     assert "нельзя монтировать том поверх живого каталога Docker" in content
     assert "rsync -aHAX /var/lib/docker/" in content
@@ -434,7 +434,7 @@ def test_luks_docker_config_places_fresh_image_store_under_data_root(tmp_path, f
     bash = shutil.which("bash")
     if not bash:
         pytest.skip("Bash не установлен")
-    script_path = Path(__file__).resolve().parent.parent / "scripts" / "setup_encrypted_volumes.sh"
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "setup_volumes.sh"
     script = script_path.read_text(encoding="utf-8")
     function_body = script.split("write_docker_config() {", 1)[1].split("\n}\n", 1)[0]
     data_root = "/mnt/fin_agent_encrypted_volumes/docker"
@@ -458,7 +458,7 @@ def test_luks_docker_config_places_fresh_image_store_under_data_root(tmp_path, f
 
 def test_luks_gate_rejects_closed_mapper(monkeypatch):
     """Проверяет отказ, если mapper есть, но cryptsetup не подтверждает открытый том."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -496,7 +496,7 @@ def test_luks_gate_rejects_closed_mapper(monkeypatch):
 )
 def test_run_deployment_requires_a_confirmed_classic_docker_store(tmp_path, monkeypatch, capsys, docker_info, reason):
     """Прерывает выпуск до записи окружения, если каталог слоёв Docker не подтверждён."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     def fake_command(args):
         """Возвращает ответ Docker и фиксирует преждевременный переход к проверке LUKS."""
@@ -517,7 +517,7 @@ def test_run_deployment_stops_before_compose_up_without_luks(tmp_path, monkeypat
     """Проверяет, что docker compose up не стартует без открытого LUKS."""
     root_dir = Path(__file__).resolve().parent.parent
     shutil.copy(root_dir / ".env.example", tmp_path / ".env.example")
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     monkeypatch.setattr(deploy_mod, "PROJECT_ROOT", tmp_path)
 
@@ -548,7 +548,7 @@ def test_run_deployment_stops_before_compose_up_without_luks(tmp_path, monkeypat
 
 def test_container_ready_requires_healthy_when_healthcheck_exists():
     """Проверяет, что running не подменяет неготовый healthcheck."""
-    from scripts.deploy_vps_prod import container_is_ready, deployment_succeeded
+    from scripts.deploy.deploy_prod import container_is_ready, deployment_succeeded
 
     assert container_is_ready("health:healthy") is True
     assert container_is_ready("health:starting") is False
@@ -581,7 +581,7 @@ def test_setup_vps_does_not_print_admin_password(tmp_path, capsys):
 
 def test_qr_html_stays_out_of_tracked_tree(tmp_path):
     """Проверяет отказ писать секрет TOTP в отслеживаемый каталог."""
-    from scripts.setup_2fa import assert_qr_html_path
+    from scripts.security.setup_2fa import assert_qr_html_path
 
     with pytest.raises(SystemExit):
         assert_qr_html_path(tmp_path / "admin_2fa_qr.html", tmp_path)
@@ -592,7 +592,7 @@ def test_qr_html_stays_out_of_tracked_tree(tmp_path):
 
 def test_project_must_share_mount_with_docker(monkeypatch):
     """Проверяет отказ, если репозиторий лежит не на томе Docker."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     def fake_mount(path: str) -> str:
         if path.endswith("repo"):
@@ -659,7 +659,7 @@ def test_setup_vps_populates_runtime_defaults_and_rag_sha_without_worker_secrets
 
 def test_luks_gate_accepts_non_root_open_mapper_via_sysfs(monkeypatch):
     """Проверяет fallback через sysfs, если cryptsetup недоступен без прав root."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     def fake_command(args):
         if args[0] == "docker":
@@ -682,7 +682,7 @@ def test_luks_gate_accepts_non_root_open_mapper_via_sysfs(monkeypatch):
 def test_require_gcp_service_account_posix_uid_10001_rules(tmp_path, monkeypatch):
     """Проверяет правила владельца и прав ключа GCP для контейнеров uid/gid 10001."""
     import stat
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -731,7 +731,7 @@ def test_require_gcp_service_account_posix_uid_10001_rules(tmp_path, monkeypatch
 
 def test_critical_services_and_sync_rag_client_cert_sha256(tmp_path, monkeypatch):
     """Проверяет наличие agent-runtime в CRITICAL_SERVICES и автосинхронизацию отпечатка RAG."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     assert "agent-runtime" in deploy_mod.CRITICAL_SERVICES
     assert deploy_mod.SERVICE_ALIASES["agent-runtime"] == "agent-runtime"
@@ -774,7 +774,7 @@ def test_critical_services_and_sync_rag_client_cert_sha256(tmp_path, monkeypatch
 
 def test_query_cryptsetup_status_tries_sbin_after_sudo_name_fails(monkeypatch):
     """Проверяет, что при ошибке sudo -n cryptsetup проверяются пути /usr/sbin/cryptsetup и /sbin/cryptsetup."""
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     attempted: list[list[str]] = []
 
@@ -806,12 +806,12 @@ def test_query_cryptsetup_status_tries_sbin_after_sudo_name_fails(monkeypatch):
 
 
 def test_gcp_install_hint_uses_dash_d_and_matches_host_bootstrap_and_docs(tmp_path, monkeypatch, capsys):
-    """Проверяет согласованность флага install -D и прав 10001:10001 в оркестраторе, host_bootstrap.sh и vps.md."""
+    """Проверяет согласованность флага install -D и прав 10001:10001 в оркестраторе, bootstrap_host.sh и vps.md."""
     import stat
-    import scripts.deploy_vps_prod as deploy_mod
+    import scripts.deploy.deploy_prod as deploy_mod
 
     root_dir = Path(__file__).resolve().parent.parent
-    host_bootstrap = (root_dir / "scripts" / "host_bootstrap.sh").read_text(encoding="utf-8")
+    host_bootstrap = (root_dir / "scripts" / "deploy" / "bootstrap_host.sh").read_text(encoding="utf-8")
     vps_doc = (root_dir / "docs" / "deploy" / "vps.md").read_text(encoding="utf-8")
 
     expected_cmd = "sudo install -D -o 10001 -g 10001 -m 0400"

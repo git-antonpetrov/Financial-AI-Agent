@@ -24,11 +24,11 @@ if hasattr(sys.stdout, "reconfigure"):
         pass
 
 # Подключение локальных скриптов
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from setup_vps_security_env import setup_vps, upsert_env_value  # noqa: E402
+from setup_env import setup_vps, upsert_env_value  # noqa: E402
 
 CONTAINER_UID = 10001
 CONTAINER_GID = 10001
