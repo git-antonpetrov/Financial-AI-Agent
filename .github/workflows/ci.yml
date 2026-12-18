@@ -9,6 +9,8 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Starlette TestClient использует httpx2 в обоих прогонах pytest.
+  TEST_HTTPX2: "httpx2==2.16.2"
 
 jobs:
   test-backend:
@@ -28,7 +30,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          python -m pip install -r requirements.txt "$TEST_HTTPX2" pytest
 
       - name: Run Pytest Suite with strict warnings
         run: |
@@ -45,6 +47,10 @@ jobs:
           export TEST_POSTGRES_DSN="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres"
           unset POSTGRES_PASSWORD
           python -m pytest
+
+      - name: Verify ChromaDB index after container recreation
+        timeout-minutes: 5
+        run: python tests/smoke_chroma_storage.py
 
       - name: Build the Gramine Direct core and connector images
         run: |
@@ -64,6 +70,31 @@ jobs:
       - name: Verify signed dialogs through Gramine, LiteLLM and RAG in Compose
         timeout-minutes: 35
         run: python tests/smoke_core.py
+
+  test-documents-macos:
+    name: Document extraction and local backend on macOS ARM64
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          architecture: arm64
+          cache-dependency-path: |
+            src/document_processing/requirements.txt
+            src/admin_client/backend/requirements.txt
+            requirements.txt
+      - run: python -c "import platform; assert (platform.system(), platform.machine()) == ('Darwin', 'arm64')"
+      - run: >-
+          python -m pip install -r src/document_processing/requirements.txt
+          -r src/admin_client/backend/requirements.txt "$(grep '^httpx==' requirements.txt)" "$TEST_HTTPX2" pytest
+      # Изолирует общий пакет от серверных фикстур и зависимостей tests/conftest.py.
+      - run: >-
+          python -m pytest --noconftest
+          tests/test_source_formats.py tests/test_visual_formats.py tests/test_office_formats.py
+          tests/test_workstation.py tests/test_workstation_api.py
 
   build-desktop:
     name: Windows desktop client

@@ -88,14 +88,15 @@ def storage(stack: ExitStack) -> tuple:
     bucket = f"upload-{uuid4().hex}"
     client.make_bucket(bucket)
 
-    def connect():
+    def connect(role: str = "admin_app"):
+        """Создаёт отдельный сеанс административного API или обработчика документов."""
         return stack.enter_context(
             closing(
                 psycopg2.connect(
                     host="postgres-db",
                     dbname="admin_db",
-                    user="admin_app",
-                    password=os.environ["ADMIN_APP"],
+                    user=role,
+                    password=os.environ[role.upper()],
                     sslmode="verify-full",
                     sslrootcert="/trust/ca.crt",
                     connect_timeout=5,
@@ -116,7 +117,8 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
     from src.admin_client.backend.document_upload import UploadClient
     from src.admin_server.core.document_store import DocumentStore
     from src.admin_server.core.registry import Registry
-    from src.admin_server.core.uploads import UploadQueue
+    from src.admin_server.core.document_slots import candidate, claim, finish
+    from src.admin_server.core.uploads import materialize
     from src.document_processing import Block, Document, Page, Result, Stage, write_artifact
     from src.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION
     from tests.pdf_sample import sample_pdf
@@ -171,7 +173,6 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
         monkeypatch.setenv("SSL_CERT_FILE", "/trust/ca.crt")
         key = document_upload.resolve_encryption_key()
         store = DocumentStore(Registry(connect(), key), client, bucket)
-        queue = UploadQueue(connect(), key, store)
         source = tmp_path / "test.pdf"
         source.write_bytes(sample_pdf(CHUNK_SIZE))
         raw_id = str(uuid4())
@@ -189,6 +190,7 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
             stages=(Stage(name="ocr", status="completed"), Stage(name="pdf_validation", status="completed"))
         )
         artifact = tmp_path / "result.jsonl"
+        receipts = [raw]
         for version in (PIPELINE_VERSION, "1.0"):
             doc = Document(
                 document_id=str(uuid4()),
@@ -201,13 +203,12 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
                 write_artifact(out, original, doc, [block], result)
             upload_id = str(uuid4())
             receipt = uploader.upload(source, upload_id, "pdf", artifact, version, doc.document_id)
+            receipts.append(receipt)
             assert receipt.status == "queued"
             assert uploader.upload(source, upload_id, "pdf", artifact, version, doc.document_id) == receipt
             if version == PIPELINE_VERSION:
                 assert receipt.route == "metadata" and receipt.result_id
-                blocks = []
-                assert store.read(receipt.revision_id, receipt.result_id, blocks.append) == result
-                assert blocks == [block]
+                assert not store.registry.artifacts(receipt.revision_id, receipt.result_id)
             else:
                 assert receipt.route == "extraction" and receipt.reason == "obsolete_pipeline"
                 assert receipt.result_id is None
@@ -217,14 +218,25 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
                 "SELECT count(*),count(DISTINCT receipt_id) FROM document_registry.uploads WHERE status='queued'"
             )
             assert cur.fetchone() == (3, 3)
+        competitor = connect("document_app")
+        for receipt in receipts:
+            with closing(connect("document_app")) as worker:
+                assert candidate(worker) == receipt.upload_id
+                task = claim(worker, receipt.upload_id)
+                assert task and task.result == receipt.result_id and task.revision == receipt.revision_id
+                assert claim(competitor, receipt.upload_id) is None
+                if task.result:
+                    target = DocumentStore(Registry(worker, key), client, bucket)
+                    materialize(target, task.revision, task.result)
+                    blocks = []
+                    assert store.read(task.revision, task.result, blocks.append) == result
+                    assert blocks == [block]
+                # Обработка RAW и индексирование находятся за границей проверки доставки.
+                finish(worker, task, "completed")
+        with connect() as db, db.cursor() as cur:
             cur.execute("SELECT count(encrypted_data) FROM document_registry.upload_chunks")
             assert cur.fetchone() == (0,)
             cur.execute("SELECT count(*) FROM document_registry.processing_results")
             assert cur.fetchone() == (1,)
-        claims = [queue.claim() for _ in range(3)]
-        assert len({claim.receipt.receipt_id for claim in claims}) == 3
-        assert queue.claim() is None
-        for claim in claims:
-            queue.complete(claim, success=True)
         assert uploader.upload(source, raw_id, "pdf", None, None, None).status == "completed"
-        assert queue.claim() is None
+        assert candidate(competitor) is None
