@@ -63,6 +63,46 @@ public sealed partial class MainWindow
 
         bool Current() => panel.IsLoaded && session == SessionId && !closed;
 
+        async Task<JsonElement> Install(string model, object settings)
+        {
+            const int maxPollFailures = 5;
+            var operation = Api.InstallAsync(settings);
+            int pollFailures = 0;
+            while (Current() && !operation.IsCompleted)
+            {
+                if (await Task.WhenAny(operation, Task.Delay(750)) == operation) break;
+                if (!Current()) break;
+                try
+                {
+                    var transfer = await Api.TransferAsync(model);
+                    pollFailures = 0;
+                    if (!Current() || operation.IsCompleted || transfer.ValueKind != JsonValueKind.Object
+                        || !transfer.TryGetProperty("file", out var file) || file.ValueKind != JsonValueKind.String) continue;
+                    if (string.IsNullOrEmpty(file.GetString()))
+                    {
+                        status.Text = T("Контрольный прогон и проверка пакета…", "Testing and verifying the package…");
+                        continue;
+                    }
+                    if (!transfer.TryGetProperty("received", out var received) || received.ValueKind != JsonValueKind.Number
+                        || !received.TryGetInt64(out long done) || !transfer.TryGetProperty("total", out var size)
+                        || size.ValueKind != JsonValueKind.Number || !size.TryGetInt64(out long total)) continue;
+                    string amount = $"{done / 1048576d:N1}" + (total > 0 ? $" / {total / 1048576d:N1}" : "");
+                    status.Text = $"{model} · {file.GetString()} · {amount} " + T("МиБ", "MiB");
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or ApiException or OperationCanceledException
+                    or JsonException)
+                {
+                    // Отказ опроса не прерывает выполняемую установку; цикл прекращается после серии сбоев подряд.
+                    if (++pollFailures >= maxPollFailures) break;
+                }
+            }
+            return await operation;
+        }
+
         async Task Run(string? action = null, string location = "server", string model = "", int limit = 1,
             JsonElement? initial = null)
         {
@@ -71,8 +111,13 @@ public sealed partial class MainWindow
             status.Text = T("Выполняется…", "Working…");
             try
             {
-                var state = action is null ? initial ?? await Api.GetAsync(WorkstationRoute)
-                    : await Api.PostAsync(WorkstationRoute, new { action, location, model, limit });
+                var settings = new { action, location, model, limit };
+                var state = action switch
+                {
+                    null => initial ?? await Api.GetAsync(WorkstationRoute),
+                    "install" or "repair" => await Install(model, settings),
+                    _ => await Api.PostAsync(WorkstationRoute, settings)
+                };
                 if (!closed && session == SessionId && action == "save") ApplyUploadLimit(state);
                 if (!Current()) return;
                 if (action is null) ApplyUploadLimit(state);
@@ -144,6 +189,10 @@ public sealed partial class MainWindow
                 long bytes = item.GetProperty("size").GetInt64();
                 string download = bytes > 0 ? $"{bytes / 1073741824d:N2} " + T("ГиБ", "GiB") : T("неизвестно", "unknown");
                 size.Text = T($"Примерный объём загрузки — {download}.", $"Estimated download — {download}.");
+                if (localOption.IsChecked == true && item.TryGetProperty("provider", out var provider)
+                    && provider.GetString() == "huggingface")
+                    size.Text += T(" Загрузка с Hugging Face с проверкой SHA-256 каждого файла.",
+                        " Downloads from Hugging Face with SHA-256 verification for each file.");
                 if (!available) size.Text += T(" Пакет для этой системы недоступен.", " Package unavailable for this system.");
                 if (serverOption.IsChecked == true)
                     size.Text += T(" В серверном режиме ничего скачивать не нужно.", " Server mode requires no download.");

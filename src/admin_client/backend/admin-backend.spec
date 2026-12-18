@@ -7,7 +7,7 @@ a = Analysis(
     ['main.py'],
     pathex=[str(Path(SPECPATH).resolve().parents[2])],
     binaries=[],
-    datas=[],
+    datas=[('dist/processor.json', '.')],
     hiddenimports=['src.admin_client.backend.document_artifact', 'src.document_processing.hardware'],
     hookspath=[],
     hooksconfig={},

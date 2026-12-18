@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from tempfile import TemporaryDirectory
 from typing import Literal
 
@@ -19,6 +19,9 @@ from src.document_processing.upload import PIPELINE_VERSION
 from . import workstation as station
 
 router = APIRouter()
+_transfers: dict[str, dict] = {}
+_transfer_lock = Lock()
+ModelId = Literal["qwen3-1.7b", "qwen3-4b", "qwen2.5-7b", "qwen3-8b"]
 
 
 def root_path() -> Path:
@@ -36,7 +39,7 @@ class Operation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["diagnose", "save", "install", "repair", "verify", "benchmark", "rollback", "remove"]
     location: Literal["local", "server"] = "server"
-    model: Literal["qwen3-1.7b", "qwen3-4b", "qwen2.5-7b", "qwen3-8b"] = "qwen3-1.7b"
+    model: ModelId = "qwen3-1.7b"
     limit: int = Field(default=1, ge=1, le=32)
 
 
@@ -49,6 +52,38 @@ def status() -> dict:
     """Показывает локальную рекомендацию до авторизации, ничего не устанавливает."""
     root = root_path()
     return _state(root, PackageManager(root / "packages"))
+
+
+@router.get("/api/local/workstation/progress")
+def transfer_progress(model: ModelId) -> dict:
+    """Возвращает только имя файла и счётчики текущей операции данного sidecar."""
+    with _transfer_lock:
+        return _transfers.get(model, {})
+
+
+def _install(root: Path, manager: PackageManager, model: str) -> None:
+    """Связывает прогресс с моделью на время установки и очищает его при любом исходе."""
+
+    def report(name: str, received: int, total: int) -> None:
+        """Публикует согласованный снимок одной загрузки."""
+        with _transfer_lock:
+            _transfers[model] = dict(file=name, received=received, total=total)
+
+    def benchmark(directory: Path) -> None:
+        """Отмечает переход от загрузки к контрольному прогону."""
+        report("", 0, 0)
+        _benchmark(root, model, directory)
+
+    with _transfer_lock:
+        if model in _transfers:
+            raise BlockingIOError
+        _transfers[model] = {}
+    try:
+        manager.progress = report
+        manager.install(model, check=benchmark)
+    finally:
+        with _transfer_lock:
+            _transfers.pop(model, None)
 
 
 def _benchmark(root: Path, model: str, directory: Path) -> None:
@@ -73,8 +108,10 @@ def change(request: Operation) -> dict:
             station.save(root, request.location, model, request.limit)
         elif action in {"install", "repair", "rollback"}:
             with station.slot(root):
-                update = manager.rollback if action == "rollback" else manager.install
-                update(model, check=lambda path: _benchmark(root, model, path))
+                if action == "rollback":
+                    manager.rollback(model, check=lambda path: _benchmark(root, model, path))
+                else:
+                    _install(root, manager, model)
         elif action == "benchmark":
             with station.slot(root), manager.lease(model) as directory:
                 _benchmark(root, model, directory)
@@ -86,6 +123,11 @@ def change(request: Operation) -> dict:
     except BlockingIOError as exc:
         raise HTTPException(409, "Обработчик занят. Повтори операцию после завершения задания.") from exc
     except Exception as exc:
+        if manager.direct and action in {"install", "repair"}:
+            raise HTTPException(
+                422, "Не удалось загрузить или проверить модель. Проверь доступ к Hugging Face и свободное место. "
+                "Повтори установку для докачки и проверки SHA-256.",
+            ) from exc
         raise HTTPException(422, "Не удалось выполнить операцию. Проверь пакет, доступ и свободное место.") from exc
 
 

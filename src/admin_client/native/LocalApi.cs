@@ -66,11 +66,13 @@ internal sealed class LocalApi : IDisposable
         => SendAsync(HttpMethod.Post, path, body, token);
 
     /// <summary>Различает ошибку HTTP и некорректные данные успешного ответа.</summary>
-    private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken token)
+    private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken token,
+        bool download = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(method == HttpMethod.Post && path is "/api/local/workstation" or "/api/local/process"
-            ? TimeSpan.FromHours(2) : TimeSpan.FromMinutes(3));
+        if (!download)
+            deadline.CancelAfter(method == HttpMethod.Post && path is "/api/local/workstation" or "/api/local/process"
+                ? TimeSpan.FromHours(2) : TimeSpan.FromMinutes(3));
         using var request = new HttpRequestMessage(method, Endpoint(path))
         {
             Content = body switch
@@ -99,6 +101,18 @@ internal sealed class LocalApi : IDisposable
             throw;
         }
         finally { if (!probe) pending--; }
+    }
+
+    /// <summary>Время чтения сети ограничивает загрузчик sidecar. Скорость связи не ограничивает всю установку.</summary>
+    internal Task<JsonElement> InstallAsync(object settings) =>
+        SendAsync(HttpMethod.Post, "/api/local/workstation", settings, default, download: true);
+
+    /// <summary>Запрашивает прогресс одной модели с отдельным сроком ожидания ответа.</summary>
+    internal async Task<JsonElement> TransferAsync(string model)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        return await SendAsync(HttpMethod.Get, "/api/local/workstation/progress?model=" + Uri.EscapeDataString(model),
+            null, deadline.Token);
     }
 
     /// <summary>Разбирает полезную нагрузку и сообщения об ошибках локального сервиса.</summary>

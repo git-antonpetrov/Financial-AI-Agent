@@ -1,8 +1,10 @@
 """Проверяет команды станции и маршрут каждой загрузки на границе с обработчиком."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -40,6 +42,50 @@ def test_first_choice(client):
     assert client.post(_PATH, json=settings).status_code == 200
     state = client.get(_PATH).json()
     assert state["configured"] and state["model"] == _MODEL and state["location"] == "local" and state["limit"] == 2
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_transfer_progress(client, tmp_path, monkeypatch, failure):
+    """Проверяет видимость прогресса в IPC до завершения установки и очистку при отказе."""
+    monkeypatch.delenv("FAA_MODELS_SOURCE", raising=False)
+    monkeypatch.delenv("FAA_MODELS_PUBLIC_KEY", raising=False)
+    api.station.save(tmp_path, "local", _MODEL, 2)
+    started, finish = Event(), Event()
+    progress = _PATH + "/progress"
+    request = {"action": "install", "model": _MODEL}
+
+    def install(self, model, check):
+        """Удерживает загрузку до опроса через второй запрос."""
+        self.progress("qwen.gguf", 100, 400)
+        started.set()
+        assert finish.wait(10)
+        if failure:
+            raise ValueError("internal details")
+        check(tmp_path)
+
+    def benchmark(root, model, directory):
+        """Проверяет переход к тесту обработчика перед активацией."""
+        assert api.transfer_progress(model) == {"file": "", "received": 0, "total": 0}
+
+    monkeypatch.setattr(api.PackageManager, "install", install)
+    monkeypatch.setattr(api, "_benchmark", benchmark)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        result = worker.submit(client.post, _PATH, json=request)
+        try:
+            assert started.wait(10)
+            assert client.post(_PATH, json=request).status_code == 409
+            assert client.get(progress, params={"model": _MODEL}).json() == {
+                "file": "qwen.gguf", "received": 100, "total": 400
+            }
+            assert client.get(progress, params={"model": "qwen3-8b"}).json() == {}
+            assert client.get(progress, params={"model": "unknown"}).status_code == 422
+        finally:
+            finish.set()
+        response = result.result(timeout=10)
+    assert response.status_code == (422 if failure else 200)
+    if failure:
+        assert "internal details" not in response.text and "SHA-256" in response.text
+    assert client.get(progress, params={"model": _MODEL}).json() == {}
 
 
 @pytest.mark.parametrize("action", ["install", "repair", "rollback"])

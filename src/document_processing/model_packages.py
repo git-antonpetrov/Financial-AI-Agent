@@ -1,4 +1,4 @@
-"""Устанавливает подписанные автономные пакеты конкретной ОС и архитектуры."""
+"""Устанавливает закреплённые веса или подписанные пакеты для рабочей станции."""
 
 from base64 import b64decode
 from collections.abc import Callable, Iterator
@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import stat
+import sys
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
@@ -19,10 +20,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 import psutil
 import requests
 
+from . import hub_download
 from .correction_models import QWEN_MODELS
 
 _MAX_MANIFEST = 16 << 20
 _CHUNK = 1 << 20
+_COMMON_WEIGHTS_SIZE = 520 << 20
 
 
 def target() -> str:
@@ -34,17 +37,100 @@ def target() -> str:
     return f"{system}-{arch}"
 
 
+def _direct() -> bool:
+    """При любой настройке подписанного каталога исключает прямую загрузку."""
+    return "FAA_MODELS_SOURCE" not in os.environ and "FAA_MODELS_PUBLIC_KEY" not in os.environ
+
+
+def _processor() -> tuple[Path, Path]:
+    """Находит установленный обработчик и встроенный в sidecar индекс SHA-256."""
+    if not getattr(sys, "frozen", False) or target() != "windows-x64":
+        raise ValueError("Нужна сборка клиента с локальным обработчиком")
+    return Path(sys.executable).parent / "processor", Path(sys._MEIPASS) / "processor.json"
+
+
 def processor_command(directory: Path) -> list[str]:
     """Запускает изолированный интерпретатор пакета без пользовательских библиотек."""
-    runtime = directory / ("runtime/python.exe" if os.name == "nt" else "runtime/bin/python3")
-    return [str(runtime.resolve()), "-I", "-B", str((directory / "processor.py").resolve())]
+    processor = _processor()[0] if _direct() else directory
+    runtime = processor / ("runtime/python.exe" if os.name == "nt" else "runtime/bin/python3")
+    command = [str(runtime.resolve()), "-I", "-B", str((processor / "processor.py").resolve())]
+    if _direct():
+        command.extend(["--weights", str(directory.resolve())])
+    return command
 
 
 def _plain(path: Path) -> None:
-    if path.is_symlink() or (
-        path.exists() and getattr(path.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    ):
+    """Отклоняет символические ссылки и точки повторной обработки."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise ValueError("Ссылки в пакете запрещены")
+
+
+def _verify_tree(directory: Path, hashes: dict[str, str]) -> None:
+    """Проверяет точный состав и SHA-256 по доверенному индексу, включая исполняемую среду."""
+    _plain(directory)
+    remaining = dict(hashes)
+    for root, dirs, files in os.walk(directory, onerror=_raise_io):
+        for name in dirs:
+            _plain(Path(root) / name)
+        for name in files:
+            path = Path(root) / name
+            _plain(path)
+            digest = remaining.pop(path.relative_to(directory).as_posix(), None)
+            if not digest or not path.is_file():
+                raise ValueError("Посторонний файл в пакете")
+            with path.open("rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("Ссылки в пакете запрещены")
+                if file_digest(stream, "sha256").hexdigest() != digest:
+                    raise ValueError("Нарушена целостность пакета")
+    if remaining:
+        raise ValueError("Пакет требует восстановления")
+
+
+def _raise_io(error: OSError) -> None:
+    """Пробрасывает ошибку обхода каталога при проверке дерева файлов."""
+    raise error
+
+
+def _clean_staging(staging: Path, files: dict[str, tuple[str, str]]) -> int:
+    """Удаляет посторонние файлы и пустые подкаталоги в staging и возвращает размер сохранённых."""
+    allowed = set(files) | {f"{name}.part" for name in files}
+    dirs_to_check: list[Path] = []
+    existing = 0
+    for root, dirs, names in os.walk(staging, topdown=True, onerror=_raise_io):
+        root_path = Path(root)
+        for name in dirs:
+            child = root_path / name
+            _plain(child)
+            dirs_to_check.append(child)
+        for name in names:
+            path = root_path / name
+            _plain(path)
+            rel = path.relative_to(staging).as_posix()
+            if rel not in allowed:
+                path.unlink()
+            elif path.is_file():
+                existing += path.stat().st_size
+    for directory in reversed(dirs_to_check):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+    return existing
+
+
+def _verify_processor() -> None:
+    """Проверяет установленную среду до запуска контрольного скана или обработки."""
+    directory, index = _processor()
+    hashes = json.loads(index.read_bytes())
+    if not {"runtime/python.exe", "processor.py", "sample.png"} <= hashes.keys():
+        raise ValueError("Неполный индекс обработчика")
+    _verify_tree(directory, hashes)
 
 
 def _validate(data: bytes, key: str, model: str) -> dict:
@@ -139,12 +225,16 @@ class PackageManager:
         self.root = root.absolute()
         self.source = os.environ.get("FAA_MODELS_SOURCE", "")
         self.key = os.environ.get("FAA_MODELS_PUBLIC_KEY", "")
+        self.direct = _direct()
+        self.progress: Callable[[str, int, int], None] | None = None
 
     def _folder(self, model: str) -> Path:
         if model not in QWEN_MODELS:
             raise ValueError("Неизвестная модель")
         _plain(self.root)
-        folder = self.root / model
+        parent = self.root / "huggingface" if self.direct else self.root
+        _plain(parent)
+        folder = parent / model
         _plain(folder)
         return folder
 
@@ -154,7 +244,14 @@ class PackageManager:
         for model, info in QWEN_MODELS.items():
             size = info[1] + (2650 << 20)
             available = bool(self.key and "unknown" not in target())
-            if Path(self.source).is_absolute():
+            if self.direct:
+                size = info[1] + _COMMON_WEIGHTS_SIZE
+                try:
+                    processor, index = _processor()
+                    available = index.is_file() and (processor / "runtime/python.exe").is_file()
+                except ValueError:
+                    available = False
+            elif Path(self.source).is_absolute():
                 try:
                     folder = Path(self.source)
                     with (folder / f"{target()}-{model}.json").open("rb") as stream:
@@ -172,6 +269,7 @@ class PackageManager:
                     size=size,
                     installed=(self._folder(model) / "active").is_file(),
                     available=available,
+                    provider="huggingface" if self.direct else "signed",
                 )
             )
         return result
@@ -223,6 +321,11 @@ class PackageManager:
         _plain(base)
         directory = base / "files"
         _plain(directory)
+        if self.direct:
+            _verify_processor()
+            expected = {name: digest for name, (_, digest) in hub_download.files(folder.name).items()}
+            _verify_tree(directory, expected)
+            return directory
         manifest = _validate((base / "manifest").read_bytes(), self.key, folder.name)
         wanted = {f[0] for f in manifest["files"]}
         for path in directory.rglob("*"):
@@ -239,7 +342,7 @@ class PackageManager:
         return directory
 
     def verify(self, model: str) -> Path:
-        """Проверяет подпись и каждый установленный файл."""
+        """Сверяет каждый установленный файл с закреплёнными суммами или подписанным каталогом."""
         folder = self._folder(model)
         versions = self._versions(folder)
         if not versions:
@@ -264,6 +367,10 @@ class PackageManager:
         with _lock(folder):
             _idle(folder)
             versions = self._versions(folder)
+            if self.direct:
+                return self._install_weights(folder, versions, check)
+            if not self.source or not self.key:
+                raise ValueError("Не заданы источник или открытый ключ пакетов")
             header = folder / "incoming"
             self._download(f"{target()}-{model}.json", header, _MAX_MANIFEST)
             raw = header.read_bytes()
@@ -321,6 +428,108 @@ class PackageManager:
                 shutil.rmtree(folder / old, ignore_errors=True)
             return directory
 
+    def _install_weights(
+        self, folder: Path, versions: list[str], check: Callable[[Path], None] | None,
+    ) -> Path:
+        """Сохраняет докачку отдельно от активного поколения и проверяет веса перед первым запуском."""
+        _verify_processor()
+        model = folder.name
+        files = hub_download.files(model)
+        staging = folder / "weights"
+        _plain(staging)
+        self._recover_weights(folder, versions, staging)
+        staging.mkdir(mode=0o700, exist_ok=True)
+        existing = _clean_staging(staging, files)
+        required = QWEN_MODELS[model][1] + _COMMON_WEIGHTS_SIZE
+        if shutil.disk_usage(staging).free + existing < required:
+            raise ValueError("Недостаточно места для установки модели")
+        for name, (url, digest) in files.items():
+            path = staging / name
+            for parent in path.relative_to(staging).parents:
+                _plain(staging / parent)
+            _plain(path)
+            _plain(path.with_name(path.name + ".part"))
+            if not path.exists():
+                self._reuse(name, digest, path)
+
+            def notify(done: int, total: int, label: str = name) -> None:
+                if self.progress:
+                    self.progress(label, done, total)
+
+            hub_download.download(url, digest, path, notify)
+        expected = {name: digest for name, (_, digest) in files.items()}
+        _verify_tree(staging, expected)
+        if check:
+            check(staging)
+            _verify_processor()
+            _verify_tree(staging, expected)
+        version = uuid4().hex
+        base = folder / version
+        pending = folder / "pending"
+        _publish(pending, "\n".join([version, *versions[1:]]).encode("ascii"))
+        base.mkdir(mode=0o700)
+        directory = base / "files"
+        staging.rename(directory)
+        active = [version, *versions[:1]]
+        _publish(folder / "active", "\n".join(active).encode("ascii"))
+        self._recover_weights(folder, active, staging)
+        return directory
+
+    @staticmethod
+    def _recover_weights(folder: Path, versions: list[str], staging: Path) -> None:
+        """Под блокировкой завершает уборку после публикации или возвращает веса для проверки."""
+        pending = folder / "pending"
+        _plain(pending)
+        if not pending.exists():
+            return
+        entries = pending.read_text(encoding="ascii").splitlines()
+        if not 1 <= len(entries) <= 2 or not all(re.fullmatch("[0-9a-f]{32}", item) for item in entries):
+            raise ValueError("Неверное поколение незавершённой установки")
+        version = entries[0]
+        base = folder / version
+        _plain(base)
+        if version in versions and len(entries) == 2 and entries[1] not in versions:
+            retired = folder / entries[1]
+            _plain(retired)
+            if retired.exists():
+                files = retired / "files"
+                _plain(files)
+                if files.exists():
+                    shutil.rmtree(files)
+                retired.rmdir()
+        elif version not in versions and base.exists():
+            directory = base / "files"
+            _plain(directory)
+            if directory.exists():
+                if staging.exists():
+                    raise ValueError("Конфликт незавершённых установок")
+                directory.rename(staging)
+            base.rmdir()
+        pending.unlink()
+
+    def _reuse(self, name: str, digest: str, path: Path) -> None:
+        """Повторно использует уже проверенные файлы при смене модели или восстановлении."""
+        for model in QWEN_MODELS:
+            if name == "correction/qwen.gguf" and QWEN_MODELS[model][2] != digest:
+                continue
+            try:
+                folder = self._folder(model)
+                for version in self._versions(folder):
+                    source = folder / version / "files" / name
+                    for parent in source.relative_to(folder).parents:
+                        _plain(folder / parent)
+                    _plain(source)
+                    with source.open("rb") as stream:
+                        if file_digest(stream, "sha256").hexdigest() != digest:
+                            continue
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        stream.seek(0)
+                        with path.open("xb") as target_file:
+                            shutil.copyfileobj(stream, target_file, _CHUNK)
+                    return
+            except (OSError, ValueError):
+                continue
+
     def rollback(self, model: str, check: Callable[[Path], None] | None = None) -> Path:
         """Активирует ранее проверенный пакет после повторной проверки."""
         folder = self._folder(model)
@@ -343,7 +552,7 @@ class PackageManager:
             _idle(folder)
             for path in folder.iterdir():
                 _plain(path)
-                if re.fullmatch("[a-f0-9]{32}", path.name):
+                if path.name == "weights" or re.fullmatch("[a-f0-9]{32}", path.name):
                     shutil.rmtree(path)
-                elif path.name in {"active", "incoming"} or re.fullmatch(r"[a-f0-9]{64}\.part", path.name):
+                elif path.name in {"active", "incoming", "pending"} or re.fullmatch(r"[a-f0-9]{64}\.part", path.name):
                     path.unlink()

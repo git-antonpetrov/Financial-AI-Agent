@@ -11,7 +11,8 @@ Name "${PRODUCT}"
 OutFile "backend\dist\FinancialAdmin-Setup-x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\FinancialAIAdmin"
 InstallDirRegKey HKCU "${REGKEY}" "InstallLocation"
-SetCompressor /SOLID lzma
+; Суммарный размер распакованных компонентов может превышать 2 ГиБ.
+SetCompressor zlib
 VIProductVersion "0.2.0.0"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "Finance AI Admin Setup"
@@ -38,7 +39,7 @@ FunctionEnd
 LangString CloseClient ${LANG_RUSSIAN} "Закрой Finance AI Admin и повтори попытку."
 LangString CloseClient ${LANG_ENGLISH} "Close Finance AI Admin and try again."
 
-; Проверяет доступность обоих файлов до изменения установки.
+; Проверяет доступность целевого исполняемого файла до изменения установки.
 !macro CheckClosed EXE
     ${If} ${FileExists} "$INSTDIR\${EXE}"
         StrCpy $0 "$INSTDIR\${EXE}"
@@ -56,10 +57,21 @@ Section
     !insertmacro CheckClosed "FinancialAdmin.exe"
     !insertmacro CheckClosed "admin-backend.exe"
     !insertmacro CheckClosed "backend\FinancialAdmin.exe"
+    !insertmacro CheckClosed "backend\processor\runtime\python.exe"
+    !insertmacro CheckClosed "backend\processor\poi\runtime\bin\java.exe"
     SetOutPath "$INSTDIR"
     File "backend\dist\client\FinancialAdmin.exe"
     SetOutPath "$INSTDIR\backend"
     File /oname=FinancialAdmin.exe "backend\dist\admin-backend.exe"
+    ClearErrors
+    RMDir /r "$INSTDIR\backend\processor"
+    SetOutPath "$INSTDIR\backend\processor"
+    File /r "backend\dist\processor\*"
+    ${If} ${Errors}
+        MessageBox MB_ICONSTOP "$(CloseClient)" /SD IDOK
+        SetErrorLevel 1
+        Abort
+    ${EndIf}
     SetOutPath "$INSTDIR"
     Delete "$INSTDIR\admin-backend.exe"
     WriteUninstaller "$INSTDIR\UninstallFinancialAdmin.exe"
@@ -77,10 +89,13 @@ Section "Uninstall"
     !insertmacro CheckClosed "FinancialAdmin.exe"
     !insertmacro CheckClosed "admin-backend.exe"
     !insertmacro CheckClosed "backend\FinancialAdmin.exe"
+    !insertmacro CheckClosed "backend\processor\runtime\python.exe"
+    !insertmacro CheckClosed "backend\processor\poi\runtime\bin\java.exe"
     ClearErrors
     Delete "$INSTDIR\FinancialAdmin.exe"
     Delete "$INSTDIR\admin-backend.exe"
     Delete "$INSTDIR\backend\FinancialAdmin.exe"
+    RMDir /r "$INSTDIR\backend\processor"
     RMDir "$INSTDIR\backend"
     ${If} ${Errors}
         MessageBox MB_ICONSTOP "$(CloseClient)" /SD IDOK

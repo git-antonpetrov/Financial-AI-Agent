@@ -6,7 +6,7 @@
 
 В «База знаний» → «Редакции» открой карточку документа для просмотра текста, структуры, реквизитов, связей, качества и замечаний. Можно сохранить оригинал, повторить обработку или запустить переиндексацию. Техническая стадия, публикация и юридическое действие показаны отдельно. Список загрузки показывает наблюдаемые этапы в порядке обработки. Если опрос сервера прервался, обнови карточку.
 
-В серверном режиме скачивать модели не нужно. Для локальной обработки выбери модель, установи пакет и сохрани выбор. До успешной установки и при ошибке локальной обработки клиент отправляет оригинал на сервер. Пакет включает переносимую среду, OCR, коррекцию и Apache POI для старых офисных форматов. Настройка источника пакетов описана в [инструкции по обработке документов](../../docs/document-processing.md#пакеты-рабочей-станции).
+Установщик размещает обработчик, переносимые Python, Java и Apache POI вместе с клиентом. В серверном режиме скачивать модели не нужно. Для локальной обработки выбери «На этом компьютере» и модель, нажми «Установить», дождись контрольного прогона и сохрани выбор. По умолчанию клиент загружает веса с Hugging Face и сверяет SHA-256 каждого файла. При обрыве повтори установку для докачки. До успешной установки и при ошибке локальной обработки клиент отправляет оригинал на сервер. Для изолированной среды доступен [подписанный каталог](../../docs/document-processing.md#подписанный-каталог).
 
 ## Установка
 
@@ -41,7 +41,7 @@
 
 ## Сборка из корня репозитория
 
-Нужны Windows x64, PowerShell, Python 3.14 x64, .NET 10 SDK и NSIS 3 с Unicode. Пример использует отдельное окружение Python и стандартный путь установки NSIS.
+Нужны Windows x64, PowerShell, Python 3.14 x64, .NET 10 SDK и NSIS 3 с Unicode. Для сборки обработчика нужны JDK 21 в `JAVA_HOME`, Maven 3.9, CMake и инструменты сборки C++ для llama.cpp. [Сборщик](../../scripts/prepare_processor.py) получает переносимый Python 3.11.9 из NuGet, проверяет SHA-256 архива, устанавливает CPU-зависимости и собирает компонент Office. Для повторной сборки можно передать `-ProcessorRuntime` с путём к подготовленному каталогу с python.exe и `-PoiBundle` с путём к комплекту Office с подкаталогами runtime и lib. Используй доверенные компоненты и проверь [условия распространения](../../docs/document-processing.md#сборка-и-распространение).
 
 ```powershell
 python -m venv src/admin_client/backend/build/pack-env
@@ -60,6 +60,6 @@ dotnet run --project tests/native -c Release
 python -m pytest tests/test_admin_client_backend.py tests/test_admin_client_bff.py tests/test_admin_client_windows_enrollment_ipc.py tests/test_admin_client_zero_trust.py
 ```
 
-Для pytest используй окружение разработки с корневыми зависимостями. Для ручной проверки без установки скопируй собранный admin-backend.exe в backend/dist/client/backend/FinancialAdmin.exe и запусти FinancialAdmin.exe.
+Для pytest используй окружение разработки с корневыми зависимостями. Для проверки IPC запусти `python tests/smoke_workstation.py src/admin_client/backend/dist/admin-backend.exe --require-processor`. Для ручной проверки без установки скопируй собранный admin-backend.exe в backend/dist/client/backend/FinancialAdmin.exe и весь каталог backend/dist/processor в backend/dist/client/backend/processor. Запусти backend/dist/client/FinancialAdmin.exe. После установки модели командой `python -m tests.smoke_installed_processor ПУТЬ_К_PROCESSOR ПУТЬ_К_FILES` можно проверить обработку TXT на скачанных весах. Второй путь указывает на каталог files активного поколения из первой строки файла active в `packages/huggingface/<модель>`.
 
 Клиент запускает backend\FinancialAdmin.exe с аргументом `--port 0` и случайным SIDECAR_IPC_SECRET. Сервис занимает порт на 127.0.0.1 и сообщает его через stdout. Запросы к /api/local/ содержат X-Local-Secret. Сессионные токены, подпись и обращения к серверу остаются в Python. При закрытии приложения закрывается stdin сервиса. Windows Job Object ограничивает время жизни дочерних процессов.

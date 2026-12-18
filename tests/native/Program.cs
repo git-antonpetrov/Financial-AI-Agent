@@ -200,7 +200,25 @@ internal static class Program
         Expect(window, "Укажи число файлов от 1 до 32.");
         if (stub.Configured) throw new InvalidOperationException("Saved invalid limit");
         Limit().Text = "2";
+        if (!Descendants(window).OfType<TextBlock>().Any(t => t.IsVisible
+            && t.Text.Contains("Hugging Face") && t.Text.Contains("SHA-256")))
+            throw new InvalidOperationException("Missing model source and verification notice");
         Click(window, "Установить");
+        void WaitFor(Func<bool> ready)
+        {
+            var timeout = System.Diagnostics.Stopwatch.StartNew();
+            while (!ready())
+            {
+                if (timeout.Elapsed > TimeSpan.FromSeconds(5))
+                    throw new InvalidOperationException("Model installation did not advance");
+                Pump(window);
+                Thread.Sleep(10);
+            }
+        }
+        WaitFor(() => Descendants(window).OfType<TextBlock>().Any(t => t.IsVisible
+            && t.Text == $"qwen2.5-7b · qwen.gguf · {1d:N1} / {2d:N1} МиБ"));
+        stub.Download.SetResult();
+        WaitFor(() => Descendants(window).OfType<Button>().Any(b => b.IsEnabled && b.Content as string == "Проверить пакет"));
         if (!stub.Installed) throw new InvalidOperationException("Package selection not submitted");
         Click(window, "Проверить пакет");
         Click(window, "Сохранить выбор");
@@ -614,6 +632,7 @@ internal static class Program
         public int UploadCount { get; private set; }
         public bool Configured { get; private set; }
         public bool Installed { get; private set; }
+        public TaskCompletionSource Download { get; } = new();
         private int serverLimit = 1;
         public bool DenyLimitWrite { get; set; }
         private int localLimit = 1;
@@ -643,6 +662,9 @@ internal static class Program
                 case "GET /api/local/documents/processing-limit":
                     result = JsonSerializer.Serialize(new { limit = serverLimit });
                     break;
+                case "GET /api/local/workstation/progress?model=qwen2.5-7b":
+                    result = """{"file":"qwen.gguf","received":1048576,"total":2097152}""";
+                    break;
                 case "POST /api/local/workstation":
                     var settings = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
                     if (settings.GetProperty("model").GetString() != "qwen2.5-7b"
@@ -655,7 +677,10 @@ internal static class Program
                             localLimit = settings.GetProperty("limit").GetInt32();
                             location = settings.GetProperty("location").GetString()!;
                             break;
-                        case "install": Installed = true; break;
+                        case "install":
+                            await Download.Task.WaitAsync(token);
+                            Installed = true;
+                            break;
                         case "verify": break;
                         default: InvalidRequest = true; break;
                     }
@@ -668,7 +693,8 @@ internal static class Program
                         recommended_location = "server", recommended_model = "qwen3-1.7b",
                         summary = "Тест", message = "", benchmark = "",
                         models = new[] { "qwen3-1.7b", "qwen3-4b", "qwen2.5-7b", "qwen3-8b" }.Select(id =>
-                            new { id, name = id, size = 5000000000L, installed = Installed && id == "qwen2.5-7b", available = true })
+                            new { id, name = id, size = 5000000000L, installed = Installed && id == "qwen2.5-7b",
+                                available = true, provider = "huggingface" })
                     });
                     break;
                 case "GET /api/local/auth/status":

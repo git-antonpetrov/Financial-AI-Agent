@@ -1,7 +1,9 @@
 """Проверяет поставку моделей на временных пакетах без сети и реальных ключей."""
 
 from base64 import b64encode
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -11,6 +13,204 @@ from scripts.prepare_workstation import publish
 from src.document_processing import model_packages as packages
 
 MODEL = "qwen3-1.7b"
+
+
+@pytest.fixture
+def direct(tmp_path, monkeypatch):
+    """Заменяет только доверенный комплект, каталог весов и сетевой ответ."""
+    monkeypatch.delenv("FAA_MODELS_SOURCE", raising=False)
+    monkeypatch.delenv("FAA_MODELS_PUBLIC_KEY", raising=False)
+    processor = tmp_path / "processor"
+    (processor / "runtime").mkdir(parents=True)
+    index = tmp_path / "processor.json"
+    hashes = {}
+    for name in ("runtime/python.exe", "processor.py", "sample.png"):
+        (processor / name).write_bytes(b"known")
+        hashes[name] = sha256(b"known").hexdigest()
+    index.write_text(json.dumps(hashes), encoding="utf8")
+    monkeypatch.setattr(packages, "_processor", lambda: (processor, index))
+    for name, (label, _, _, url) in packages.QWEN_MODELS.items():
+        monkeypatch.setitem(packages.QWEN_MODELS, name, (label, len(name), sha256(name.encode()).hexdigest(), url))
+    calls = []
+
+    def files(model):
+        return {
+            name: (f"https://huggingface.co/{value}", sha256(value.encode()).hexdigest())
+            for name, value in (("correction/qwen.gguf", model), ("ocr/sample", "common"))
+        }
+
+    def transfer(url, path, offset, limit, progress):
+        calls.append(url)
+        path.write_bytes(url.rsplit("/", 1)[1].encode())
+        return False
+
+    monkeypatch.setattr(packages.hub_download, "files", files)
+    monkeypatch.setattr(packages.hub_download, "_transfer", transfer)
+    return packages.PackageManager(tmp_path / "installed"), calls, processor
+
+
+def test_direct_install_and_repair(direct):
+    """Не доверяет изменённым файлам и не скачивает общие данные при смене модели."""
+    manager, calls, processor = direct
+    assert all(item["available"] and item["provider"] == "huggingface" for item in manager.catalog())
+    assert not calls
+    first = manager.install(MODEL)
+    assert packages.processor_command(first)[-2:] == ["--weights", str(first.resolve())]
+    assert len(calls) == 2
+    manager.install("qwen3-4b")
+    assert len(calls) == 3
+    (first / "correction/qwen.gguf").write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="целостность"):
+        manager.verify(MODEL)
+    second = manager.install(MODEL)
+    assert second == manager.verify(MODEL) and len(calls) == 4
+    (processor / "processor.py").write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="целостность"):
+        with manager.lease(MODEL):
+            pytest.fail("Запущена повреждённая среда")
+    manager.remove(MODEL)
+    assert not manager.catalog()[0]["installed"]
+
+
+def test_direct_checks_after_benchmark(direct):
+    """Ошибка контрольного прогона сохраняет предыдущее активное поколение."""
+    manager, _, _ = direct
+    first = manager.install(MODEL)
+
+    def corrupt(path):
+        (path / "ocr/sample").write_bytes(b"broken")
+
+    with pytest.raises(ValueError, match="целостность"):
+        manager.install(MODEL, check=corrupt)
+    assert manager.verify(MODEL) == first
+    second = manager.install(MODEL)
+    assert second != first and manager.rollback(MODEL) == first
+
+
+@pytest.mark.parametrize("stage", ["benchmark", "before_publish", "after_publish"])
+def test_direct_restart(direct, monkeypatch, stage: str) -> None:
+    """Повторяет установку после прерывания без потери скачанных файлов и активной версии."""
+    manager, calls, _ = direct
+    folder = manager.root / "huggingface" / MODEL
+    staging = folder / "weights"
+    publish = packages._publish
+    if stage == "after_publish":
+        first = manager.install(MODEL)
+        second = manager.install(MODEL)
+        unrelated = folder / ("a" * 32)
+        unrelated.mkdir()
+        (unrelated / "keep").write_bytes(b"unrelated")
+
+    def benchmark(path: Path) -> None:
+        assert path == staging
+        if stage == "benchmark":
+            raise InterruptedError
+
+    def interrupted(path: Path, content: bytes) -> None:
+        if path.name == "active" and stage == "before_publish":
+            raise InterruptedError
+        publish(path, content)
+        if path.name == "active":
+            raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(packages, "_publish", interrupted)
+        with pytest.raises(InterruptedError):
+            manager.install(MODEL, check=benchmark)
+    restarted = packages.PackageManager(manager.root)
+    if stage == "after_publish":
+        previous = restarted.verify(MODEL)
+        assert first.exists() and second.exists()
+    else:
+        assert not restarted.catalog()[0]["installed"]
+    checks = []
+    installed = restarted.install(MODEL, check=checks.append)
+    assert checks == [staging] and len(calls) == 2
+    assert restarted.verify(MODEL) == installed
+    assert not (folder / "pending").exists()
+    if stage == "after_publish":
+        assert not first.parent.exists() and not second.parent.exists()
+        assert (unrelated / "keep").read_bytes() == b"unrelated"
+        assert restarted.rollback(MODEL) == previous
+    else:
+        assert [item for item in folder.iterdir() if item.is_dir()] == [installed.parent]
+
+
+def test_direct_disk_limit(direct, monkeypatch):
+    """Останавливает загрузку до запроса при нехватке диска под веса и учитывает staging."""
+    manager, calls, _ = direct
+    usage = packages.shutil.disk_usage(manager.root.parent)
+    common = packages._COMMON_WEIGHTS_SIZE
+    monkeypatch.setattr(packages.shutil, "disk_usage", lambda path: usage._replace(free=common + len(MODEL) - 1))
+    with pytest.raises(ValueError, match="Недостаточно места"):
+        manager.install(MODEL)
+    assert not calls
+    partial = manager.root / "huggingface" / MODEL / "weights" / "correction/qwen.gguf.part"
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    partial.write_bytes(b"x" * len(MODEL))
+    monkeypatch.setattr(packages.shutil, "disk_usage", lambda path: usage._replace(free=common))
+    assert manager.install(MODEL) == manager.verify(MODEL)
+    assert len(calls) == 2
+
+
+def test_direct_cleans_staging(direct):
+    """Удаляет посторонние файлы и пустые подкаталоги в staging до загрузки весов."""
+    manager, _, _ = direct
+    staging = manager.root / "huggingface" / MODEL / "weights"
+    obsolete = staging / "old_dir/nested/stale.bin"
+    obsolete.parent.mkdir(parents=True, exist_ok=True)
+    obsolete.write_bytes(b"stale")
+    (staging / "obsolete.bin").write_bytes(b"extra")
+    installed = manager.install(MODEL)
+    assert installed == manager.verify(MODEL)
+    assert not (installed / "obsolete.bin").exists()
+    assert not (installed / "old_dir").exists()
+
+
+def test_verify_tree_rejects_hardlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отклоняет файл с дополнительной жёсткой ссылкой при проверке дерева пакета."""
+    directory = tmp_path / "pkg"
+    directory.mkdir()
+    target = directory / "item.bin"
+    target.write_bytes(b"data")
+    with monkeypatch.context() as patch:
+        try:
+            os.link(target, tmp_path / "alias.bin")
+        except OSError:
+            real_fstat = os.fstat
+
+            def fake_fstat(fd: int) -> os.stat_result:
+                info = real_fstat(fd)
+                return os.stat_result((*info[:3], 2, *info[4:]))
+
+            patch.setattr(packages.os, "fstat", fake_fstat)
+        with pytest.raises(ValueError, match="Ссылки"):
+            packages._verify_tree(directory, {"item.bin": sha256(b"data").hexdigest()})
+
+
+def test_direct_and_signed_are_independent(direct, local):
+    """При смене способа поставки сохраняет оба проверенных поколения."""
+    manager, _, _ = direct
+    signed, put = local
+    put()
+    old = signed.install(MODEL)
+    assert not manager.catalog()[0]["installed"]
+    weights = manager.install(MODEL)
+    assert old != weights and signed.verify(MODEL) == old
+    manager.remove(MODEL)
+    assert signed.verify(MODEL) == old
+
+
+@pytest.mark.parametrize("name", ["FAA_MODELS_SOURCE", "FAA_MODELS_PUBLIC_KEY"])
+def test_direct_does_not_override_policy(direct, monkeypatch, name):
+    """Даже частичная настройка подписанной поставки исключает прямую загрузку."""
+    manager, calls, _ = direct
+    monkeypatch.setenv(name, "invalid")
+    restricted = packages.PackageManager(manager.root)
+    assert not any(item["available"] for item in restricted.catalog())
+    with pytest.raises(ValueError):
+        restricted.install(MODEL)
+    assert not calls
 
 
 def test_no_signing_key_in_output(tmp_path):

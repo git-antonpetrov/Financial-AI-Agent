@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
-def check(path: Path) -> None:
+def check(path: Path, *, require_processor: bool = False) -> None:
     """Проверяет защиту IPC, сохранение решения и штатную остановку процесса."""
     with TemporaryDirectory() as folder:
         for configured in (False, True):
@@ -34,18 +34,27 @@ def check(path: Path) -> None:
                     else:
                         raise RuntimeError("Sidecar завершился до запуска IPC")
                     url = f"http://127.0.0.1:{int(line.split('=')[1])}/api/local/workstation"
-                    try:
-                        urlopen(url, timeout=15)
-                    except HTTPError as exc:
-                        with exc:
-                            assert exc.code == 403
-                            exc.read()
-                    else:
-                        raise AssertionError("Нет проверки секрета")
+                    progress = url + "/progress?model=qwen3-4b"
+                    for endpoint in (url, progress):
+                        try:
+                            urlopen(endpoint, timeout=15)
+                        except HTTPError as exc:
+                            with exc:
+                                assert exc.code == 403
+                                exc.read()
+                        else:
+                            raise AssertionError("Нет проверки секрета")
                     headers = {"X-Local-Secret": secret, "Content-Type": "application/json"}
+                    with urlopen(Request(progress, headers=headers), timeout=15) as response:
+                        assert json.load(response) == {}
                     with urlopen(Request(url, headers=headers), timeout=30) as response:
                         state = json.load(response)
                     assert state["configured"] is configured and len(state["models"]) == 4
+                    bundled = (path.resolve().parent / "processor/runtime/python.exe").is_file()
+                    if require_processor and not bundled:
+                        raise AssertionError("В поставке отсутствует локальный обработчик")
+                    for model in state["models"]:
+                        assert model["provider"] == "huggingface" and model["available"] is bundled
                     assert state["limit"] == (2 if configured else 1)
                     if configured:
                         assert state["model"] == "qwen3-4b" and state["location"] == "server"
@@ -69,4 +78,6 @@ def check(path: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sidecar", type=Path)
-    check(parser.parse_args().sidecar)
+    parser.add_argument("--require-processor", action="store_true")
+    args = parser.parse_args()
+    check(args.sidecar, require_processor=args.require_processor)

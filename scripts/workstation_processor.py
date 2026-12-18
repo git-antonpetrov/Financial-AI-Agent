@@ -8,6 +8,10 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
+WEIGHTS = ROOT
+if sys.argv[1:2] == ["--weights"]:
+    WEIGHTS = Path(sys.argv[2]).resolve()
+    del sys.argv[1:3]
 sys.path.insert(0, str(ROOT))
 os.environ["DOCUMENT_POI_HOME"] = str(ROOT / "poi")
 
@@ -24,7 +28,7 @@ def benchmark() -> bool:
         table.write_text("Услуга,Цена\nлереработка,12500", encoding="utf8")
         for source in (scan, table):
             output = BytesIO()
-            extract_file(source, output, model_dir=ROOT / "ocr", correction_dir=ROOT / "correction", timeout=300)
+            extract_file(source, output, model_dir=WEIGHTS / "ocr", correction_dir=WEIGHTS / "correction", timeout=300)
             output.seek(0)
             blocks = []
             with source.open("rb") as original:
@@ -52,7 +56,7 @@ def main() -> None:
         return
     with Path(destination).open("wb") as output, Path(destination + ".progress").open("x", encoding="ascii") as log:
         extract_file(
-            Path(source), output, model_dir=ROOT / "ocr", correction_dir=ROOT / "correction", timeout=1800,
+            Path(source), output, model_dir=WEIGHTS / "ocr", correction_dir=WEIGHTS / "correction", timeout=1800,
             progress=lambda stage: print(stage, file=log, flush=True),
         )
 
