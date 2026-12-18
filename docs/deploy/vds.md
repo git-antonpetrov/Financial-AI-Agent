@@ -13,7 +13,7 @@ flowchart TD
     Volume["LUKS2 aes-xts, ключ 512 бит<br/>/mnt/fin_agent_encrypted_volumes"]
     Link["/opt/financial-ai-agent"]
     Deploy["bash scripts/deploy_vds_prod.sh"]
-    Action["GitHub Action: Deploy to VPS"]
+    Action["GitHub Action: CD Pipeline"]
     Stack["docker compose up --build"]
 
     Operator --> Bootstrap --> Volume --> Link
@@ -95,7 +95,7 @@ bash scripts/deploy_vds_prod.sh
 
 В [список критичных сервисов](../../scripts/deploy_vds_prod.py) не входит `document-worker`. В [Compose](../../docker-compose.yml) у него нет healthcheck. После перехода отдельно проверь обработку RAW. В [клиенте](../rag.md) выбери «На сервере», передай контрольный документ, дождись статуса `completed` и проверь публикацию и поиск по известному фрагменту. Квитанция о постановке в очередь и доступность административного API сами по себе не подтверждают готовность обработчика.
 
-Выпуск запускается вручную из вкладки Actions или командой `gh workflow run deploy.yml --ref main`.
+Выпуск запускается вручную из вкладки Actions или командой `gh workflow run cd.yml --ref main`.
 
 Workflow принимает только `main` и ждёт успешного CI на точном SHA, с которого запущен.
 Нужны секреты репозитория `VPS_HOST`, `VPS_SSH_KEY` (отдельный ключ развёртывания)

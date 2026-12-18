@@ -1,4 +1,4 @@
-name: Deploy to VPS
+name: CD Pipeline
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ jobs:
     name: Deploy verified main revision
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 70
     steps:
       - name: Wait for CI on this commit
         shell: bash
@@ -24,20 +24,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for attempt in {1..75}; do
+          for attempt in {1..180}; do
             response=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-              -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -F per_page=1)
+              -f branch=main -f head_sha="$GITHUB_SHA" -F per_page=5)
             if jq -e --arg sha "$GITHUB_SHA" '
-              .workflow_runs[0] | .head_sha == $sha and .status == "completed" and .conclusion == "success"
+              any(.workflow_runs[]; .head_sha == $sha and .status == "completed" and .conclusion == "success")
             ' <<<"$response" >/dev/null; then
               echo "CI passed for $GITHUB_SHA"
               exit 0
             fi
-            if jq -e '.workflow_runs[0].status == "completed"' <<<"$response" >/dev/null; then
+            if jq -e --arg sha "$GITHUB_SHA" '
+              any(.workflow_runs[]; .head_sha == $sha and .status == "completed")
+              and (any(.workflow_runs[]; .head_sha == $sha and .status != "completed") | not)
+            ' <<<"$response" >/dev/null; then
               echo "::error::CI did not succeed for $GITHUB_SHA"
               exit 1
             fi
-            sleep 12
+            sleep 15
           done
           echo "::error::Timed out waiting for CI on $GITHUB_SHA"
           exit 1

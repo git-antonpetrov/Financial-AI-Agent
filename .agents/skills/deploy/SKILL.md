@@ -5,7 +5,7 @@ description: Выпуск Financial-AI-Agent на VDS. Применять при
 
 # Выпуск на VDS
 
-Документ процесса — docs/deploy/vds.md. Сверяй его со скриптами host_bootstrap.sh, setup_encrypted_volumes.sh, unlock_volumes.sh, deploy_vds_prod.sh, deploy_vds_prod.py и .github/workflows/deploy.yml.
+Документ процесса — docs/deploy/vds.md. Сверяй его со скриптами host_bootstrap.sh, setup_encrypted_volumes.sh, unlock_volumes.sh, deploy_vds_prod.sh, deploy_vds_prod.py и .github/workflows/cd.yml.
 
 Подготовка диска — отдельный интерактивный шаг root. Он настраивает LUKS2 aes-xts с ключом 512 бит, переносит Docker data-root на шифрованный том и готовит /opt/financial-ai-agent. После перезагрузки том открывают через unlock_volumes.sh. Парольную фразу не сохраняют. Docker стартует после разблокировки.
 
