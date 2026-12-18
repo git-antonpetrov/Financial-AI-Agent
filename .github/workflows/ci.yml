@@ -9,6 +9,8 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Starlette TestClient использует httpx2 в обоих прогонах pytest.
+  TEST_HTTPX2: "httpx2==2.16.2"
 
 jobs:
   test-backend:
@@ -28,7 +30,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          python -m pip install -r requirements.txt "$TEST_HTTPX2" pytest
 
       - name: Run Pytest Suite with strict warnings
         run: |
@@ -87,7 +89,7 @@ jobs:
       - run: python -c "import platform; assert (platform.system(), platform.machine()) == ('Darwin', 'arm64')"
       - run: >-
           python -m pip install -r src/document_processing/requirements.txt
-          -r src/admin_client/backend/requirements.txt "$(grep '^httpx==' requirements.txt)" pytest
+          -r src/admin_client/backend/requirements.txt "$(grep '^httpx==' requirements.txt)" "$TEST_HTTPX2" pytest
       # Изолирует общий пакет от серверных фикстур и зависимостей tests/conftest.py.
       - run: >-
           python -m pytest --noconftest
