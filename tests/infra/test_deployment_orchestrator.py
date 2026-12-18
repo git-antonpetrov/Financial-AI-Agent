@@ -914,3 +914,54 @@ def test_setup_vps_rejects_invalid_admin_origins_before_writing(tmp_path: Path, 
         setup_vps(str(tmp_path))
     assert env_path.read_text(encoding="utf-8") == f"{setting}\n"
     assert not (tmp_path / ".secrets").exists()
+
+
+def test_setup_vps_migrates_legacy_env_and_prunes_deprecated_keys(tmp_path: Path) -> None:
+    """Удаляет устаревшие ключи, обновляет модель эмбеддингов и сохраняет пользовательский TAVILY_API_KEY."""
+    pytest.importorskip("bcrypt")
+    pytest.importorskip("cryptography")
+    root_dir = Path(__file__).resolve().parents[2]
+    shutil.copy(root_dir / ".env.example", tmp_path / ".env.example")
+
+    env_path = tmp_path / ".env"
+    env_path.write_text(
+        "\n".join(
+            [
+                "ADMIN_DOMAIN=admin.finance-ai.site",
+                "EMBEDDING_MODEL_NAME=gemini-embedding-2",
+                "VERTEX_BASE_URL=https://old-worker.example",
+                "TAVILY_BASE_URL=https://old-tavily.example",
+                "TAVILY_API_KEY=tvly-test-key-value",
+                "BANK_DB_PASSWORD=old-bank-secret",
+                "CONTENTAI_USERNAME=legacy-user",
+                "AGENT_RUNTIME_BANK_URL=https://bank.internal",
+                "REQUIRE_ENCLAVE_SIGNATURE=true",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    info = setup_vps(str(tmp_path))
+    migrated = env_path.read_text(encoding="utf-8")
+
+    assert info["REMOVED_DEPRECATED_KEYS"] == "6"
+    for removed in (
+        "VERTEX_BASE_URL",
+        "TAVILY_BASE_URL",
+        "BANK_DB_PASSWORD",
+        "CONTENTAI_USERNAME",
+        "AGENT_RUNTIME_BANK_URL",
+        "REQUIRE_ENCLAVE_SIGNATURE",
+    ):
+        assert f"{removed}=" not in migrated
+
+    assert _env_value(migrated, "EMBEDDING_MODEL_NAME") == "vertex_ai/gemini-embedding-2"
+    assert _env_value(migrated, "TAVILY_API_KEY") == "tvly-test-key-value"
+    assert _env_value(migrated, "DOCUMENT_MODELS_DIR") == "./data/document-models"
+    assert _env_value(migrated, "DOCUMENT_TIMEOUT_SECONDS") == "1800"
+    assert _env_value(migrated, "DOCUMENT_MAX_ATTEMPTS") == "3"
+    assert _env_value(migrated, "AGENT_RUNTIME_PRIVACY_KEY_FILE") == "/app/jobs-key/privacy.key"
+    assert _env_value(migrated, "DOCUMENT_DB_PASSWORD") != "change_this_document_db_password"
+    assert _env_value(migrated, "DOCUMENT_MINIO_PASSWORD") != "change_this_document_minio_password"
+    assert _env_value(migrated, "REDIS_DOCUMENT_PASSWORD") != "change_this_redis_document_password"

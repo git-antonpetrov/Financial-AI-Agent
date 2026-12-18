@@ -49,7 +49,44 @@ _AGENT_RUNTIME_DEFAULTS: dict[str, str] = {
     "AGENT_RUNTIME_RAG_CLIENT_CERT": "/app/certs/rag_runtime.crt",
     "AGENT_RUNTIME_RAG_CLIENT_KEY": "/app/certs/rag_runtime.key",
     "AGENT_RUNTIME_RAG_SERVER_CERT": "/app/certs/admin_server.crt",
+    "AGENT_RUNTIME_PRIVACY_KEY_FILE": "/app/jobs-key/privacy.key",
 }
+_DEPRECATED_ENV_KEYS: frozenset[str] = frozenset({
+    "AGENT_BANK_BOOTSTRAP_TOKEN",
+    "AGENT_DIGITAL_BOOTSTRAP_TOKEN",
+    "AGENT_INVEST_BOOTSTRAP_TOKEN",
+    "AGENT_MAIN_BOOTSTRAP_TOKEN",
+    "AGENT_ORACLE_BOOTSTRAP_TOKEN",
+    "ORACLE_BOOTSTRAP_TOKEN",
+    "BANK_DB_PASSWORD",
+    "DIGITAL_DB_PASSWORD",
+    "INVEST_DB_PASSWORD",
+    "CONTENTAI_USERNAME",
+    "CONTENTAI_PASSWORD",
+    "CONTENT_AI_API_URI",
+    "CHUNK_SIZE",
+    "CHUNK_OVERLAP",
+    "REQUIRE_ENCLAVE_SIGNATURE",
+    "REQUIRE_ORACLE_SIGNATURE",
+    "VERTEX_BASE_URL",
+    "TAVILY_BASE_URL",
+    "GATEWAY_SECRET",
+    "AGENT_RUNTIME_BANK_CA",
+    "AGENT_RUNTIME_BANK_CLIENT_CERT",
+    "AGENT_RUNTIME_BANK_CLIENT_KEY",
+    "AGENT_RUNTIME_BANK_SERVER_CERT",
+    "AGENT_RUNTIME_BANK_URL",
+    "AGENT_RUNTIME_DIGITAL_CA",
+    "AGENT_RUNTIME_DIGITAL_CLIENT_CERT",
+    "AGENT_RUNTIME_DIGITAL_CLIENT_KEY",
+    "AGENT_RUNTIME_DIGITAL_SERVER_CERT",
+    "AGENT_RUNTIME_DIGITAL_URL",
+    "AGENT_RUNTIME_INVEST_CA",
+    "AGENT_RUNTIME_INVEST_CLIENT_CERT",
+    "AGENT_RUNTIME_INVEST_CLIENT_KEY",
+    "AGENT_RUNTIME_INVEST_SERVER_CERT",
+    "AGENT_RUNTIME_INVEST_URL",
+})
 
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -340,7 +377,7 @@ def setup_vps(
         При смене пароля администратора создаёт файл с этим паролем.
     """
     if project_dir is None:
-        project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        project_dir = str(Path(__file__).resolve().parents[2])
     else:
         project_dir = os.path.abspath(project_dir)
 
@@ -365,9 +402,26 @@ def setup_vps(
             k, v = line_s.split("=", 1)
             env_dict[k.strip()] = v.strip().strip('"').strip("'")
 
+    # Подтягивает отсутствующие ключи из .env.example с их значениями по умолчанию
+    if os.path.exists(example_path):
+        with open(example_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line_s = line.strip()
+                if line_s and not line_s.startswith("#") and "=" in line_s:
+                    k, v = line_s.split("=", 1)
+                    key_name = k.strip()
+                    if key_name not in env_dict:
+                        env_dict[key_name] = v.strip().strip('"').strip("'")
+
+    # Удаляет устаревшие переменные прежней архитектуры (включая прежние URL прокси-узлов)
+    removed_deprecated = [key for key in sorted(_DEPRECATED_ENV_KEYS) if env_dict.pop(key, None) is not None]
+
     legacy_path = env_dict.pop("AGENT_RUNTIME_STATE_DB", None)
     if legacy_path and legacy_path != "/app/var/agent_runtime.db":
         raise ValueError("Перед обновлением перенеси нестандартный AGENT_RUNTIME_STATE_DB в штатный том")
+
+    if env_dict.get("EMBEDDING_MODEL_NAME", "").strip() == "gemini-embedding-2":
+        env_dict["EMBEDDING_MODEL_NAME"] = "vertex_ai/gemini-embedding-2"
 
     previous_db = env_dict.get("POSTGRES_DB") or "financial_agent"
     if previous_db != "admin_db":
@@ -385,6 +439,8 @@ def setup_vps(
     parse_cors_allowed_origins_env(env_dict.get("CORS_ALLOWED_ORIGINS", ""))
 
     generated_info: dict[str, str] = {}
+    if removed_deprecated:
+        generated_info["REMOVED_DEPRECATED_KEYS"] = str(len(removed_deprecated))
 
     # 1. Генерация RSA пары для асимметричной подписи JWT в оперативной памяти (RS256)
     cur_jwt_priv = env_dict.get("JWT_PRIVATE_KEY", "").strip()
@@ -515,7 +571,7 @@ def setup_vps(
         if line_s and not line_s.startswith("#") and "=" in line_s:
             k, _ = line_s.split("=", 1)
             k = k.strip()
-            if k == "AGENT_RUNTIME_STATE_DB":
+            if k == "AGENT_RUNTIME_STATE_DB" or k in _DEPRECATED_ENV_KEYS:
                 continue
             if k in env_dict:
                 output_lines.append(_format_env_assignment(k, env_dict[k]))
