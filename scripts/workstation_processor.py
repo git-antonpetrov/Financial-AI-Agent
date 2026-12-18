@@ -50,8 +50,11 @@ def main() -> None:
     if source == "--benchmark":
         Path(destination).write_text(json.dumps({"stable": benchmark()}), encoding="utf8")
         return
-    with Path(destination).open("wb") as output:
-        extract_file(Path(source), output, model_dir=ROOT / "ocr", correction_dir=ROOT / "correction", timeout=1800)
+    with Path(destination).open("wb") as output, Path(destination + ".progress").open("x", encoding="ascii") as log:
+        extract_file(
+            Path(source), output, model_dir=ROOT / "ocr", correction_dir=ROOT / "correction", timeout=1800,
+            progress=lambda stage: print(stage, file=log, flush=True),
+        )
 
 
 if __name__ == "__main__":

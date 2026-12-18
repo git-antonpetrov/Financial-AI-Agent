@@ -3,7 +3,7 @@ using System.Windows.Input;
 
 namespace FinancialAdmin;
 
-/// <summary>Показывает метаданные версий и журнал принятых заданий RAG без доступа к содержимому.</summary>
+/// <summary>Показывает метаданные версий и журнал принятых заданий RAG с данными исходных документов.</summary>
 public sealed partial class MainWindow
 {
     /// <summary>Хранит страницу одного типа записей.</summary>
@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     {
         const int limit = 20;
         int offset = 0;
-        bool events = false;
+        bool events = false, registry = false;
         string status = "", query = "";
         int session = SessionId;
         var notice = LabelText("");
@@ -57,9 +57,10 @@ public sealed partial class MainWindow
         }
 
         // Сбрасывает смещение при изменении вида.
-        Task ShowEvents(bool enabled)
+        Task ShowEvents(bool enabled, bool revisions = false)
         {
             events = enabled;
+            registry = revisions;
             offset = 0;
             return Load();
         }
@@ -72,10 +73,11 @@ public sealed partial class MainWindow
             rows.Child = pages.Child = null;
             try
             {
-                tabs.Child = DashboardRow(Row(Btn(T("Каталог", "Catalog"), () => ShowEvents(false), !events),
+                tabs.Child = DashboardRow(Row(Btn(T("Каталог", "Catalog"), () => ShowEvents(false), !events && !registry),
+                    Btn(T("Редакции", "Revisions"), () => ShowEvents(false, true), registry),
                     Btn(T("История RAG", "RAG history"), () => ShowEvents(true), events)),
                     Btn(T("Обновить", "Refresh"), Load));
-                filters.Child = events ? explanation : form;
+                filters.Child = registry ? null : events ? explanation : form;
                 states.Child = Row(new[] { "", "checking", "processing", "completed", "error", "repealed", "old_version" }
                     .Select(value => Btn(DocumentStatus(value), () => { status = value; return Find(); }, status == value))
                     .ToArray());
@@ -83,7 +85,13 @@ public sealed partial class MainWindow
                 {
                     string suffix = events ? "/history" : query.Length > 0 ? "/search" : "";
                     string route = $"/api/local/documents{suffix}?limit={limit}&offset={offset}";
-                    if (events)
+                    if (registry)
+                    {
+                        var data = await ReadDashboardAsync<CatalogResults<Revision>>(
+                            $"{RegistryRoute}?limit={limit}&offset={offset}");
+                        Display(data, RevisionCard);
+                    }
+                    else if (events)
                     {
                         var data = await ReadDashboardAsync<CatalogResults<DocumentEvent>>(route);
                         Display(data, EventCard);
@@ -121,6 +129,16 @@ public sealed partial class MainWindow
     private string DocumentStatus(string value) => value switch
     {
         "" => T("Все", "All"),
+        "published" => T("Опубликовано", "Published"),
+        "unpublished" => T("Не опубликовано", "Unpublished"),
+        "applicable" => T("Применяется", "Applicable"),
+        "not_applicable" => T("Не применяется", "Not applicable"),
+        "informational" => T("Справочный материал", "For reference"),
+        "unknown" => T("Не определено", "Unknown"),
+        "registered" => T("Зарегистрировано", "Registered"),
+        "queued" => T("В очереди", "Queued"),
+        "verification" => T("Проверка файла", "Checking file"),
+        "failed" => T("Ошибка", "Failed"),
         "checking" => T("Проверка", "Checking"),
         "processing" => T("Обработка", "Processing"),
         "completed" => T("Готово", "Completed"),

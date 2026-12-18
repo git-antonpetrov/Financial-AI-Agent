@@ -1,6 +1,6 @@
 """Ограничивает работу парсеров отдельным процессом и выдаёт только завершённый JSONL."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from hashlib import sha256
 from math import isfinite
@@ -11,6 +11,7 @@ from time import monotonic
 from typing import BinaryIO
 from uuid import uuid4
 
+from . import progress as stages_log
 from .contracts import Block, Document, Result, Stage
 from .formats import MAX_SOURCE, detect_format
 from .pdf_analysis import OCR
@@ -40,6 +41,8 @@ def _bounded(blocks: Iterable[Block], output: BinaryIO) -> Iterator[Block]:
     for i, block in enumerate(blocks):
         if i >= 500000 or output.tell() > _MAX_OUTPUT:
             raise ValueError("Превышен лимит результата")
+        if block.table is not None:
+            stages_log.mark("tables")
         yield block
 
 
@@ -60,6 +63,7 @@ def _worker(
 
             run_pass(source, dest, *correction)
             return
+        stages_log.start(dest.with_suffix(".stages"))
         fmt = detect_format(source)
         pages, blocks, warnings = _parse(source, fmt, ocr)
         from .ocr_pipeline import LocalOCR
@@ -84,6 +88,7 @@ def _worker(
             )
             stages.append(Stage(name="pdf_validation", status=state))
         with source.open("rb") as original, dest.open("wb") as output:
+            stages_log.mark("structure")
             ordered = structure(blocks, pages)
             write_artifact(output, original, header, _bounded(ordered, output), Result(stages=tuple(stages)))
     except Exception as exc:
@@ -101,8 +106,21 @@ def _run(
     timeout: float,
     ocr: OCR | None = None,
     correction: tuple[Path, Path, str] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> None:
     import psutil
+
+    delivered = set()
+    events = dest.with_suffix(".stages")
+
+    def notify() -> None:
+        if progress is None or not events.is_file():
+            return
+        with events.open("rb") as stream:
+            for stage in stream.read(64).split(b"\n")[:-1]:
+                if stage in {b"ocr", b"structure", b"tables"} and stage not in delivered:
+                    progress(stage.decode("ascii"))
+                    delivered.add(stage)
 
     child = get_context("spawn").Process(target=_worker, args=(source, dest, name, digest, identifier, ocr, correction))
     limit = {"sage": 3 << 30, "qwen": 7 << 30}.get(correction[2], _MAX_RSS) if correction else _MAX_RSS
@@ -121,6 +139,8 @@ def _run(
             except psutil.NoSuchProcess:
                 pass
             child.join(timeout=0.1)
+            notify()
+        notify()
         if child.exitcode != 0 or not dest.exists():
             error = dest.with_suffix(".error")
             reason = error.read_text(encoding="utf-8")[:64] if error.is_file() else "сбой парсера"
@@ -161,6 +181,7 @@ def extract_file(
     model_dir: Path | None = None,
     correction_dir: Path | None = None,
     checkpoint_dir: Path | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> Document:
     """Извлекает документ с локальными моделями или переданным обработчиком областей."""
     if checkpoint_dir is not None and correction_dir is None:
@@ -188,10 +209,14 @@ def extract_file(
                 snapshot.write(data)
                 digest.update(data)
         identifier = document_id or str(uuid4())
-        _run(source, dest, path.name, digest.hexdigest(), identifier, timeout, ocr)
+        if progress:
+            progress("extraction")
+        _run(source, dest, path.name, digest.hexdigest(), identifier, timeout, ocr, progress=progress)
         if correction_dir is not None:
             from .correction_pass import checkpoint, private_path, verify_checkpoint
 
+            if progress:
+                progress("correction")
             models = correction_dir.resolve(strict=True)
             if not models.is_dir():
                 raise ValueError("Некорректный каталог коррекции")
@@ -215,6 +240,8 @@ def extract_file(
                         )
                         pending.replace(saved)
                 dest = saved
+        if progress:
+            progress("quality")
         with dest.open("rb") as result:
             header = Document.model_validate_json(result.readline(16 << 20))
             result.seek(0)

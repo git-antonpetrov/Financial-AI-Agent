@@ -382,3 +382,75 @@ def test_large_registry_api(legal_api, registries):  # noqa: F811
         count, size = cursor.fetchone()
         assert count > 200 and size > 8 * 1024 * 1024
     assert fetch("Аккредитив", "2026-01-01")[0]["snippet"] == "Аккредитив"
+
+
+def test_registry_dashboard(legal_api, registry_sessions, queue, monkeypatch):  # noqa: F811
+    """Проверяет RBAC, сохранение лимита и повтор через реальную очередь без удаления публикации."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    registry = import_module("routers.document_registry")
+    security = import_module("security")
+    app = FastAPI()
+    app.include_router(registry.router)
+    sessions, key, roles, database = registry_sessions
+    monkeypatch.setattr(registry, "registry_connection", lambda: closing(_db(database, roles["admin_app"])))
+    monkeypatch.setattr(registry, "resolve_encryption_key", lambda: key)
+    monkeypatch.setattr(registry, "open_registry_store", lambda db: queue.store)
+    publish, _ = legal_api
+    lines = ["Федеральный закон от 07.08.2001 № 115-ФЗ", "Статья 7. Кредитование.", "Вступает в силу с 01.01.2002."]
+    publish(lines)
+    client = TestClient(app, raise_server_exceptions=True)
+    limit = "/api/documents/processing-limit"
+    url = "/api/documents/registry"
+    app.dependency_overrides[security.get_current_user] = lambda: security.CurrentUser("test", "auditor")
+    assert client.get(limit).json() == {"limit": 1}
+    assert client.put(limit, json={"limit": 2}).status_code == 403
+    row, = client.get(url).json()["items"]
+    assert row["publication"] == "published" and row["legal_status"] == "applicable"
+    path = url + "/" + row["revision_id"]
+    assert client.get(path + "/status").json() == row
+    card = client.get(path).json()
+    assert lines[1] in card["text"] and card["structure"] and card["requisites"]
+    assert client.get(path + "/original").content == "\n".join(lines).encode()
+    assert client.post(path + "/reprocess").status_code == 403
+    app.dependency_overrides[security.get_current_user] = lambda: security.CurrentUser("test", "operator")
+    for value in (False, 0, 1.5, "2", 33):
+        assert client.put(limit, json={"limit": value}).status_code == 422
+    assert client.put(limit, json={"limit": 2}).json() == {"limit": 2}
+    assert client.get(limit).json() == {"limit": 2}
+    assert client.post(path + "/reindex").json() == {"status": "queued"}
+    assert client.post(path + "/reprocess").status_code == 409
+    assert client.get(path + "/status").json()["publication"] == "published"
+    with sessions[0], sessions[0].cursor() as cur:
+        cur.execute("SELECT upload_id FROM document_registry.uploads")
+        uid = cur.fetchone()[0]
+    with closing(_db(database, roles["document_app"])) as worker:
+        task = claim(worker, uid)
+        assert task.result
+        finish(worker, task, "index", task.result)
+    with closing(_db(database, roles["vector_app"])) as vector:
+        finish(vector, claim(vector), "completed")
+    assert client.post(path + "/reprocess").json() == {"status": "queued"}
+    with closing(_db(database, roles["document_app"])) as worker:
+        task = claim(worker, uid)
+        assert task.result is None
+        with worker, worker.cursor() as cur:
+            cur.execute("UPDATE document_registry.uploads SET progress='ocr' WHERE upload_id=%s", (uid,))
+        assert client.get(path + "/status").json()["stage"] == "ocr"
+
+    # Неудавшаяся индексация нового результата не должна подменять данные публикации.
+    from src.admin_server.core.legal import stage
+    from tests.test_document_registry import _save
+
+    admin, vector = Registry(sessions[0], key), Registry(sessions[1], key)
+    rev = row["revision_id"]
+    _save(admin, admin.original(rev).document_id, rev)
+    generation, _ = vector.start_index(rev)
+    other = "Федеральный закон от 01.04.2024 № 45-ФЗ. Вступает в силу с 01.01.2025."
+    stage(vector, generation, [Block(block_id="1", source_address="/1", reading_order=0, raw_text=other)])
+    vector.finish_index(generation, False)
+    retry = client.get(path).json()
+    assert retry["stage"] == "ocr" and retry["publication"] == "published"
+    for field in ("requisites", "text", "structure", "quality", "revisions", "categories", "relations", "issues"):
+        assert retry[field] == card[field]

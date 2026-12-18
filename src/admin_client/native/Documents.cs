@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
@@ -25,6 +24,8 @@ public sealed partial class MainWindow
         public string Reason { get; } = reason;
         public string Status { get; set; } = "pending";
         public string Message { get; set; } = "В очереди...";
+        public List<string> Stages { get; } = [];
+        public string State { get; set; } = "";
         public Stopwatch Elapsed { get; } = new();
         public Action? Refresh { get; set; }
     }
@@ -124,9 +125,7 @@ public sealed partial class MainWindow
         var message = LabelText("", 13, "Muted");
         message.Margin = new Thickness(0, 17, 0, 0);
         var title = LabelText(Path.GetFileName(item.Path), 15, "Text", true);
-        var stages = new UniformGrid { Rows = 1, Height = 5, Margin = new Thickness(0, 16, 0, 0) };
-        for (int i = 0; i < 8; i++)
-            stages.Children.Add(new Border { Margin = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(1) });
+        var stages = LabelText("", 13, "Muted");
         var details = new StackPanel { Children = { title, agent } };
         var header = DashboardRow(details, Row(statusBadge, elapsedBadge));
         var row = Card(new StackPanel { Children = { header, message, stages } });
@@ -137,24 +136,15 @@ public sealed partial class MainWindow
             (status.Text, status.Foreground) = item.Status switch
             {
                 "processing" => (T("В процессе", "Processing"), Ink("Text")),
-                "done" or "completed" => (T("Отправлено", "Sent"), Ink("Accent")),
+                "completed" => (T("Завершено", "Completed"), Ink("Accent")),
+                "done" => (T("Отправлено", "Sent"), Ink("Accent")),
                 "skipped" => (T("Пропущено", "Skipped"), Ink("Muted")),
                 "error" => (T("Ошибка", "Error"), Ink("Error")),
                 _ => (T("В ожидании", "Pending"), Ink("Muted"))
             };
             elapsed.Text = $"{(int)item.Elapsed.Elapsed.TotalSeconds} " + T("с", "s");
             message.Text = TranslateProgress(item.Message);
-            // Отмечает только известные шаги pipeline, без оценки оставшегося времени.
-            int stage = item.Status switch
-            {
-                "done" or "completed" => 8,
-                "processing" when item.Message.StartsWith("Шаг ") && item.Message.Length > 4
-                    && item.Message[4] is >= '1' and <= '8' => item.Message[4] - '0',
-                _ => 0
-            };
-            stages.Visibility = stage == 0 ? Visibility.Collapsed : Visibility.Visible;
-            for (int i = 0; i < stages.Children.Count; i++)
-                ((Border)stages.Children[i]).Background = Ink(i < stage ? "Accent" : "Line");
+            stages.Text = string.Join(" → ", item.Stages.Select(StageName)) + item.State;
         };
         item.Refresh();
         return row;
@@ -218,8 +208,11 @@ public sealed partial class MainWindow
             {
                 item.Status = update.GetProperty("status").GetString() ?? throw new JsonException();
                 item.Message = update.GetProperty("message").GetString() ?? "";
+                if (item.Status == "processing" && !item.Stages.Contains(item.Message))
+                    item.Stages.Add(item.Message);
                 if (item.Status == "done" && update.TryGetProperty("result", out var result)
                     && result.ValueKind == JsonValueKind.Object && result.TryGetProperty("processing_state", out var state))
+                {
                     item.Message = state.GetString() switch
                     {
                         "RAW" when result.TryGetProperty("fallback", out var fallback)
@@ -228,6 +221,9 @@ public sealed partial class MainWindow
                         "PROCESSED" => "Результат локальной обработки отправлен",
                         _ => item.Message
                     };
+                    if (result.TryGetProperty("revision_id", out var id) && id.TryGetGuid(out Guid revision))
+                        _ = WatchRevisionAsync(item, revision, token);
+                }
                 item.Refresh?.Invoke();
                 if (item.Status is "done" or "completed" or "skipped" or "error") return;
             }
@@ -269,39 +265,65 @@ public sealed partial class MainWindow
         return result.GetProperty("job_id").GetString() ?? throw new JsonException();
     }
 
-    /// <summary>Переводит сообщения локальной обработки с сохранением названия документа.</summary>
-    private string TranslateProgress(string message)
+    /// <summary>Следит за серверной частью после передачи, не удерживая локальный слот.</summary>
+    private async Task WatchRevisionAsync(Upload item, Guid revision, CancellationToken token)
     {
-        if (!English) return message;
-        if (message.StartsWith("Успешно! Документ "))
-            return message.Replace("Успешно! Документ ", "Success! Document ").Replace(
-                "отправлен в очередь на обработку.", "sent to the processing queue.");
-        if (message.StartsWith("Шаг 2: Конвертация "))
-            return message.Replace("Шаг 2: Конвертация ", "Step 2: Converting ").Replace(" в PDF", " to PDF");
-        return message switch
+        try
         {
-            "В очереди..." => "In queue…",
-            "Отправка файла..." => "Sending file…",
-            "Передача результата" => "Sending the result…",
-            "Передача оригинала на сервер" => "Sending the original to the server…",
-            "Оригинал отправлен на сервер" => "Original sent to the server",
-            "Документ передан на сервер для завершения обработки" => "Document sent to the server to finish processing",
-            "Результат локальной обработки отправлен" => "Local processing result sent",
-            "Соединение прервано" => "Connection lost",
-            "Ошибка загрузки" => "Upload failed",
-            _ when message.StartsWith("Пропущен: Точная копия файла уже находится") => "Already processing a local copy",
-            _ when message.StartsWith("Пропущен: Точная копия файла уже загружена") => "Duplicate file",
-            _ when message.StartsWith("Пропущен: У нас уже загружена") => "A newer version is already loaded",
-            _ when message.StartsWith("Шаг 1:") => "Step 1: MD5 hash and duplicate check…",
-            _ when message.StartsWith("Шаг 2:") => "Step 2: Text extraction…",
-            _ when message.StartsWith("Шаг 3:") => "Step 3: OCR…",
-            _ when message.StartsWith("Шаг 4:") => "Step 4: Title and type analysis…",
-            _ when message.StartsWith("Шаг 5:") => "Step 5: Version validation…",
-            _ when message.StartsWith("Шаг 6:") => "Step 6: Searching for repealed acts…",
-            _ when message.StartsWith("Шаг 7:") => "Step 7: Preparation and upload…",
-            _ when message.StartsWith("Шаг 8:") => "Step 8: Sending repealed acts for deletion…",
-            _ => message.Replace("Критическая ошибка:", "Critical error:")
-                .Replace("Ошибка сети при связи с сервером", "Network error communicating with server")
-        };
+            for (int attempt = 0; attempt < 720; attempt++)
+            {
+                token.ThrowIfCancellationRequested();
+                var data = await Api.GetAsync($"{RegistryRoute}/{revision:D}/status");
+                token.ThrowIfCancellationRequested();
+                var state = data.Deserialize<Revision>(DashboardJson) ?? throw new JsonException();
+                string status = data.GetProperty("status").GetString() ?? throw new JsonException();
+                if (item.Stages.LastOrDefault() != state.Stage) item.Stages.Add(state.Stage);
+                item.State = "\n" + RevisionState(state);
+                item.Status = status switch { "failed" => "error", "completed" => "completed", _ => "processing" };
+                item.Refresh?.Invoke();
+                if (status is "completed" or "failed") return;
+                await Task.Delay(attempt < 10 ? 2000 : 10000, token);
+            }
+        }
+        catch (ApiException ex) when (ex.Status == 401 && !token.IsCancellationRequested)
+        {
+            SessionEnded();
+            return;
+        }
+        catch (Exception) { /* Статус можно запросить повторно через реестр. */ }
+        if (token.IsCancellationRequested) return;
+        item.Status = "done";
+        item.State = "\n" + T("Проверь статус в разделе «Редакции».", "Check the status under Revisions.");
+        item.Refresh?.Invoke();
     }
+
+    private string StageName(string code) => code switch
+    {
+        "validation" => T("Проверка файла", "Checking file"),
+        "pdf_validation" => T("Проверка PDF", "Checking PDF"),
+        "extraction" => T("Извлечение", "Extraction"),
+        "structure" => T("Структура", "Structure"),
+        "ocr" => "OCR",
+        "tables" => T("Таблицы", "Tables"),
+        "correction" => T("Коррекция", "Correction"),
+        "quality" => T("Проверка качества", "Quality check"),
+        "revision" => T("Редакция", "Revision"),
+        "indexing" => T("Индексация", "Indexing"),
+        "publication" => T("Публикация", "Publication"),
+        "Передача результата" => T(code, "Sending the result…"),
+        "Передача оригинала на сервер" => T(code, "Sending the original to the server…"),
+        _ => DocumentStatus(code)
+    };
+
+    private string TranslateProgress(string message) => message switch
+    {
+        "В очереди..." => T(message, "In queue…"),
+        "Отправка файла..." => T(message, "Sending file…"),
+        "Оригинал отправлен на сервер" => T(message, "Original sent to the server"),
+        "Документ передан на сервер для завершения обработки" => T(message, "Document sent to the server to finish processing"),
+        "Результат локальной обработки отправлен" => T(message, "Local processing result sent"),
+        "Соединение прервано" => T(message, "Connection lost"),
+        "Ошибка загрузки" => T(message, "Upload failed"),
+        _ => StageName(message)
+    };
 }

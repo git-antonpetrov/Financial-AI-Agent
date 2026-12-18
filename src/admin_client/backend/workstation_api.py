@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from threading import Event, Thread
 from tempfile import TemporaryDirectory
 from typing import Literal
 
@@ -88,17 +89,48 @@ def change(request: Operation) -> dict:
         raise HTTPException(422, "Не удалось выполнить операцию. Проверь пакет, доступ и свободное место.") from exc
 
 
-def _process(root: Path, source: Path, output: Path, actual_format: str, settings: dict) -> bool:
+def _process(root: Path, source: Path, output: Path, actual_format: str, settings: dict, progress) -> bool:
     """Проверяет артефакт до отправки. Сетевые ошибки загрузки здесь не перехватываются."""
     with station.slot(root):
         if not station.resources_available(settings, source.stat().st_size):
             return False
         with PackageManager(root / "packages").lease(settings["model"]) as directory:
-            station.run([*processor_command(directory), str(source), str(output)], timeout=3600, cwd=directory)
+            stop = Event()
+            reported = set()
+
+            def notify(stage: str) -> None:
+                if stage not in reported and stage in {"extraction", "structure", "ocr", "tables", "correction",
+                                                       "quality", "pdf_validation"}:
+                    progress(source.name, "processing", stage)
+                    reported.add(stage)
+
+            def monitor() -> None:
+                log = output.with_suffix(".jsonl.progress")
+                while True:
+                    finished = stop.wait(0.3)
+                    try:
+                        with log.open("rb") as stream:
+                            for line in stream.read(4096).splitlines():
+                                notify(line.decode("ascii", errors="replace"))
+                    except OSError:
+                        pass
+                    if finished:
+                        return
+
+            watcher = Thread(target=monitor, daemon=True)
+            watcher.start()
+            try:
+                station.run([*processor_command(directory), str(source), str(output)], timeout=3600, cwd=directory)
+            finally:
+                stop.set()
+                watcher.join()
         with source.open("rb") as original, output.open("rb") as stream:
             document, report, _ = read_artifact(stream, original, lambda _: None)
         if document.filename != source.name or document.actual_format != actual_format:
             return False
+        for stage in report.stages:
+            if stage.status == "completed":
+                notify(stage.name)
         return all(stage.status in ("completed", "skipped") for stage in report.stages)
 
 
@@ -106,13 +138,14 @@ def upload(pipeline, source: Path, job: str, progress) -> dict:
     """Отправляет оригинал один раз, явно выбирая RAW или PROCESSED для каждого запроса."""
     with TemporaryDirectory() as temporary:
         artifact = Path(temporary) / "output.jsonl"
+        progress(source.name, "processing", "validation")
         actual_format = detect_format(source)
         requested = False
         try:
             root = root_path()
             settings = station.load(root)
             requested = settings["location"] == "local"
-            local = requested and _process(root, source, artifact, actual_format, settings)
+            local = requested and _process(root, source, artifact, actual_format, settings, progress)
         except Exception:
             local = False
         mode = "PROCESSED" if local else "RAW"
@@ -128,6 +161,7 @@ def upload(pipeline, source: Path, job: str, progress) -> dict:
             raise ValueError("Сервер отклонил обработку документа")
         return {
             "upload_id": receipt.upload_id,
+            "revision_id": receipt.revision_id,
             "processing_state": mode,
             "route": receipt.route,
             "fallback": requested and not local,

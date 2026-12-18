@@ -36,7 +36,6 @@ _EXACT_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
         "bootstrap_token_oracle_secret",
         "bootstrap_token_oracle_agent_secret",
         "tvly-example-key",
-        "contentai_password",
         "change_this_gateway_secret",
         "$2b$12$examplehashvalueforadminpasswordplaceholder",
     }

@@ -53,6 +53,7 @@ public sealed partial class MainWindow
         var status = LabelText(T("Диагностика…", "Running diagnostics…"), 14, "Muted");
         var form = new StackPanel();
         panel.Children.Add(Stack(status, form));
+        if (Authenticated) panel.Children.Add(ServerLimitCard());
         panel.Loaded += async (_, _) =>
         {
             var initial = firstDiagnosis;
@@ -113,8 +114,8 @@ public sealed partial class MainWindow
             var localOption = new RadioButton { Content = local, Foreground = Ink("Text"), IsChecked = location == "local" };
             var serverOption = new RadioButton { Content = server, Foreground = Ink("Text"), IsChecked = location != "local" };
             var count = new TextBox { Text = (draft?.Limit ?? state.GetProperty("limit").GetInt32()).ToString(), Width = 75 };
-            var limitLabel = T("Одновременно обрабатываемых файлов на этом компьютере (1–32)",
-                "Concurrent files on this computer (1–32)");
+            var limitLabel = T("Одновременно на этом компьютере",
+                "Concurrent files on this computer");
             AutomationProperties.SetName(count, limitLabel);
             var size = LabelText("", 14, "Muted");
             var package = new StackPanel();
@@ -184,5 +185,55 @@ public sealed partial class MainWindow
                 Row(Btn(T("Сохранить выбор", "Save preferences"), () => Submit("save"), true))));
         }
         return panel;
+    }
+
+    /// <summary>Меняет общий допуск независимо от локального профиля.</summary>
+    private Border ServerLimitCard()
+    {
+        const string route = "/api/local/documents/processing-limit";
+        int session = SessionId;
+        var caption = T("Одновременно на сервере", "Concurrent files on the server");
+        var count = new TextBox { Width = 75, IsEnabled = false };
+        AutomationProperties.SetName(count, caption);
+        var status = LabelText(T("Загрузка…", "Loading…"), 14, "Muted");
+        StackPanel content = null!;
+        Button save = null!;
+        save = Btn(T("Сохранить на сервере", "Save on server"), () => Update(true));
+        save.IsEnabled = false;
+        content = Stack(LabelText(caption, 17, "Text", true),
+            LabelText(T("От 1 до 32 файлов. Настройка действует для всех администраторов.",
+                "1–32 files. Applies to all administrators."), 14, "Muted"),
+            Row(count, save, Btn(T("Перечитать", "Reload"), () => Update(false))), status);
+        content.Loaded += async (_, _) => await Update(false);
+        return Card(content);
+
+        async Task Update(bool write)
+        {
+            if (!content.IsEnabled || !Authenticated || session != SessionId) return;
+            int limit = 0;
+            if (write && (!int.TryParse(count.Text, out limit) || limit is < 1 or > 32))
+            {
+                status.Text = T("Укажи число файлов от 1 до 32.", "Enter a file count from 1 to 32.");
+                count.Focus();
+                return;
+            }
+            content.IsEnabled = false;
+            try
+            {
+                var response = write ? await Api.PostAsync(route, new { limit }) : await Api.GetAsync(route);
+                if (!content.IsLoaded || session != SessionId) return;
+                count.Text = response.GetProperty("limit").GetInt32().ToString();
+                save.IsEnabled = count.IsEnabled = true;
+                status.Text = write ? T("Сохранено", "Saved") : "";
+            }
+            catch (ApiException ex) when (ex.Status == 401 && session == SessionId) { SessionEnded(); }
+            catch (Exception ex)
+            {
+                status.Text = ex is ApiException { Status: 403 }
+                    ? T("Недостаточно прав", "Permission denied")
+                    : T("Не удалось подтвердить значение. Перечитай настройку.", "Value not confirmed. Reload settings.");
+            }
+            finally { content.IsEnabled = true; }
+        }
     }
 }

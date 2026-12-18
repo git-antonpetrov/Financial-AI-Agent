@@ -1,6 +1,6 @@
 """Принимает подписанные части оригиналов и результатов обработки через API v2."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 import os
 import time
@@ -40,15 +40,9 @@ UPLOAD_BUCKET = "document-registry"
 router = APIRouter(tags=["Загрузка документов"])
 
 
-def dispatch(owner: str, request: UploadRequest) -> Receipt:
-    """Изолирует транзакции загрузки и постоянного реестра на время одной операции."""
-    client, _ = auth._get_external_services()
-    if client is None:
-        raise RuntimeError("Хранилище недоступно")
-    key = resolve_encryption_key()
-    sse = None
-    if auth.settings.MINIO_SSE_TYPE == "ssec":
-        sse = resolve_encryption_key(auth.settings.MINIO_SSE_C_KEY or auth.settings.DATA_ENCRYPTION_KEY)
+@contextmanager
+def registry_connection():
+    """Открывает сеанс реестра с проверкой имени сервера."""
     params = dict(
         host=database.DB_HOST,
         dbname=database.POSTGRES_DB,
@@ -58,9 +52,25 @@ def dispatch(owner: str, request: UploadRequest) -> Receipt:
         sslrootcert=os.getenv("SSL_CERT_FILE", "/certs/ca.crt"),
         connect_timeout=5,
     )
-    with closing(psycopg2.connect(**params)) as db, closing(psycopg2.connect(**params)) as registry_db:
-        store = DocumentStore(Registry(registry_db, key), client, UPLOAD_BUCKET, sse)
-        return UploadQueue(db, key, store).handle(owner, request)
+    with closing(psycopg2.connect(**params)) as db:
+        yield db
+
+
+def open_registry_store(db) -> DocumentStore:
+    """Использует один ключ шифрования для загрузки и чтения оригинала."""
+    client, _ = auth._get_external_services()
+    if client is None:
+        raise RuntimeError("Хранилище недоступно")
+    sse = None
+    if auth.settings.MINIO_SSE_TYPE == "ssec":
+        sse = resolve_encryption_key(auth.settings.MINIO_SSE_C_KEY or auth.settings.DATA_ENCRYPTION_KEY)
+    return DocumentStore(Registry(db, resolve_encryption_key()), client, UPLOAD_BUCKET, sse)
+
+
+def dispatch(owner: str, request: UploadRequest) -> Receipt:
+    """Изолирует транзакции загрузки и постоянного реестра на время одной операции."""
+    with registry_connection() as db, registry_connection() as registry_db:
+        return UploadQueue(db, resolve_encryption_key(), open_registry_store(registry_db)).handle(owner, request)
 
 
 async def _body(request: Request) -> bytes:

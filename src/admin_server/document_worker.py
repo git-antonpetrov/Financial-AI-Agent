@@ -63,7 +63,20 @@ def run_once(queue: Redis, client: Minio, root: Path) -> bool:
         try:
             work.mkdir(mode=0o700, exist_ok=True)
             with supervise(db, job), closing(connect()) as storage:
-                result = process(open_store(storage, client), job.revision, job.result, work, job_id=job.generation)
+                def progress(stage: str) -> None:
+                    """Фиксирует этап только для действующей аренды."""
+                    with storage, storage.cursor() as cur:
+                        cur.execute(
+                            "UPDATE document_registry.uploads SET progress=%s WHERE upload_id=%s AND lease_token=%s",
+                            (stage, job.upload, job.token),
+                        )
+                        if cur.rowcount != 1:
+                            raise RuntimeError("Задание передано")
+
+                result = process(
+                    open_store(storage, client), job.revision, job.result, work,
+                    job_id=job.generation, progress=progress,
+                )
         except (ResourcesUnavailable, MemoryError):
             finish(db, job, "wait")
             return False

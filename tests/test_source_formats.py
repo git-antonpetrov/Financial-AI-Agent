@@ -9,6 +9,15 @@ import pytest
 from src.document_processing import Block, detect_format, extract_file, read_artifact
 
 
+def test_progress_reports_only_actual_steps(tmp_path: Path) -> None:
+    """Проверяет передачу событий дочернего процесса без фиктивных OCR и коррекции."""
+    path = tmp_path / "prices.csv"
+    path.write_text("service,price\nA,10\nB,20", encoding="utf8")
+    stages = []
+    extract_file(path, BytesIO(), progress=stages.append)
+    assert stages == ["extraction", "structure", "tables", "quality"]
+
+
 def _read(path: Path, data: bytes) -> list[Block]:
     path.write_bytes(data)
     out = BytesIO()

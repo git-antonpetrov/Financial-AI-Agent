@@ -136,4 +136,14 @@ internal sealed class LocalApi : IDisposable
 
     /// <summary>Прерывает запросы при завершении работы.</summary>
     public void Dispose() => client.Dispose();
+
+    /// <summary>Передаёт оригинал через защищённый IPC без буферизации в памяти.</summary>
+    internal async Task DownloadAsync(string path, Stream destination, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromMinutes(15));
+        using var response = await client.GetAsync(Endpoint(path), HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        if (!response.IsSuccessStatusCode) throw new ApiException((int)response.StatusCode, default);
+        await response.Content.CopyToAsync(destination, deadline.Token);
+    }
 }

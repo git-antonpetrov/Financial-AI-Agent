@@ -28,14 +28,6 @@ class LogoutRequest(BaseModel):
     refresh_token: str | None = Field(default=None, description="Опциональный refresh-токен для отзыва")
 
 
-class ContentAiConfigResponse(BaseModel):
-    """Схема учетных данных сервиса распознавания Content AI."""
-
-    username: str = Field(..., description="Логин учетной записи")
-    password: str = Field(..., description="Пароль учетной записи")
-    api_uri: str = Field(..., description="URI SOAP-сервиса распознавания")
-
-
 class UploadResponse(BaseModel):
     """Схема ответа при загрузке документа в очередь обработки."""
 

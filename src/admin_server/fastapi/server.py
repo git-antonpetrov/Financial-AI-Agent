@@ -369,13 +369,16 @@ app.include_router(rag_search_router)
 if __package__:
     from .routers.document_upload import UPLOAD_BUCKET, router as upload_router
     from .routers.dashboard import router as dashboard_router
+    from .routers.document_registry import router as registry_router
     from .admin_device_renewal import router as admin_device_renewal_router
 else:
     from routers.document_upload import UPLOAD_BUCKET, router as upload_router
     from routers.dashboard import router as dashboard_router
+    from routers.document_registry import router as registry_router
     from admin_device_renewal import router as admin_device_renewal_router
 
 app.include_router(upload_router)
+app.include_router(registry_router)
 app.include_router(dashboard_router)
 app.include_router(admin_device_renewal_router)
 for r in rag_router.routes:
@@ -1195,18 +1198,6 @@ async def logout(
         actor_ip=get_client_ip(request),
     )
     return {"status": "ok", "message": "Token revoked successfully"}
-
-
-@app.get("/api/config/contentai", response_model=schemas.ContentAiConfigResponse)
-async def get_contentai_config(
-    current_admin: CurrentUser = Depends(require_permission(Permission.DOCUMENTS_READ)),
-):
-    """Возвращает учетные данные сервиса Content AI для локального sidecar клиента."""
-    return schemas.ContentAiConfigResponse(
-        username=os.getenv("CONTENTAI_USERNAME", ""),
-        password="********",
-        api_uri=os.getenv("CONTENT_AI_API_URI", ""),
-    )
 
 
 # --- МАРШРУТЫ: ПРОВЕРКА ДОКУМЕНТОВ ---
