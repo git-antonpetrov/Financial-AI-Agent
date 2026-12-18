@@ -1652,12 +1652,14 @@ def _verify_client_certificate_revocation(cert_info: dict[str, Any], *, strict: 
         )
 
 
-def rag_client_fingerprint() -> str:
+def rag_client_fingerprint(*, driver: bool = False) -> str:
     """Возвращает SHA-256-отпечаток клиентского сертификата чтения корпуса из env или файла."""
-    value = os.getenv("RAG_CLIENT_CERT_SHA256", "").strip().lower()
+    setting = "RAG_DRIVER_CERT_SHA256" if driver else "RAG_CLIENT_CERT_SHA256"
+    default = "/certs/rag_driver.sha256" if driver else "/certs/rag_runtime.sha256"
+    value = os.getenv(setting, "").strip().lower()
     if re.fullmatch(r"[0-9a-f]{64}", value):
         return value
-    pin_file = Path(os.getenv("RAG_CLIENT_CERT_SHA256_FILE", "/certs/rag_runtime.sha256"))
+    pin_file = Path(os.getenv(setting + "_FILE", default))
     if pin_file.is_file():
         try:
             raw = pin_file.read_text(encoding="utf-8").strip()
@@ -1671,8 +1673,11 @@ def rag_client_fingerprint() -> str:
 
 def verify_rag_client_certificate(request: Request) -> dict[str, Any]:
     """Требует проверенный Caddy сертификат, выделенный для чтения корпуса."""
-    fingerprint = rag_client_fingerprint()
-    if not fingerprint:
+    from src.common.rag_wire import REPORT_PATH, REQUEST_PATH
+
+    driver = request.url.path not in (REPORT_PATH, REQUEST_PATH)
+    fingerprint = rag_client_fingerprint(driver=driver)
+    if not fingerprint or fingerprint == rag_client_fingerprint(driver=not driver):
         raise HTTPException(status_code=503, detail="Поиск по базе знаний не настроен")
     cert_info = parse_mtls_client_certificate(request)
     presented = (cert_info.get("fingerprint") or "").lower()

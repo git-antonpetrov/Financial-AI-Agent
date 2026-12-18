@@ -72,6 +72,8 @@ async def call_driver(
     directory: Path, kind: str, method: str, request: WireRequest, origins: dict[str, str],
 ) -> WireResult:
     """Обращается к закрытому сокету без перенаправлений, автоматического повтора и распаковки."""
+    if kind == "api" and request.provider_id in {"rag", "tavily"}:
+        directory = directory.parent / request.provider_id
     address = directory / f"{request.provider_id}.sock"
     info = address.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:

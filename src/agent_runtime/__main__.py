@@ -7,11 +7,11 @@ import json
 import os
 import sys
 
-from .adapters.wiring import resolve_rag_search
+from .external import ExternalGateway
 from .execution import ERROR_STATUSES, execute, install_privacy_log_filter
 from .privacy import PrivacyError, PrivacyStorageError, sanitize_exception_message
 from .rag.graph import RagSearchError
-from .rag.http import HttpRagSearch
+from .rag.knowledge import KnowledgeAgent
 from .shared.postgres import PostgresError
 from .supervisor import MAX_MESSAGE_LENGTH
 
@@ -32,6 +32,7 @@ def main() -> int:
     """
     parser = argparse.ArgumentParser(description="Обрабатывает одну UTF-8-строку из стандартного ввода.")
     parser.add_argument("--rag-source", nargs=2, metavar=("DOCUMENT_ID", "VERSION"), help="Печатает источник RAG.")
+    parser.add_argument("--offset", type=int, default=0, help="Смещение чтения источника.")
     parser.add_argument("--client-id", help="Идентификатор клиента из доверенного окружения запуска.")
     parser.add_argument("--thread-id", help="Идентификатор потока диалога или операции.")
     decision_group = parser.add_mutually_exclusive_group()
@@ -50,10 +51,11 @@ def main() -> int:
         if arguments.rag_source is not None:
             if arguments.confirm or arguments.reject:
                 raise ValueError("Флаг --rag-source нельзя совмещать с --confirm или --reject.")
-            rag_search = resolve_rag_search(HttpRagSearch.from_env)
-            if rag_search is None:
+            owner = _resolve_client_id(arguments.client_id)
+            gateway = ExternalGateway.from_env()
+            if not owner or not gateway:
                 raise ValueError("Доступ к источникам базы знаний не настроен.")
-            text = rag_search.read_source(*arguments.rag_source)
+            text = KnowledgeAgent(gateway, owner).read(*arguments.rag_source, offset=arguments.offset)
             print(json.dumps({"text": text}, ensure_ascii=True))
             return 0
 

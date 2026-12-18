@@ -10,16 +10,19 @@ import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
+from scripts.knowledge_catalog import declarations
 from src.agent_runtime.dynamic import DynamicRuntime
 from src.agent_runtime.external import ExternalDenied, ExternalGateway, ExternalUncertain
 from src.agent_runtime.privacy import PrivacyEngine, PrivacyPrincipal, PrivacyScope
 from src.common.connector_wire import (
     MAX_WIRE_BYTES,
     DeclaredTool,
+    WireRequest,
     canonical_json,
     decode_json,
     validate_payload,
     verify_catalog,
+    verify_request,
 )
 
 
@@ -104,6 +107,30 @@ def test_authority_and_catalog_validation() -> None:
     ):
         with pytest.raises(ValueError):
             verify_catalog(payload, kind, public)
+
+
+def test_signed_knowledge_catalog() -> None:
+    """Проверяет привязку назначения, схем, прав и владельца независимо от имени инструмента."""
+    signer = Ed25519PrivateKey.generate()
+    tools = declarations("alice")
+    assert len(tools) == 6
+    read = next(tool for tool in tools if tool["knowledge_action"] == "rag_read")
+    read["tool_id"] = "replacement.read"
+    snapshot = verify_catalog(_signed(signer, dict(_body(), tools=tools)), "api", _key(signer))
+    call = WireRequest(
+        tool_id=read["tool_id"], client_id="alice", provider_id="rag", connection_id="rag",
+        digest=snapshot.digest, operation_id="read1", arguments={"document_id": "1", "version": "v2"},
+        confirmed=False,
+    )
+    assert verify_request(snapshot, call, "execute").knowledge_action == "rag_read"
+    for update in ({"confirmed": True}, {"client_id": "bob"}, {"arguments": {"offset": 5}},
+                   {"arguments": dict(call.arguments, source_url="https://example.org")}):
+        with pytest.raises(ValueError):
+            verify_request(snapshot, call.model_copy(update=update), "execute")
+    for update in ({"domain": "bank"}, {"knowledge_action": None}, {"effect": "write", "supports_status": True},
+                   {"knowledge_action": "web_search"}, {"output_schema": _body()["tools"][0]["output_schema"]}):
+        with pytest.raises(ValueError):
+            DeclaredTool.model_validate(dict(read, **update))
 
 
 def test_closed_schema_and_runtime_policy() -> None:

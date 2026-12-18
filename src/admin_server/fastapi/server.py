@@ -319,10 +319,10 @@ async def mtls_enforcement_middleware(request: Request, call_next):
     path = request.url.path
     if is_rag_read(request.method, path):
         return await call_next(request)
-    rag_pin = rag_client_fingerprint()
-    if rag_pin:
+    rag_pins = {rag_client_fingerprint(), rag_client_fingerprint(driver=True)} - {""}
+    if rag_pins:
         cert_info = parse_mtls_client_certificate(request)
-        if (cert_info.get("fingerprint") or "").lower() == rag_pin:
+        if (cert_info.get("fingerprint") or "").lower() in rag_pins:
             return JSONResponse(
                 status_code=403, content={"detail": "Сертификат разрешён только для чтения базы знаний"}
             )

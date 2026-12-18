@@ -154,6 +154,7 @@ def test_bootstrap_isolate_private_keys_cleans_shared_dir_and_separates_runtime_
         "EDGE_CERTS_DIR": tmp_path / "edge_certs",
         "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
         "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
+        "RAG_DRIVER_CERTS_DIR": tmp_path / "rag_driver_certs",
         "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
         "POSTGRES_CERTS_DIR": tmp_path / "postgres_certs",
         "REDIS_CERTS_DIR": tmp_path / "redis_certs",
@@ -177,6 +178,7 @@ def test_bootstrap_isolate_private_keys_cleans_shared_dir_and_separates_runtime_
         "caddy_internal.key",
         "rag_runtime.key",
         "admin_server.key",
+        "rag_driver.key",
         "admin_client.key",
     ):
         assert not (export_dir / leaked_key).exists(), f"{leaked_key} не должен оставаться в shared_certs"
@@ -210,6 +212,7 @@ def test_dockerfile_ca_and_host_bootstrap_directories_and_lf():
         "/export/edge_certs",
         "/export/caddy_internal_certs",
         "/export/agent_runtime_certs",
+        "/export/rag_driver_certs",
         "/export/admin_client_certs",
         "/export/postgres_certs",
         "/export/redis_certs",

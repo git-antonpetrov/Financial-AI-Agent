@@ -176,8 +176,11 @@ def test_connector_isolation() -> None:
         assert entry["network_mode"] == "none"
         assert entry["profiles"] == ["connectors"]
         assert entry["read_only"] and entry["user"] == "10001:10001"
+        knowledge = ["rag_driver_socket:/app/rag:ro", "tavily_driver_socket:/app/tavily:ro"] if kind == "api" else []
         assert entry["volumes"] == [
-            f"connector_{kind}_socket:/app/run", f"connector_{kind}_drivers:/app/drivers:ro",
+            f"connector_{kind}_socket:/app/run",
+            *knowledge,
+            f"connector_{kind}_drivers:/app/drivers:ro",
             f"./.secrets/connectors/{kind}:/app/catalog:ro",
         ]
         assert f"connector_{kind}_socket:/app/connectors/{kind}:ro" in services["agent-runtime"]["volumes"]

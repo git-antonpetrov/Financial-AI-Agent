@@ -7,6 +7,25 @@ import pytest
 import yaml
 
 
+def test_knowledge_driver_isolation() -> None:
+    """Сверяет отдельные сети, сокеты и ключи двух драйверов знаний."""
+    config = yaml.safe_load(Path("docker-compose.yml").read_text(encoding="utf-8"))
+    services = config["services"]
+    assert config["networks"]["rag_driver_net"]["internal"]
+    assert services["connector-api"]["network_mode"] == "none"
+    assert services["rag-driver"]["networks"] == ["rag_driver_net"]
+    assert services["tavily-driver"]["networks"] == ["tavily_net"]
+    for name, service in services.items():
+        volumes = service.get("volumes", [])
+        assert ("rag_driver_net" in service.get("networks", [])) == (name in {"caddy", "rag-driver"})
+        assert ("tavily_net" in service.get("networks", [])) == (name == "tavily-driver")
+        assert ("TAVILY_API_KEY" in str(service.get("environment", []))) == (name == "tavily-driver")
+        assert any(str(v).startswith("rag_driver_certs:") for v in volumes) == (name in {"root-ca", "rag-driver"})
+        for provider in ("rag", "tavily"):
+            mounted = any(str(v).startswith(f"{provider}_driver_socket:") for v in volumes)
+            assert mounted == (name in {"connector-api", f"{provider}-driver"})
+
+
 def test_document_worker_isolation() -> None:
     """Ограничивает воркер внутренней сетью, собственными ролями и временным диском."""
     root = Path(__file__).resolve().parents[1]

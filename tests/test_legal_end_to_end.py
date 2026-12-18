@@ -136,13 +136,15 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
                 reindex(chroma, store, task.revision, embed or (lambda texts: [[1.0, 0.0] for _ in texts]))
                 finish(indexer, job, "completed")
 
-    def fetch(query, day=None, status=200, *, category=None, full=False):
+    def fetch(query, day=None, status=200, *, category=None, full=False, operation=None):
         """Проверяет ответ поиска или повторного чтения через подписанный канал."""
         method, path, body = (
             ("POST", _SEARCH, json.dumps(dict(query=query, as_of=day, category=category)).encode())
             if day
             else ("GET", query, b"")
         )
+        if operation:
+            method, path, body = "POST", _SEARCH, json.dumps(dict(operation=operation, source=query)).encode()
         headers, canonical = _authorized_headers(cert, reader, method, path, body)
         response = client.request(method, path, content=body, headers=headers)
         assert response.status_code == status, response.text
@@ -150,7 +152,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
             _verify_receipt(public, response, headers, canonical)
             if full:
                 return response.json()
-            return response.json()["hits"] if day else response.text
+            return response.json()["hits"] if day or operation else response.text
 
     fetch.chroma = chroma
     fetch.semantic = semantic
@@ -234,6 +236,9 @@ def test_effective_edition_and_ambiguous_scope(legal_api):
     for day in ("2025-05-01", "2025-06-01"):
         (hit,) = fetch("Переводы", day)
         assert "Переводы" in fetch(hit["source_url"])
+        history = fetch(hit["source_url"], operation="rag_history")
+        assert [r["revision_date"] for r in history] == ["2025-02-01", "2001-08-07"]
+        assert "Вклады" in fetch(history[1]["source_url"])
 
 
 def test_structural_source(legal_api):
@@ -256,6 +261,8 @@ def test_structural_source(legal_api):
     )
     hit = fetch("Идентификация", "2025-01-01")[0]
     source = fetch(hit["source_url"])
+    links = fetch(hit["source_url"], operation="rag_relations")
+    assert links and all(link["snippet"] in fetch(link["source_url"]) for link in links)
     assert hit["source_url"] in source
     assert "Статья 7 / Часть 1 / Пункт 1" in source
     assert "Тарифы юридических лиц" in source and "Тарифы ИП" in source

@@ -10,7 +10,7 @@ import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from cryptography import x509
 import psycopg2
@@ -94,6 +94,14 @@ class SearchRequest(BaseModel):
     as_of: Annotated[date, Field(strict=True)] | None = None
 
 
+class RelatedRequest(BaseModel):
+    """Ограничивает обход связей ранее выданным форматом ссылки."""
+
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["rag_history", "rag_relations"]
+    source: str = Field(strict=True, max_length=256)
+
+
 class SearchHit(BaseModel):
     """Передаёт выдержку и проверяемую ссылку на редакцию документа."""
 
@@ -105,6 +113,7 @@ class SearchHit(BaseModel):
     path: str | None = None
     locator: str | None = None
     page: int | None = None
+    revision_date: str | None = None
 
 
 class SearchResponse(BaseModel):
@@ -389,6 +398,7 @@ def _lookup(
     category: str | None,
     principal: str,
     offset: int,
+    operation: str | None,
 ):
     """Читает реестр отдельным сеансом с проверкой имени сервера PostgreSQL."""
     if __package__ == "routers":
@@ -413,6 +423,8 @@ def _lookup(
             return hybrid.search(conn, resolve_encryption_key(), query, day, category, principal)
         if revision is None or generation is None:
             raise ValueError("Не указаны координаты источника.")
+        if operation:
+            return legal.related(conn, resolve_encryption_key(), revision, generation, day, position, operation)
         return legal.read(conn, resolve_encryption_key(), revision, generation, day, position, offset=offset)
 
 
@@ -427,13 +439,16 @@ async def _registry(
     category=None,
     principal="",
     offset=0,
+    operation=None,
 ):
     """Не подменяет отказ нового хранилища старой выдачей."""
     # Только автономный адаптер SQLite читает прежние документы. PostgreSQL всегда использует реестр.
     if db.get_bind().dialect.name == "sqlite":
         return None
     try:
-        return await run_in_threadpool(_lookup, day, query, revision, generation, position, category, principal, offset)
+        return await run_in_threadpool(
+            _lookup, day, query, revision, generation, position, category, principal, offset, operation
+        )
     except Exception:
         raise HTTPException(503, _UNAVAILABLE, headers=_NO_STORE) from None
 
@@ -446,17 +461,33 @@ async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depe
     try:
         params = SearchRequest.model_validate_json(body)
     except ValidationError:
-        raise HTTPException(status_code=422, detail="Некорректные параметры поиска", headers=_NO_STORE) from None
-    query = params.query
-    day = params.as_of or datetime.now(_MOSCOW).date()
-    found = await _registry(db, day, query=query, category=params.category, principal=request.state.rag_principal)
+        try:
+            related = RelatedRequest.model_validate_json(body)
+            if not _REGISTRY_SOURCE.fullmatch(related.source):
+                raise ValueError
+            revision, version = related.source.rsplit("/", 2)[1:]
+            generation, pos, when = version.split(".")
+            day = date.fromisoformat(when) if when != "current" else datetime.now(_MOSCOW).date()
+        except ValueError:
+            raise HTTPException(422, "Некорректные параметры поиска", headers=_NO_STORE) from None
+        found = await _registry(
+            db, day, revision=revision, generation=generation, position=int(pos), operation=related.operation
+        )
+        if found is None:
+            raise HTTPException(503, _UNAVAILABLE, headers=_NO_STORE)
+        items = found
+    else:
+        query = params.query
+        day = params.as_of or datetime.now(_MOSCOW).date()
+        found = await _registry(db, day, query=query, category=params.category, principal=request.state.rag_principal)
+        items = [(item, params.as_of or "current") for item in (getattr(found, "hits", found) or [])[:_MAX_HITS]]
     if found is None and db.get_bind().dialect.name != "sqlite":
         raise HTTPException(503, _UNAVAILABLE, headers=_NO_STORE)
     if found is not None or params.as_of is not None or params.category is not None:
         hits = []
         unavailable = getattr(found, "unavailable", ())
-        for item in (getattr(found, "hits", found) or [])[:_MAX_HITS]:
-            version = f"{item.generation_id}.{item.position}.{params.as_of or 'current'}"
+        for item, effective in items:
+            version = f"{item.generation_id}.{item.position}.{effective}"
             hits.append(
                 SearchHit(
                     document_id=item.revision_id,
@@ -466,6 +497,7 @@ async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depe
                     path=getattr(item, "path", None),
                     locator=getattr(item, "locator", None),
                     page=getattr(item, "page", None),
+                    revision_date=str(item.revision_date) if getattr(item, "revision_date", None) else None,
                     source_url=SOURCE_PATH.format(document_id=item.revision_id, version=version),
                 )
             )

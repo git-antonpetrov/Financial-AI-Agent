@@ -134,6 +134,7 @@ def _certificate_subject_matches(
 # Совпадают с useradd в образах сервисов и с пользователями официальных образов.
 KEY_OWNER_BY_DIRECTORY = {
     "ADMIN_CERTS_DIR": (10001, 10001),
+    "RAG_DRIVER_CERTS_DIR": (10001, 10001),
     "AGENT_RUNTIME_CERTS_DIR": (10001, 10001),
     "EDGE_CERTS_DIR": (0, 0),
     "CADDY_INTERNAL_CERTS_DIR": (0, 0),
@@ -180,6 +181,7 @@ _SPEC_ISOLATED_TARGETS: dict[str, tuple[str, str, str, str | None]] = {
         "caddy_internal.crt",
         "caddy_internal.key",
     ),
+    "rag-driver": ("RAG_DRIVER_CERTS_DIR", "rag_driver_certs", "rag_driver.crt", "rag_driver.key"),
     "rag-runtime": ("AGENT_RUNTIME_CERTS_DIR", "agent_runtime_certs", "rag_runtime.crt", "rag_runtime.key"),
 }
 
@@ -575,7 +577,18 @@ def bootstrap_pki(
             "is_client": False,
             "validity_days": 365,
         },
-        # 9. Отдельный клиентский сертификат рантайма агента только для чтения RAG
+        # Отдельные клиентские сертификаты для чтения RAG и служебных сообщений рантайма.
+        {
+            "name": "rag-driver",
+            "cert_filename": "rag_driver.crt",
+            "key_filename": "rag_driver.key",
+            "cn": "rag-driver",
+            "role": "Financial AI Knowledge Driver",
+            "san_dns": ["rag-driver"],
+            "is_server": False,
+            "is_client": True,
+            "validity_days": 365,
+        },
         {
             "name": "rag-runtime",
             "cert_filename": "rag_runtime.crt",
@@ -686,17 +699,16 @@ def bootstrap_pki(
         assert admin_server_key_src is not None
         _copy_file_if_different(admin_server_key_src, export_path / "server.key")
 
-    # Вычисляет публичный SHA-256 отпечаток DER сертификата чтения RAG для admin-server.
-    rag_cert = x509.load_pem_x509_certificate((export_path / "rag_runtime.crt").read_bytes())
-    rag_sha256 = rag_cert.fingerprint(hashes.SHA256()).hex().lower()
-    rag_sha_path = export_path / "rag_runtime.sha256"
-    expected_rag_sha_text = f"{rag_sha256}\n"
-    if not rag_sha_path.is_file() or rag_sha_path.read_text(encoding="utf-8") != expected_rag_sha_text:
-        rag_sha_path.write_text(expected_rag_sha_text, encoding="utf-8")
-    if "rag-runtime" in manifest["services"]:
-        manifest["services"]["rag-runtime"]["sha256"] = rag_sha256
+    # Админ-сервер различает права двух клиентов по отпечаткам их сертификатов.
+    for service in ("rag-runtime", "rag-driver"):
+        stem = service.replace("-", "_")
+        cert = x509.load_pem_x509_certificate((export_path / f"{stem}.crt").read_bytes())
+        fingerprint = cert.fingerprint(hashes.SHA256()).hex()
+        pin = export_path / f"{stem}.sha256"
+        if not pin.is_file() or pin.read_text(encoding="utf-8") != fingerprint + "\n":
+            pin.write_text(fingerprint + "\n", encoding="utf-8")
+        manifest["services"][service]["sha256"] = fingerprint
 
-    # 5. Изолированные директории томов PKI (SEC-02 Zero-Trust Volume Isolation)
     # ca_public: публичный корневой сертификат и публичный отпечаток RAG клиента
     ca_public_dir = export_path / "ca_public"
     ca_public_dir.mkdir(parents=True, exist_ok=True)
@@ -713,6 +725,7 @@ def bootstrap_pki(
     _copy_file_if_different(export_path / "ca.crl", admin_dir / "ca.crl")
     _copy_file_if_different(export_path / "admin_server.crt", admin_dir / "admin_server.crt")
     _copy_file_if_different(admin_server_key_src, admin_dir / "admin_server.key")
+    _copy_file_if_different(export_path / "rag_driver.sha256", admin_dir / "rag_driver.sha256")
     _copy_file_if_different(export_path / "rag_runtime.sha256", admin_dir / "rag_runtime.sha256")
 
     # edge_certs: только сертификат публичного TLS. Ключа JWT здесь нет.
@@ -733,7 +746,15 @@ def bootstrap_pki(
     _copy_file_if_different(export_path / "caddy_internal.crt", caddy_internal_dir / "caddy_internal.crt")
     _copy_file_if_different(caddy_internal_key_src, caddy_internal_dir / "caddy_internal.key")
 
-    # agent_runtime_certs: клиентские ключи рантайма и только открытые сертификаты серверов.
+    # У каждого клиента своя пара и открытые сертификаты CA и сервера.
+    driver_dir = export_path / "rag_driver_certs"
+    driver_dir.mkdir(parents=True, exist_ok=True)
+    driver_key = resolved_keys["rag-driver"]
+    assert driver_key is not None
+    for name in ("ca.crt", "admin_server.crt", "rag_driver.crt"):
+        _copy_file_if_different(export_path / name, driver_dir / name)
+    _copy_file_if_different(driver_key, driver_dir / "rag_driver.key")
+
     agent_runtime_dir = export_path / "agent_runtime_certs"
     agent_runtime_dir.mkdir(parents=True, exist_ok=True)
     rag_runtime_key_src = resolved_keys["rag-runtime"]
@@ -793,7 +814,7 @@ def bootstrap_pki(
         "CA_PUBLIC_DIR": (ca_public_dir, ["ca.crt", "ca.crl", "rag_runtime.sha256"]),
         "ADMIN_CERTS_DIR": (
             admin_dir,
-            ["ca.crt", "ca.crl", "admin_server.crt", "admin_server.key", "rag_runtime.sha256"],
+            ["ca.crt", "ca.crl", "admin_server.crt", "admin_server.key", "rag_runtime.sha256", "rag_driver.sha256"],
         ),
         "EDGE_CERTS_DIR": (
             edge_dir,
@@ -803,6 +824,7 @@ def bootstrap_pki(
             caddy_internal_dir,
             ["ca.crt", "caddy_internal.crt", "caddy_internal.key"],
         ),
+        "RAG_DRIVER_CERTS_DIR": (driver_dir, ["ca.crt", "admin_server.crt", "rag_driver.crt", "rag_driver.key"]),
         "AGENT_RUNTIME_CERTS_DIR": (
             agent_runtime_dir,
             [

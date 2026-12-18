@@ -123,6 +123,8 @@ def execute(
                 draft_hash=draft_hash,
             )
         payload = asdict(result)
+        if payload.get("knowledge_data") is None:
+            payload.pop("knowledge_data", None)
         for branch in ("invest", "digital", "analytics", "external"):
             if result.route != branch:
                 payload.pop(f"{branch}_data")
@@ -147,7 +149,7 @@ def _open_supervisor(
     if gateway is not None:
         dynamic = DynamicRuntime(gateway, privacy_engine, raw_path)
 
-    rag_search = None if decision else resolve_rag_search(HttpRagSearch.from_env)
+    reporting = None if decision else resolve_rag_search(HttpRagSearch.from_env)
     checkpointer, operation_store = _open_state_stores(stores, state_cipher=state_cipher)
     analytics_store = None if decision else _open_analytics_store(stores, state_cipher=state_cipher)
 
@@ -159,7 +161,7 @@ def _open_supervisor(
     return Supervisor(
         model,
         dynamic_runtime=dynamic,
-        rag_search=rag_search,
+        suggest_topic=reporting.suggest_topic if reporting else None,
         analytics_runtime=(
             None
             if analytics_store is None

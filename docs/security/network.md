@@ -6,7 +6,9 @@
 | --- | --- | --- |
 | `edge_net` (10.90.10.0/24) | Caddy | Публичный вход на 10.90.10.10 |
 | `admin_backend_net` (10.90.20.0/24) | Caddy, admin-server, vector-worker | Внутренний вход 10.90.20.10 и доступ административного контура к внешним сервисам |
-| `agent_runtime_net` (10.90.40.0/24, internal) | Caddy, agent-runtime, vertex-egress | RAG через 10.90.40.10 и выход к Google через 10.90.40.20 |
+| `agent_runtime_net` (10.90.40.0/24, internal) | Caddy, agent-runtime, vertex-egress | Отчёты и заявки через 10.90.40.10 и выход к Google через 10.90.40.20 |
+| `rag_driver_net` (10.90.60.0/24, internal) | Caddy, rag-driver | Поиск и чтение через mTLS на 10.90.60.10 |
+| `tavily_net` | tavily-driver | HTTPS к Tavily в дополнительном профиле `web` |
 | `vertex_net` | vertex-egress | [Передача TLS по SNI](../gramine.md) к OAuth и Vertex AI |
 | `runtime_pg_net` (internal, 10.90.50.0/24) | agent-runtime, postgres-db | TLS к runtime_db от роли runtime_app |
 | `data_net` (internal) | admin-server, document-worker, document-storage-init, vector-worker, postgres-db, redis, minio, chromadb, опционально pgadmin | [Хранилища](../storage.md) без опубликованных портов |
@@ -57,6 +59,7 @@ PostgreSQL проверяет роль и целевую БД при TLS-сое�
 
 - Подписанный [API рантайма](../runtime-api.md) слушает `/app/run/runtime.sock`. Том `agent_runtime_socket` не выдаётся коннекторам.
 - [Коннекторы](../connectors.md) работают с `network_mode: none`. Для каждого типа разделены сокет ядра и том драйверов. Драйверы одного типа с записью в общий том должны находиться в одной зоне доверия.
+- У `rag-driver` и `tavily-driver` отдельные тома сокетов. Только `connector-api` монтирует их для чтения в `/app/rag` и `/app/tavily`.
 - `admin-device-renewal` также работает без IP-сети, принимает запросы от admin-server через приватный сокет и хранит закрытый ключ отдельно от публичного сертификата.
 
 Подробности см. в [PKI](pki.md) и [порядке обновления](../storage.md).

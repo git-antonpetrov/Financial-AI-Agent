@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from contextvars import Context, ContextVar
 import copy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import secrets
 from string import hexdigits
@@ -47,6 +47,7 @@ from .privacy import (
     get_active_privacy_context,
 )
 from .rag.graph import RagGraph, RagHit, RagSearch, RagStatus
+from .rag.knowledge import KnowledgeAgent, Mode, choose_mode, requires_check
 from .shared.models import (
     ModelCallError,
     Route,
@@ -118,6 +119,8 @@ class _Decision(BaseModel):
 
     route: Route | Literal["external"]
     text: str | None = Field(default=None, min_length=1, max_length=MAX_REPLY_LENGTH)
+    knowledge_mode: Mode | None = None
+    knowledge_query: str | None = Field(default=None, min_length=1, max_length=400)
     tool_id: str | None = Field(default=None, min_length=1, max_length=128)
     arguments: dict[str, Any] | None = None
     cancel_operation_id: str | None = Field(default=None, min_length=1, max_length=128)
@@ -155,6 +158,7 @@ class SupervisorResult:
     digital_data: dict[str, Any] | None = None
     analytics_data: dict[str, Any] | None = None
     external_data: dict[str, Any] | None = None
+    knowledge_data: dict[str, Any] | None = None
 
 
 class _GraphInput(TypedDict):
@@ -201,6 +205,7 @@ class Supervisor:
         model: SupervisorModel | None = None,
         *,
         rag_search: RagSearch | None = None,
+        suggest_topic: Callable[[str], None] | None = None,
         bank_service: BankService | None = None,
         bank_model: BankModel | None = None,
         invest_runtime: InvestRuntime | None = None,
@@ -244,6 +249,7 @@ class Supervisor:
         self._digital = digital_runtime
         self._analytics = analytics_runtime
         self._dynamic = dynamic_runtime
+        self._suggest_topic = suggest_topic
         if bank_model is not None:
             self._bank_model: BankModel | None = bank_model
         elif isinstance(model, BankModel):
@@ -340,7 +346,7 @@ class Supervisor:
             "digital_missing_client",
             "model_error",
         ]
-        if self._rag is not None:
+        if self._rag is not None or self._dynamic is not None:
             graph.add_node("rag", self._search_rag)
             graph.add_edge("rag", END)
             routes.append("rag")
@@ -592,6 +598,21 @@ class Supervisor:
                         return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
                     decision = self._get_decision(safe_message, catalog)
                     route = decision.route if decision is not None else None
+                    evidence = None
+                    if decision and route in ("external", "bank", "digital", "invest", "analytics") and (
+                        decision.knowledge_query or decision.knowledge_mode or requires_check(safe_message)
+                    ):
+                        # Только общий вопрос. Тело поручения, подтверждение и реквизиты не покидают ветку.
+                        query = decision.knowledge_query or ""
+                        if not set(query.casefold().split()) <= set(safe_message.casefold().split()):
+                            query = ""
+                        mode = choose_mode(query, decision.knowledge_mode, mandatory=requires_check(safe_message))
+                        evidence = self._knowledge(client_id, query, mode)
+                        if not evidence or not evidence["sufficient"]:
+                            return SupervisorResult(
+                                status="rag_error", route=route, thread_id=thread_id, knowledge_data=evidence,
+                                message="Недостаточно подтверждений из источников. Действие не запущено.",
+                            )
                     if decision is not None and route == "external":
                         tool = catalog.get(decision.tool_id or "")
                         if tool is None or self._dynamic is None:
@@ -603,14 +624,17 @@ class Supervisor:
                             tool, principal=dialog_principal, arguments=decision.arguments or {},
                             allowed_tokens=depersonalized.tokens_used, cancel_operation_id=decision.cancel_operation_id,
                         )
-                        return SupervisorResult(route="external", thread_id=thread_id, **outcome)
+                        return SupervisorResult(
+                            route="external", thread_id=thread_id, knowledge_data=evidence, **outcome,
+                        )
                     if summary or route == "analytics" or (
                         route is None
                         and self._analytics is not None
                         and client_id is not None
                         and self._analytics.matches_request(safe_message)
                     ):
-                        return self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
+                        outcome = self._run_analytics(safe_message, client_id=client_id, thread_id=thread_id)
+                        return replace(outcome, knowledge_data=evidence)
 
                     # Сбой маршрутизации не является новым поручением и не отменяет ранее выданное подтверждение.
                     if decision is None:
@@ -626,7 +650,8 @@ class Supervisor:
                             expected_statuses=("draft",),
                         )
 
-                    return self._invoke_run(safe_message, safe_message, client_id, thread_id, decision)
+                    result = self._invoke_run(safe_message, safe_message, client_id, thread_id, decision)
+                    return replace(result, knowledge_data=evidence) if evidence else result
         except PrivacyEgressViolationError as error:
             return SupervisorResult(
                 status="privacy_rejected",
@@ -1514,7 +1539,7 @@ class Supervisor:
         decision = _TRANSIENT_DECISION.get()
         if decision is None:
             return reset
-        decision_dict = decision.model_dump(mode="json")
+        decision_dict = decision.model_dump(mode="json", exclude={"knowledge_query"})
         if isinstance(decision_dict.get("text"), str):
             active_ctx = get_active_privacy_context()
             if active_ctx is not None:
@@ -1590,7 +1615,7 @@ class Supervisor:
         route = decision.get("route")
         if route in ("answer", "clarify"):
             return "reply"
-        if route == "rag" and self._rag is not None:
+        if route == "rag" and (self._rag is not None or self._dynamic is not None):
             return "rag"
         if route == "bank" and self._bank is not None and self._bank_model is not None:
             owner_client_id = state.get("owner_client_id")
@@ -1648,8 +1673,33 @@ class Supervisor:
         outcome = self._digital.run(message, client_id=client_id, thread_id=state["thread_id"])
         return {"result_payload": _digital_payload(outcome)}
 
+    def _knowledge(self, owner: str | None, query: str, mode: Mode) -> dict | None:
+        """Связывает чтение с текущим владельцем без передачи контекста исполнительного графа."""
+        if self._dynamic is None or not owner:
+            return None
+        return KnowledgeAgent(self._dynamic.gateway, owner, self._suggest_topic).run(query, mode)
+
     def _search_rag(self, state: _GraphState) -> _GraphOutput:
         """Передаёт подграфу RAG только исходный запрос и сохраняет сериализованные выдержки."""
+        decision = state.get("decision_data") or {}
+        query = state["message"]
+        mode = choose_mode(query, decision.get("knowledge_mode"))
+        evidence = self._knowledge(state["owner_client_id"], query, mode)
+        if evidence:
+            hits = [
+                asdict(RagHit(
+                    document_id=fact["document_id"], version=fact["version"], title=fact["title"],
+                    snippet=fact["quote"], source_url=fact["source_url"],
+                ))
+                for fact in evidence["facts"][:5]
+            ]
+            status = "rag_results" if hits else "rag_error"
+            if not hits and all(gap.endswith(".empty") for gap in evidence["gaps"]):
+                status = "rag_no_results"
+            return {"result_payload": {
+                "route": "rag", "status": status, "hits": hits, "knowledge_data": evidence,
+                "message": "Найдены источники." if evidence["sufficient"] else "Недостаточно подтверждений.",
+            }}
         if self._rag is None:
             return _branch_unavailable_output("rag")
         result = self._rag.run(state["message"])
@@ -1847,6 +1897,7 @@ def _result_from_payload(payload: dict[str, Any], *, thread_id: str | None) -> S
         invest_data=copy.deepcopy(payload.get("invest_data")),
         digital_data=copy.deepcopy(payload.get("digital_data")),
         analytics_data=copy.deepcopy(payload.get("analytics_data")),
+        knowledge_data=copy.deepcopy(payload.get("knowledge_data")),
     )
 
 

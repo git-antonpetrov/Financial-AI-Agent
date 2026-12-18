@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Any
@@ -185,7 +186,10 @@ def offline(self, client, instruction, message, **kwargs):
     except (ValueError, KeyError, TypeError):
         tools = []
     reply = {"route": "answer", "text": message if message.startswith("probe-") else "Empty"}
-    if tools:
+    if any(topic in message for topic in ("Новости дня", "Найди инструкцию", "Проверь актуальность")):
+        assert not tools
+        reply = {"route": "rag", "text": "Search"}
+    elif tools:
         selected, = tools
         reply = {"route": "external", "tool_id": selected["tool_id"],
                  "arguments": {"message": selected["description"]}}
@@ -217,7 +221,9 @@ class Handler(BaseHTTPRequestHandler):
             call = frame
         assert call["client_id"] == "client-1" and call["provider_id"] == "demo"
         operation = call["operation_id"]
-        if self.path == "/v1/get_status":
+        if call["tool_id"].startswith("fixture."):
+            label = call["tool_id"].split(".")[1]
+        elif self.path == "/v1/get_status":
             assert not call["arguments"] and operation == self.server.lost
             label = "get_status"
         else:
@@ -230,6 +236,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         out = {"operation_id": call["operation_id"], "status": "succeeded",
                "data": {"message": label}}
+        if call["tool_id"].startswith("fixture."):
+            family = label.split("_")[0]
+            hit = {"title": "Title", "snippet": "Quote", "source_url": "https://example.org/" + family,
+                   "document_id": family, "version": "v1"}
+            out["data"] = {"status": "ok", "hits": [hit]}
         if kind == "mcp":
             out = {"jsonrpc": "2.0", "id": frame["id"], "result": {"structuredContent": out}}
         data = json.dumps(out).encode()
@@ -278,6 +289,11 @@ def publish(
             }
         ]
     )
+    publish_tools(directory, key, revision, tools)
+
+
+def publish_tools(directory: Path, key: Ed25519PrivateKey, revision: int, tools: list[dict]) -> None:
+    """Подписывает целую редакцию каталога и заменяет её одним переименованием."""
     catalog = {
         "kind": directory.name,
         "protocol": 1,
@@ -290,6 +306,38 @@ def publish(
     tmp = directory / "next.json"
     tmp.write_text(json.dumps(envelope), encoding="utf-8")
     tmp.replace(directory / "catalog.json")
+
+
+def verify_knowledge(api: RuntimeClient, driver: str, catalog: Path, key: Ed25519PrivateKey) -> None:
+    """Сверяет вызовы подграфа в Gramine с журналом изолированного UDS-драйвера."""
+    tools = json.loads(subprocess.check_output(
+        [sys.executable, "-m", "scripts.knowledge_catalog", "client-1"], cwd=_ROOT,
+    ))
+    for tool in tools:
+        tool.update(provider_id="demo", tool_id="fixture." + tool["knowledge_action"])
+    publish_tools(catalog, key, 7, tools)
+
+    def events() -> list[str]:
+        rows = docker("exec", driver, "python", "-c", "print(open('/tmp/events').read())")
+        return [row.split()[1] for row in rows.splitlines() if row.startswith("fixture.")]
+
+    rag = ["rag_search", "rag_read"]
+    web = ["web_search", "web_extract"]
+    for message, mode, expected in (
+        ("Новости дня", "WEB_ONLY", web),
+        ("Найди инструкцию", "RAG_ONLY", rag),
+        ("Проверь актуальность", "RAG_AND_WEB", rag + web),
+    ):
+        thread = api.request("/v1/dialogs", "dialogs:create")["thread_id"]
+        before = events()
+        result = api.task(thread, message)
+        assert events() == before + expected
+        evidence = result["knowledge_data"]
+        assert evidence["mode"] == mode and evidence["sufficient"], evidence
+        assert {fact["origin"] for fact in evidence["facts"]} == {item.split("_")[0] for item in expected}
+        assert all(fact["quote"] == "Quote" for fact in evidence["facts"])
+        print("PASS", mode, expected, flush=True)
+    publish_tools(catalog, key, 8, [])
 
 
 def wait_socket(container: str, path: str) -> None:
@@ -612,6 +660,8 @@ def main() -> None:
                 publish(catalog, approval, tool, 5, "Lost", write=True)
                 verify_write(api, driver, tool, events)
                 publish(catalog, approval, tool, 6, None)
+                check(None)
+                verify_knowledge(api, driver, catalog, approval)
                 check(None)
             print("PASS", tool, initial)
         print("PASS no restart", identity(core), flush=True)
