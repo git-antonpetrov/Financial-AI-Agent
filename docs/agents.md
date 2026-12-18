@@ -7,8 +7,8 @@
 | Среда | Как подключается проект |
 | --- | --- |
 | Antigravity | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. Манифест [`.agents/agents.json`](../.agents/agents.json) подключает роли из [`.gemini/agents`](../.gemini/agents). Детали входов, прав и проверки описаны в [`.gemini/README.md`](../.gemini/README.md). |
-| Codex | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. В доверенном проекте применяет `.codex/config.toml` и загружает роли из `.codex/agents`. |
-| Cursor | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. [Правило проекта](../.cursor/rules/project.mdc) подключает команды из `.cursor/agents`. Вложенные вызовы требуют Cursor 2.5 или новее и доступа к Task в текущем режиме. |
+| Codex | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. В доверенном проекте применяет [`.codex/config.toml`](../.codex/config.toml) и загружает роли из [`.codex/agents`](../.codex/agents). Детали описаны в [`.codex/README.md`](../.codex/README.md). |
+| Cursor | Читает `AGENTS.md` и обнаруживает навыки в `.agents/skills`. [Правило проекта](../.cursor/rules/project.mdc) подключает команды из [`.cursor/agents`](../.cursor/agents). Вложенные вызовы требуют Cursor 2.5 или новее и доступа к Task в текущем режиме. Детали описаны в [`.cursor/README.md`](../.cursor/README.md). |
 | Любая другая среда | Используй `AGENTS.md` как инструкцию проекта. Если навыки не обнаружены автоматически, открывай их по указанным в нём путям. |
 
 Проектный навык стиля называется `financial-ai-code-style`. Персональный `code-style` может быть установлен на той же машине и использоваться в других проектах.

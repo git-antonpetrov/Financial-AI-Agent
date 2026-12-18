@@ -16,10 +16,12 @@
 | --- | --- |
 | `src/admin_server` | Административный API, аутентификация, RBAC, аудит и индексирование RAG |
 | `src/admin_client` | WPF на .NET 10 и локальный Python sidecar |
+| `src/document_processing` | Извлечение текста, OCR, локальная коррекция и управление пакетами моделей |
 | `src/agent_runtime` | Supervisor, privacy, состояние, доменные модули и подписанный API |
 | `src/connectors` | Изолированные сервисы API, MCP и Browser |
 | `src/storage/postgres` | Инициализация PostgreSQL, роли и правила доступа |
 | `src/pki`, `src/caddy` | Выпуск сертификатов и периметр платформы |
+| `src/vertex_egress` | Исходящий TLS-шлюз к Vertex AI и внешним LLM |
 | `src/common` | Общие библиотеки без зависимости от внутренних модулей прикладных сервисов |
 | `scripts`, `tests`, `docs` | Операционные команды, автоматические проверки и документация |
 
