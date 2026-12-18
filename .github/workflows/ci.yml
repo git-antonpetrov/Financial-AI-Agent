@@ -46,6 +46,10 @@ jobs:
           unset POSTGRES_PASSWORD
           python -m pytest
 
+      - name: Verify ChromaDB index after container recreation
+        timeout-minutes: 5
+        run: python tests/smoke_chroma_storage.py
+
       - name: Build the Gramine Direct core and connector images
         run: |
           docker build -t faa-runtime-smoke:local -t faa-direct-check:local -f src/agent_runtime/Dockerfile .
@@ -64,6 +68,31 @@ jobs:
       - name: Verify signed dialogs through Gramine, LiteLLM and RAG in Compose
         timeout-minutes: 35
         run: python tests/smoke_core.py
+
+  test-documents-macos:
+    name: Document extraction and local backend on macOS ARM64
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          architecture: arm64
+          cache-dependency-path: |
+            src/document_processing/requirements.txt
+            src/admin_client/backend/requirements.txt
+            requirements.txt
+      - run: python -c "import platform; assert (platform.system(), platform.machine()) == ('Darwin', 'arm64')"
+      - run: >-
+          python -m pip install -r src/document_processing/requirements.txt
+          -r src/admin_client/backend/requirements.txt -c requirements.txt httpx pytest
+      # Изолирует общий пакет от серверных фикстур и зависимостей tests/conftest.py.
+      - run: >-
+          python -m pytest --noconftest
+          tests/test_source_formats.py tests/test_visual_formats.py tests/test_office_formats.py
+          tests/test_workstation.py tests/test_workstation_api.py
 
   build-desktop:
     name: Windows desktop client

@@ -20,6 +20,7 @@ internal static class Program
     {
         var app = new App();
         app.InitializeComponent();
+        app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
         using var stub = new ApiStub();
         using var api = new LocalApi(54321, "isolated-test", () => true, stub);
@@ -34,9 +35,53 @@ internal static class Program
         {
             TestScreens(window, stub, args.FirstOrDefault());
             TestTransport(api);
+            window.Close();
+            TestRestart(stub);
             if (stub.InvalidRequest) throw new InvalidOperationException("Unexpected IPC request");
             Console.WriteLine("WPF and IPC checks passed.");
             return 0;
+        }
+        finally { if (window.IsLoaded) window.Close(); }
+    }
+
+    /// <summary>Проверяет независимость настроек в новом окне с тем же состоянием IPC.</summary>
+    private static void TestRestart(ApiStub stub)
+    {
+        using var api = new LocalApi(54321, "isolated-test", () => true, stub);
+        var window = new MainWindow(api) { ShowActivated = false, ShowInTaskbar = false, Left = -20000 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            Descendants(window).OfType<PasswordBox>().Single().Password = "example";
+            Click(window, "Подключиться");
+            Click(window, "Настройки");
+            string Limit(string name) => Descendants(window).OfType<TextBox>()
+                .Single(b => AutomationProperties.GetName(b) == name).Text;
+            if (Limit("Одновременно на этом компьютере") != "1" || Limit("Одновременно на сервере") != "4"
+                || Descendants(window).OfType<RadioButton>().Single(b => b.Content as string == "На сервере").IsChecked != true)
+                throw new InvalidOperationException("Settings not restored on startup");
+            var directory = Directory.CreateTempSubdirectory();
+            var path = Path.Combine(directory.FullName, "Договор.pdf");
+            try
+            {
+                File.WriteAllText(path, "sample");
+                int initial = stub.UploadCount;
+                stub.Complete = new();
+                window.QueueFiles(Enumerable.Repeat((path, "bank"), 4));
+                Pump(window);
+                if (stub.UploadCount != initial + 3) throw new InvalidOperationException("Missing server uploads");
+                Click(window, "Выйти");
+                stub.Complete.SetResult();
+                Pump(window);
+                if (stub.UploadCount != initial + 3 || stub.Cancelled != 3)
+                    throw new InvalidOperationException("Sign-out did not cancel the queue");
+            }
+            finally
+            {
+                File.Delete(path);
+                directory.Delete();
+            }
         }
         finally { window.Close(); }
     }
@@ -66,11 +111,18 @@ internal static class Program
         ServerLimit().Text = "2.5";
         Click(window, "Сохранить на сервере");
         Expect(window, "Укажи число файлов от 1 до 32.");
-        ServerLimit().Text = "3";
+        ServerLimit().Text = "4";
         Click(window, "Сохранить на сервере");
         Click(window, "Домой");
         Click(window, "Настройки");
-        if (ServerLimit().Text != "3") throw new InvalidOperationException("Lost server setting");
+        if (ServerLimit().Text != "4") throw new InvalidOperationException("Lost server setting");
+        stub.DenyLimitWrite = true;
+        ServerLimit().Text = "2";
+        Click(window, "Сохранить на сервере");
+        Expect(window, "Недостаточно прав");
+        Click(window, "Перечитать");
+        if (ServerLimit().Text != "4") throw new InvalidOperationException("Denied write changed server limit");
+        stub.DenyLimitWrite = false;
         Click(window, "Домой");
         Expect(window, "Активные диалоги");
         foreach (string name in new[] { "RAG", "Bank", "Invest", "Digital", "Analytics" })
@@ -330,7 +382,7 @@ internal static class Program
     private static void TestQueue(MainWindow window, ApiStub stub, string? output)
     {
         var directory = Directory.CreateTempSubdirectory();
-        var files = new[] { "Тарифы.pdf", "Условия.pdf", "Счета.pdf", "Вклады.pdf" }
+        var files = new[] { "Тарифы.pdf", "Условия.pdf", "Счета.pdf", "Вклады.pdf", "Займы.pdf", "Фонды.pdf" }
             .Select(name => Path.Combine(directory.FullName, name)).ToArray();
         try
         {
@@ -340,18 +392,34 @@ internal static class Program
             if (stub.UploadCount != 2) throw new InvalidOperationException($"Parallel upload limit: {stub.UploadCount}");
             Expect(window, "В ожидании");
             Click(window, "Настройки");
+            Descendants(window).OfType<TextBox>()
+                .Single(b => AutomationProperties.GetName(b) == "Одновременно на этом компьютере").Text = "1";
+            Click(window, "Сохранить выбор");
+            Click(window, "Назад");
+            stub.First.SetResult();
+            WaitForSent(1);
+            if (stub.UploadCount != 2) throw new InvalidOperationException("Limit reduced with one job still active");
+            stub.Second.SetResult();
+            WaitForSent(2);
+            if (stub.UploadCount != 3) throw new InvalidOperationException("Expected one running job");
+            Click(window, "Настройки");
             Descendants(window).OfType<RadioButton>().Single(b => b.Content as string == "На сервере").IsChecked = true;
             Click(window, "Сохранить выбор");
             Click(window, "Назад");
-            if (stub.UploadCount != 3) throw new InvalidOperationException("Server upload limit not applied");
+            if (stub.UploadCount != 5) throw new InvalidOperationException("Server upload limit not applied");
             stub.Complete.SetResult();
-            var timeout = System.Diagnostics.Stopwatch.StartNew();
-            while (timeout.Elapsed < TimeSpan.FromSeconds(5))
+            WaitForSent(files.Length);
+            void WaitForSent(int count)
             {
-                Pump(window);
-                if (Descendants(window).OfType<TextBlock>().Count(t => t.Text == "Отправлено") == 4) break;
+                var timeout = System.Diagnostics.Stopwatch.StartNew();
+                while (timeout.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    Pump(window);
+                    if (Descendants(window).OfType<TextBlock>().Count(t => t.Text == "Отправлено") == count) return;
+                }
+                throw new InvalidOperationException($"Expected {count} finished uploads");
             }
-            if (stub.UploadCount != 4 || Descendants(window).OfType<TextBlock>().Count(t => t.Text == "Отправлено") != 4)
+            if (stub.UploadCount != files.Length)
                 throw new InvalidOperationException($"Queue did not finish: {stub.UploadCount}");
             Expect(window, "Оригинал отправлен на сервер");
             Expect(window, "Документ передан на сервер для завершения обработки");
@@ -547,8 +615,13 @@ internal static class Program
         public bool Configured { get; private set; }
         public bool Installed { get; private set; }
         private int serverLimit = 1;
+        public bool DenyLimitWrite { get; set; }
+        private int localLimit = 1;
         private string location = "server";
-        public TaskCompletionSource Complete { get; } = new();
+        public TaskCompletionSource First { get; } = new();
+        public TaskCompletionSource Second { get; } = new();
+        public TaskCompletionSource Complete { get; set; } = new();
+        public int Cancelled { get; private set; }
 
         /// <summary>Проверяет адрес, метод, секрет и содержание формы входа.</summary>
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -561,9 +634,11 @@ internal static class Program
             switch ($"{request.Method} {uri.PathAndQuery}")
             {
                 case "POST /api/local/documents/processing-limit":
-                    serverLimit = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token))
+                    var requestedLimit = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token))
                         .GetProperty("limit").GetInt32();
-                    if (!LoggedIn || serverLimit != 3) InvalidRequest = true;
+                    if (!LoggedIn || requestedLimit != (DenyLimitWrite ? 2 : 4)) InvalidRequest = true;
+                    if (DenyLimitWrite) return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                    serverLimit = requestedLimit;
                     goto case "GET /api/local/documents/processing-limit";
                 case "GET /api/local/documents/processing-limit":
                     result = JsonSerializer.Serialize(new { limit = serverLimit });
@@ -571,12 +646,13 @@ internal static class Program
                 case "POST /api/local/workstation":
                     var settings = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
                     if (settings.GetProperty("model").GetString() != "qwen2.5-7b"
-                        || settings.GetProperty("location").GetString() != (LoggedIn ? "server" : "local")
-                        || settings.GetProperty("limit").GetInt32() != 2) InvalidRequest = true;
+                        || settings.GetProperty("location").GetString() != (UploadCount >= 3 ? "server" : "local")
+                        || settings.GetProperty("limit").GetInt32() != (LoggedIn ? 1 : 2)) InvalidRequest = true;
                     switch (settings.GetProperty("action").GetString())
                     {
                         case "save":
                             Configured = true;
+                            localLimit = settings.GetProperty("limit").GetInt32();
                             location = settings.GetProperty("location").GetString()!;
                             break;
                         case "install": Installed = true; break;
@@ -588,7 +664,7 @@ internal static class Program
                     result = JsonSerializer.Serialize(new
                     {
                         configured = Configured, location,
-                        model = Configured ? "qwen2.5-7b" : "qwen3-1.7b", limit = Configured ? 2 : 1,
+                        model = Configured ? "qwen2.5-7b" : "qwen3-1.7b", limit = localLimit,
                         recommended_location = "server", recommended_model = "qwen3-1.7b",
                         summary = "Тест", message = "", benchmark = "",
                         models = new[] { "qwen3-1.7b", "qwen3-4b", "qwen2.5-7b", "qwen3-8b" }.Select(id =>
@@ -702,8 +778,10 @@ internal static class Program
                 case "GET /api/local/progress/test-fallback":
                 case "GET /api/local/progress/test-raw":
                 case "GET /api/local/progress/test-upload":
-                    await Complete.Task.WaitAsync(token);
                     var fallback = uri.AbsolutePath.EndsWith("test-fallback");
+                    var gate = fallback ? Second : uri.AbsolutePath.EndsWith("test-raw") ? First : Complete;
+                    using (token.Register(() => Cancelled++))
+                        await gate.Task.WaitAsync(token);
                     var mode = fallback || uri.AbsolutePath.EndsWith("test-raw") ? "RAW" : "PROCESSED";
                     result = "data: " + JsonSerializer.Serialize(new
                     {

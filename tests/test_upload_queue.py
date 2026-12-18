@@ -3,7 +3,7 @@
 from base64 import b64encode
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from copy import copy
 from hashlib import sha256
 from io import BytesIO
@@ -21,10 +21,11 @@ import pytest
 from src.admin_server.core.document_store import DocumentStore
 from src.admin_server.core.registry import Registry
 from src.admin_server.core.uploads import UploadConflict, UploadNotFound, UploadQueue, materialize
-from src.admin_server.core.document_slots import claim
+from src.admin_server.core.document_slots import Job, candidate, claim, finish
 from src.document_processing import Block, Document, Result, Stage, write_artifact
 from src.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION, Manifest, Request
 from tests.test_document_registry import registries, registry_sessions  # noqa: F401
+from tests.test_document_slots import _db
 
 
 @pytest.fixture
@@ -274,3 +275,66 @@ def test_concurrent_finish(queue: UploadQueue) -> None:
         assert left == right
         assert queue.claim() is not None and other.claim() is None
         queue.store.client.put_object.assert_called_once()
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_shared_worker_limit(queue: UploadQueue, registry_sessions, limit: int) -> None:  # noqa: F811
+    """Проверяет общий допуск для разных владельцев при конкуренции, отзыве аренды и аварии."""
+    _, _, roles, database = registry_sessions
+    uploads = []
+    for owner in ("alice", "bob", "carol"):
+        data = owner.encode()
+        manifest = _manifest(data)
+        uid = manifest.upload_id
+        queue.handle(owner, Request(operation="begin", upload_id=uid, manifest=manifest))
+        queue.handle(owner, _chunk(uid, data))
+        assert queue.handle(owner, Request(operation="finish", upload_id=uid)).status == "queued"
+        uploads.append(uid)
+
+    with ExitStack() as stack:
+        workers = {
+            uid: stack.enter_context(closing(_db(database, roles["document_app"]))) for uid in uploads
+        }
+        with queue.db, queue.db.cursor() as cur:
+            cur.execute("UPDATE document_registry.worker_settings SET file_limit=%s", (limit,))
+        barrier = Barrier(len(uploads), timeout=10)
+
+        def compete(uid: str) -> Job | None:
+            """Синхронизирует независимые сеансы перед запросом места."""
+            barrier.wait()
+            return claim(workers[uid], uid)
+
+        with ThreadPoolExecutor(max_workers=len(uploads)) as pool:
+            running = [job for job in pool.map(compete, uploads) if job]
+        assert len(running) == limit
+        waiting = next(uid for uid in uploads if all(uid != job.upload for job in running))
+        spare = workers[waiting]
+        with queue.db, queue.db.cursor() as cur:
+            cur.execute("UPDATE document_registry.worker_settings SET file_limit=1")
+        assert not claim(spare, waiting)
+        if limit == 2:
+            revoked = running.pop()
+            # Имитирует отзыв аренды до остановки процесса, удерживающего сеансовую блокировку.
+            with closing(_db(database)) as owner_db, owner_db, owner_db.cursor() as cur:
+                cur.execute(
+                    """UPDATE document_registry.uploads SET status='failed',slot=NULL,lease_token=NULL,
+                       lease_until=NULL WHERE upload_id=%s""",
+                    (revoked.upload,),
+                )
+            with pytest.raises(RuntimeError, match="отменено"):
+                finish(workers[revoked.upload], revoked, "completed")
+            workers[revoked.upload].close()
+            assert not claim(spare, waiting)
+
+        job, = running
+        workers[job.upload].close()
+        assert not claim(spare, waiting)
+        with queue.db, queue.db.cursor() as cur:
+            cur.execute("UPDATE document_registry.uploads SET lease_until=now() WHERE upload_id=%s", (job.upload,))
+        assert candidate(spare) == job.upload
+        recovered = claim(spare, job.upload)
+        assert recovered and recovered.token != job.token and recovered.generation == job.generation
+        finish(spare, recovered, "completed")
+        spare.close()
+        with closing(_db(database, roles["document_app"])) as worker:
+            assert claim(worker, waiting)

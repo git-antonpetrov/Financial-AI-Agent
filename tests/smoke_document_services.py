@@ -146,6 +146,8 @@ def document_services(*, with_chroma: bool) -> Iterator[tuple[list[str], dict[st
             )
             stack.callback(docker, "rm", "-fv", chroma)
         env.update(ADMIN_APP=cluster.passwords["admin_app"], VECTOR_APP=cluster.passwords["vector_app"])
+        if not with_chroma:
+            env["DOCUMENT_APP"] = cluster.passwords["document_app"]
         args = ["docker", "run", "--rm", "--network", network, "--workdir", "/check", "--entrypoint", "python"]
         for key in env:
             args.extend(["-e", key])

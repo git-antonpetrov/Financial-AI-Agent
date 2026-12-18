@@ -12,7 +12,7 @@
 
 `root-ca` выполняет [bootstrap](../../src/pki/bootstrap_pki.py), использует зашифрованный закрытый ключ из `root_ca_data` с парольной фразой `ROOT_CA_PASSPHRASE` и записывает материалы в выделенные тома. Открытые материалы CA доступны в `ca_public`. Пара Caddy находится в `edge_certs`, TLS внутреннего входа — в `caddy_internal_certs`, ключи приложения и JWT — в `admin_certs`. Для PostgreSQL, Redis и MinIO выделены соответственно `postgres_certs`, `redis_certs`, `minio_certs`. В `admin_client_certs` сохраняются ранее выпущенные PEM-комплекты.
 
-`agent_runtime_rag_certs` содержит комплект поиска по базе знаний. К старому тому `agent_runtime_certs` доступ на чтение получает только издатель для переноса пары RAG. Перед обновлением см. [процедуру перехода](../storage.md). Не применяй `FORCE_REGENERATE` для обычного перезапуска.
+`agent_runtime_rag_certs` содержит комплект для отчётов и заявок ядра. Пользовательское чтение базы знаний использует отдельный том `rag_driver_certs`. К старому тому `agent_runtime_certs` доступ на чтение получает только издатель для переноса пары RAG. Перед обновлением см. [процедуру перехода](../storage.md). Не применяй `FORCE_REGENERATE` для обычного перезапуска.
 
 ### Периметр
 
