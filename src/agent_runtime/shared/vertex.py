@@ -29,6 +29,8 @@ def _default_route_schema(*, external: bool = False) -> dict[str, Any]:
         "properties": {
             "route": {"type": "string", "enum": list(get_args(Route))},
             "text": {"type": "string"},
+            "knowledge_mode": {"type": "string", "enum": ["RAG_ONLY", "WEB_ONLY", "RAG_AND_WEB"]},
+            "knowledge_query": {"type": "string"},
         },
         "additionalProperties": False,
     }

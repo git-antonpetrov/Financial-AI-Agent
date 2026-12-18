@@ -173,6 +173,8 @@ async def lifespan(app: FastAPI):
 
     # Инициализация бакетов MinIO
     if MINIO_ACCESS_KEY and MINIO_SECRET_KEY:
+        if not minio_client.bucket_exists(UPLOAD_BUCKET):
+            minio_client.make_bucket(UPLOAD_BUCKET)
         for agent in VALID_AGENTS:
             bucket_name = f"knowledge-{agent}"
             if not minio_client.bucket_exists(bucket_name):
@@ -317,10 +319,10 @@ async def mtls_enforcement_middleware(request: Request, call_next):
     path = request.url.path
     if is_rag_read(request.method, path):
         return await call_next(request)
-    rag_pin = rag_client_fingerprint()
-    if rag_pin:
+    rag_pins = {rag_client_fingerprint(), rag_client_fingerprint(driver=True)} - {""}
+    if rag_pins:
         cert_info = parse_mtls_client_certificate(request)
-        if (cert_info.get("fingerprint") or "").lower() == rag_pin:
+        if (cert_info.get("fingerprint") or "").lower() in rag_pins:
             return JSONResponse(
                 status_code=403, content={"detail": "Сертификат разрешён только для чтения базы знаний"}
             )
@@ -365,12 +367,18 @@ except ImportError:
 app.include_router(rag_router)
 app.include_router(rag_search_router)
 if __package__:
+    from .routers.document_upload import UPLOAD_BUCKET, router as upload_router
     from .routers.dashboard import router as dashboard_router
+    from .routers.document_registry import router as registry_router
     from .admin_device_renewal import router as admin_device_renewal_router
 else:
+    from routers.document_upload import UPLOAD_BUCKET, router as upload_router
     from routers.dashboard import router as dashboard_router
+    from routers.document_registry import router as registry_router
     from admin_device_renewal import router as admin_device_renewal_router
 
+app.include_router(upload_router)
+app.include_router(registry_router)
 app.include_router(dashboard_router)
 app.include_router(admin_device_renewal_router)
 for r in rag_router.routes:
@@ -1190,18 +1198,6 @@ async def logout(
         actor_ip=get_client_ip(request),
     )
     return {"status": "ok", "message": "Token revoked successfully"}
-
-
-@app.get("/api/config/contentai", response_model=schemas.ContentAiConfigResponse)
-async def get_contentai_config(
-    current_admin: CurrentUser = Depends(require_permission(Permission.DOCUMENTS_READ)),
-):
-    """Возвращает учетные данные сервиса Content AI для локального sidecar клиента."""
-    return schemas.ContentAiConfigResponse(
-        username=os.getenv("CONTENTAI_USERNAME", ""),
-        password="********",
-        api_uri=os.getenv("CONTENT_AI_API_URI", ""),
-    )
 
 
 # --- МАРШРУТЫ: ПРОВЕРКА ДОКУМЕНТОВ ---

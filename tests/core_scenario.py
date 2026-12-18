@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 if __package__:
     from .smoke_dynamic import _REQUEST, RuntimeClient
@@ -17,26 +16,38 @@ if TYPE_CHECKING:
 
 
 _EMAIL = "coreprobe@example.test"
-_DOCUMENT = "The opalquartz rule applies on weekdays."
+_DOCUMENT = "Памятка. Правило opalquartz действует по будням."
 _SEED_DOCUMENT = """
-import asyncio, hashlib, sys
-from db.database import async_session, engine
-from db.models import Document
+import hashlib, os, sys, psycopg2
+from uuid import uuid4
+from core.legal import stage
+from core.registry import Artifact, Registry
+from src.document_processing import Block, Result, Stage
 
-async def seed():
-    '''Записывает принятую редакцию через штатное шифрование административной БД.'''
-    content = sys.stdin.buffer.read().decode("utf-8")
-    async with async_session.begin() as session:
-        document = Document(
-            filename="guide.md", system_name="Guide", short_name="Guide", agent_name="main",
-            status="completed", raw_content=content, file_hash=hashlib.sha256(content.encode()).hexdigest(),
-        )
-        session.add(document)
-        await session.flush()
-        print(document.id)
-    await engine.dispose()
-
-asyncio.run(seed())
+doc, revision = sys.argv[1:]
+content = sys.stdin.buffer.read()
+block = Block(block_id="1", source_address="/1", reading_order=0, raw_text=content.decode())
+db = psycopg2.connect(host=os.environ["DB_HOST"], dbname=os.environ["POSTGRES_DB"],
+                      user=os.environ["POSTGRES_USER"], password=os.environ["POSTGRES_PASSWORD"],
+                      sslmode="verify-full", sslrootcert="/certs/ca.crt")
+if os.environ["POSTGRES_USER"] == "admin_app":
+    from security import resolve_encryption_key
+    registry = Registry(db, resolve_encryption_key())
+    rid, digest = str(uuid4()), hashlib.sha256(content).hexdigest()
+    registry.create_revision(doc, revision, digest, "guide.txt", "txt", f"v2/{doc}/original/{digest}", len(content))
+    artifacts = [
+        Artifact(kind, f"v2/{doc}/{revision}/{rid}/{kind}/{digest}", digest, len(content))
+        for kind in ("artifact", "extracted", "ocr", "corrected", "structure", "quality")
+    ]
+    registry.save_result(revision, rid, artifacts, [block], Result(stages=(Stage(name="extract", status="completed"),)))
+else:
+    from chroma_envelope import resolve_encryption_key
+    registry = Registry(db, resolve_encryption_key(os.environ["DATA_ENCRYPTION_KEY"]))
+    generation, _ = registry.start_index(revision)
+    stage(registry, generation, [block])
+    registry.finish_index(generation, True)
+    print(generation)
+db.close()
 """
 
 
@@ -56,18 +67,23 @@ class _ComposeClient(RuntimeClient):
         return json.loads(response)
 
 
-def _seed_corpus(stack: CoreStack) -> dict[str, str]:
-    """Создаёт контрольный источник и возвращает ожидаемую выдержку с точной версией."""
-    content = _DOCUMENT.encode()
-    document_id = int(stack.compose("exec", "-T", "admin-server", "python", "-c", _SEED_DOCUMENT, data=content))
-    version = hashlib.sha256(content).hexdigest()
-    return {
-        "document_id": str(document_id),
-        "version": version,
-        "title": "Guide",
-        "snippet": _DOCUMENT,
-        "source_url": f"https://admin-server.internal/api/v1/rag/sources/{document_id}/{version}",
-    }
+def _seed_corpus(stack: CoreStack) -> str:
+    """Публикует контрольный фрагмент с разделением ролей реестра и без эмбеддингов."""
+    doc, revision = str(uuid4()), str(uuid4())
+    command = ("python", "-c", _SEED_DOCUMENT, doc, revision)
+    stack.compose("exec", "-T", "admin-server", *command, data=_DOCUMENT.encode())
+    generation = stack.compose("exec", "-T", "vector-worker", *command, data=_DOCUMENT.encode())
+    return f"https://admin-server.internal/api/v1/rag/sources/{revision}/{UUID(generation)}.0.current"
+
+
+def _assert_source(result: dict, url: str) -> None:
+    """Сверяет цитату, применимое поколение и источник при частичной доступности поиска."""
+    knowledge = result["knowledge_data"]
+    assert any(
+        fact["origin"] == "rag" and fact["source_url"] == url and _DOCUMENT in fact["quote"]
+        for fact in knowledge["facts"]
+    )
+    assert knowledge["gaps"] and not knowledge["sufficient"]
 
 
 def _persisted_task(stack: CoreStack, thread: str, expected: int) -> str:
@@ -98,7 +114,8 @@ def _check_missing_document(stack: CoreStack, api: _ComposeClient) -> None:
     message = f"Найди opalquartz 115-ФЗ, моя почта {_EMAIL}"
     for _ in range(2):
         result = api.task(thread, message)
-        assert result["status"] == "rag_no_results" and result["route"] == "rag"
+        assert result["status"] == "rag_error" and result["route"] == "rag", result
+        assert result["knowledge_data"]["gaps"] == ["rag.empty", "web.unavailable"]
     query = """
 import asyncio, json
 from sqlalchemy import select
@@ -137,7 +154,8 @@ def run_scenario(stack: CoreStack) -> None:
     assert denied == [{"detail": "invalid_context"}]
     first = api.task(thread, f"Найди правило opalquartz, моя почта {_EMAIL}")
     assert first["status"] == "rag_results" and first["route"] == "rag", first["status"]
-    assert first["thread_id"] == thread and first["hits"] == [hit]
+    assert first["thread_id"] == thread
+    _assert_source(first, hit)
     task_id = _persisted_task(stack, thread, 1)
     path = f"/v1/tasks/{task_id}"
     foreign = api.batch([
@@ -153,7 +171,8 @@ def run_scenario(stack: CoreStack) -> None:
     assert restored["status"] == "succeeded" and restored["result"] == first
     second = api.task(thread, f"Повтори правило opalquartz для {_EMAIL}")
     assert second["thread_id"] == thread and second["status"] == "rag_results", second["status"]
-    assert second["hits"] == [hit] and _persisted_task(stack, thread, 2) != task_id
+    _assert_source(second, hit)
+    assert _persisted_task(stack, thread, 2) != task_id
     traces = stack.compose("logs", "--no-log-prefix", "vertex-fixture")
     assert "oauth ok" in traces and traces.count("vertex rag ok") == 4 and "rejected" not in traces
     assert _EMAIL not in json.dumps([first, second], ensure_ascii=False)

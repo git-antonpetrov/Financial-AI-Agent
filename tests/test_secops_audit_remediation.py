@@ -4,7 +4,7 @@ SEC-07: Запрет дефолтной роли SUPERADMIN при отсутс�
 SEC-10: Строгая валидация режима STRICT_SECURITY (REQUIRE_MTLS, REQUIRE_2FA, слабые пароли).
 SEC-11: Поддержка Key ID (KID) в формате ENC2 с обратной совместимостью для legacy ENC1.
 SEC-12: Прерывание операции с 500 Storage failure при сбое MinIO и удаление осиротевших записей.
-SEC-15: Маскирование CONTENTAI_PASSWORD как "********" на эндпоинте /api/config/contentai.
+
 SEC-16: Обязательная проверка срока действия токена (exp) для админа и агентов.
 SEC-17: Неблокирующий слушатель отзывов Redis в отдельном потоке (asyncio.to_thread).
 SEC-18: Очистка пула соединений engine.dispose() и закрытие redis_client при shutdown.
@@ -21,7 +21,6 @@ from unittest.mock import patch
 import pytest
 import jwt
 from fastapi import HTTPException, status
-from fastapi.testclient import TestClient
 
 # Пути к исходным модулям
 sys.path.insert(0, os.path.abspath("src/admin_server"))
@@ -32,21 +31,18 @@ os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
 
 from security import (
     settings,
-    create_access_token,
     decode_access_token,
     get_current_admin,
     encrypt_data_at_rest,
     decrypt_data_at_rest,
     derive_key,
     MAGIC_ENCRYPTION_V1,
-    Role,
 )
 from vectors.chroma_envelope import (
     encrypt_chroma_chunk,
     decrypt_chroma_chunk,
     is_encrypted_chunk,
 )
-from server import app
 
 
 # --- SEC-07: Запрет дефолтной роли SUPERADMIN ---
@@ -228,20 +224,6 @@ def test_sec11_chroma_envelope_enc2_and_enc1():
     enc1 = encrypt_chroma_chunk(chunk, key=key)
     assert is_encrypted_chunk(enc1) is True
     assert decrypt_chroma_chunk(enc1, key=key) == chunk
-
-
-# --- SEC-15: Маскирование CONTENTAI_PASSWORD ---
-
-def test_sec15_contentai_password_masked():
-    """Эндпоинт /api/config/contentai маскирует пароль как '********'."""
-    client = TestClient(app)
-    admin_tok = create_access_token({"sub": "admin"}, role=Role.SUPERADMIN)
-    with patch.dict(os.environ, {"CONTENTAI_USERNAME": "test_user", "CONTENTAI_PASSWORD": "super_secret_password_123"}):
-        resp = client.get("/api/config/contentai", headers={"Authorization": f"Bearer {admin_tok}"})
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["username"] == "test_user"
-        assert data["password"] == "********"
 
 
 # --- SEC-16: Обязательная проверка exp в JWT ---

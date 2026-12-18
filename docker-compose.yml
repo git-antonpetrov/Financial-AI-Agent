@@ -1,11 +1,10 @@
-x-connector: &connector
+x-driver: &driver
   profiles: ["connectors"]
   build:
     context: .
     dockerfile: src/connectors/Dockerfile
   user: "10001:10001"
   read_only: true
-  network_mode: none
   cap_drop: ["ALL"]
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
@@ -17,6 +16,10 @@ x-connector: &connector
     interval: 15s
     timeout: 5s
     retries: 3
+
+x-connector: &connector
+  <<: *driver
+  network_mode: none
 
 services:
 
@@ -37,6 +40,7 @@ services:
       - REDIS_CERTS_DIR=/export/redis_certs
       - MINIO_CERTS_DIR=/export/minio_certs
       - CADDY_INTERNAL_CERTS_DIR=/export/caddy_internal_certs
+      - RAG_DRIVER_CERTS_DIR=/export/rag_driver_certs
       - AGENT_RUNTIME_CERTS_DIR=/export/agent_runtime_certs
       - LEGACY_RUNTIME_CERTS_DIR=/legacy-runtime
       - ISOLATE_ADMIN_CLIENT_KEY=true
@@ -56,6 +60,7 @@ services:
       - redis_certs:/export/redis_certs
       - minio_certs:/export/minio_certs
       - caddy_internal_certs:/export/caddy_internal_certs
+      - rag_driver_certs:/export/rag_driver_certs
       - agent_runtime_rag_certs:/export/agent_runtime_certs
       - agent_runtime_certs:/legacy-runtime:ro
     networks:
@@ -119,6 +124,7 @@ services:
       RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}
       ADMIN_DB_PASSWORD: ${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}
       VECTOR_DB_PASSWORD: ${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}
+      DOCUMENT_DB_PASSWORD: ${DOCUMENT_DB_PASSWORD:?DOCUMENT_DB_PASSWORD is required}
     entrypoint: ["/bin/sh", "/usr/local/bin/postgres-wrapper.sh"]
     command:
       - postgres
@@ -146,6 +152,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./src/storage/postgres/postgres-wrapper.sh:/usr/local/bin/postgres-wrapper.sh:ro
       - ./src/storage/postgres/init_app_roles.sh:/docker-entrypoint-initdb.d/02-init_app_roles.sh:ro
+      - ./src/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro
       - ./src/storage/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
       - ./src/agent_runtime/shared/migrations:/runtime-migrations:ro
       - postgres_certs:/certs:ro
@@ -248,12 +255,17 @@ services:
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
       - REDIS_VECTOR_PASSWORD=${REDIS_VECTOR_PASSWORD:?REDIS_VECTOR_PASSWORD is required}
+      - REDIS_DOCUMENT_PASSWORD=${REDIS_DOCUMENT_PASSWORD:?REDIS_DOCUMENT_PASSWORD is required}
     command:
       - /bin/sh
       - -ec
       - >-
         umask 077;
         test "$$REDIS_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
+        test "$$REDIS_DOCUMENT_PASSWORD" != "$$REDIS_PASSWORD";
+        test "$$REDIS_DOCUMENT_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
+        case "$$REDIS_DOCUMENT_PASSWORD" in change_this_*) exit 1;; esac;
+        document_digest="$$(printf '%s' "$$REDIS_DOCUMENT_PASSWORD" | sha256sum | cut -d' ' -f1)";
         case "$$REDIS_PASSWORD" in change_this_*) exit 1;; esac;
         case "$$REDIS_VECTOR_PASSWORD" in change_this_*) exit 1;; esac;
         digest="$$(printf '%s' "$$REDIS_PASSWORD" | sha256sum | cut -d' ' -f1)";
@@ -263,6 +275,9 @@ services:
         printf 'user default on #%s ~* &* +@all\n' "$$digest" >/run/redis-private/auth.conf;
         printf 'user vector_app reset on #%s ~document_tasks ~document_tasks_processing -@all +ping +rpoplpush +blmove +brpoplpush +lrem\n'
         "$$vector_digest" >>/run/redis-private/auth.conf;
+        printf 'user document_app reset on #%s ~document_jobs -@all +ping +lpush +rpop +llen\n'
+        "$$document_digest" >>/run/redis-private/auth.conf;
+        unset REDIS_DOCUMENT_PASSWORD document_digest;
         chown redis:redis /run/redis-private /run/redis-private/auth.conf;
         unset REDIS_PASSWORD REDIS_VECTOR_PASSWORD digest vector_digest;
         exec docker-entrypoint.sh redis-server /run/redis-private/auth.conf
@@ -350,7 +365,6 @@ services:
       - RAG_DATA_MODEL_NAME=${RAG_DATA_MODEL_NAME:-vertex_ai/gemini-4-neon}
       - RAG_DATA_REASONING_EFFORT=${RAG_DATA_REASONING_EFFORT:-}
       - KEY_DERIVATION_METHOD=${KEY_DERIVATION_METHOD:-sha256}
-      - CONTENT_AI_API_URI=${CONTENT_AI_API_URI:-}
       - ADMIN_TOTP_SECRET=${ADMIN_TOTP_SECRET:-}
       - ADMIN_SETUP_TOKEN=${ADMIN_SETUP_TOKEN:-}
       - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
@@ -364,8 +378,6 @@ services:
       - CHROMA_ENVELOPE_KEY=${CHROMA_ENVELOPE_KEY:-}
       - RAG_CLIENT_CERT_SHA256=${RAG_CLIENT_CERT_SHA256:-}
       - VERTEX_PROJECT=${VERTEX_PROJECT:-}
-      - CONTENTAI_USERNAME=${CONTENTAI_USERNAME:-}
-      - CONTENTAI_PASSWORD=${CONTENTAI_PASSWORD:-}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
     volumes:
       - ./data:/app/data:ro
@@ -401,7 +413,7 @@ services:
       - CHROMA_SERVER_AUTHN_CREDENTIALS=${CHROMA_AUTH_TOKEN}
       - CHROMA_AUTH_TOKEN_TRANSPORT_HEADER=Authorization
     volumes:
-      - chroma_data:/chroma/chroma
+      - chroma_data:/data
     healthcheck:
       test: ["CMD-SHELL", "perl -e 'use IO::Socket::INET; my $$s=IO::Socket::INET->new(PeerAddr=>q{127.0.0.1},PeerPort=>8000,Timeout=>2) or exit 1; print $$s qq{GET /api/v2/heartbeat HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n}; my $$line=<$$s>; exit($$line=~/200/?0:1)'"]
       interval: 10s
@@ -420,6 +432,88 @@ services:
     mem_limit: 1024m
     cpus: 1.5
     pids_limit: 150
+
+  document-storage-init:
+    image: ${MINIO_IMAGE:-elestio/minio:latest}
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks: [data_net]
+    environment:
+      - HOME=/tmp
+      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
+      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
+      - DOCUMENT_MINIO_PASSWORD=${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}
+    volumes:
+      - ca_public:/certs:ro
+      - ./src/storage/minio/document-policy.json:/policy.json:ro
+      - ./src/storage/minio/document-user.sh:/setup.sh:ro
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 48
+    restart: "no"
+
+  document-worker:
+    build:
+      context: .
+      dockerfile: src/admin_server/documents/Dockerfile
+    depends_on:
+      document-storage-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      postgres-db:
+        condition: service_healthy
+    networks: [data_net]
+    environment:
+      - DB_HOST=postgres-db
+      - POSTGRES_DB=admin_db
+      - POSTGRES_USER=document_app
+      - POSTGRES_PASSWORD=${DOCUMENT_DB_PASSWORD:?DOCUMENT_DB_PASSWORD is required}
+      - POSTGRES_SSLMODE=verify-full
+      - SSL_CERT_FILE=/certs/ca.crt
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_SSL=true
+      - REDIS_SSL_CA_CERTS=/certs/ca.crt
+      - REDIS_PASSWORD=${REDIS_DOCUMENT_PASSWORD:?REDIS_DOCUMENT_PASSWORD is required}
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=document-worker
+      - MINIO_SECRET_KEY=${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}
+      - MINIO_SSE_TYPE=${MINIO_SSE_TYPE:-s3}
+      - MINIO_SSE_C_KEY=${MINIO_SSE_C_KEY:-}
+      - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY:?DATA_ENCRYPTION_KEY is required}
+      - DOCUMENT_OCR_DIR=/models/ocr
+      - DOCUMENT_CORRECTION_DIR=/models/correction
+      - DOCUMENT_POI_HOME=/models/poi
+      - DOCUMENT_TIMEOUT_SECONDS=${DOCUMENT_TIMEOUT_SECONDS:-1800}
+      - DOCUMENT_MAX_ATTEMPTS=${DOCUMENT_MAX_ATTEMPTS:-3}
+      - DOCUMENT_WORK_DIR=/tmp
+      - DOCUMENT_MIN_FREE_BYTES=268435456
+      - DOCUMENT_MIN_MEMORY_BYTES=2684354560
+      - DOCUMENT_HOST_RESERVE_BYTES=1610612736
+    volumes:
+      - ca_public:/certs:ro
+      - ${DOCUMENT_MODELS_DIR:-./data/document-models}:/models:ro
+    user: "10001:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=1g,mode=1777,noexec,nosuid,nodev
+    mem_limit: 3584m
+    memswap_limit: 3584m
+    cpus: 1.5
+    pids_limit: 96
+    restart: unless-stopped
 
   vector-worker:
     build:
@@ -449,6 +543,8 @@ services:
       - CHROMA_AUTH_TOKEN=${CHROMA_AUTH_TOKEN}
       - DB_HOST=postgres-db
       - POSTGRES_USER=vector_app
+      - DOCUMENT_TIMEOUT_SECONDS=${DOCUMENT_TIMEOUT_SECONDS:-1800}
+      - DOCUMENT_MAX_ATTEMPTS=${DOCUMENT_MAX_ATTEMPTS:-3}
       - POSTGRES_PASSWORD=${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}
       - CHROMA_ENVELOPE_KEY=${CHROMA_ENVELOPE_KEY:-}
       - MINIO_SSE_ENABLED=true
@@ -471,8 +567,6 @@ services:
       - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}
       - CHUNK_BATCH_SIZE=${CHUNK_BATCH_SIZE:-10}
       - CHUNK_SLEEP_SECONDS=${CHUNK_SLEEP_SECONDS:-10}
-      - CHUNK_SIZE=${CHUNK_SIZE:-1000}
-      - CHUNK_OVERLAP=${CHUNK_OVERLAP:-100}
     tmpfs:
       - /run/vector-health:size=64k,mode=1777,noexec,nosuid,nodev
     healthcheck:
@@ -553,6 +647,11 @@ services:
         aliases:
           - caddy-backend
           - admin-server.internal
+      rag_driver_net:
+        ipv4_address: 10.90.60.10
+        gw_priority: 0
+        aliases:
+          - admin-server.internal
       agent_runtime_net:
         ipv4_address: 10.90.40.10
         gw_priority: 0
@@ -569,6 +668,36 @@ services:
     cpus: 1.0
     pids_limit: 100
 
+  rag-driver:
+    <<: *driver
+    command: ["python", "-m", "src.connectors.knowledge", "rag"]
+    depends_on:
+      root-ca:
+        condition: service_completed_successfully
+    networks: [rag_driver_net]
+    environment:
+      - CONNECTOR_KIND=rag
+      - CONNECTOR_SOCKET=/app/run/rag.sock
+      - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
+    volumes:
+      - rag_driver_socket:/app/run
+      - rag_driver_certs:/app/certs:ro
+      - ./.secrets/connectors/api:/app/catalog:ro
+
+  tavily-driver:
+    <<: *driver
+    profiles: ["web"]
+    command: ["python", "-m", "src.connectors.knowledge", "tavily"]
+    networks: [tavily_net]
+    environment:
+      - CONNECTOR_KIND=tavily
+      - CONNECTOR_SOCKET=/app/run/tavily.sock
+      - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
+      - TAVILY_API_KEY=${TAVILY_API_KEY:-}
+    volumes:
+      - tavily_driver_socket:/app/run
+      - ./.secrets/connectors/api:/app/catalog:ro
+
   connector-api:
     <<: *connector
     environment:
@@ -576,6 +705,8 @@ services:
       - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
     volumes:
       - connector_api_socket:/app/run
+      - rag_driver_socket:/app/rag:ro
+      - tavily_driver_socket:/app/tavily:ro
       - connector_api_drivers:/app/drivers:ro
       - ./.secrets/connectors/api:/app/catalog:ro
 
@@ -752,6 +883,15 @@ networks:
       config:
         - subnet: 10.90.40.0/24
           gateway: 10.90.40.1
+  rag_driver_net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.90.60.0/24
+          gateway: 10.90.60.1
+  tavily_net:
+    driver: bridge
   vertex_net:
     driver: bridge
 
@@ -771,6 +911,9 @@ volumes:
   caddy_internal_certs:
   agent_runtime_certs:
   agent_runtime_rag_certs:
+  rag_driver_certs:
+  rag_driver_socket:
+  tavily_driver_socket:
   postgres_data:
   pgadmin_data:
   caddy_data:

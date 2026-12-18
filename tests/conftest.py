@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import datetime
+import chromadb  # noqa: F401  # Интеграция публикации использует настоящий EphemeralClient до установки заглушек.
 import fastapi  # noqa: F401  # Гарантируем предзагрузку реального пакета FastAPI из site-packages
 import litellm  # noqa: F401  # Гарантируем предзагрузку реального пакета LiteLLM
 import asyncpg  # noqa: F401  # Гарантируем предзагрузку реального пакета asyncpg

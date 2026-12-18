@@ -26,6 +26,10 @@
     # в Caddy 2.11 не имеет перегрузки и обрывает любой запрос пустым 500.
     # Replacer вызывает String() и кладёт DN в заголовок, для блокировки прежних служебных сертификатов.
     route {
+        @document_upload path /api/v2/rag/uploads /api/v2/rag/uploads/
+        request_body @document_upload {
+            max_size 3145728
+        }
         request_body @device_renewal {
             max_size 64KB
         }
@@ -79,7 +83,7 @@
 
 # Внутренний контур администратора слушает адреса сетей управления и рантайма.
 admin-server.internal {
-    bind 10.90.20.10 10.90.40.10
+    bind 10.90.20.10 10.90.40.10 10.90.60.10
 
     tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key {
         protocols tls1.3
@@ -89,8 +93,8 @@ admin-server.internal {
         }
     }
 
-    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.40.1
-    @outside not remote_ip 10.90.20.0/24 10.90.40.0/24
+    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.40.1 10.90.60.1
+    @outside not remote_ip 10.90.20.0/24 10.90.40.0/24 10.90.60.0/24
 
     route {
         header {

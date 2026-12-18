@@ -6,6 +6,7 @@
 """
 
 import os
+import re
 import threading
 from typing import Any
 from urllib.parse import urlsplit
@@ -85,7 +86,6 @@ class RemoteAdminClient:
         self._refresh_lock = threading.Lock()
         self._authenticated_server_url: str | None = None
         self._session_generation = 0
-        self._contentai_cache: dict[str, Any] | None = None
 
         self.session = WindowsMtlsSession()
         self.configure_mtls(ca_cert_path, client_cert_path, client_key_path)
@@ -247,7 +247,6 @@ class RemoteAdminClient:
                 self.refresh_token = data.get("refresh_token")
                 self.username = username
                 self.role = data.get("role", "admin")
-                self._contentai_cache = None
             return {
                 "status": "ok",
                 "username": self.username,
@@ -383,7 +382,6 @@ class RemoteAdminClient:
             self.refresh_token = None
             self.username = None
             self.role = None
-            self._contentai_cache = None
 
         if token and r_token and url:
             try:
@@ -444,6 +442,21 @@ class RemoteAdminClient:
 
         return resp
 
+    def document_request(
+        self, method: str, path: str, *, params: dict | None = None, json: dict | None = None, stream: bool = False,
+    ) -> requests.Response:
+        """Обращается к реестру в пределах текущей сессии, без переходов на другие адреса."""
+        item = r"/api/documents/registry/[0-9a-fA-F-]{36}"
+        limit = "/api/documents/processing-limit"
+        allowed = {
+            "GET": rf"{limit}|/api/documents/registry|{item}(?:/original|/status)?",
+            "POST": rf"{item}/(?:reprocess|reindex)",
+            "PUT": limit,
+        }
+        if method not in allowed or not re.fullmatch(allowed[method], path):
+            raise ValueError("Неизвестная операция с документами")
+        return self._bound_request(method, path, params=params, json=json, stream=stream)
+
     def read_dashboard(
         self, path: str, params: dict[str, int | str] | None = None, search: str | None = None,
     ) -> dict:
@@ -452,6 +465,17 @@ class RemoteAdminClient:
             path += "/search"
         elif search is not None or path not in {"/api/monitoring", "/api/documents", "/api/documents/history"}:
             raise ValueError("Неизвестный отчёт")
+        response = self._bound_request(
+            "GET" if search is None else "POST", path, params=params, json=None if search is None else {"q": search},
+        )
+        if response.status_code == 200:
+            report = response.json()
+            if isinstance(report, dict):
+                return report
+        raise RemoteClientError("Сервер не вернул отчёт")
+
+    def _bound_request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        """Сверяет владельца сеанса до использования ответа и при обновлении токена."""
         with self._lock:
             url, token = self._authenticated_server_url, self.access_token
             generation = self._session_generation
@@ -459,24 +483,26 @@ class RemoteAdminClient:
             raise SessionExpiredError("Требуется вход по HTTPS")
         for attempt in range(2):
             response = self.session.request(
-                "GET" if search is None else "POST", url + path,
-                params=params, json=None if search is None else {"q": search},
+                method, url + path, **kwargs,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=12.0, allow_redirects=False,
             )
             with self._lock:
                 if self._session_generation != generation or not self.access_token:
+                    response.close()
                     raise RemoteClientError("Сеанс изменился")
             if response.status_code == 401 and not attempt:
+                response.close()
                 token = self._refresh_bound_session(self.session, url, token, generation)
                 continue
-            response.raise_for_status()
-            if response.status_code == 200:
-                report = response.json()
-                if isinstance(report, dict):
-                    return report
-            break
-        raise RemoteClientError("Сервер не вернул отчёт")
+            if 200 <= response.status_code < 300:
+                return response
+            try:
+                response.raise_for_status()
+                raise RemoteClientError("Недопустимый ответ сервера")
+            finally:
+                response.close()
+        raise SessionExpiredError("Сеанс истёк")
 
     # --- МЕТОДЫ УПРАВЛЕНИЯ ЗАЯВКАМИ НА ДОКУМЕНТЫ ---
 
@@ -497,23 +523,6 @@ class RemoteAdminClient:
         resp = self.request("POST", "/api/agent-requests/reject", json={"request_ids": request_ids})
         resp.raise_for_status()
         return resp.json()
-
-    # --- МЕТОДЫ КОНФИГУРАЦИИ RAG ---
-
-    def get_contentai_config(self) -> dict[str, Any]:
-        """
-        Безопасно запрашивает учетные данные сервиса Content AI (OCR) с сервера.
-        Кэширует конфигурацию в памяти бэкенда, не передавая ее во фронтенд.
-        """
-        if self._contentai_cache:
-            return self._contentai_cache
-
-        resp = self.request("GET", "/api/config/contentai")
-        resp.raise_for_status()
-        cfg = resp.json()
-        with self._lock:
-            self._contentai_cache = cfg
-        return cfg
 
     # --- МЕТОДЫ АУДИТА И КРИПТОГРАФИЧЕСКОГО КОНТРОЛЯ ЦЕЛОСТНОСТИ ---
 

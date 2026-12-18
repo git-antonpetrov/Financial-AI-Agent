@@ -4,6 +4,7 @@ set -eu
 export PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
 : "${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}"
 : "${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}"
+: "${DOCUMENT_DB_PASSWORD:?DOCUMENT_DB_PASSWORD is required}"
 : "${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}"
 psql -X -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
 \getenv previous_db POSTGRES_PREVIOUS_DB
@@ -30,6 +31,10 @@ ALTER ROLE runtime_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT 
     PASSWORD :'runtime_password';
 \getenv admin_password ADMIN_DB_PASSWORD
 \getenv vector_password VECTOR_DB_PASSWORD
+\getenv document_password DOCUMENT_DB_PASSWORD
+SELECT 'CREATE ROLE document_app' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='document_app') \gexec
+ALTER ROLE document_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
+    PASSWORD :'document_password';
 SELECT 'CREATE ROLE admin_app' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='admin_app') \gexec
 SELECT 'CREATE ROLE vector_app' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='vector_app') \gexec
 ALTER ROLE admin_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
@@ -41,17 +46,20 @@ SELECT format('ALTER ROLE %I NOLOGIN', rolname)
 FROM pg_roles WHERE rolname IN ('bank_app','invest_app','digital_app') \gexec
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM pg_auth_members WHERE member IN ('admin_app'::regrole, 'vector_app'::regrole, 'runtime_app'::regrole)) THEN
+    IF EXISTS (SELECT FROM pg_auth_members WHERE member IN ('admin_app'::regrole, 'vector_app'::regrole, 'document_app'::regrole, 'runtime_app'::regrole)) THEN
         RAISE EXCEPTION 'Прикладные роли должны быть независимы';
     END IF;
     IF EXISTS (SELECT FROM pg_database WHERE datname = current_database()
-               AND datdba IN ('admin_app'::regrole, 'vector_app'::regrole, 'runtime_app'::regrole)) THEN
+               AND datdba IN ('admin_app'::regrole, 'vector_app'::regrole, 'document_app'::regrole, 'runtime_app'::regrole)) THEN
         RAISE EXCEPTION 'Прикладная роль не может владеть базой';
     END IF;
 END
 $$;
 REVOKE ALL ON DATABASE :"DBNAME" FROM PUBLIC, admin_app, vector_app, runtime_app;
 GRANT CONNECT ON DATABASE :"DBNAME" TO admin_app, vector_app;
+REVOKE ALL ON DATABASE :"DBNAME" FROM document_app;
+GRANT CONNECT ON DATABASE :"DBNAME" TO document_app;
+REVOKE ALL ON SCHEMA public FROM document_app;
 REVOKE ALL ON SCHEMA public FROM PUBLIC, admin_app, vector_app, runtime_app;
 GRANT USAGE, CREATE ON SCHEMA public TO admin_app;
 GRANT USAGE ON SCHEMA public TO vector_app;
@@ -65,6 +73,7 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, vector_app;
 -- При первом старте admin-server применяет эти же права сразу после создания таблицы.
 SELECT 'GRANT SELECT (file_hash, agent_name, status, short_name), UPDATE (status, message)
         ON public.documents TO vector_app' WHERE to_regclass('public.documents') IS NOT NULL \gexec
+\i /docker-entrypoint-initdb.d/document_registry.sql.inc
 COMMIT;
 
 \connect runtime_db
@@ -81,7 +90,7 @@ BEGIN
     END IF;
 END
 $$;
-REVOKE ALL ON DATABASE runtime_db FROM PUBLIC, admin_app, vector_app, runtime_app;
+REVOKE ALL ON DATABASE runtime_db FROM PUBLIC, admin_app, vector_app, document_app, runtime_app;
 GRANT CONNECT ON DATABASE runtime_db TO runtime_app;
 REVOKE ALL ON SCHEMA public FROM PUBLIC, admin_app, vector_app, runtime_app;
 CREATE SCHEMA IF NOT EXISTS conversations;

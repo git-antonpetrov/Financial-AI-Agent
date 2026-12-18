@@ -41,8 +41,8 @@
 | Домены (`bank`, `invest`, `digital`, `analytics`) | Внешняя LLM (`VertexModel`) | ПДн, номера карт, счетов, кошельков, частичные маски | Непрозрачные токены `[CARD_...]`, `[ACCOUNT_...]`, `[WALLET_...]`, `[PERSON_...]` без BIN/last4; публичные тикеры (`SBER`, `GAZP` и др.), суммы операций и периоды | `depersonalize_structured` + `EgressValidator` перед `litellm.completion` |
 | Подтверждённый проект операции | Инструменты (`HttpBankClient`, `HttpInvestClient`, `HttpDigitalClient`) | Целевой реквизит разрешённой операции | Исходный типизированный реквизит | `Personalizer.resolve_token(..., strict=True)` + одноразовая проверка `privacy_draft_bindings` |
 | Ответ инструмента (`bank`, `digital`, `invest`) | Пользователь / CLI / API | Номер счёта, карты, кошелька, квитанция | Дисплейное маскирование (`****0001`, `4276********1111`, `5987********8765`), проверенное по подписанной квитанции | Подпись квитанции проверяется над сырыми данными; на выход сохраняется контрактное маскирование |
-| `Supervisor` | `HttpRagSearch` (`admin-server`) | Поисковый запрос без ПДн | Обезличенный/редактированный запрос | Деперсонализация до поиска (`rag_search`) |
-| `HttpRagSearch` (`RagHit`) | `Supervisor` / пользователь / LLM | Ссылки `document_id`/`version`, текст выдержки | Исходные реквизиты источника; в тексте `[REDACTED_SECRET]`, `[REDACTED_<TAG>]`, `[UNTRUSTED_REF]` | `redact_rag_text_safe` без сохранения обратных соответствий |
+| `Supervisor` | Knowledge Agent через API-коннектор | Поисковый запрос без ПДн | Обезличенный/редактированный запрос | Деперсонализация до поиска (`rag_search`) |
+| Knowledge Agent (`RagHit`) | `Supervisor` / пользователь / LLM | Ссылки `document_id`/`version`, текст выдержки | Исходные реквизиты источника; в тексте `[REDACTED_SECRET]`, `[REDACTED_<TAG>]`, `[UNTRUSTED_REF]` | `redact_rag_text_safe` без сохранения обратных соответствий |
 | Журналы, Pydantic `ValidationError`, traceback | `stderr` / HTTP error / логгер | Исключения и технические события | Коды ошибок, пути полей без `input_value`, санитизированный текст | `PrivacyLogFilter` и `sanitize_exception_message` |
 
 ---

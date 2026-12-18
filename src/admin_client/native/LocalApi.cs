@@ -36,7 +36,7 @@ internal sealed class LocalApi : IDisposable
         })
         {
             BaseAddress = new Uri($"http://127.0.0.1:{port}/"),
-            Timeout = TimeSpan.FromMinutes(3)
+            Timeout = Timeout.InfiniteTimeSpan
         };
         client.DefaultRequestHeaders.Add("X-Local-Secret", secret);
     }
@@ -68,6 +68,9 @@ internal sealed class LocalApi : IDisposable
     /// <summary>Различает ошибку HTTP и некорректные данные успешного ответа.</summary>
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken token)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(method == HttpMethod.Post && path is "/api/local/workstation" or "/api/local/process"
+            ? TimeSpan.FromHours(2) : TimeSpan.FromMinutes(3));
         using var request = new HttpRequestMessage(method, Endpoint(path))
         {
             Content = body switch
@@ -84,9 +87,9 @@ internal sealed class LocalApi : IDisposable
         if (!probe) pending++;
         try
         {
-            using var response = await client.SendAsync(request, token);
+            using var response = await client.SendAsync(request, deadline.Token);
             if (remote) Reachable = (int)response.StatusCode < 500 && response.StatusCode != System.Net.HttpStatusCode.Unauthorized;
-            var result = await ParseResponseAsync(response, token);
+            var result = await ParseResponseAsync(response, deadline.Token);
             if (probe) Reachable = result.GetProperty("connected").GetBoolean();
             return result;
         }
@@ -119,7 +122,9 @@ internal sealed class LocalApi : IDisposable
     internal async IAsyncEnumerable<JsonElement> ProgressAsync(string jobId, [EnumeratorCancellation] CancellationToken token)
     {
         var url = Endpoint($"/api/local/progress/{Uri.EscapeDataString(jobId)}");
-        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromMinutes(3));
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
         if (!response.IsSuccessStatusCode) throw new ApiException((int)response.StatusCode, default);
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(token));
         while (await reader.ReadLineAsync(token) is { } line)
@@ -131,4 +136,14 @@ internal sealed class LocalApi : IDisposable
 
     /// <summary>Прерывает запросы при завершении работы.</summary>
     public void Dispose() => client.Dispose();
+
+    /// <summary>Передаёт оригинал через защищённый IPC без буферизации в памяти.</summary>
+    internal async Task DownloadAsync(string path, Stream destination, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromMinutes(15));
+        using var response = await client.GetAsync(Endpoint(path), HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        if (!response.IsSuccessStatusCode) throw new ApiException((int)response.StatusCode, default);
+        await response.Content.CopyToAsync(destination, deadline.Token);
+    }
 }

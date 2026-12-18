@@ -270,6 +270,7 @@ def _authorize_rag_write_certificate(
     rag_pin = rag_client_fingerprint()
     if (
         (rag_pin and hmac.compare_digest(leaf_fp, rag_pin))
+        or leaf_fp == rag_client_fingerprint(driver=True)
         or any(ou in _READER_ONLY_OUS for ou in leaf_ous)
         or any(cn.lower() in _READER_ONLY_CNS for cn in leaf_cns)
     ):

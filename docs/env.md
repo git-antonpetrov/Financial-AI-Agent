@@ -1,5 +1,11 @@
 # Переменные окружения
 
+У рабочей станции собственные параметры. `FAA_WORKSTATION_ROOT` задаёт общий для процессов каталог устройства. `FAA_MODELS_SOURCE` и `FAA_MODELS_PUBLIC_KEY` задают источник и открытый ключ проверки [пакетов](document-processing.md#пакеты-рабочей-станции). Задавай их для процесса клиента до запуска. Модели сервера устанавливаются отдельно в подкаталоги `ocr`, `correction` и `poi` внутри `DOCUMENT_MODELS_DIR`. Compose монтирует их в `document-worker` только для чтения.
+
+Для `document-worker` скрипт подготовки окружения создаёт три независимых пароля. `DOCUMENT_DB_PASSWORD` относится к PostgreSQL, `REDIS_DOCUMENT_PASSWORD` — к пользователю очереди, `DOCUMENT_MINIO_PASSWORD` — к учётной записи бакета. При обновлении существующей установки добавь их до проверки Compose. Общий ключ шифрования данных должен совпадать с ключом приёмника.
+
+`DOCUMENT_MODELS_DIR` задаёт путь к моделям на хосте. `DOCUMENT_TIMEOUT_SECONDS` ограничивает каждую попытку на этапе обработки и индексации (1800 секунд), `DOCUMENT_MAX_ATTEMPTS` задаёт число попыток на этап (3). [Лимит файлов](document-processing.md#серверная-очередь) хранится в PostgreSQL.
+
 [Внешние коннекторы](connectors.md) используют `AGENT_RUNTIME_CONNECTOR_KEY` (открытый ключ каталога, пустое значение отключает обнаружение), `AGENT_RUNTIME_CONNECTOR_WRITES` (по умолчанию `false`), `CONNECTOR_BROWSER_ORIGINS` (JSON с разрешёнными HTTPS-источниками по провайдерам). Compose задаёт `AGENT_RUNTIME_CONNECTOR_DIR=/app/connectors` и `CONNECTOR_KIND` отдельно для каждого сервиса.
 
 Настоящий документ перечисляет переменные из `.env.example`. Файл `.env` в git не входит. На VDS его создаёт выпуск в каталоге на LUKS. Локально его создают копированием примера и `scripts/setup_vds_security_env.py`.
@@ -27,14 +33,15 @@
 | Переменная | Где задаётся и для чего |
 | --- | --- |
 | `RAG_CLIENT_CERT_SHA256` | На админ-сервере. SHA-256-отпечаток DER клиентского сертификата `rag_runtime.crt` (64 hex). При пустом значении `admin-server` читает `/certs/rag_runtime.sha256`, а `setup_vds_security_env.py` и `deploy_vds_prod.py` синхронизируют значение автоматически |
-| `AGENT_RUNTIME_RAG_PROVIDER` | В окружении CLI/контейнера. Выбор провайдера поиска (`disabled` или `none` отключает поиск независимо от путей и URL; `http`, `http_mtls` или `admin` требуют все пять `AGENT_RUNTIME_RAG_*`; пустое значение сохраняет автовыбор по комплекту; иное значение отклоняется) |
+| `AGENT_RUNTIME_RAG_PROVIDER` | Управляет служебным каналом отчётов и заявок. `disabled` или `none` отключает канал, `http`, `http_mtls` или `admin` требуют все пять параметров ниже. Пустое значение сохраняет автовыбор по комплекту |
+| `TAVILY_API_KEY` | Передай отдельно через окружение Compose для `tavily-driver` при включении профиля `web` вместе с `connectors`. Шаблон и автоматическая подготовка окружения этот ключ не задают |
 | `AGENT_RUNTIME_RAG_URL` | В окружении CLI/контейнера. HTTPS-адрес Caddy без пути, по умолчанию в Compose и примере `https://admin-server.internal` |
 | `AGENT_RUNTIME_RAG_CA` | В окружении CLI/контейнера. Путь к PEM Root CA (`/app/certs/ca.crt`) для TLS Caddy (`caddy_internal.crt`) и проверки сертификата подписи админ-сервера |
 | `AGENT_RUNTIME_RAG_CLIENT_CERT` | В окружении CLI/контейнера. Путь к PEM-файлу выделенного клиентского сертификата рантайма (`/app/certs/rag_runtime.crt`) |
 | `AGENT_RUNTIME_RAG_CLIENT_KEY` | В окружении CLI/контейнера. Путь к PEM-файлу закрытого ключа этого сертификата (`/app/certs/rag_runtime.key`) |
 | `AGENT_RUNTIME_RAG_SERVER_CERT` | В окружении CLI/контейнера. Путь к доверенному PEM-сертификату ключа подписи админ-сервера (`/app/certs/admin_server.crt`) |
 
-CLI читает настройки из окружения процесса. Для подключения поиска задай все пять `AGENT_RUNTIME_RAG_*`. Клиентский сертификат должен быть выдан Root CA платформы для клиентской аутентификации (`CN=agent-runtime-rag`, `OU=Financial AI RAG Reader`). Его закрытый ключ изолируется в томе `agent_runtime_rag_certs` без чужих ключей. Внутренний серверный TLS-сертификат Caddy (`caddy_internal.crt`) также подписан Root CA платформы, поэтому одного `/app/certs/ca.crt` достаточно и для TLS-соединения с `admin-server.internal`, и для проверки подписи квитанций. Админ-сервер проверяет отпечаток на маршрутах поиска и чтения источников.
+Пользовательский поиск требует профиль `connectors`, ключ `AGENT_RUNTIME_CONNECTOR_KEY` и [подписанный каталог](connectors.md). В Compose API читает отпечаток драйвера из `/certs/rag_driver.sha256`. Вне Compose его можно указать в `RAG_DRIVER_CERT_SHA256` или задать путь к файлу через `RAG_DRIVER_CERT_SHA256_FILE`. Ключи служебного канала и драйвера хранятся в [разных томах](security/pki.md).
 
 ### Внутренний API и состояние
 
@@ -119,8 +126,6 @@ CLI читает настройки из окружения процесса. Д
 | `EMBEDDING_MODEL_NAME` | Модель эмбеддингов Vertex AI. В примере `vertex_ai/gemini-embedding-2` |
 | `CHUNK_BATCH_SIZE` | Размер пакета нарезки |
 | `CHUNK_SLEEP_SECONDS` | Пауза между пакетами |
-| `CHUNK_SIZE` | Длина чанка |
-| `CHUNK_OVERLAP` | Перехлёст чанков |
 | `CHROMA_AUTH_TOKEN` | Токен ChromaDB |
 | `CHROMA_ENVELOPE_ENCRYPTION_ENABLED` | Шифровать чанки до записи в ChromaDB |
 
@@ -128,11 +133,7 @@ CLI читает настройки из окружения процесса. Д
 
 ## 6. Распознавание
 
-| Переменная | Назначение |
-| --- | --- |
-| `CONTENTAI_USERNAME` | Пользователь Content AI |
-| `CONTENTAI_PASSWORD` | Пароль Content AI |
-| `CONTENT_AI_API_URI` | Адрес SOAP-сервиса распознавания |
+Распознавание выполняется на рабочей станции или в серверном обработчике без учётных данных внешнего сервиса. Установка моделей и выбор места обработки описаны в [руководстве по обработке документов](document-processing.md).
 
 ---
 

@@ -1,6 +1,10 @@
 **
 !src/common/__init__.py
 !src/common/connector_wire.py
+!src/common/rag_wire.py
+!src/connectors/knowledge.py
+!src/connectors/rag_driver.py
+!src/connectors/web_driver.py
 !src/connectors/__init__.py
 !src/connectors/service.py
 !src/connectors/drivers.py

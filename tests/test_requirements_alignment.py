@@ -12,8 +12,12 @@ REQUIREMENT_FILES = (
     ROOT / "src" / "admin_client" / "backend" / "requirements.txt",
     ROOT / "src" / "admin_server" / "fastapi" / "requirements.txt",
     ROOT / "src" / "admin_server" / "vectors" / "requirements.txt",
+    ROOT / "src" / "admin_server" / "documents" / "requirements.txt",
     ROOT / "src" / "agent_runtime" / "requirements.txt",
     ROOT / "src" / "connectors" / "requirements.txt",
+    ROOT / "src" / "document_processing" / "requirements.txt",
+    ROOT / "src" / "document_processing" / "ocr-requirements.txt",
+    ROOT / "src" / "document_processing" / "correction-requirements.txt",
 )
 
 

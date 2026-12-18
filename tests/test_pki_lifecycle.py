@@ -562,6 +562,7 @@ def test_bootstrap_pki_isolated_private_keys_idempotent_second_run(tmp_path, mon
         "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
         "EDGE_CERTS_DIR": tmp_path / "edge_certs",
         "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "RAG_DRIVER_CERTS_DIR": tmp_path / "rag_driver_certs",
         "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
         "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
         "POSTGRES_CERTS_DIR": tmp_path / "postgres_certs",
@@ -617,7 +618,10 @@ def test_bootstrap_pki_isolated_private_keys_idempotent_second_run(tmp_path, mon
 
     expected_files = {
         "CA_PUBLIC_DIR": ["ca.crl", "ca.crt", "rag_runtime.sha256"],
-        "ADMIN_CERTS_DIR": ["admin_server.crt", "admin_server.key", "ca.crl", "ca.crt", "rag_runtime.sha256"],
+        "ADMIN_CERTS_DIR": [
+            "admin_server.crt", "admin_server.key", "ca.crl", "ca.crt", "rag_driver.sha256", "rag_runtime.sha256",
+        ],
+        "RAG_DRIVER_CERTS_DIR": ["admin_server.crt", "ca.crt", "rag_driver.crt", "rag_driver.key"],
         "EDGE_CERTS_DIR": ["ca.crt", "caddy.crt", "caddy.key"],
         "CADDY_INTERNAL_CERTS_DIR": ["ca.crt", "caddy_internal.crt", "caddy_internal.key"],
         "AGENT_RUNTIME_CERTS_DIR": [
@@ -642,6 +646,8 @@ def test_bootstrap_pki_isolated_private_keys_idempotent_second_run(tmp_path, mon
     assert (dirs["CA_PUBLIC_DIR"] / "rag_runtime.sha256").read_text(encoding="utf-8") == first_rag_sha
     assert (dirs["ADMIN_CERTS_DIR"] / "rag_runtime.sha256").read_text(encoding="utf-8") == first_rag_sha
     assert second["services"]["rag-runtime"]["sha256"] == first_rag_sha.strip()
+    driver_pin = (dirs["ADMIN_CERTS_DIR"] / "rag_driver.sha256").read_text(encoding="utf-8").strip()
+    assert driver_pin == second["services"]["rag-driver"]["sha256"] != first_rag_sha.strip()
 
     key_chmod_modes = {mode for path, mode in chmod_calls if path.endswith(".key")}
     assert key_chmod_modes == {0o600}
@@ -674,6 +680,7 @@ def test_bootstrap_pki_isolated_reissues_only_missing_key_and_revoked_serial(tmp
         "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
         "EDGE_CERTS_DIR": tmp_path / "edge_certs",
         "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "RAG_DRIVER_CERTS_DIR": tmp_path / "rag_driver_certs",
         "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
         "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
         "POSTGRES_CERTS_DIR": tmp_path / "postgres_certs",
@@ -768,6 +775,7 @@ def test_force_bootstrap_pki_resets_revoked_registry_and_clears_old_crl(tmp_path
         "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
         "EDGE_CERTS_DIR": tmp_path / "edge_certs",
         "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "RAG_DRIVER_CERTS_DIR": tmp_path / "rag_driver_certs",
         "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
         "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
         "POSTGRES_CERTS_DIR": tmp_path / "postgres_certs",
@@ -837,6 +845,7 @@ def _isolated_pki_dirs(tmp_path):
         "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
         "EDGE_CERTS_DIR": tmp_path / "edge_certs",
         "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "RAG_DRIVER_CERTS_DIR": tmp_path / "rag_driver_certs",
         "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
         "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
         "POSTGRES_CERTS_DIR": tmp_path / "postgres_certs",

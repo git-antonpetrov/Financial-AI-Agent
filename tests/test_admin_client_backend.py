@@ -329,7 +329,7 @@ def test_local_request_endpoints_unauthorized_and_authorized():
 
 
 def test_process_document_uses_session_credentials():
-    """Проверяет подхват server_url, admin_token и данных Content AI из активной сессии remote_client."""
+    """Проверяет получение адреса и токена из активной сессии remote_client."""
     from fastapi.testclient import TestClient
     import main
     import io
@@ -339,11 +339,9 @@ def test_process_document_uses_session_credentials():
     # Настраиваем сессию в remote_client
     with patch.object(main.remote_client, "server_url", "https://localhost:8000"), \
          patch.object(main.remote_client, "access_token", "header.payload.signature"), \
-         patch.object(main.remote_client, "get_contentai_config", return_value={"username": "ocr_user", "password": "ocr_pass", "api_uri": "https://ocr.internal"}), \
          patch.object(main, "run_pipeline"):
 
         dummy_file = io.BytesIO(b"PDF document content")
-        # Отправляем форму без явных server_url, admin_token и contentai_* (они подтягиваются из remote_client)
         res = client.post(
             "/api/local/process",
             data={

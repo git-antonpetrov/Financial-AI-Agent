@@ -1,12 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
+
 
 a = Analysis(
     ['main.py'],
-    pathex=[],
+    pathex=[str(Path(SPECPATH).resolve().parents[2])],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=['src.admin_client.backend.document_artifact', 'src.document_processing.hardware'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

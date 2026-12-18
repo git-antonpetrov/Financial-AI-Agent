@@ -2,6 +2,7 @@
 **
 !src/admin_server/**
 !src/common/**
+!src/document_processing/**
 !src/pki/**
 .monitoring/
 **/.secrets/

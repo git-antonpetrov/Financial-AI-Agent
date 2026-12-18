@@ -2,6 +2,7 @@ import asyncio
 import ipaddress
 import json
 import os
+from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import socket
@@ -13,7 +14,7 @@ import urllib.parse
 import uuid
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 # В Windows-сборке без консоли PyInstaller оставляет эти потоки пустыми.
 # Логгерам нужны файловые объекты уже при импорте модулей.
@@ -40,6 +41,11 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+
+if not __package__ and "src" not in sys.modules and not hasattr(sys, "_MEIPASS"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from src.admin_client.backend import workstation_api
 
 if __package__:
     from .pipeline import DocumentPipeline
@@ -181,8 +187,8 @@ job_queues = {}
 job_statuses = {}
 job_creation_times = {}
 
-# Пул потоков с ограничением параллельной нагрузки (максимум 3 одновременных файла)
-pipeline_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="pipeline_worker")
+# Потоки создаются по необходимости. Для локальных обработчиков действует общий лимит станции.
+pipeline_executor = ThreadPoolExecutor(max_workers=32, thread_name_prefix="pipeline_worker")
 
 # Исключает передачу секрета дочерним процессам конвертации документов.
 SIDECAR_IPC_SECRET = os.environ.pop("SIDECAR_IPC_SECRET", "").strip()
@@ -203,8 +209,10 @@ async def cleanup_stale_jobs():
             await asyncio.sleep(300)  # Повторяет проверку каждые 5 минут.
             current_time = time.time()
             stale_jobs = [
-                job_id for job_id, created_at in list(job_creation_times.items()) if current_time - created_at > 3600
-            ]  # Удаляет записи старше одного часа.
+                job_id
+                for job_id, created_at in list(job_creation_times.items())
+                if current_time - created_at > 3600 and job_statuses.get(job_id) != "running"
+            ]
             for job_id in stale_jobs:
                 job_queues.pop(job_id, None)
                 job_statuses.pop(job_id, None)
@@ -226,6 +234,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Local Admin Client Backend", lifespan=lifespan)
+app.include_router(workstation_api.router)
 
 ALLOWED_ORIGINS = {
     "http://localhost:5173",
@@ -294,6 +303,18 @@ try:
     STALE_FILE_MAX_AGE = 24 * 3600  # 24 часа
     for filename in os.listdir(TEMP_DIR):
         file_path = os.path.join(TEMP_DIR, filename)
+        if re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", filename) and os.path.isdir(file_path):
+            folder = Path(file_path)
+            with suppress(OSError):
+                if (
+                    folder.resolve() == Path(TEMP_DIR).resolve() / filename
+                    and now_ts - folder.stat().st_mtime > STALE_FILE_MAX_AGE
+                ):
+                    for entry in folder.iterdir():
+                        if entry.is_file():
+                            entry.unlink()
+                    folder.rmdir()
+            continue
         if os.path.isfile(file_path):
             try:
                 file_age = now_ts - os.path.getmtime(file_path)
@@ -311,9 +332,6 @@ def run_pipeline(
     agent_name: str,
     server_url: str,
     admin_token: str,
-    contentai_username: str,
-    contentai_password: str,
-    contentai_api_uri: str,
     loop: asyncio.AbstractEventLoop,
     ca_cert_path: str = "",
     client_cert_path: str = "",
@@ -332,17 +350,13 @@ def run_pipeline(
         pipeline = DocumentPipeline(
             server_url=server_url,
             admin_token=admin_token,
-            contentai_username=contentai_username,
-            contentai_password=contentai_password,
-            contentai_api_uri=contentai_api_uri,
             ca_cert_path=ca_cert_path or None,
             client_cert_path=client_cert_path or None,
             client_key_path=client_key_path or None,
             use_zero_trust=use_zero_trust,
         )
-        pipeline.set_progress_callback(progress_callback)
 
-        result = pipeline.process_file(file_path, agent_name, reason=reason)
+        result = workstation_api.upload(pipeline, Path(file_path).resolve(), job_id, progress_callback)
 
         # Отправка финального события об успехе
         if job_id in job_queues:
@@ -350,19 +364,18 @@ def run_pipeline(
                 job_queues[job_id].put_nowait,
                 {"status": "done", "message": "Pipeline finished.", "result": result},
             )
-    except Exception as e:
+    except Exception:
         if job_id in job_queues:
             loop.call_soon_threadsafe(
                 job_queues[job_id].put_nowait,
-                {"status": "error", "message": f"Pipeline failed: {e!s}"},
+                {"status": "error", "message": "Не удалось передать документ."},
             )
     finally:
         job_statuses[job_id] = "finished"
-        try:
-            if os.path.exists(file_path):
-                os.remove(file_path)
-        except Exception:
-            pass
+        job_creation_times[job_id] = time.time()
+        with suppress(OSError):
+            Path(file_path).unlink(missing_ok=True)
+            Path(file_path).parent.rmdir()
 
 
 def validate_server_url(server_url: str) -> None:
@@ -499,6 +512,74 @@ def _dashboard_report(
 def local_monitoring() -> dict:
     """Читает диагностический снимок вне цикла событий локального сервера."""
     return _dashboard_report("/api/monitoring")
+
+
+class ServerLimit(BaseModel):
+    """Проверяет значение общего допуска."""
+
+    limit: int = Field(strict=True, ge=1, le=32)
+
+
+def _registry_request(method: str, path: str, **options) -> requests.Response:
+    """Скрывает детали отказа."""
+    try:
+        return get_remote_client().document_request(method, "/api/documents/" + path, **options)
+    except SessionExpiredError:
+        raise HTTPException(401, "Session expired") from None
+    except requests.HTTPError as exc:
+        code = exc.response.status_code if exc.response is not None else 502
+        raise HTTPException(code, "Document operation unavailable") from None
+    except (RemoteClientError, requests.RequestException, ValueError):
+        raise HTTPException(502, "Document operation unavailable") from None
+
+
+@app.get("/api/local/documents/processing-limit")
+def get_processing_limit() -> dict:
+    """Читает подтверждённый сервером допуск."""
+    return _registry_request("GET", "processing-limit").json()
+
+
+@app.post("/api/local/documents/processing-limit")
+def set_processing_limit(value: ServerLimit) -> dict:
+    """Меняет лимит для всех администраторов."""
+    return _registry_request("PUT", "processing-limit", json=value.model_dump()).json()
+
+
+@app.get("/api/local/documents/registry")
+def registry_page(limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0)) -> dict:
+    """Запрашивает страницу редакций."""
+    return _registry_request("GET", "registry", params={"limit": limit, "offset": offset}).json()
+
+
+@app.get("/api/local/documents/registry/{revision}")
+def registry_entry(revision: uuid.UUID) -> dict:
+    """Получает карточку редакции."""
+    return _registry_request("GET", f"registry/{revision}").json()
+
+
+@app.get("/api/local/documents/registry/{revision}/status")
+def registry_progress(revision: uuid.UUID) -> dict:
+    """Читает стадию обработки и статус публикации."""
+    return _registry_request("GET", f"registry/{revision}/status").json()
+
+
+@app.get("/api/local/documents/registry/{revision}/original")
+def registry_original(revision: uuid.UUID) -> StreamingResponse:
+    """Передаёт оригинал потоком без заголовков сервера."""
+    from starlette.background import BackgroundTask
+
+    response = _registry_request("GET", f"registry/{revision}/original", stream=True)
+    return StreamingResponse(
+        response.iter_content(65536), media_type="application/octet-stream", background=BackgroundTask(response.close),
+    )
+
+
+@app.post("/api/local/documents/registry/{revision}/{action}")
+def registry_action(revision: uuid.UUID, action: str) -> dict:
+    """Разрешает только обработку и переиндексацию."""
+    if action not in {"reprocess", "reindex"}:
+        raise HTTPException(404)
+    return _registry_request("POST", f"registry/{revision}/{action}").json()
 
 
 _DOCUMENT_STATUS = "^(|checking|processing|completed|error|repealed|old_version)$"
@@ -705,9 +786,6 @@ async def process_document(
     reason: str = Form("", max_length=500),
     server_url: str | None = Form(None),
     admin_token: str | None = Form(None),
-    contentai_username: str = Form(""),
-    contentai_password: str = Form(""),
-    contentai_api_uri: str = Form(""),
     ca_cert_path: str = Form(""),
     client_cert_path: str = Form(""),
     client_key_path: str = Form(""),
@@ -738,18 +816,6 @@ async def process_document(
     # Базовая проверка наличия и структуры JWT admin_token
     if not admin_token or len(admin_token.strip().split(".")) != 3:
         raise HTTPException(status_code=401, detail="Invalid admin_token format or not authenticated")
-
-    # Автоматическое получение учетных данных Content AI (OCR) через бэкенд, исключая утечку во фронтенд
-    if remote_client and not (contentai_username and contentai_password and contentai_api_uri):
-        try:
-            cfg = remote_client.get_contentai_config()
-            contentai_username = contentai_username or cfg.get("username", "")
-            fetched_password = cfg.get("password", "")
-            if fetched_password and fetched_password != "********":
-                contentai_password = contentai_password or fetched_password
-            contentai_api_uri = contentai_api_uri or cfg.get("api_uri", "")
-        except Exception:
-            pass
 
     if remote_client:
         ca_cert_path = ca_cert_path or remote_client.ca_cert_path or ""
@@ -789,21 +855,22 @@ async def process_document(
             )
 
     job_id = str(uuid.uuid4())
-    job_queues[job_id] = asyncio.Queue()
-    job_statuses[job_id] = "running"
-    job_creation_times[job_id] = time.time()
 
     # Ограничение размера в 100 МБ через чтение частями
     MAX_SIZE = 100 * 1024 * 1024
     bytes_read = 0
-    raw_name = os.path.basename(file.filename or "uploaded_file")
+    raw_name = PureWindowsPath(file.filename or "uploaded_file").name
     stem, extension = os.path.splitext(raw_name)
-    safe_stem = re.sub(r"[^a-zA-Z0-9_.-]", "_", stem).strip("._") or "file"
+    safe_stem = re.sub(r"[^\w .()-]", "_", stem).strip(". ") or "file"
     safe_extension = re.sub(r"[^a-zA-Z0-9_.-]", "_", extension).rstrip("._")
     safe_filename = safe_stem + safe_extension
-    file_path = os.path.join(TEMP_DIR, f"{job_id}_{safe_filename}")
+    if PureWindowsPath(safe_filename).is_reserved():
+        safe_filename = "_" + safe_filename
+    folder = Path(TEMP_DIR) / job_id
+    folder.mkdir(mode=0o700)
+    file_path = str(folder / safe_filename)
     try:
-        with open(file_path, "wb") as buffer:
+        with open(file_path, "xb") as buffer:
             while True:
                 chunk = await file.read(1024 * 1024 * 5)  # Части по 5 МБ
                 if not chunk:
@@ -812,13 +879,17 @@ async def process_document(
                 if bytes_read > MAX_SIZE:
                     raise HTTPException(status_code=413, detail="File too large. Maximum size is 100MB.")
                 buffer.write(chunk)
-    except Exception as e:
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        raise e
+    except BaseException:
+        with suppress(OSError):
+            Path(file_path).unlink(missing_ok=True)
+            folder.rmdir()
+        raise
 
     # Запуск задачи через ограниченный пул потоков
     loop = asyncio.get_running_loop()
+    job_queues[job_id] = asyncio.Queue()
+    job_statuses[job_id] = "running"
+    job_creation_times[job_id] = time.time()
     pipeline_executor.submit(
         run_pipeline,
         job_id,
@@ -826,9 +897,6 @@ async def process_document(
         agent_name,
         server_url,
         admin_token,
-        contentai_username,
-        contentai_password,
-        contentai_api_uri,
         loop,
         ca_cert_path,
         client_cert_path,

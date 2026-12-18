@@ -1,0 +1,102 @@
+"""Проверяет серверный лимит при передаче задания между независимыми ролями."""
+
+from contextlib import closing
+import os
+from uuid import uuid4
+
+import psycopg2
+import pytest
+
+from src.admin_server.core.document_slots import candidate, claim, finish, legacy_slot
+from src.admin_server.core.registry import Registry
+from tests.test_document_registry import registry_sessions, _register, _save  # noqa: F401
+
+
+def _queued(admin):
+    upload, rev, doc = (str(uuid4()) for _ in range(3))
+    _register(admin, doc, rev)
+    with admin.db, admin.db.cursor() as cur:
+        cur.execute(
+            """INSERT INTO document_registry.uploads
+            (upload_id,receipt_id,owner_hash,encrypted_manifest,document_id,revision_id,status,queued_at)
+            VALUES (%s,%s,'owner','test',%s,%s,'queued',now())""",
+            (upload, str(uuid4()), doc, rev),
+        )
+    return upload
+
+
+def _db(database, role=None):
+    db = psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)
+    if role:
+        with db, db.cursor() as cur:
+            cur.execute(f"SET ROLE {role}")
+    return db
+
+
+def test_handoff(registry_sessions, monkeypatch):  # noqa: F811
+    """Авария, снижение лимита и передача в индексатор не создают лишних мест."""
+    sessions, key, roles, database = registry_sessions
+    admin = Registry(sessions[0], key)
+    vector = sessions[1]
+    first, second, third = (_queued(admin) for _ in range(3))
+    with closing(_db(database)) as root, closing(_db(database, roles["document_app"])) as worker:
+        assert candidate(worker) == first
+        task = claim(worker, first)
+        assert task
+        with root, root.cursor() as cur:
+            cur.execute("UPDATE document_registry.uploads SET lease_until=now() WHERE upload_id=%s", (first,))
+        assert not claim(sessions[3], first)
+        assert not claim(sessions[3], second)
+        with legacy_slot(vector) as acquired:
+            assert not acquired
+        with root, root.cursor() as cur:
+            cur.execute("UPDATE document_registry.worker_settings SET file_limit=2")
+        with legacy_slot(vector) as acquired:
+            assert acquired
+            with root, root.cursor() as cur:
+                cur.execute("UPDATE document_registry.worker_settings SET file_limit=1")
+            assert not claim(sessions[3], third)
+    with closing(_db(database, roles["document_app"])) as worker:
+        retry = claim(worker, first)
+        assert retry and retry.generation == task.generation
+        with pytest.raises(RuntimeError):
+            finish(worker, task, "retry")
+        rev = Registry(worker, key).original(retry.revision)
+        result = _save(Registry(worker, key), rev.document_id, retry.revision)
+        finish(worker, retry, "index", result)
+        assert not claim(vector)
+    assert not claim(sessions[3], second)
+    with closing(_db(database, roles["vector_app"])) as index:
+        job = claim(index)
+        assert job.result == result
+        registry = Registry(index, key)
+        generation, _ = registry.start_index(job.revision)
+        registry.finish_index(generation, True)
+    monkeypatch.setenv("DOCUMENT_MAX_ATTEMPTS", "1")
+    with closing(_db(database)) as root, root, root.cursor() as cur:
+        cur.execute("UPDATE document_registry.uploads SET lease_until=now() WHERE upload_id=%s", (first,))
+    with closing(_db(database, roles["vector_app"])) as index:
+        assert claim(index) is None
+    with admin.db, admin.db.cursor() as cur:
+        cur.execute("SELECT status FROM document_registry.uploads WHERE upload_id=%s", (first,))
+        assert cur.fetchone() == ("completed",)
+    assert claim(sessions[3], second)
+    assert not claim(vector, third)
+
+
+def test_retries(registry_sessions, monkeypatch):  # noqa: F811
+    """Ожидание ресурсов не расходует повторы, авария списывает попытку."""
+    monkeypatch.setenv("DOCUMENT_MAX_ATTEMPTS", "1")
+    sessions, key, roles, database = registry_sessions
+    upload = _queued(Registry(sessions[0], key))
+    for outcome in ("wait", "retry"):
+        with closing(_db(database, roles["document_app"])) as worker:
+            job = claim(worker, upload)
+            assert job
+            finish(worker, job, outcome)
+        with closing(_db(database)) as root, root, root.cursor() as cur:
+            cur.execute("UPDATE document_registry.uploads SET retry_at=now()")
+    assert not claim(sessions[3], upload)
+    with sessions[0], sessions[0].cursor() as cur:
+        cur.execute("SELECT status,slot FROM document_registry.uploads")
+        assert cur.fetchone() == ("failed", None)

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 MAX_WIRE_BYTES = 512 * 1024
 KINDS = ("api", "mcp", "browser")
 ConnectorKind = Literal["api", "mcp", "browser"]
+KnowledgeAction = Literal["rag_search", "rag_read", "rag_history", "rag_relations", "web_search", "web_extract"]
 Identifier = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$")]
 Provider = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}$")]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -144,6 +145,37 @@ def validate_payload(schema: dict, value: dict) -> None:
     _check(schema, value)
 
 
+def knowledge_schemas(action: KnowledgeAction) -> tuple[dict, dict]:
+    """Возвращает закрытые схемы чтения независимо от имени и адреса поставщика."""
+    def string(size: int) -> dict:
+        return {"type": "string", "minLength": 1, "maxLength": size}
+
+    def record(properties: dict, *required: str) -> dict:
+        return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
+
+    url = string(2048)
+    offset = {"type": "integer", "minimum": 0, "maximum": 1_048_576}
+    reference = {"source_url": url, "document_id": string(36), "version": string(64)}
+    inputs = {
+        "rag_search": record({"query": string(8192), "category": string(32), "as_of": string(10)}, "query"),
+        "rag_read": record({**reference, "offset": offset}),
+        "rag_history": record({"source_url": url}, "source_url"),
+        "rag_relations": record({"source_url": url}, "source_url"),
+        "web_search": record({"query": string(400)}, "query"),
+        "web_extract": record({"url": url}, "url"),
+    }
+    hit = record({
+        **reference, "title": string(160), "snippet": string(8192),
+        "path": string(2048), "locator": string(2048), "revision_date": string(10),
+        "page": {"type": "integer", "minimum": 1},
+    }, "title", "snippet", "source_url")
+    return inputs[action], record({
+        "status": {"type": "string", "enum": ["ok", "partial", "empty"]},
+        "hits": {"type": "array", "items": hit, "maxItems": 5},
+        "next_offset": offset,
+    }, "status", "hits")
+
+
 class _StrictModel(BaseModel):
     """Запрещает неявные преобразования, неизвестные поля и запись в модель."""
 
@@ -154,7 +186,8 @@ class DeclaredTool(_StrictModel):
     """Описывает разрешённый инструмент и владельцев его подключения."""
 
     tool_id: Identifier
-    domain: Literal["bank", "invest", "digital", "analytics"]
+    domain: Literal["bank", "invest", "digital", "analytics", "knowledge"]
+    knowledge_action: KnowledgeAction | None = None
     version: Revision
     description: str = Field(min_length=1, max_length=512)
     effect: Literal["read", "write"]
@@ -176,6 +209,13 @@ class DeclaredTool(_StrictModel):
                 raise ValueError("Вход и результат должны быть объектами.")
         _check(self.input_schema, input_fields=True)
         _check(self.output_schema)
+        if self.domain == "knowledge":
+            if self.effect != "read" or self.supports_status or self.knowledge_action is None:
+                raise ValueError("Поиск знаний допускает только чтение с указанным назначением.")
+            if (self.input_schema, self.output_schema) != knowledge_schemas(self.knowledge_action):
+                raise ValueError("Схемы не соответствуют назначению поиска знаний.")
+        elif self.knowledge_action is not None:
+            raise ValueError("Назначение поиска допустимо только в домене знаний.")
         if self.effect == "write" and (self.domain == "analytics" or not self.supports_status):
             raise ValueError("Для записи необходима возможность сверки вне домена аналитики.")
         if self.effect == "read" and (self.disclose or self.supports_cancel):
@@ -285,6 +325,10 @@ def verify_request(verified: VerifiedCatalog, request: WireRequest, method: str)
         if (tool.effect == "write") != request.confirmed:
             raise ValueError("Операция не соответствует подтверждению.")
         validate_payload(tool.input_schema, request.arguments)
+        if tool.knowledge_action == "rag_read" and request.arguments.keys() - {"offset"} not in (
+            {"source_url"}, {"document_id", "version"},
+        ):
+            raise ValueError("Нужна ссылка или пара идентификатора и редакции.")
     elif method == "get_status":
         if request.arguments or not tool.supports_status:
             raise ValueError("Сверка недоступна.")

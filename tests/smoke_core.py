@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 from uuid import uuid4
 
 import yaml
@@ -71,6 +74,7 @@ class CoreStack:
         self.root = root
         self.project = "faa-core-" + uuid4().hex[:12]
         self.issuer = Ed25519PrivateKey.generate()
+        self.approval = Ed25519PrivateKey.generate()
         self._env = {key: os.environ[key] for key in _HOST_KEYS if key in os.environ}
         self._images: list[str] = []
 
@@ -95,16 +99,26 @@ class CoreStack:
         for name, service in config["services"].items():
             service.pop("container_name", None)
             service.pop("ports", None)
-            if "build" in service:
+            if "build" in service and "connectors" in service.get("profiles", ["connectors"]):
                 service["image"] = f"{self.project}-{name}:local"
                 self._images.append(service["image"])
         self._env.update(
             AGENT_RUNTIME_CLIENT_ID="client-1",
             AGENT_RUNTIME_ISSUER_KEY=public_key(self.issuer),
-            AGENT_RUNTIME_CONNECTOR_KEY=public_key(Ed25519PrivateKey.generate()),
+            AGENT_RUNTIME_CONNECTOR_KEY=public_key(self.approval),
             AGENT_RUNTIME_RAG_PROVIDER="http_mtls",
         )
         self._env.update(prepare_vertex(self.root, config))
+        (self.root / "data/document-models").mkdir(exist_ok=True)
+        worker = config["services"]["document-worker"]["volumes"]
+        worker[worker.index("${DOCUMENT_MODELS_DIR:-./data/document-models}:/models:ro")] = (
+            "./data/document-models:/models:ro"
+        )
+        # Административный поиск проверяется без доступа к модели эмбеддингов.
+        admin = config["services"]["admin-server"]
+        admin["environment"] = [
+            entry for entry in admin["environment"] if not entry.startswith("VERTEX_PROJECT=")
+        ]
         for network in config["networks"].values():
             network["internal"] = True
         for resource in (*config["networks"].values(), *config["volumes"].values()):
@@ -141,6 +155,18 @@ class CoreStack:
             self.compose("build", "--quiet", timeout=1200)
             built = True
             print(f"{self.project}: up", flush=True)
+            tools = json.loads(subprocess.check_output(
+                [sys.executable, "-m", "scripts.knowledge_catalog", "client-1"], cwd=_REPOSITORY, env=self._env,
+            ))
+            catalog = {
+                "protocol": 1, "revision": 1, "kind": "api", "expires_at": int(time.time()) + 900,
+                "tools": [tool for tool in tools if tool["provider_id"] == "rag"],
+            }
+            raw = json.dumps(catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+            signature = base64.b64encode(self.approval.sign(raw)).decode()
+            file = self.root / ".secrets/connectors/api/catalog.json"
+            file.write_text(json.dumps({"catalog": catalog, "signature": signature}), encoding="ascii")
+            file.chmod(0o644)
             self.compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "240", timeout=300)
             run_scenario(self)
         finally:

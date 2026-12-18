@@ -1,4 +1,4 @@
-"""Подключает подграф к чтению документов по mTLS с подписями запросов и квитанций."""
+"""Передаёт служебные отчёты и заявки по mTLS с подписями запросов и квитанций."""
 
 import base64
 from datetime import UTC, datetime
@@ -17,8 +17,6 @@ import httpx
 
 from src.common.rag_wire import REPORT_PATH, REQUEST_PATH, TOPICS, receipt_payload, request_payload, response_receipt
 
-from ..privacy.engine import PrivacyEngine
-from ..privacy.validator import sanitize_exception_message
 from ..shared.http_pki import (
     certificate_is_current,
     extract_media_type,
@@ -30,18 +28,13 @@ from ..shared.http_pki import (
     validate_rsa_client_certificate,
     verify_certificate_issued_by_ca,
 )
-from .graph import MAX_RAG_HITS, RagHit, RagSearchError, redact_rag_text_safe
+from .graph import RagSearchError
 
 _URL_ENV = "AGENT_RUNTIME_RAG_URL"
 _CA_ENV = "AGENT_RUNTIME_RAG_CA"
 _CERT_ENV = "AGENT_RUNTIME_RAG_CLIENT_CERT"
 _KEY_ENV = "AGENT_RUNTIME_RAG_CLIENT_KEY"
 _SERVER_CERT_ENV = "AGENT_RUNTIME_RAG_SERVER_CERT"
-_SEARCH_PATH = "/api/v1/rag/search"
-_SOURCE_PATH = "/api/v1/rag/sources/{document_id}/{version}"
-_MAX_QUERY_LENGTH = 8192
-_MAX_RESPONSE_BYTES = 64 * 1024
-_MAX_SOURCE_BYTES = 1024 * 1024
 _TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 _SEARCH_ERROR = "Сервис поиска не вернул пригодный результат."
 
@@ -56,7 +49,6 @@ class HttpRagSearch:
         *,
         client_key: rsa.RSAPrivateKey,
         server_certificate: x509.Certificate,
-        privacy_engine: PrivacyEngine | None = None,
     ) -> None:
         """Принимает доверенный HTTPS origin и ключи проверки подписей.
 
@@ -65,7 +57,6 @@ class HttpRagSearch:
             tls: Настроенный клиентский контекст TLS 1.3 с проверкой хоста и сервера.
             client_key: Закрытый RSA-ключ для подписи исходящих запросов.
             server_certificate: Доверенный сертификат подписи сервера поиска.
-            privacy_engine: Необязательный движок ПДн для очистки заголовков и фрагментов.
 
         Вызывает:
             ValueError: Адрес, настройки TLS, срок сертификата или тип ключа некорректны.
@@ -84,7 +75,6 @@ class HttpRagSearch:
         self._client_key = client_key
         self._server_certificate = server_certificate
         self._server_key = server_key
-        self._privacy_engine = privacy_engine
 
     @classmethod
     def from_env(cls) -> "HttpRagSearch | None":
@@ -137,31 +127,7 @@ class HttpRagSearch:
             server_certificate=materials.server_certificate,
         )
 
-    def search(self, query: str) -> tuple[RagHit, ...]:
-        """Вызывает поиск и возвращает проверенные выдержки без раскрытия ошибок транспорта.
-
-        Аргументы:
-            query: Поисковый запрос пользователя.
-
-        Возвращает:
-            Кортеж проверенных фрагментов ``RagHit``.
-
-        Вызывает:
-            RagSearchError: Запрос некорректен, транспорт отказал или подпись сервера неверна.
-        """
-        if not isinstance(query, str) or len(query) > _MAX_QUERY_LENGTH or not query.strip():
-            raise RagSearchError(_SEARCH_ERROR)
-        try:
-            content = json.dumps({"query": query}, ensure_ascii=False).encode("utf-8")
-            body = self._request("POST", _SEARCH_PATH, content, "application/json", _MAX_RESPONSE_BYTES)
-            hits = self._parse_reply(body)
-            if not hits:
-                self._suggest_topic(query)
-            return hits
-        except (RecursionError, TypeError, ValueError):
-            raise RagSearchError(_SEARCH_ERROR) from None
-
-    def _suggest_topic(self, query: str) -> None:
+    def suggest_topic(self, query: str) -> None:
         """Передаёт только известный номер закона, не меняя исход поиска при отказе заявок."""
         for topic in TOPICS:
             if re.search(rf"(?<![\w-]){re.escape(topic)}(?![\w-])", query, re.IGNORECASE):
@@ -176,26 +142,6 @@ class HttpRagSearch:
         """Отправляет обезличенные показатели и проверяет подписанную квитанцию сервера."""
         content = json.dumps(metrics, allow_nan=False).encode()
         self._request("POST", REPORT_PATH, content, "application/json", 1024)
-
-    def read_source(self, document_id: str, version: str) -> str:
-        """Возвращает проверенный UTF-8-текст конкретной версии источника.
-
-        Аргументы:
-            document_id: Строковый числовой идентификатор документа.
-            version: SHA-256-хэш версии документа.
-
-        Возвращает:
-            Текстовое содержимое источника в кодировке UTF-8.
-
-        Вызывает:
-            RagSearchError: Идентификаторы неверны или сервер не подтвердил подпись ответа.
-        """
-        try:
-            path = _source_path(document_id, version)
-            body = self._request("GET", path, b"", "text/plain", _MAX_SOURCE_BYTES)
-            return body.decode("utf-8")
-        except (TypeError, ValueError):
-            raise RagSearchError(_SEARCH_ERROR) from None
 
     def _request(self, method: str, path: str, content: bytes, media_type: str, limit: int) -> bytes:
         """Подписывает точные байты запроса и привязывает ответ к этому вызову."""
@@ -242,63 +188,3 @@ class HttpRagSearch:
             self._server_key.verify(signature, payload, rsa_pss_padding(), hashes.SHA256())
         else:
             self._server_key.verify(signature, payload, ec.ECDSA(hashes.SHA256()))
-
-    def _parse_reply(self, body: bytes) -> tuple[RagHit, ...]:
-        """Проверяет форму ответа и не разрешает ссылки за пределами сервиса поиска."""
-        payload = json.loads(body.decode("utf-8"))
-        if not isinstance(payload, dict) or set(payload) != {"hits"}:
-            raise ValueError
-        hits = payload["hits"]
-        if not isinstance(hits, list) or len(hits) > MAX_RAG_HITS:
-            raise ValueError
-        return tuple(self._parse_hit(hit) for hit in hits)
-
-    def _parse_hit(self, hit: object) -> RagHit:
-        """Привязывает ссылку к идентификатору, версии и origin и редактирует ПДн/секреты."""
-        if not isinstance(hit, dict):
-            raise ValueError
-        path = _source_path(hit.get("document_id"), hit.get("version"))
-        if hit.get("source_url") != path:
-            raise ValueError
-        doc_id = str(hit["document_id"])
-        raw_title = hit.get("title")
-        raw_snippet = hit.get("snippet")
-        if not isinstance(raw_title, str) or not isinstance(raw_snippet, str):
-            raise ValueError
-        safe_title = redact_rag_text_safe(
-            raw_title,
-            privacy_engine=self._privacy_engine,
-            scope_id=doc_id,
-            max_length=160,
-        )
-        safe_snippet = redact_rag_text_safe(
-            raw_snippet,
-            privacy_engine=self._privacy_engine,
-            scope_id=doc_id,
-            max_length=600,
-        )
-        try:
-            return RagHit(
-                **(
-                    hit
-                    | {
-                        "title": safe_title,
-                        "snippet": safe_snippet,
-                        "source_url": f"{self._origin}{path}",
-                    }
-                )
-            )
-        except ValueError as exc:
-            raise ValueError(sanitize_exception_message(exc)) from None
-
-
-def _source_path(document_id: object, version: object) -> str:
-    """Составляет путь из положительного идентификатора и хеша версии."""
-    if (
-        not isinstance(document_id, str)
-        or re.fullmatch(r"[1-9][0-9]{0,18}", document_id) is None
-        or not isinstance(version, str)
-        or re.fullmatch(r"[0-9a-f]{64}", version) is None
-    ):
-        raise ValueError
-    return _SOURCE_PATH.format(document_id=document_id, version=version)

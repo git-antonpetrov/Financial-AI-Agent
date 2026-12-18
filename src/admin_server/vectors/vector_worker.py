@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import chromadb
@@ -24,7 +25,6 @@ except ImportError:
     from common.llm.client import sanitize_llm_error_text
     from common.logger import log_error, log_info, log_success, log_warning
     from common.production_secrets import reject_known_placeholder_secrets, strict_security_enabled
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from psycopg2.pool import SimpleConnectionPool
 from redis import Redis
 from redis.exceptions import ResponseError
@@ -126,8 +126,6 @@ POSTGRES_SSLMODE = os.getenv("POSTGRES_SSLMODE", "").strip()
 # Лимиты и Чанкинг
 CHUNK_BATCH_SIZE = int(os.getenv("CHUNK_BATCH_SIZE", "10"))
 CHUNK_SLEEP_SECONDS = int(os.getenv("CHUNK_SLEEP_SECONDS", "10"))
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1000"))
-CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "100"))
 
 # --- Инициализация клиентов ---
 log_info("Worker Init", "Инициализация клиентов...")
@@ -536,6 +534,19 @@ def process_task(task: dict):
             task_success = True
 
         elif action == "upsert":
+            if __package__:
+                from ..core.categories import validate_public
+                from ..core.structure import markdown
+            else:
+                from core.categories import validate_public
+                from core.structure import markdown
+
+            try:
+                validate_public(markdown_text)
+            except ValueError:
+                update_document_status(file_hash, agent, "error", "Материал не допускается в общий корпус")
+                return
+
             # 2. Парсинг и санитизация метаданных для ChromaDB
             raw_metadata = extract_metadata_from_markdown(markdown_text)
             if task.get("metadata") and isinstance(task.get("metadata"), dict):
@@ -560,30 +571,14 @@ def process_task(task: dict):
             if "system_name" not in metadata and task.get("system_name"):
                 metadata["system_name"] = str(task["system_name"])
 
-            # 3. Очистка старых векторов перед записью новых
-            try:
-                collection.delete(where={"short_name": short_name})
-                log_info(
-                    "ChromaDB",
-                    f"Удалены старые записи с short_name='{short_name}' из коллекции {collection_name} перед upsert",
-                )
-            except Exception as e:
-                log_warning("ChromaDB", f"Предупреждение при удалении старых векторов: {e}")
-
-            # 4. Нарезка на чанки
+            # 3. Нарезка на чанки
             clean_text = markdown_text
             if clean_text.startswith("---"):
                 parts = clean_text.split("---", 2)
                 if len(parts) >= 3:
                     clean_text = parts[2].strip()
 
-            splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
-            chunks = splitter.split_text(clean_text)
-            if not isinstance(chunks, list) or len(chunks) == 0:
-                if clean_text and clean_text.strip():
-                    chunks = [clean_text.strip()]
-                else:
-                    chunks = []
+            chunks = markdown(clean_text)
             log_info("Разбивка текста", f"Текст разбит на {len(chunks)} чанков.")
             if not chunks or len(chunks) == 0:
                 log_warning(
@@ -597,6 +592,16 @@ def process_task(task: dict):
                     "Документ не содержит текстовых данных",
                 )
                 return
+
+            # 4. Очистка старых векторов перед записью новых
+            try:
+                collection.delete(where={"short_name": short_name})
+                log_info(
+                    "ChromaDB",
+                    f"Удалены старые записи с short_name='{short_name}' из коллекции {collection_name} перед upsert",
+                )
+            except Exception as e:
+                log_warning("ChromaDB", f"Предупреждение при удалении старых векторов: {e}")
 
             # 5. Батчинг и векторизация с откатом при ошибках
             try:
@@ -718,52 +723,113 @@ def fetch_task_reliable() -> str | None:
     return redis_client.brpoplpush(QUEUE_NAME, PROCESSING_QUEUE_NAME, timeout=_QUEUE_WAIT_SECONDS)
 
 
+def _next_task(pending: str | None, owner) -> str | None:
+    """Завершает индексацию v2 прежде, чем запросить место для очереди первого поколения."""
+    if __package__ == "src.admin_server.vectors":
+        from ..core.document_slots import claim, finish, legacy_slot, supervise
+        from ..core.worker_store import connect, open_store
+        from .reindex import reindex
+    else:
+        from core.document_slots import claim, finish, legacy_slot, supervise
+        from core.worker_store import connect, open_store
+        from reindex import reindex
+
+    with closing(connect()) as session:
+        job = claim(session)
+        if job:
+            try:
+                with supervise(session, job, _record_progress), closing(connect()) as db:
+                    store = open_store(db, minio_client)
+                    with db, db.cursor() as cur:
+                        cur.execute(
+                            """SELECT 1 FROM document_registry.publications p
+                               JOIN document_registry.index_generations g USING (generation_id, revision_id)
+                               WHERE p.revision_id=%s AND g.result_id=%s""",
+                            (job.revision, job.result),
+                        )
+                        published = cur.fetchone()
+                    if not published:
+                        reindex(get_chroma_client(), store, job.revision, get_embeddings_google)
+            except Exception as error:
+                log_error("Индексация редакции", type(error).__name__)
+                finish(session, job, "retry")
+            else:
+                finish(session, job, "completed")
+            return pending
+        if owner is None:
+            time.sleep(1)
+            return None
+        if pending is not None:
+            with legacy_slot(session) as acquired:
+                if acquired:
+                    with supervise(owner, None, _record_progress):
+                        _process_message(pending)
+                    return None
+            time.sleep(1)
+            return pending
+    return fetch_task_reliable()
+
+
 def main() -> None:
     """Запускает обработку документов только при успешной аутентификации индексатора в Redis."""
     if redis_client is None:
         raise RuntimeError("Нет доступа к очереди Redis от имени vector_app.")
     init_resources()
     log_success("Запуск воркера", f"Воркер запущен и слушает Redis ({QUEUE_NAME})...")
-    recover_abandoned_tasks()
+    if __package__ == "src.admin_server.vectors":
+        from ..core.worker_store import connect
+    else:
+        from core.worker_store import connect
 
-    while True:
-        try:
-            # Атомарное получение задачи с помещением в PROCESSING_QUEUE_NAME
-            message_json = fetch_task_reliable()
-            _record_progress()
-            if not message_json:
-                continue
-
+    with closing(connect()) as owner:
+        active = False
+        pending = None
+        while True:
+            with owner, owner.cursor() as cur:
+                if active:
+                    cur.execute("SELECT 1")
+                else:
+                    cur.execute("SELECT pg_try_advisory_lock(127040764,1)")
+                    if cur.fetchone()[0]:
+                        recover_abandoned_tasks()
+                        active = True
             try:
-                task = json.loads(message_json)
-                process_task(task)
-            except json.JSONDecodeError as e:
-                log_error("Ошибка воркера", f"Некорректный JSON задачи: {e}")
+                pending = _next_task(pending,owner if active else None)
+                _record_progress()
             except Exception as e:
-                safe_error = sanitize_llm_error_text(e)
-                log_error(
-                    "Ошибка воркера",
-                    f"Необработанная ошибка при выполнении задачи: {safe_error}",
-                )
-                if "task" in locals() and isinstance(task, dict):
-                    update_document_status(
-                        task.get("file_hash"),
-                        task.get("agent"),
-                        "error",
-                        f"Unhandled worker error: {safe_error}",
-                    )
-            finally:
-                # Удаляет задачу из очереди только после завершения process_task.
-                try:
-                    redis_client.lrem(PROCESSING_QUEUE_NAME, 1, message_json)
-                except Exception as e:
-                    log_error(
-                        "Redis",
-                        f"Не удалось удалить задачу из {PROCESSING_QUEUE_NAME}: {e}",
-                    )
+                log_error("Ошибка воркера", f"Ошибка в главном цикле воркера: {sanitize_llm_error_text(e)}")
+                time.sleep(5)
+
+
+def _process_message(message_json: str) -> None:
+    """Подтверждает исходное сообщение после завершения обработки."""
+    try:
+        task = json.loads(message_json)
+        process_task(task)
+    except json.JSONDecodeError as e:
+        log_error("Ошибка воркера", f"Некорректный JSON задачи: {e}")
+    except Exception as e:
+        safe_error = sanitize_llm_error_text(e)
+        log_error(
+            "Ошибка воркера",
+            f"Необработанная ошибка при выполнении задачи: {safe_error}",
+        )
+        if "task" in locals() and isinstance(task, dict):
+            update_document_status(
+                task.get("file_hash"),
+                task.get("agent"),
+                "error",
+                f"Unhandled worker error: {safe_error}",
+            )
+    finally:
+        # Удаляет задачу из очереди только после завершения process_task.
+        try:
+            redis_client.lrem(PROCESSING_QUEUE_NAME, 1, message_json)
         except Exception as e:
-            log_error("Ошибка воркера", f"Ошибка в главном цикле воркера: {sanitize_llm_error_text(e)}")
-            time.sleep(5)
+            log_error(
+                "Redis",
+                f"Не удалось удалить задачу из {PROCESSING_QUEUE_NAME}: {e}",
+            )
 
 
 if __name__ == "__main__":

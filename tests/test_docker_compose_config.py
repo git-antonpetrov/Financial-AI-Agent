@@ -7,6 +7,44 @@ import pytest
 import yaml
 
 
+def test_knowledge_driver_isolation() -> None:
+    """Сверяет отдельные сети, сокеты и ключи двух драйверов знаний."""
+    config = yaml.safe_load(Path("docker-compose.yml").read_text(encoding="utf-8"))
+    services = config["services"]
+    assert config["networks"]["rag_driver_net"]["internal"]
+    assert services["connector-api"]["network_mode"] == "none"
+    assert services["rag-driver"]["networks"] == ["rag_driver_net"]
+    assert services["tavily-driver"]["networks"] == ["tavily_net"]
+    for name, service in services.items():
+        volumes = service.get("volumes", [])
+        assert ("rag_driver_net" in service.get("networks", [])) == (name in {"caddy", "rag-driver"})
+        assert ("tavily_net" in service.get("networks", [])) == (name == "tavily-driver")
+        assert ("TAVILY_API_KEY" in str(service.get("environment", []))) == (name == "tavily-driver")
+        assert any(str(v).startswith("rag_driver_certs:") for v in volumes) == (name in {"root-ca", "rag-driver"})
+        for provider in ("rag", "tavily"):
+            mounted = any(str(v).startswith(f"{provider}_driver_socket:") for v in volumes)
+            assert mounted == (name in {"connector-api", f"{provider}-driver"})
+
+
+def test_document_worker_isolation() -> None:
+    """Ограничивает воркер внутренней сетью, собственными ролями и временным диском."""
+    root = Path(__file__).resolve().parents[1]
+    services = yaml.safe_load((root / "docker-compose.yml").read_text("utf-8"))["services"]
+    worker = services["document-worker"]
+    assert worker["networks"] == ["data_net"]
+    assert worker["read_only"] and worker["cap_drop"] == ["ALL"]
+    assert worker["user"] == "10001:10001" and "ports" not in worker
+    assert all(volume.endswith(":ro") for volume in worker["volumes"])
+    assert "size=1g" in worker["tmpfs"][0]
+    assert worker["mem_limit"] == worker["memswap_limit"] == "3584m"
+    env = dict(item.split("=", 1) for item in worker["environment"])
+    assert env["POSTGRES_USER"] == "document_app"
+    assert env["MINIO_ACCESS_KEY"] == "document-worker"
+    assert "REDIS_DOCUMENT_PASSWORD" in env["REDIS_PASSWORD"]
+    assert not {"GOOGLE_APPLICATION_CREDENTIALS", "CHROMA_AUTH_TOKEN", "MINIO_ROOT_PASSWORD"}.intersection(env)
+    assert "user document_app reset on #%s ~document_jobs -@all" in services["redis"]["command"][-1]
+
+
 def test_storage_services_and_application_roles() -> None:
     """Проверяет изоляцию хранилищ и передачу только собственных паролей прикладным ролям."""
     root = Path(__file__).parent.parent
@@ -19,6 +57,10 @@ def test_storage_services_and_application_roles() -> None:
     assert postgres["networks"] == ["data_net", "runtime_pg_net"]
     assert postgres["environment"]["POSTGRES_DB"] == "admin_db"
     assert "./src/agent_runtime/shared/migrations:/runtime-migrations:ro" in postgres["volumes"]
+    assert "./src/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro" in (
+        postgres["volumes"]
+    )
+    assert services["chromadb"]["volumes"] == ["chroma_data:/data"]
     for setting in (
         "log_min_error_statement=panic", "log_statement=none",
         "log_parameter_max_length_on_error=0", "log_error_verbosity=terse",

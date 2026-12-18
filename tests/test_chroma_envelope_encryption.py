@@ -249,13 +249,9 @@ def test_vector_worker_stores_only_encrypted_chunks(monkeypatch: pytest.MonkeyPa
     chroma = MagicMock()
     mock_collection = chroma.get_or_create_collection.return_value
     monkeypatch.setattr(vector_worker, "chroma_client", chroma)
-    monkeypatch.setattr(vector_worker, "get_embeddings_google", MagicMock(return_value=[[0.1] * 768]))
+    embed = MagicMock(side_effect=lambda texts: [[0.1] * 768 for _ in texts])
+    monkeypatch.setattr(vector_worker, "get_embeddings_google", embed)
     monkeypatch.setattr(vector_worker, "update_document_status", MagicMock())
-    if isinstance(vector_worker.RecursiveCharacterTextSplitter, MagicMock):
-        splitter = MagicMock()
-        splitter.return_value.split_text.side_effect = lambda text: [text]
-        monkeypatch.setattr(vector_worker, "RecursiveCharacterTextSplitter", splitter)
-
     mock_resp = MagicMock()
     mock_resp.read.return_value = """---
 short_name: credit_policy
@@ -306,7 +302,16 @@ title: "Внутренняя кредитная политика банка"
 
     # 3. Проверяем, что результаты расшифровываются обратно
     decrypted_docs = [decrypt_chroma_chunk(d, key=test_key) for d in stored_docs]
-    assert any("необеспеченных кредитов" in d for d in decrypted_docs)
+    assert any("необеспеченных кредитов" in d and "Максимальные лимиты" in d for d in decrypted_docs)
+
+    mock_collection.reset_mock()
+    embed.reset_mock()
+    mock_resp.read.return_value += "Текущий баланс: 120 руб.".encode()
+    vector_worker.process_task(task)
+    embed.assert_not_called()
+    mock_collection.delete.assert_not_called()
+    mock_collection.add.assert_not_called()
+    assert vector_worker.update_document_status.call_args.args[2] == "error"
 
 
 def test_envelope_encryption_disabled_toggle():

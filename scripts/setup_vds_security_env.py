@@ -419,6 +419,9 @@ def setup_vds(
         "ADMIN_DB_PASSWORD": ("change_this_admin_db_password", lambda: secrets.token_hex(24)),
         "RUNTIME_DB_PASSWORD": ("change_this_runtime_db_password", lambda: secrets.token_hex(24)),
         "VECTOR_DB_PASSWORD": ("change_this_vector_db_password", lambda: secrets.token_hex(24)),
+        "DOCUMENT_DB_PASSWORD": ("change_this_document_db_password", lambda: secrets.token_hex(24)),
+        "REDIS_DOCUMENT_PASSWORD": ("change_this_redis_document_password", lambda: secrets.token_urlsafe(24)),
+        "DOCUMENT_MINIO_PASSWORD": ("change_this_document_minio_password", lambda: secrets.token_hex(24)),
         "REDIS_PASSWORD": ("change_this_redis_password", lambda: secrets.token_urlsafe(24)),
         "REDIS_VECTOR_PASSWORD": ("change_this_redis_vector_password", lambda: secrets.token_urlsafe(24)),
         "PGADMIN_DEFAULT_PASSWORD": ("change_this_pgadmin_password", lambda: secrets.token_urlsafe(24)),
@@ -426,7 +429,6 @@ def setup_vds(
         "MINIO_SECRET_KEY": ("minio_secret_key_placeholder", lambda: secrets.token_urlsafe(32)),
         "CHROMA_AUTH_TOKEN": ("chroma_token_secret_placeholder", lambda: secrets.token_urlsafe(24)),
         "PROXY_INTERNAL_SECRET": ("change_this_proxy_internal_secret", lambda: secrets.token_urlsafe(32)),
-        "CONTENTAI_PASSWORD": ("contentai_password", lambda: secrets.token_urlsafe(24)),
     }
 
     for key, (placeholder_val, gen_fn) in placeholders.items():

@@ -17,6 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Копирование общих библиотек и сервисного кода
 COPY --chown=appuser:appuser src/common /app/src/common
+COPY --chown=appuser:appuser src/document_processing /app/src/document_processing
 COPY --chown=appuser:appuser src/admin_server/core /app/core
 COPY --chown=appuser:appuser src/admin_server/fastapi /app
 COPY docs/security/docker-links.json /app/share/docker-links.json

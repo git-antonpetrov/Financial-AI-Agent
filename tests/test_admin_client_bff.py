@@ -1,7 +1,7 @@
 """
 Модуль всестороннего тестирования архитектуры Backend-for-Frontend (BFF) и клиента администратора.
 Проверяет:
-1. Изоляцию фронтенда от прямых сетевых вызовов и утечки JWT-токенов / паролей OCR (Zero-Trust).
+1. Изоляцию фронтенда от прямых сетевых вызовов и утечки JWT-токенов (Zero-Trust).
 2. Автономное функционирование RemoteAdminClient (сессии в RAM, авто-ротация Refresh Token, кэш).
 3. Интеграцию локальных эндпоинтов sidecar с защитой через X-Local-Secret и валидацию SSRF.
 """
@@ -110,6 +110,7 @@ def test_dashboard_requires_bound_session(route: str, expected: str) -> None:
     response = requests.Response()
     response.status_code = 200
     response._content = b'{"items":[]}'
+    response._content_consumed = True
     remote = main.remote_client
     with (
         patch.object(remote, "access_token", None),
@@ -134,6 +135,37 @@ def test_dashboard_requires_bound_session(route: str, expected: str) -> None:
         response._content = b"private detail"
         result = client.get(url)
         assert result.status_code == 403 and "private detail" not in result.text
+
+
+def test_document_limit_uses_bound_session() -> None:
+    """Проверяет валидацию, подтверждённое значение и запрет перенаправлений при записи."""
+    client = TestClient(main.app, headers={"X-Local-Secret": IPC_SECRET})
+    remote = main.remote_client
+    response = requests.Response()
+    response.status_code = 200
+    response._content = b'{"limit":2}'
+    response._content_consumed = True
+    url = "/api/local/documents/processing-limit"
+    with (
+        patch.object(remote, "_authenticated_server_url", "https://login.example"),
+        patch.object(remote, "server_url", "https://other.example"),
+        patch.object(remote, "access_token", "sample"),
+        patch.object(remote.session, "send", return_value=response) as send,
+    ):
+        for value in (True, 0, -1, 1.25, "2", 33):
+            assert client.post(url, json={"limit": value}).status_code == 422
+        send.assert_not_called()
+        assert client.post(url, json={"limit": 2}).json() == {"limit": 2}
+        request = send.call_args.args[0]
+        assert request.method == "PUT" and request.url == "https://login.example/api/documents/processing-limit"
+        assert json.loads(request.body) == {"limit": 2}
+        assert send.call_args.kwargs["allow_redirects"] is False
+        response.status_code = 403
+        assert client.post(url, json={"limit": 3}).status_code == 403
+        response.status_code = 302
+        assert client.get(url).status_code == 502
+        with pytest.raises(ValueError):
+            remote.document_request("POST", "/api/documents/processing-limit")
 
 
 def test_audit_status_filter_preserves_session_denial() -> None:
@@ -364,30 +396,6 @@ def test_remote_admin_client_session_expiration():
         assert client.refresh_token is None
 
 
-def test_remote_admin_client_contentai_caching():
-    """Проверяет кэширование учетных данных OCR Content AI в памяти Python-клиента."""
-    client = RemoteAdminClient(server_url="https://admin.bank.ru")
-    client.access_token = "valid_token"
-
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    mock_resp.json.return_value = {
-        "username": "ocr_user",
-        "password": "ocr_secret_password",
-        "api_uri": "https://contentai.bank.ru"
-    }
-
-    with patch.object(client, "request", return_value=mock_resp) as mock_req:
-        # Первый вызов делает запрос
-        cfg1 = client.get_contentai_config()
-        assert cfg1["username"] == "ocr_user"
-        mock_req.assert_called_once()
-
-        # Второй вызов возвращает из кэша без сетевого обращения
-        cfg2 = client.get_contentai_config()
-        assert cfg2["password"] == "ocr_secret_password"
-        mock_req.assert_called_once()
-
 
 def test_frontend_zero_trust_strict_static_analysis():
     """Проверяет, что только транспортный слой клиента обращается к локальному HTTP API."""
@@ -396,7 +404,7 @@ def test_frontend_zero_trust_strict_static_analysis():
     screens = "\n".join(
         path.read_text(encoding="utf-8") for path in native.glob("*.cs") if path.name != "LocalApi.cs"
     )
-    for forbidden in ("new HttpClient", "access_token", "refresh_token", "contentai_password", "/api/config/contentai"):
+    for forbidden in ("new HttpClient", "access_token", "refresh_token"):
         assert forbidden not in screens
     for endpoint in ("auth/login", "auth/status", "monitoring", "agent-requests", "process"):
         assert f"/api/local/{endpoint}" in screens
@@ -406,7 +414,11 @@ def test_frontend_zero_trust_strict_static_analysis():
     assert "/api/local/progress/" in transport
 
 
-@pytest.mark.parametrize(("filename", "saved_name"), [("reglament.pdf", "reglament.pdf"), ("Тарифы.pdf", "file.pdf")])
+@pytest.mark.parametrize(("filename", "saved_name"), [
+    ("reglament.pdf", "reglament.pdf"),
+    ("Тарифы банка.pdf", "Тарифы банка.pdf"),
+    ("../CON.pdf", "_CON.pdf"),
+])
 def test_bff_process_endpoint_injects_credentials(filename: str, saved_name: str, tmp_path: Path) -> None:
     """Проверяет подстановку реквизитов и сохранение расширения при передаче файла в pipeline."""
     import io
@@ -415,17 +427,11 @@ def test_bff_process_endpoint_injects_credentials(filename: str, saved_name: str
     # Настраиваем сессию в remote_client
     with patch.object(main.remote_client, "server_url", "https://localhost:8000"), \
          patch.object(main.remote_client, "access_token", "header.admin_token.sig"), \
-         patch.object(main.remote_client, "get_contentai_config", return_value={
-             "username": "ocr_sys",
-             "password": "ocr_password_vault",
-             "api_uri": "https://ocr.bank.internal"
-         }), \
          patch.object(main, "TEMP_DIR", str(tmp_path)), \
          patch.object(main.pipeline_executor, "submit") as submit, \
          patch.dict(main.job_queues), patch.dict(main.job_statuses), patch.dict(main.job_creation_times):
 
         dummy_file = io.BytesIO(b"%PDF-1.4 Mock document")
-        # Отправляем форму только с agent_name и file (без server_url, admin_token и паролей OCR)
         res = test_client.post(
             "/api/local/process",
             data={
@@ -444,12 +450,8 @@ def test_bff_process_endpoint_injects_credentials(filename: str, saved_name: str
         submit.assert_called_once()
         target, *args = submit.call_args.args
         assert target is main.run_pipeline
-        assert Path(args[1]) == tmp_path / f"{res.json()['job_id']}_{saved_name}"
-        # args: (job_id, file_path, agent_name, server_url, admin_token, contentai_username, contentai_password, ...)
+        assert Path(args[1]) == tmp_path / res.json()["job_id"] / saved_name
         assert args[2] == "digital"
         assert args[-1] == "Новая редакция"
         assert args[3] == "https://localhost:8000"
         assert args[4] == "header.admin_token.sig"
-        assert args[5] == "ocr_sys"
-        assert args[6] == "ocr_password_vault"
-        assert args[7] == "https://ocr.bank.internal"
