@@ -67,7 +67,8 @@ class DynamicRuntime:
     def available(self, client_id: str) -> dict[str, ExternalTool]:
         """Получает свежий каталог владельца для одного решения Supervisor."""
         try:
-            return self.gateway.available(client_id)
+            return {name: tool for name, tool in self.gateway.available(client_id).items()
+                    if tool.domain != "knowledge"}
         except (ExternalDenied, ExternalUncertain):
             return {}
 
@@ -155,6 +156,8 @@ class DynamicRuntime:
         allowed_tokens: tuple[str, ...], cancel_operation_id: str | None = None,
     ) -> dict[str, Any]:
         """Выполняет чтение или создаёт проект с точной версией каталога и параметрами."""
+        if tool.domain == "knowledge":
+            return _failure()
         operation_id = str(uuid4())
         client_id = principal.owner_client_id
         try:

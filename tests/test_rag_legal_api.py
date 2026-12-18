@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from src.agent_runtime.rag.http import _source_path
+from src.connectors.rag_driver import _source_path
 from tests.test_admin_rag_search import _SEARCH, _authorized_headers, _verify_receipt, rag_system  # noqa: F401
 
 

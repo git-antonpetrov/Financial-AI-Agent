@@ -59,6 +59,21 @@ def test_compose_bounds_gramine() -> None:
     assert runtime["healthcheck"]["test"] == ["CMD", "python", "/app/src/agent_runtime/probe.py"]
 
 
+def test_knowledge_driver_isolation() -> None:
+    """Ядру доступен сокет API, а секреты и каналы драйверов остаются за мостом."""
+    path = Path(__file__).resolve().parents[1] / "docker-compose.yml"
+    services = yaml.safe_load(path.read_bytes())["services"]
+    runtime = services["agent-runtime"]
+    volumes = {mount.split(":")[0] for mount in runtime["volumes"]}
+    assert "connector_api_socket:/app/connectors/api:ro" in runtime["volumes"]
+    assert "agent_runtime_rag_certs:/app/certs:ro" in runtime["volumes"]
+    assert "TAVILY_API_KEY" not in {item.split("=")[0] for item in runtime["environment"]}
+    for name in ("rag-driver", "tavily-driver"):
+        driver = services[name]
+        assert volumes.isdisjoint(mount.split(":")[0] for mount in driver["volumes"])
+        assert set(runtime["networks"]).isdisjoint(driver["networks"])
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Проверка реальных UID и режимов Linux.")
 def test_key_preflight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет права ключей до запуска виртуальной файловой системы LibOS."""

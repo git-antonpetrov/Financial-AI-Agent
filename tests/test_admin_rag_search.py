@@ -115,7 +115,8 @@ def rag_system(monkeypatch):
     ).decode()
     monkeypatch.setattr(security.settings, "PUBLIC_KEY", public_pem)
     monkeypatch.setenv("PROXY_INTERNAL_SECRET", "synthetic-test-proxy")
-    monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", certificate.fingerprint(hashes.SHA256()).hex())
+    monkeypatch.setenv("RAG_DRIVER_CERT_SHA256", certificate.fingerprint(hashes.SHA256()).hex())
+    monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", "1" * 64)
     monkeypatch.setattr("src.common.crl.client_serial_is_revoked", lambda serial: False)
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     models.AgentRequest.__table__.create(engine)
@@ -212,6 +213,11 @@ def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkey
         running=0, processed=0, errors=0, average_ms=None, subgraphs=[],
     )).encode()
     headers, canonical = _authorized_headers(cert, key, "POST", REPORT_PATH, body)
+    assert client.post(REPORT_PATH, content=body, headers=headers).status_code == 403
+    monkeypatch.setenv("RAG_DRIVER_CERT_SHA256", "2" * 64)
+    monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", cert.fingerprint(hashes.SHA256()).hex())
+    rejected, _ = _authorized_headers(cert, key, "POST", _SEARCH, _BODY)
+    assert client.post(_SEARCH, content=_BODY, headers=rejected).status_code == 403
     assert client.post(REPORT_PATH, content=body+b" ", headers=headers).status_code == 403
     assert observe() == absent
     response = client.post(REPORT_PATH, content=body, headers=headers)
@@ -232,9 +238,11 @@ def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkey
     assert observe() == absent
 
 
-def test_signed_topic_only_deduplicates_pending(rag_system):
+def test_signed_topic_only_deduplicates_pending(rag_system, monkeypatch):
     """Проверяет ограничение тем, подписанную квитанцию и повтор при потере ответа."""
     client, engine, models, cert, key, signer, _ = rag_system
+    monkeypatch.setenv("RAG_DRIVER_CERT_SHA256", "2" * 64)
+    monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", cert.fingerprint(hashes.SHA256()).hex())
     for topic, status in (("private", 422), ("115-ФЗ", 200), ("115-ФЗ", 200)):
         body = json.dumps({"topic": topic}).encode()
         headers, canonical = _authorized_headers(cert, key, "POST", REQUEST_PATH, body)

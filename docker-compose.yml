@@ -1,11 +1,10 @@
-x-connector: &connector
+x-driver: &driver
   profiles: ["connectors"]
   build:
     context: .
     dockerfile: src/connectors/Dockerfile
   user: "10001:10001"
   read_only: true
-  network_mode: none
   cap_drop: ["ALL"]
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
@@ -17,6 +16,10 @@ x-connector: &connector
     interval: 15s
     timeout: 5s
     retries: 3
+
+x-connector: &connector
+  <<: *driver
+  network_mode: none
 
 services:
 
@@ -37,6 +40,7 @@ services:
       - REDIS_CERTS_DIR=/export/redis_certs
       - MINIO_CERTS_DIR=/export/minio_certs
       - CADDY_INTERNAL_CERTS_DIR=/export/caddy_internal_certs
+      - RAG_DRIVER_CERTS_DIR=/export/rag_driver_certs
       - AGENT_RUNTIME_CERTS_DIR=/export/agent_runtime_certs
       - LEGACY_RUNTIME_CERTS_DIR=/legacy-runtime
       - ISOLATE_ADMIN_CLIENT_KEY=true
@@ -56,6 +60,7 @@ services:
       - redis_certs:/export/redis_certs
       - minio_certs:/export/minio_certs
       - caddy_internal_certs:/export/caddy_internal_certs
+      - rag_driver_certs:/export/rag_driver_certs
       - agent_runtime_rag_certs:/export/agent_runtime_certs
       - agent_runtime_certs:/legacy-runtime:ro
     networks:
@@ -645,6 +650,11 @@ services:
         aliases:
           - caddy-backend
           - admin-server.internal
+      rag_driver_net:
+        ipv4_address: 10.90.60.10
+        gw_priority: 0
+        aliases:
+          - admin-server.internal
       agent_runtime_net:
         ipv4_address: 10.90.40.10
         gw_priority: 0
@@ -661,6 +671,36 @@ services:
     cpus: 1.0
     pids_limit: 100
 
+  rag-driver:
+    <<: *driver
+    command: ["python", "-m", "src.connectors.knowledge", "rag"]
+    depends_on:
+      root-ca:
+        condition: service_completed_successfully
+    networks: [rag_driver_net]
+    environment:
+      - CONNECTOR_KIND=rag
+      - CONNECTOR_SOCKET=/app/run/rag.sock
+      - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
+    volumes:
+      - rag_driver_socket:/app/run
+      - rag_driver_certs:/app/certs:ro
+      - ./.secrets/connectors/api:/app/catalog:ro
+
+  tavily-driver:
+    <<: *driver
+    profiles: ["web"]
+    command: ["python", "-m", "src.connectors.knowledge", "tavily"]
+    networks: [tavily_net]
+    environment:
+      - CONNECTOR_KIND=tavily
+      - CONNECTOR_SOCKET=/app/run/tavily.sock
+      - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
+      - TAVILY_API_KEY=${TAVILY_API_KEY:-}
+    volumes:
+      - tavily_driver_socket:/app/run
+      - ./.secrets/connectors/api:/app/catalog:ro
+
   connector-api:
     <<: *connector
     environment:
@@ -668,6 +708,8 @@ services:
       - AGENT_RUNTIME_CONNECTOR_KEY=${AGENT_RUNTIME_CONNECTOR_KEY:-}
     volumes:
       - connector_api_socket:/app/run
+      - rag_driver_socket:/app/rag:ro
+      - tavily_driver_socket:/app/tavily:ro
       - connector_api_drivers:/app/drivers:ro
       - ./.secrets/connectors/api:/app/catalog:ro
 
@@ -844,6 +886,15 @@ networks:
       config:
         - subnet: 10.90.40.0/24
           gateway: 10.90.40.1
+  rag_driver_net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.90.60.0/24
+          gateway: 10.90.60.1
+  tavily_net:
+    driver: bridge
   vertex_net:
     driver: bridge
 
@@ -863,6 +914,9 @@ volumes:
   caddy_internal_certs:
   agent_runtime_certs:
   agent_runtime_rag_certs:
+  rag_driver_certs:
+  rag_driver_socket:
+  tavily_driver_socket:
   postgres_data:
   pgadmin_data:
   caddy_data:

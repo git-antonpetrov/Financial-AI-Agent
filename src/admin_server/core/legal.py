@@ -34,6 +34,7 @@ class Hit:
     path: str = ""
     page: int | None = None
     locator: str = ""
+    revision_date: date | None = None
 
 
 def _id(key: Key) -> str:
@@ -185,9 +186,9 @@ WITH facts AS (
         AND e.provision IS NULL AND e.starts<=s.valid_to AND e.ends>%(day)s))
     ORDER BY s.act_id,g.ordinal DESC
 ), available AS (
-    SELECT act_id,revision_id,ready_id,alias,generation_id,valid_from FROM published
+    SELECT act_id,revision_id,ready_id,alias,generation_id,valid_from,edition_date FROM published
     UNION ALL
-    SELECT NULL,s.revision_id,s.generation_id,s.alias,s.generation_id,NULL
+    SELECT NULL,s.revision_id,s.generation_id,s.alias,s.generation_id,NULL,s.edition_date
     FROM facts s
     JOIN document_registry.source_profiles c USING(generation_id)
     JOIN document_registry.publications pub USING(revision_id,generation_id)
@@ -199,7 +200,7 @@ _APPLICABLE = (
     _PUBLISHED
     + """
 SELECT coalesce(p.act_id,p.revision_id),p.revision_id,p.ready_id,p.alias,f.position,f.encrypted_text,
-       f.encrypted_context
+       f.encrypted_context,p.edition_date
 FROM available p JOIN document_registry.legal_fragments f ON f.generation_id=p.ready_id
 WHERE NOT EXISTS (
     SELECT FROM effects e WHERE e.target_id=p.act_id
@@ -253,12 +254,14 @@ def generations(db: connection, as_of: date, category: str | None) -> list[str]:
 
 def _hit(key: bytes, row: tuple) -> Hit:
     """Восстанавливает адрес и страницу, включая прежние поколения без поля страницы."""
-    act, rev, gen, alias, pos, data, context = row
+    act, rev, gen, alias, pos, data, context, edition = row
     path, locator, page = "", "", None
     if context:
         path, locator, _, *extra = json.loads(_decrypt(key, str(gen), pos, context, "context"))
         page = extra[0] if extra else None
-    return Hit(str(act), str(rev), str(gen), alias, _decrypt(key, str(gen), pos, data), pos, path, page, locator)
+    return Hit(
+        str(act), str(rev), str(gen), alias, _decrypt(key, str(gen), pos, data), pos, path, page, locator, edition
+    )
 
 
 def search(db: connection, key: bytes, query: str, as_of: date, *, category: str | None = None) -> list[Hit] | None:
@@ -317,6 +320,46 @@ def candidates(
         return [_hit(key, row) for row in cur]
 
 
+def related(
+    db: connection, key: bytes, revision: str, generation: str, day: date, position: int, operation: str,
+) -> list[tuple[Hit, date]]:
+    """Перепроверяет опорный фрагмент и каждую связь на дату её применения."""
+    with db, db.cursor() as cur:
+        params = dict(day=day, rev=revision, gen=generation, pos=position)
+        anchor = " AND p.revision_id=%(rev)s AND p.ready_id=%(gen)s"
+        cur.execute(_APPLICABLE + anchor + " AND f.position=%(pos)s", params)
+        row = cur.fetchone()
+        if not row:
+            return []
+        if operation == "rag_relations":
+            context = row[6]
+            if not context:
+                return []
+            links = json.loads(_decrypt(key, generation, position, context, "context"))[2]
+            cur.execute(
+                _APPLICABLE + anchor + " AND f.position=ANY(%(links)s) ORDER BY f.position LIMIT 5",
+                dict(params, links=[link for link in links[:256] if link != position]),
+            )
+            return [(_hit(key, item), day) for item in cur]
+        cur.execute(
+            _PUBLISHED + """
+            SELECT DISTINCT s.valid_from FROM facts s
+            JOIN document_registry.publications pub USING(revision_id,generation_id)
+            WHERE s.act_id=%(act)s AND s.valid_from<=%(day)s
+            ORDER BY s.valid_from DESC LIMIT 5""",
+            dict(day=day, act=row[0]),
+        )
+        editions = []
+        for (start,) in cur.fetchall():
+            cur.execute(
+                _APPLICABLE + " AND p.act_id=%(act)s AND p.valid_from=%(day)s ORDER BY f.position LIMIT 1",
+                dict(day=start, act=row[0]),
+            )
+            if item := cur.fetchone():
+                editions.append((_hit(key, item), start))
+        return editions
+
+
 def read(
     db: connection,
     key: bytes,
@@ -347,7 +390,7 @@ def read(
                 dict(day=as_of, rev=revision_id, gen=generation_id, positions=frontier),
             )
             linked = {}
-            for _, _, gen, alias, pos, data, context in cur:
+            for _, _, gen, alias, pos, data, context, _ in cur:
                 text = _decrypt(key, str(gen), pos, data)
                 if context:
                     path, locator, links, *_ = json.loads(_decrypt(key, str(gen), pos, context, "context"))
@@ -388,7 +431,7 @@ def _whole_source(db: connection, key: bytes, revision: str, generation: str, da
             _APPLICABLE + " AND p.revision_id=%(rev)s AND p.ready_id=%(gen)s ORDER BY f.position",
             dict(day=day, rev=revision, gen=generation),
         )
-        for _, _, gen, _, pos, data, _ in cur:
+        for _, _, gen, _, pos, data, _, _ in cur:
             text = _decrypt(key, str(gen), pos, data)
             encoded = text.encode()
             if len(encoded) > remaining:
