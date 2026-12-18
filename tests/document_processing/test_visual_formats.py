@@ -6,8 +6,8 @@ from pathlib import Path
 from PIL import Image
 import pytest
 
-from src.document_processing import extract_file, read_artifact
-from src.document_processing import visual_formats as visual
+from src.admin.document_processing import extract_file, read_artifact
+from src.admin.document_processing import visual_formats as visual
 
 
 def _read(path: Path):

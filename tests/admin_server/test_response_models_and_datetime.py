@@ -12,14 +12,14 @@ def test_admin_server_response_models():
             sys.modules[mod] = MagicMock()
 
     import os
-    admin_dir = os.path.abspath("src/admin_server")
-    fastapi_dir = os.path.abspath("src/admin_server/fastapi")
+    admin_dir = os.path.abspath("src/admin/server")
+    fastapi_dir = os.path.abspath("src/admin/server/fastapi")
     if admin_dir not in sys.path:
         sys.path.insert(0, admin_dir)
     if fastapi_dir not in sys.path:
         sys.path.insert(0, fastapi_dir)
 
-    from src.admin_server.fastapi.server import app
+    from src.admin.server.fastapi.server import app
 
     routes = {}
     for route in app.routes:

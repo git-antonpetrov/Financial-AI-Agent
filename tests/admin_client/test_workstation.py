@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from src.admin_client.backend import workstation as ws
+from src.admin.client.backend import workstation as ws
 
 
 def test_choice(tmp_path: Path):
@@ -68,7 +68,7 @@ def test_slot_across_processes(tmp_path):
     code = """
 import os,sys
 from pathlib import Path
-from src.admin_client.backend import workstation
+from src.admin.client.backend import workstation
 try:
     with workstation.slot(Path(sys.argv[1])):
         os._exit(0)

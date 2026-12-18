@@ -27,8 +27,8 @@ for mod in ["redis", "minio", "litellm", "asyncpg"]:
         sys.modules[mod] = MagicMock()
 
 # Настройка путей
-sys.path.insert(0, os.path.abspath("src/admin_server"))
-sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
+sys.path.insert(0, os.path.abspath("src/admin/server"))
+sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
 
 import security
 from security import (

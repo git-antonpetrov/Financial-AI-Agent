@@ -16,9 +16,9 @@ from unittest.mock import MagicMock, patch
 # Предварительный импорт fastapi до модификаций sys.path
 
 # Настройка путей для импорта
-sys.path.insert(0, os.path.abspath("src/admin_server"))
-sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
-sys.path.insert(0, os.path.abspath("src/admin_server/vectors"))
+sys.path.insert(0, os.path.abspath("src/admin/server"))
+sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
+sys.path.insert(0, os.path.abspath("src/admin/server/vectors"))
 
 # Обязательные переменные окружения для тестов
 os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
@@ -339,7 +339,7 @@ def test_upload_document_passes_minio_sse(pki_test_dir: Path) -> None:
     ca_cert = x509.load_pem_x509_certificate(ca_pem.encode("utf-8"))
     set_trusted_root_ca(ca_pem)
     try:
-        from src.admin_server.fastapi import security as sec_pkg
+        from src.admin.server.fastapi import security as sec_pkg
         sec_pkg.set_trusted_root_ca(ca_pem)
     except Exception:
         pass
@@ -397,7 +397,7 @@ def test_upload_document_passes_minio_sse(pki_test_dir: Path) -> None:
     try:
         from db.database import get_db
     except ImportError:
-        from src.admin_server.fastapi.db.database import get_db
+        from src.admin.server.fastapi.db.database import get_db
 
     class MockUploadDbSession:
         def __init__(self):
@@ -426,7 +426,7 @@ def test_upload_document_passes_minio_sse(pki_test_dir: Path) -> None:
     app.dependency_overrides[get_db] = lambda: MockUploadDbSession()
 
     try:
-        rag_mod = sys.modules.get("routers.rag_documents") or sys.modules.get("src.admin_server.fastapi.routers.rag_documents")
+        rag_mod = sys.modules.get("routers.rag_documents") or sys.modules.get("src.admin.server.fastapi.routers.rag_documents")
         with patch.object(rag_mod, "get_minio_sse", return_value=mock_sse_obj):
             client = TestClient(app)
             response = client.post("/api/v1/rag/documents", content=body_bytes, headers=headers)

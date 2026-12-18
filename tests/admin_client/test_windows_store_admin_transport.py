@@ -13,10 +13,10 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 import pytest
 import requests
 
-from src.admin_client.backend.core.crypto import windows_enrollment as enrollment
-from src.admin_client.backend.core.crypto import windows_mtls as mtls
-from src.admin_client.backend.core.crypto import signer as client_signer
-from src.admin_client.backend.core.crypto.windows_enrollment import EnrollmentError, WindowsIdentity
+from src.admin.client.backend.core.crypto import windows_enrollment as enrollment
+from src.admin.client.backend.core.crypto import windows_mtls as mtls
+from src.admin.client.backend.core.crypto import signer as client_signer
+from src.admin.client.backend.core.crypto.windows_enrollment import EnrollmentError, WindowsIdentity
 
 
 @pytest.fixture

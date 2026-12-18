@@ -457,7 +457,7 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
     ) == "File snapshot.py, line 42"
     assert log_details.log_detail(
         "admin-server",
-        b'  File "/app/src/admin_server/fastapi/routers/rag_documents.py", line 512, in submit',
+        b'  File "/app/src/admin/server/fastapi/routers/rag_documents.py", line 512, in submit',
     ) == "File rag_documents.py, line 512"
     assert log_details.log_detail(
         "admin-server",

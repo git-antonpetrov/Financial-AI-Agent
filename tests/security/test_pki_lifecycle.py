@@ -23,8 +23,8 @@ for mod in ["minio", "litellm", "asyncpg", "chromadb", "psycopg2"]:
 
 # Пути
 sys.path.insert(0, os.path.abspath("src/pki"))
-sys.path.insert(0, os.path.abspath("src/admin_server"))
-sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
+sys.path.insert(0, os.path.abspath("src/admin/server"))
+sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
 
 from src.pki.bootstrap_pki import (
     LOCAL_ADMIN_DNS_NAME,

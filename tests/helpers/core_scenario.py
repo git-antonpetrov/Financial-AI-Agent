@@ -22,7 +22,7 @@ import hashlib, os, sys, psycopg2
 from uuid import uuid4
 from core.legal import stage
 from core.registry import Artifact, Registry
-from src.document_processing import Block, Result, Stage
+from src.admin.document_processing import Block, Result, Stage
 
 doc, revision = sys.argv[1:]
 content = sys.stdin.buffer.read()

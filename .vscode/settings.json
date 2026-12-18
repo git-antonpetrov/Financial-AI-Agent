@@ -8,17 +8,17 @@
   "python.analysis.extraPaths": [
     "${workspaceFolder}",
     "${workspaceFolder}/src",
-    "${workspaceFolder}/src/admin_server/fastapi",
-    "${workspaceFolder}/src/admin_server",
-    "${workspaceFolder}/src/admin_client/backend",
+    "${workspaceFolder}/src/admin/server/fastapi",
+    "${workspaceFolder}/src/admin/server",
+    "${workspaceFolder}/src/admin/client/backend",
     "${workspaceFolder}/src/pki"
   ],
   "python.autoComplete.extraPaths": [
     "${workspaceFolder}",
     "${workspaceFolder}/src",
-    "${workspaceFolder}/src/admin_server/fastapi",
-    "${workspaceFolder}/src/admin_server",
-    "${workspaceFolder}/src/admin_client/backend",
+    "${workspaceFolder}/src/admin/server/fastapi",
+    "${workspaceFolder}/src/admin/server",
+    "${workspaceFolder}/src/admin/client/backend",
     "${workspaceFolder}/src/pki"
   ],
   "python.analysis.diagnosticSeverityOverrides": {

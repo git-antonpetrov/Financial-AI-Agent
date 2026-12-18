@@ -6,7 +6,7 @@ import sys
 from time import perf_counter_ns
 from typing import NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/admin_server/core"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/admin/server/core"))
 from rerank import rerank  # noqa: E402
 
 

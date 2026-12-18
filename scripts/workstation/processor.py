@@ -18,7 +18,7 @@ os.environ["DOCUMENT_POI_HOME"] = str(ROOT / "poi")
 
 def benchmark() -> bool:
     """Проверяет скан, структуру таблицы и исправление, включая фактическую загрузку весов."""
-    from src.document_processing import extract_file, read_artifact
+    from src.admin.document_processing import extract_file, read_artifact
 
     with TemporaryDirectory() as temp:
         root = Path(temp)
@@ -48,7 +48,7 @@ def benchmark() -> bool:
 
 def main() -> None:
     """Результат пишется только в указанный файл рабочей станции."""
-    from src.document_processing import extract_file
+    from src.admin.document_processing import extract_file
 
     source, destination = sys.argv[1:]
     if source == "--benchmark":

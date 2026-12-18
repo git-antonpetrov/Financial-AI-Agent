@@ -113,14 +113,14 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
     import requests
     from routers import document_upload
     from server import app
-    from src.admin_client.backend.core.crypto.signer import ZeroTrustClientSigner
-    from src.admin_client.backend.document_upload import UploadClient
-    from src.admin_server.core.document_store import DocumentStore
-    from src.admin_server.core.registry import Registry
-    from src.admin_server.core.document_slots import candidate, claim, finish
-    from src.admin_server.core.uploads import materialize
-    from src.document_processing import Block, Document, Page, Result, Stage, write_artifact
-    from src.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION
+    from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
+    from src.admin.client.backend.document_upload import UploadClient
+    from src.admin.server.core.document_store import DocumentStore
+    from src.admin.server.core.registry import Registry
+    from src.admin.server.core.document_slots import candidate, claim, finish
+    from src.admin.server.core.uploads import materialize
+    from src.admin.document_processing import Block, Document, Page, Result, Stage, write_artifact
+    from src.admin.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION
     from tests.helpers.pdf_sample import sample_pdf
 
     api = TestClient(app, base_url="https://testserver")

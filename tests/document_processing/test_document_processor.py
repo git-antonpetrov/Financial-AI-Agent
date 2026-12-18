@@ -9,10 +9,10 @@ from uuid import uuid4
 
 import pytest
 
-from src.admin_server.core import document_processor as processor
-from src.admin_server.core.document_store import DocumentStore
-from src.admin_server.core.registry import Artifact, Registry, Revision
-from src.document_processing import Block, Document, Result, Stage, write_artifact
+from src.admin.server.core import document_processor as processor
+from src.admin.server.core.document_store import DocumentStore
+from src.admin.server.core.registry import Artifact, Registry, Revision
+from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
 
 
 def _report(status: str = "completed") -> Result:

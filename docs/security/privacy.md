@@ -20,7 +20,7 @@
 
 - Модуль **Wallet**, пользовательский сервер и база данных пользовательских профилей, хранилища паролей банковских счетов и передача кодов 2FA / браузерных сессий в текущую поставку не входят.
 - В составе API модуль работает в [Gramine Direct](../architecture/gramine.md). Аппаратная аттестация Intel SGX пока не подключена.
-- Административные маршруты [`src/admin_server/fastapi/server.py`](../../src/admin_server/fastapi/server.py) (`/api/llm/analyze`, `/api/llm/find_repealed`) и воркер векторизации [`src/admin_server/vectors/vector_worker.py`](../../src/admin_server/vectors/vector_worker.py) (`get_embeddings_google`) обращаются к LLM и эмбеддингам напрямую вне `src/agent_runtime/` и модулем `privacy` не перехватываются.
+- Административные маршруты [`src/admin/server/fastapi/server.py`](../../src/admin/server/fastapi/server.py) (`/api/llm/analyze`, `/api/llm/find_repealed`) и воркер векторизации [`src/admin/server/vectors/vector_worker.py`](../../src/admin/server/vectors/vector_worker.py) (`get_embeddings_google`) обращаются к LLM и эмбеддингам напрямую вне `src/agent_runtime/` и модулем `privacy` не перехватываются.
 
 ---
 

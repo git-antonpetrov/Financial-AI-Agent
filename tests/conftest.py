@@ -226,7 +226,7 @@ def setup_test_crypto_environment():
         if "security" in sys.modules:
             sys.modules["security"].set_trusted_root_ca(_ca_cert_pem)
             sys.modules["security"].clear_admin_nonces_cache()
-        from src.admin_server.fastapi.security import set_trusted_root_ca, clear_admin_nonces_cache
+        from src.admin.server.fastapi.security import set_trusted_root_ca, clear_admin_nonces_cache
         set_trusted_root_ca(_ca_cert_pem)
         clear_admin_nonces_cache()
     except Exception:
@@ -240,8 +240,8 @@ def setup_test_fastapi_db():
     from pathlib import Path
     from unittest.mock import MagicMock
     repo_root = Path(__file__).resolve().parent.parent
-    p1 = str(repo_root / "src" / "admin_server")
-    p2 = str(repo_root / "src" / "admin_server" / "fastapi")
+    p1 = str(repo_root / "src" / "admin" / "server")
+    p2 = str(repo_root / "src" / "admin" / "server" / "fastapi")
     if p1 not in sys.path:
         sys.path.append(p1)
     if p2 not in sys.path:
@@ -268,7 +268,7 @@ def setup_test_fastapi_db():
         except Exception:
             pass
         try:
-            from src.admin_server.fastapi import server as srv_pkg
+            from src.admin.server.fastapi import server as srv_pkg
             if hasattr(srv_pkg, "app") and srv_pkg.app not in apps:
                 apps.append(srv_pkg.app)
         except Exception:
@@ -277,11 +277,11 @@ def setup_test_fastapi_db():
         all_get_dbs = set()
         for mod_name in [
             "db.database",
-            "src.admin_server.fastapi.db.database",
+            "src.admin.server.fastapi.db.database",
             "server",
-            "src.admin_server.fastapi.server",
+            "src.admin.server.fastapi.server",
             "routers.rag_documents",
-            "src.admin_server.fastapi.routers.rag_documents",
+            "src.admin.server.fastapi.routers.rag_documents",
         ]:
             try:
                 mod = sys.modules.get(mod_name)
@@ -345,9 +345,9 @@ def setup_test_fastapi_db():
 
         for mod_name in [
             "server",
-            "src.admin_server.fastapi.server",
+            "src.admin.server.fastapi.server",
             "db.database",
-            "src.admin_server.fastapi.db.database",
+            "src.admin.server.fastapi.db.database",
         ]:
             mod = sys.modules.get(mod_name)
             if mod:

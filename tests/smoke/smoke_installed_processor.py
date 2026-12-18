@@ -6,8 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from src.admin_client.backend.workstation import run
-from src.document_processing import read_artifact
+from src.admin.client.backend.workstation import run
+from src.admin.document_processing import read_artifact
 
 
 def check(processor: Path, weights: Path) -> None:

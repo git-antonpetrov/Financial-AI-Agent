@@ -12,15 +12,15 @@ from uuid import uuid4
 import chromadb
 import pytest
 
-from src.admin_client.backend.core.crypto.signer import ZeroTrustClientSigner
-from src.admin_server.core.document_slots import claim, finish
-from src.admin_server.core.document_store import DocumentStore
-from src.admin_server.core.registry import Registry
-from src.admin_server.core.uploads import materialize
-from src.admin_server.vectors.reindex import reindex
-from src.document_processing import Block, Document, Result, Stage, write_artifact
-from src.document_processing.tables import Cell, Table
-from src.document_processing.upload import PIPELINE_VERSION, SIGNATURE_PREFIX, UPLOAD_PATH, Request
+from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
+from src.admin.server.core.document_slots import claim, finish
+from src.admin.server.core.document_store import DocumentStore
+from src.admin.server.core.registry import Registry
+from src.admin.server.core.uploads import materialize
+from src.admin.server.vectors.reindex import reindex
+from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
+from src.admin.document_processing.tables import Cell, Table
+from src.admin.document_processing.upload import PIPELINE_VERSION, SIGNATURE_PREFIX, UPLOAD_PATH, Request
 from tests.admin_server.test_admin_mtls_and_rag import client_keypair, client_x509_cert, root_ca_fixture  # noqa: F401
 from tests.admin_server.test_admin_rag_search import _SEARCH, _authorized_headers, _verify_receipt, rag_system  # noqa: F401
 from tests.document_processing.test_document_registry import registries, registry_sessions  # noqa: F401
@@ -47,7 +47,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
         mode="software", key_pem=client_keypair[1], cert_pem=client_x509_cert[1], ca_cert_pem=root_ca_fixture[2]
     )
     chroma = chromadb.EphemeralClient()
-    semantic = import_module("core.semantic" if api.__package__ == "routers" else "src.admin_server.core.semantic")
+    semantic = import_module("core.semantic" if api.__package__ == "routers" else "src.admin.server.core.semantic")
     # EphemeralClient разделяет хранилище в процессе. Каждой временной PostgreSQL
     # нужен собственный ANN, иначе HNSW строит граф по данным предыдущих тестов.
     index = "test-" + uuid4().hex
@@ -440,7 +440,7 @@ def test_registry_dashboard(legal_api, registry_sessions, queue, monkeypatch):  
         assert client.get(path + "/status").json()["stage"] == "ocr"
 
     # Неудавшаяся индексация нового результата не должна подменять данные публикации.
-    from src.admin_server.core.legal import stage
+    from src.admin.server.core.legal import stage
     from tests.document_processing.test_document_registry import _save
 
     admin, vector = Registry(sessions[0], key), Registry(sessions[1], key)

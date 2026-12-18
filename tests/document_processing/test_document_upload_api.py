@@ -9,8 +9,8 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from src.admin_client.backend.core.crypto.signer import ZeroTrustClientSigner
-from src.document_processing.upload import MAX_BODY, SIGNATURE_PREFIX, UPLOAD_PATH
+from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
+from src.admin.document_processing.upload import MAX_BODY, SIGNATURE_PREFIX, UPLOAD_PATH
 from tests.admin_server.test_admin_mtls_and_rag import (  # noqa: F401
     app,
     clean_test_state,

@@ -57,7 +57,7 @@ def test_storage_services_and_application_roles() -> None:
     assert postgres["networks"] == ["data_net", "runtime_pg_net"]
     assert postgres["environment"]["POSTGRES_DB"] == "admin_db"
     assert "./src/agent_runtime/shared/migrations:/runtime-migrations:ro" in postgres["volumes"]
-    assert "./src/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro" in (
+    assert "./src/infra/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro" in (
         postgres["volumes"]
     )
     assert services["chromadb"]["volumes"] == ["chroma_data:/data"]
@@ -227,7 +227,7 @@ def test_docker_compose_isolated_networks():
     assert set(gateway["networks"]) == {"vertex_net", "agent_runtime_net"}
     assert not gateway.get("ports") and not gateway.get("env_file")
     assert set(gateway["environment"]) == {"VERTEX_LOCATION"}
-    assert gateway["volumes"] == ["./src/vertex_egress/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    assert gateway["volumes"] == ["./src/infra/vertex_egress/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
     assert gateway["read_only"] and gateway["cap_drop"] == ["ALL"]
     assert not gateway.get("privileged")
     runtime = services["agent-runtime"]

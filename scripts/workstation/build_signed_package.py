@@ -10,9 +10,9 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from PIL import Image, ImageDraw, ImageFont
 
-from src.document_processing.correction_models import QWEN_MODELS, SAGE_FILES, verify
-from src.document_processing.model_packages import target
-from src.document_processing.ocr_models import verify_models
+from src.admin.document_processing.correction_models import QWEN_MODELS, SAGE_FILES, verify
+from src.admin.document_processing.model_packages import target
+from src.admin.document_processing.ocr_models import verify_models
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -62,13 +62,16 @@ def build(
     verify(correction / "qwen.gguf", QWEN_MODELS[model][2])
     for name, digest in SAGE_FILES.items():
         verify(correction / "sage" / name, digest)
-    files = {"processor.py": ROOT / "scripts/workstation/processor.py"}
+    files = {
+        "processor.py": ROOT / "scripts/workstation/processor.py",
+        "src/admin/__init__.py": ROOT / "src/admin/__init__.py",
+    }
     for prefix, folder in (
         ("runtime", runtime),
         ("ocr", ocr),
         ("correction", correction),
         ("poi", poi),
-        ("src/document_processing", ROOT / "src/document_processing"),
+        ("src/admin/document_processing", ROOT / "src/admin/document_processing"),
     ):
         if not folder.is_dir():
             raise ValueError("Отсутствует компонент " + prefix)

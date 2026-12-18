@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from src.admin_client.backend import main
+from src.admin.client.backend import main
 
 
 _ENROLLMENT_URL = "/api/local/security/enrollment"

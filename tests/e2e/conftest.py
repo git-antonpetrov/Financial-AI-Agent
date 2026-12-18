@@ -22,8 +22,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
-sys.path.insert(0, str(PROJECT_ROOT / "src" / "admin_server"))
-sys.path.insert(0, str(PROJECT_ROOT / "src" / "admin_server" / "fastapi"))
+sys.path.insert(0, str(PROJECT_ROOT / "src" / "admin" / "server"))
+sys.path.insert(0, str(PROJECT_ROOT / "src" / "admin" / "server" / "fastapi"))
 
 
 def pytest_addoption(parser):
@@ -326,7 +326,7 @@ def configure_e2e_environment(pki_ca_authority, cert_factory, monkeypatch, tmp_p
 
     # Reset security caches
     try:
-        from src.admin_server.fastapi.security import (
+        from src.admin.server.fastapi.security import (
             set_trusted_root_ca,
             clear_admin_nonces_cache,
             _revoked_certs_memory,

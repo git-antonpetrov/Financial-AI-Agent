@@ -6,7 +6,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-from src.document_processing import extract_file, read_artifact
+from src.admin.document_processing import extract_file, read_artifact
 
 
 def check(models: Path, ocr: Path | None = None, font: Path | None = None) -> None:

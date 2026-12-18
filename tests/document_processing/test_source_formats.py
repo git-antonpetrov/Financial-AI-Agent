@@ -6,7 +6,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from src.document_processing import Block, detect_format, extract_file, read_artifact
+from src.admin.document_processing import Block, detect_format, extract_file, read_artifact
 
 
 def test_progress_reports_only_actual_steps(tmp_path: Path) -> None:
@@ -142,7 +142,7 @@ def test_timeout_refreshes_descendants(tmp_path: Path, monkeypatch: pytest.Monke
 
     import psutil
 
-    from src.document_processing import reader
+    from src.admin.document_processing import reader
 
     context, parser, jvm = Mock(), Mock(), Mock()
     child = context.Process.return_value

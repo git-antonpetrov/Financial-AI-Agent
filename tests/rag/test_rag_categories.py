@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from src.admin_server.core.categories import Profile, classify, is_reference
-from src.admin_server.core.legal_extract import Legal, extract
+from src.admin.server.core.categories import Profile, classify, is_reference
+from src.admin.server.core.legal_extract import Legal, extract
 from tests.document_processing.test_document_registry import registry_sessions  # noqa: F401
 
 
@@ -49,7 +49,7 @@ def test_authority() -> None:
 def test_category_migration(registry_sessions) -> None:  # noqa: F811
     """Проверяет сохранность ручной привязки при дополнении прежнего справочника."""
     sessions, _, roles, _ = registry_sessions
-    ddl = Path("src/storage/postgres/document_registry.sql").read_text("utf-8")
+    ddl = Path("src/infra/storage/postgres/document_registry.sql").read_text("utf-8")
     for name, role in roles.items():
         ddl = ddl.replace(name, role)
     ddl = ddl.replace("document_registry", "existing_registry")

@@ -7,9 +7,9 @@ from PIL import Image, ImageDraw
 import pymupdf
 import pytest
 
-from src.document_processing import Block, extract_file, read_artifact
-from src.document_processing.layout import BoundingBox
-from src.document_processing.tables import Cell, Table
+from src.admin.document_processing import Block, extract_file, read_artifact
+from src.admin.document_processing.layout import BoundingBox
+from src.admin.document_processing.tables import Cell, Table
 
 _SCAN = 67
 _COUNT = 121

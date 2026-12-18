@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from PIL import Image, ImageDraw, ImageFont
 import pymupdf
 
-from src.document_processing import extract_file, read_artifact
+from src.admin.document_processing import extract_file, read_artifact
 
 
 def _scan(font: Path, grid: bool) -> Image.Image:

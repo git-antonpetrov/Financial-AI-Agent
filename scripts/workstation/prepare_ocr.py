@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
-from src.document_processing.ocr_models import MODELS, verify_file, verify_models
+from src.admin.document_processing.ocr_models import MODELS, verify_file, verify_models
 
 
 def prepare(directory: Path) -> None:

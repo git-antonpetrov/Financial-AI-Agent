@@ -8,9 +8,9 @@ from uuid import uuid4
 import pytest
 from minio import Minio
 
-from src.admin_server.core.document_store import DocumentStore
-from src.admin_server.core.registry import Artifact, Registry
-from src.document_processing import Document
+from src.admin.server.core.document_store import DocumentStore
+from src.admin.server.core.registry import Artifact, Registry
+from src.admin.document_processing import Document
 
 
 def test_store_rejects_insecure_client() -> None:

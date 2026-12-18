@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-STORAGE = ROOT / "src" / "storage" / "postgres"
+STORAGE = ROOT / "src" / "infra" / "storage" / "postgres"
 
 
 def test_hba_only_accepts_application_roles_over_tls() -> None:

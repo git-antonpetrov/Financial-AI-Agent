@@ -127,7 +127,7 @@ class Cluster:
                 RUNTIME_DB_PASSWORD=self.passwords["runtime_app"],
             )
             for mount in self.service["volumes"]:
-                if mount.startswith(("./src/storage/postgres/", "./src/agent_runtime/shared/migrations:")):
+                if mount.startswith(("./src/infra/storage/postgres/", "./src/agent_runtime/shared/migrations:")):
                     args.extend(["-v", f"{ROOT / mount.split(':')[0]}:{mount.split(':')[1]}:ro"])
             entrypoint, *params = self.service["entrypoint"]
             args.extend(["-v", f"{self.certs}:/certs:ro", "--entrypoint", entrypoint])
@@ -250,7 +250,7 @@ def main() -> None:
         certificates(certs)
         sys.path.insert(0, str(ROOT))
         with patch.dict(os.environ, {"POSTGRES_USER": "admin_app", "SSL_CERT_FILE": str(certs / "ca.crt")}, clear=True):
-            grant_vector_access = runpy.run_path(str(ROOT / "src/admin_server/fastapi/db/database.py"))[
+            grant_vector_access = runpy.run_path(str(ROOT / "src/admin/server/fastapi/db/database.py"))[
                 "grant_vector_access"
             ]
 

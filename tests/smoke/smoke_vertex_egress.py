@@ -114,7 +114,7 @@ def main() -> None:
     config = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))
     gateway = config["services"]["vertex-egress"]
     gateway["environment"] = {"VERTEX_LOCATION": "us-central1"}
-    gateway["volumes"] = [f"{root.as_posix()}/src/vertex_egress/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    gateway["volumes"] = [f"{root.as_posix()}/src/infra/vertex_egress/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
     nets = {k: config["networks"][k] for k in gateway["networks"]}
     nets["vertex_net"]["internal"] = True
     common = [f"{Path(__file__).resolve().as_posix()}:/test.py:ro", "./server.crt:/server.crt:ro"]

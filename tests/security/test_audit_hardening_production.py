@@ -9,10 +9,10 @@ import pytest
 from fastapi import HTTPException
 
 # Добавляем пути к модулям admin_server и fastapi
-if os.path.abspath("src/admin_server") not in sys.path:
-    sys.path.insert(0, os.path.abspath("src/admin_server"))
-if os.path.abspath("src/admin_server/fastapi") not in sys.path:
-    sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
+if os.path.abspath("src/admin/server") not in sys.path:
+    sys.path.insert(0, os.path.abspath("src/admin/server"))
+if os.path.abspath("src/admin/server/fastapi") not in sys.path:
+    sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
 
 MOCK_MODULES = [
     "redis",
@@ -35,12 +35,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from src.admin_server.fastapi.rbac import Role
-from src.admin_server.fastapi.security import (
+from src.admin.server.fastapi.rbac import Role
+from src.admin.server.fastapi.security import (
     set_trusted_root_ca,
     validate_x509_certificate_chain,
 )
-from src.admin_server.fastapi.server import VALID_ADMIN_USERS
+from src.admin.server.fastapi.server import VALID_ADMIN_USERS
 from src.common.smart_contracts.sandbox import (
     SandboxExecutionError,
     SmartContractSandbox,

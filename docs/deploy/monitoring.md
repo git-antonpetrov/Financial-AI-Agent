@@ -1,6 +1,6 @@
 # Панель мониторинга администратора
 
-Панель получает данные по [штатному каналу клиента](../../src/admin_client/README.md) через Caddy и [административный API](../architecture/admin-api.md). Доступ к `GET /api/monitoring` требует `monitoring:read` у суперпользователя или аудитора. Проверки PostgreSQL, TLS Redis и MinIO, сроки доступных API сертификатов работают независимо от снимка хоста.
+Панель получает данные по [штатному каналу клиента](../../src/admin/client/README.md) через Caddy и [административный API](../architecture/admin-api.md). Доступ к `GET /api/monitoring` требует `monitoring:read` у суперпользователя или аудитора. Проверки PostgreSQL, TLS Redis и MinIO, сроки доступных API сертификатов работают независимо от снимка хоста.
 
 ## Как подключить показатели хоста
 

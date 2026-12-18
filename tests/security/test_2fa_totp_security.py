@@ -26,8 +26,8 @@ for mod in ["redis", "psycopg2", "psycopg2.pool"]:
             sys.modules[mod] = MagicMock()
 
 # Настройка путей
-sys.path.insert(0, os.path.abspath("src/admin_server"))
-sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
+sys.path.insert(0, os.path.abspath("src/admin/server"))
+sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
 
 import security
 from security import (
@@ -130,7 +130,7 @@ def setup_mock_db():
     except Exception:
         pass
     try:
-        from src.admin_server.fastapi.db.database import get_db as src_get_db
+        from src.admin.server.fastapi.db.database import get_db as src_get_db
         app.dependency_overrides[src_get_db] = lambda: mock_session
         overridden_keys.append(src_get_db)
     except Exception:

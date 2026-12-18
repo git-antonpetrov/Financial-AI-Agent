@@ -6,9 +6,9 @@ from uuid import uuid4
 
 import pytest
 
-from src.admin_server.core.document_store import DocumentStore
-from src.document_processing import Block, Document, Result, Stage, write_artifact
-from src.document_processing.correction import Correction
+from src.admin.server.core.document_store import DocumentStore
+from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
+from src.admin.document_processing.correction import Correction
 
 
 def _validate(block: Block, *, status: str = "completed") -> Document:

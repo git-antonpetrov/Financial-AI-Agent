@@ -33,7 +33,7 @@ MANIFEST
 #   before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
-!src/admin_client/backend/*.spec
+!src/admin/client/backend/*.spec
 # Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
@@ -251,20 +251,20 @@ dist-ssr
 *.sw?
 
 # Windows desktop client
-src/admin_client/native/bin/
-src/admin_client/native/obj/
+src/admin/client/native/bin/
+src/admin/client/native/obj/
 tests/native/bin/
 tests/native/obj/
-src/admin_client/native/*.csproj.user
+src/admin/client/native/*.csproj.user
 
 # Legacy desktop build outputs
-src/admin_client/frontend/src-tauri/target/
-src/admin_client/frontend/src-tauri/gen/schemas/
-src/admin_client/frontend/src-tauri/bin/
-src/admin_client/frontend/dist/
-src/admin_client/backend/build/
-src/admin_client/backend/dist/
-src/admin_client/backend/temp_uploads/
+src/admin/client/frontend/src-tauri/target/
+src/admin/client/frontend/src-tauri/gen/schemas/
+src/admin/client/frontend/src-tauri/bin/
+src/admin/client/frontend/dist/
+src/admin/client/backend/build/
+src/admin/client/backend/dist/
+src/admin/client/backend/temp_uploads/
 tests/temp_converted/
 
 # Helping files

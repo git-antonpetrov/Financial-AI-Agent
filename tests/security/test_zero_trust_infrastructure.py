@@ -27,15 +27,15 @@ for mod in ["minio", "litellm", "asyncpg", "chromadb", "psycopg2"]:
 
 # Пути
 sys.path.insert(0, os.path.abspath("src/pki"))
-sys.path.insert(0, os.path.abspath("src/admin_server"))
-sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
-sys.path.insert(0, os.path.abspath("src/admin_client/backend"))
+sys.path.insert(0, os.path.abspath("src/admin/server"))
+sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
+sys.path.insert(0, os.path.abspath("src/admin/client/backend"))
 
 from src.pki.bootstrap_pki import bootstrap_pki
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
-from src.admin_client.backend.core.crypto.signer import ZeroTrustClientSigner
-from src.admin_client.backend.core.crypto.canonical import compute_rag_canonical_digest
+from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
+from src.admin.client.backend.core.crypto.canonical import compute_rag_canonical_digest
 from security import (
     settings,
     verify_mtls_client_identity,
@@ -140,8 +140,8 @@ def test_docker_compose_zero_trust_topology():
 
 def test_caddyfile_mtls_ingress_rules():
     """Проверяет настройки Caddyfile: строгий mTLS (require_and_verify), проброс X-Client-Cert и внутренний TLS."""
-    caddy_path = Path("src/caddy/Caddyfile")
-    assert caddy_path.exists(), "Caddyfile не найден по пути src/caddy/Caddyfile"
+    caddy_path = Path("src/infra/caddy/Caddyfile")
+    assert caddy_path.exists(), "Caddyfile не найден по пути src/infra/caddy/Caddyfile"
 
     content = caddy_path.read_text(encoding="utf-8")
 

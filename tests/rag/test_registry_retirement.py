@@ -1,5 +1,5 @@
 def test_external_registry_has_no_routes_permissions_or_new_tables(monkeypatch):
-    monkeypatch.syspath_prepend("src/admin_server/fastapi")
+    monkeypatch.syspath_prepend("src/admin/server/fastapi")
     from db.models import Base
     from rbac import Permission
     from server import app

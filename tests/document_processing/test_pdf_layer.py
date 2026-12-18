@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pymupdf
 import pytest
 
-from src.document_processing.pdf_layer import _issues, inspect_layer
+from src.admin.document_processing.pdf_layer import _issues, inspect_layer
 
 
 @pytest.mark.parametrize("angle", [0, 90, 180, 270])

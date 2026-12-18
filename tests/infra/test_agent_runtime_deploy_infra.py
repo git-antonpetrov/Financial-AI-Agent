@@ -118,8 +118,8 @@ def test_direct_seccomp_limits_personality_and_namespaces() -> None:
 
 def test_postgres_wrapper_and_init_roles_manage_sentinel_and_lf():
     """Проверяет sentinel готовности ролей PostgreSQL и отсутствие CRLF в shell-скриптах."""
-    wrapper_raw = (PROJECT_ROOT / "src" / "storage" / "postgres" / "postgres-wrapper.sh").read_bytes()
-    init_raw = (PROJECT_ROOT / "src" / "storage" / "postgres" / "init_app_roles.sh").read_bytes()
+    wrapper_raw = (PROJECT_ROOT / "src" / "infra" / "storage" / "postgres" / "postgres-wrapper.sh").read_bytes()
+    init_raw = (PROJECT_ROOT / "src" / "infra" / "storage" / "postgres" / "init_app_roles.sh").read_bytes()
     assert b"\r\n" not in wrapper_raw
     assert b"\r\n" not in init_raw
 

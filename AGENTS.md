@@ -14,14 +14,14 @@
 
 | Область | Ответственность |
 | --- | --- |
-| `src/admin_server` | Административный API, аутентификация, RBAC, аудит и индексирование RAG |
-| `src/admin_client` | WPF на .NET 10 и локальный Python sidecar |
-| `src/document_processing` | Извлечение текста, OCR, локальная коррекция и управление пакетами моделей |
+| `src/admin/server` | Административный API, аутентификация, RBAC, аудит и индексирование RAG |
+| `src/admin/client` | WPF на .NET 10 и локальный Python sidecar |
+| `src/admin/document_processing` | Извлечение текста, OCR, локальная коррекция и управление пакетами моделей |
 | `src/agent_runtime` | Supervisor, privacy, состояние, доменные модули и подписанный API |
 | `src/connectors` | Изолированные сервисы API, MCP и Browser |
-| `src/storage/postgres` | Инициализация PostgreSQL, роли и правила доступа |
-| `src/pki`, `src/caddy` | Выпуск сертификатов и периметр платформы |
-| `src/vertex_egress` | Исходящий TLS-шлюз к Vertex AI и внешним LLM |
+| `src/infra/storage/postgres` | Инициализация PostgreSQL, роли и правила доступа |
+| `src/pki`, `src/infra/caddy` | Выпуск сертификатов и периметр платформы |
+| `src/infra/vertex_egress` | Исходящий TLS-шлюз к Vertex AI и внешним LLM |
 | `src/common` | Общие библиотеки без зависимости от внутренних модулей прикладных сервисов |
 | `scripts`, `tests`, `docs` | Операционные команды, автоматические проверки и документация |
 
@@ -75,7 +75,7 @@
 
 - Сценарии задают общий минимум. Если встроенный процесс среды принимает только слепой вызов, дополни его проверками критериев задачи и по возможности проведи независимое ревью diff через лида, который принимает контекст. Для аудита без записи используй режим только чтения, если роль по умолчанию может менять файлы. При недоступности нужной роли или режима выполни доступные проверки сам и укажи ограничение.
 - Полный прогон Python запускай из корня через `python -m pytest`, профильный через `python -m pytest tests/<путь>`. В CI используется Python 3.11.
-- Для клиента Windows запускай `dotnet build src/admin_client/native -c Release` и `dotnet run --project tests/native -c Release`. Изменения транспорта проверяй также с собранным Python sidecar.
+- Для клиента Windows запускай `dotnet build src/admin/client/native -c Release` и `dotnet run --project tests/native -c Release`. Изменения транспорта проверяй также с собранным Python sidecar.
 - Для проверки CI перед готовностью PR сверяйся с [.github/workflows/ci.yml](.github/workflows/ci.yml). Отчёт отличает пройденные проверки, ошибки и ограничения среды. Успешный запуск отдельных проверок не означает успешный полный прогон.
 
 Подробнее о командах и примерах вызова см. [docs/development/agents.md](docs/development/agents.md).

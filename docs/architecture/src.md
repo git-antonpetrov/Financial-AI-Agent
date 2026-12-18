@@ -1,28 +1,28 @@
 # Каталог src
 
-Серверная обработка документов начинается в [document_worker.py](../../src/admin_server/document_worker.py). Модули в `admin_server/core` координируют [очередь и допуск](../rag/document-processing.md#серверная-очередь). `document_processing` выполняет извлечение и коррекцию, `admin_server/vectors` публикует готовые поколения индекса.
+Серверная обработка документов начинается в [document_worker.py](../../src/admin/server/document_worker.py). Модули в `src/admin/server/core` координируют [очередь и допуск](../rag/document-processing.md#серверная-очередь). `src/admin/document_processing` выполняет извлечение и коррекцию, `src/admin/server/vectors` публикует готовые поколения индекса.
 
 | Каталог | Ответственность |
 | --- | --- |
 | `src/agent_runtime` | [Внутренний API](runtime-api.md), [Supervisor и CLI](runtime.md#локальный-запуск-supervisor), доменные правила, аналитика и privacy |
 | `src/agent_runtime/external.py`, `dynamic.py` | Обнаружение подписанных возможностей, проверка, подтверждения и журнал внешних операций |
 | `src/connectors` | [API, Browser и MCP](connectors.md). Протокол описан в `src/common/connector_wire.py` |
-| `src/storage/postgres` | [Инициализация и миграция БД](storage.md), роли, pg_hba и регистрация сервера pgAdmin |
+| `src/infra/storage/postgres` | [Инициализация и миграция БД](storage.md), роли, pg_hba и регистрация сервера pgAdmin |
 | `src/agent_runtime/enclave` | Манифест и сборка [Gramine Direct](gramine.md), seccomp и мост Unix-сокетов |
-| `src/vertex_egress` | Передача TLS к разрешённым узлам Vertex AI и OAuth |
-| `src/caddy` | Публичный mTLS-вход и внутренние маршруты RAG |
+| `src/infra/vertex_egress` | Передача TLS к разрешённым узлам Vertex AI и OAuth |
+| `src/infra/caddy` | Публичный mTLS-вход и внутренние маршруты RAG |
 | `src/pki` | Выпуск сертификатов и отдельный сервис продления для рабочих станций |
 | `src/common` | Код, который подключают несколько сервисов: журнал, разбор и проверка безопасных технических деталей журналов (`log_details.py`), клиент Redis, разбор CRL, клиент LLM, мелкие криптографические помощники, параметры TLS для asyncpg и общий пакет `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |
-| `src/admin_server/fastapi` | Административный API: вход, JWT, TOTP, RBAC, журнал аудита, документы RAG |
-| `src/admin_server/vectors` | Воркер нарезки документов, запись в MinIO и ChromaDB |
-| `src/document_processing` | [Общий формат документа](../rag/document-processing.md), проверка блоков и контрольные точки для клиента и сервера |
-| `src/admin_server/core` | Общий для сервера и воркера журнал |
-| `src/admin_client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
-| `src/admin_client/native` | [Клиент Windows](../../src/admin_client/README.md) на WPF и .NET 10. Запускает локальный API и управляет его временем жизни |
+| `src/admin/server/fastapi` | Административный API: вход, JWT, TOTP, RBAC, журнал аудита, документы RAG |
+| `src/admin/server/vectors` | Воркер нарезки документов, запись в MinIO и ChromaDB |
+| `src/admin/document_processing` | [Общий формат документа](../rag/document-processing.md), проверка блоков и контрольные точки для клиента и сервера |
+| `src/admin/server/core` | Общий для сервера и воркера журнал |
+| `src/admin/client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
+| `src/admin/client/native` | [Клиент Windows](../../src/admin/client/README.md) на WPF и .NET 10. Запускает локальный API и управляет его временем жизни |
 
 ## Связи сервисов
 
-Путь документа начинается в [очереди WPF](../../src/admin_client/native/Documents.cs). [Локальный сервис](../../src/admin_client/backend/workstation_api.py) выбирает для каждого файла оригинал RAW или оригинал с результатом PROCESSED. Оба варианта проходят через [подписанную загрузку](../rag/document-processing.md#подписанная-загрузка-v2). [Реестр](storage.md#отдельный-реестр-документов) связывает оригинал в MinIO с редакцией, результатами обработки и публикацией. Поиск использует применимые фрагменты опубликованных поколений. [Инструкция администратора](../rag/rag.md) описывает переход с прежнего каталога и повторную обработку.
+Путь документа начинается в [очереди WPF](../../src/admin/client/native/Documents.cs). [Локальный сервис](../../src/admin/client/backend/workstation_api.py) выбирает для каждого файла оригинал RAW или оригинал с результатом PROCESSED. Оба варианта проходят через [подписанную загрузку](../rag/document-processing.md#подписанная-загрузка-v2). [Реестр](storage.md#отдельный-реестр-документов) связывает оригинал в MinIO с редакцией, результатами обработки и публикацией. Поиск использует применимые фрагменты опубликованных поколений. [Инструкция администратора](../rag/rag.md) описывает переход с прежнего каталога и повторную обработку.
 
 [Сборщик на хосте](../deploy/monitoring.md) передаёт показатели проекта через каталог `.monitoring`. Только административный API получает его на чтение. Доступ к Docker остаётся у оператора хоста.
 

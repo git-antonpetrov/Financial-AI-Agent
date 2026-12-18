@@ -4,9 +4,9 @@ from datetime import date
 from hashlib import sha256
 from uuid import uuid4
 
-from src.admin_server.core.legal import read, search, stage
-from src.admin_server.core.registry import Registry
-from src.document_processing import Block
+from src.admin.server.core.legal import read, search, stage
+from src.admin.server.core.registry import Registry
+from src.admin.document_processing import Block
 from tests.document_processing.test_document_registry import _save, registries, registry_sessions  # noqa: F401
 
 LAW = "Федеральный закон от 07.08.2001 № 115-ФЗ"

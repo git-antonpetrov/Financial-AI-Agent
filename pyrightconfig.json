@@ -7,9 +7,9 @@
   "extraPaths": [
     ".",
     "src",
-    "src/admin_server/fastapi",
-    "src/admin_server",
-    "src/admin_client/backend",
+    "src/admin/server/fastapi",
+    "src/admin/server",
+    "src/admin/client/backend",
     "src/pki"
   ],
   "typeCheckingMode": "off",

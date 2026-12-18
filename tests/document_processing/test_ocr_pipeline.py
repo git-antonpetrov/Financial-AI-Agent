@@ -6,10 +6,10 @@ from pathlib import Path
 from PIL import Image
 import pytest
 
-from src.document_processing import Block, extract_file, read_artifact
-from src.document_processing.layout import BoundingBox
-from src.document_processing.ocr_pipeline import LocalOCR
-from src.document_processing.visual_formats import extract
+from src.admin.document_processing import Block, extract_file, read_artifact
+from src.admin.document_processing.layout import BoundingBox
+from src.admin.document_processing.ocr_pipeline import LocalOCR
+from src.admin.document_processing.visual_formats import extract
 
 
 class _Engine:

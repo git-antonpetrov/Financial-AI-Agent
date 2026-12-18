@@ -15,8 +15,8 @@ for mod in ["redis", "minio", "litellm", "asyncpg"]:
         sys.modules[mod] = MagicMock()
 
 # Настройка путей
-sys.path.insert(0, os.path.abspath("src/admin_server"))
-sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
+sys.path.insert(0, os.path.abspath("src/admin/server"))
+sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
 
 from security import (
     settings,
@@ -91,11 +91,11 @@ def test_docker_compose_network_microsegmentation():
 
 def test_caddyfile_tls_and_mtls_configuration():
     """
-    Проверяет настройки безопасности в src/caddy/Caddyfile:
+    Проверяет настройки безопасности в src/infra/caddy/Caddyfile:
     протоколы TLS 1.3/1.2, стойкие шифры, client_auth и проксирование mTLS-заголовков.
     """
-    caddyfile_path = Path(__file__).resolve().parents[2] / "src" / "caddy" / "Caddyfile"
-    assert caddyfile_path.exists(), "src/caddy/Caddyfile не найден"
+    caddyfile_path = Path(__file__).resolve().parents[2] / "src" / "infra" / "caddy" / "Caddyfile"
+    assert caddyfile_path.exists(), "src/infra/caddy/Caddyfile не найден"
 
     content = caddyfile_path.read_text(encoding="utf-8")
 
@@ -346,7 +346,7 @@ def test_in_transit_ssl_settings():
     assert hasattr(settings, "MINIO_SECURE")
     assert hasattr(settings, "REDIS_SSL")
     assert hasattr(settings, "POSTGRES_SSLMODE")
-    security_source = (Path(__file__).resolve().parents[2] / "src" / "admin_server" / "fastapi" / "security.py").read_text(
+    security_source = (Path(__file__).resolve().parents[2] / "src" / "admin" / "server" / "fastapi" / "security.py").read_text(
         encoding="utf-8"
     )
     assert 'os.getenv("POSTGRES_SSLMODE", "verify-full")' in security_source

@@ -14,21 +14,21 @@ from unittest.mock import MagicMock
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-from src.admin_server.fastapi.rbac import Permission, Role, get_permissions_for_role
-from src.admin_server.fastapi.security import (
+from src.admin.server.fastapi.rbac import Permission, Role, get_permissions_for_role
+from src.admin.server.fastapi.security import (
     create_access_token,
     decode_access_token,
     generate_totp_secret,
     verify_totp_code,
     validate_x509_certificate_chain,
 )
-from src.admin_server.fastapi.db.audit import (
+from src.admin.server.fastapi.db.audit import (
     GENESIS_HASH,
     compute_audit_hash,
     format_audit_timestamp,
     verify_audit_chain,
 )
-from src.admin_server.vectors.chroma_envelope import (
+from src.admin.server.vectors.chroma_envelope import (
     decrypt_chroma_chunk,
     encrypt_chroma_chunk,
     is_encrypted_chunk,
@@ -178,7 +178,7 @@ def test_caddyfile_ingress_invariants():
     Tier 1 Feature: Caddy Ingress Security Invariants.
     Verifies that Caddyfile enforces TLS 1.2/1.3, mTLS client_auth, and header sanitation.
     """
-    caddy_path = Path("src/caddy/Caddyfile")
+    caddy_path = Path("src/infra/caddy/Caddyfile")
     assert caddy_path.exists(), "Caddyfile does not exist"
     content = caddy_path.read_text(encoding="utf-8")
 

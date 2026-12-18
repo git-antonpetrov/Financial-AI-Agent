@@ -23,7 +23,7 @@ def test_empty_postgres_sslmode_is_verify_full():
 @pytest.mark.anyio
 async def test_vector_access_granted_only_by_managed_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет ограниченный набор полей и отказ транзакции при ошибке выдачи прав."""
-    from src.admin_server.fastapi.db import database
+    from src.admin.server.fastapi.db import database
 
     connection = AsyncMock()
     monkeypatch.setattr(database, "POSTGRES_USER", "custom")

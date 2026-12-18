@@ -9,9 +9,9 @@ from uuid import uuid4
 import pytest
 import requests
 
-from src.admin_client.backend.document_upload import UploadClient
-from src.admin_client.backend.pipeline import DocumentPipeline
-from src.document_processing.upload import Envelope, Receipt, Request, SIGNATURE_PREFIX, SignedReceipt
+from src.admin.client.backend.document_upload import UploadClient
+from src.admin.client.backend.pipeline import DocumentPipeline
+from src.admin.document_processing.upload import Envelope, Receipt, Request, SIGNATURE_PREFIX, SignedReceipt
 
 
 @pytest.mark.parametrize("origin, verify", [("http://host", True), ("https://host", False), ("https://u@host", True)])

@@ -22,7 +22,7 @@ import pytest
 from tests.helpers.memory_redis import MemoryRedis
 
 
-_ADMIN_SERVER_DIR = Path(__file__).resolve().parents[2] / "src" / "admin_server"
+_ADMIN_SERVER_DIR = Path(__file__).resolve().parents[2] / "src" / "admin" / "server"
 for _path in (str(_ADMIN_SERVER_DIR), str(_ADMIN_SERVER_DIR / "fastapi")):
     if _path not in sys.path:
         sys.path.insert(0, _path)

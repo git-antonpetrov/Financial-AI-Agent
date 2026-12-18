@@ -5,8 +5,8 @@ import numpy as np
 import pymupdf
 import pytest
 
-from src.document_processing.layout import BoundingBox
-from src.document_processing.pdf_vision import analyze
+from src.admin.document_processing.layout import BoundingBox
+from src.admin.document_processing.pdf_vision import analyze
 
 
 @pytest.mark.parametrize("dpi", [96, 120, 144])

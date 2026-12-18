@@ -257,7 +257,7 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
         adm_eng.dispose()
 
     # 5. vector_worker блокирует плейсхолдеры и plaintext Chroma при STRICT_SECURITY=true.
-    from src.admin_server.vectors import vector_worker
+    from src.admin.server.vectors import vector_worker
 
     monkeypatch.setenv("STRICT_SECURITY", "true")
     monkeypatch.setenv("CHROMA_ENVELOPE_ENCRYPTION_ENABLED", "false")
@@ -275,7 +275,7 @@ def test_vector_worker_handles_idle_queue_and_redis_failures(monkeypatch: pytest
     from redis import Redis
     from redis.exceptions import ResponseError, TimeoutError as RedisTimeoutError
 
-    from src.admin_server.vectors import vector_worker
+    from src.admin.server.vectors import vector_worker
 
     monkeypatch.setenv("REDIS_CONNECT_TIMEOUT", "0.3")
     redis_client = create_autospec(Redis, instance=True)
@@ -320,11 +320,11 @@ def test_admin_llm_endpoints_and_vector_worker_sanitize_secrets_on_failure(
     """Скрывает секреты шлюза и Bearer-токены в ответах admin API и статусах vector_worker."""
     import sys
 
-    sys.path.insert(0, str(Path("src/admin_server").resolve()))
-    sys.path.insert(0, str(Path("src/admin_server/fastapi").resolve()))
+    sys.path.insert(0, str(Path("src/admin/server").resolve()))
+    sys.path.insert(0, str(Path("src/admin/server/fastapi").resolve()))
     server = import_module("server")
     schemas = server.schemas
-    from src.admin_server.vectors import vector_worker
+    from src.admin.server.vectors import vector_worker
 
     secret_token = "ya29.leak-test-bearer-xyz"
     gw_secret = "gw-leak-secret-123"

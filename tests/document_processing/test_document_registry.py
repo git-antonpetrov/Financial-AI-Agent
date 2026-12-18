@@ -11,8 +11,8 @@ from cryptography.exceptions import InvalidTag
 import psycopg2
 import pytest
 
-from src.admin_server.core.registry import Artifact, Registry, StaleGenerationError
-from src.document_processing.contracts import Block, Result, Stage
+from src.admin.server.core.registry import Artifact, Registry, StaleGenerationError
+from src.admin.document_processing.contracts import Block, Result, Stage
 from tests.helpers.pg_support import _connection
 
 
@@ -21,7 +21,7 @@ def registry_sessions():
     """Применяет миграцию дважды в одноразовой БД и включает реальные ограничения ролей."""
     database = "registry_" + uuid4().hex
     roles = {name: name + uuid4().hex for name in ("admin_app", "vector_app", "runtime_app", "document_app")}
-    ddl = Path("src/storage/postgres/document_registry.sql").read_text("utf-8")
+    ddl = Path("src/infra/storage/postgres/document_registry.sql").read_text("utf-8")
     with closing(_connection()) as owner, owner.cursor() as cur:
         cur.execute(f"CREATE DATABASE {database}")
         try:

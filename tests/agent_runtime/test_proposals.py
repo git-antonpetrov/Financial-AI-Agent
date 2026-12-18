@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.document_processing import Block
-from src.document_processing.proposals import process
+from src.admin.document_processing import Block
+from src.admin.document_processing.proposals import process
 
 
 def _block(text: str, **kwargs) -> Block:

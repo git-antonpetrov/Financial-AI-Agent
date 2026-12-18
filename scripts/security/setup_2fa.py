@@ -29,7 +29,7 @@ if hasattr(sys.stdout, "reconfigure"):
 project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
-fastapi_dir = os.path.join(project_root, "src", "admin_server", "fastapi")
+fastapi_dir = os.path.join(project_root, "src", "admin", "server", "fastapi")
 if fastapi_dir not in sys.path:
     sys.path.insert(0, fastapi_dir)
 

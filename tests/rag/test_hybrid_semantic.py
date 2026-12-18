@@ -11,7 +11,7 @@ import chromadb
 import httpx
 import pytest
 
-from src.admin_server.core import hybrid, legal, semantic
+from src.admin.server.core import hybrid, legal, semantic
 
 
 def local_chroma(module, db):

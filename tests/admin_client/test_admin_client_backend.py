@@ -12,7 +12,7 @@ from unittest.mock import patch
 import socket
 
 # Подключаем backend admin_client к sys.path
-backend_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin_client", "backend"))
+backend_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin", "client", "backend"))
 if backend_path not in sys.path:
     sys.path.insert(0, backend_path)
 
@@ -197,7 +197,7 @@ def test_ipc_security_guard_rejects_unauthorized_origin():
 
 def test_pyinstaller_spec_hardening():
     """Проверяет настройки безопасности и обфускации в PyInstaller spec-файле."""
-    spec_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin_client", "backend", "admin-backend.spec"))
+    spec_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin", "client", "backend", "admin-backend.spec"))
     with open(spec_path, "r", encoding="utf-8") as f:
         content = f.read()
 

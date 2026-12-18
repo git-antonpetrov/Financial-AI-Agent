@@ -15,8 +15,8 @@ from zipfile import ZipFile
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
-DIST = ROOT / "src/admin_client/backend/dist"
-DOCUMENTS = ROOT / "src/document_processing"
+DIST = ROOT / "src/admin/client/backend/dist"
+DOCUMENTS = ROOT / "src/admin/document_processing"
 PYTHON_URL = "https://api.nuget.org/v3-flatcontainer/python/3.11.9/python.3.11.9.nupkg"
 PYTHON_SHA256 = "9283876d58c017e0e846f95b490da3bca0fc0a6ee1134b2870677cfb7eec3c67"
 PYTHON_MAX_BYTES = 128 << 20
@@ -82,7 +82,8 @@ def _assemble(destination: Path, runtime: Path, poi: Path) -> None:
 
     shutil.copytree(runtime, destination / "runtime", ignore=ignore_runtime)
     shutil.copytree(poi, destination / "poi", ignore=ignore)
-    shutil.copytree(DOCUMENTS, destination / "src/document_processing", ignore=ignore)
+    shutil.copytree(DOCUMENTS, destination / "src/admin/document_processing", ignore=ignore)
+    shutil.copyfile(ROOT / "src/admin/__init__.py", destination / "src/admin/__init__.py")
     shutil.copyfile(ROOT / "scripts/workstation/processor.py", destination / "processor.py")
     image = Image.new("RGB", (1100, 500), "white")
     pen = ImageDraw.Draw(image)

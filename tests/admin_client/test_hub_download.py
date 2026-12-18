@@ -10,7 +10,7 @@ from urllib.request import Request
 
 import pytest
 
-from src.document_processing import hub_download as hub
+from src.admin.document_processing import hub_download as hub
 
 URL = "https://huggingface.co/example/model"
 DIGEST = sha256(b"abcdef").hexdigest()

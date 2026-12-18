@@ -14,12 +14,12 @@ from minio import Minio
 from psycopg2.errors import InsufficientPrivilege
 from psycopg2.extensions import connection
 
-from src.admin_server.core import hybrid, semantic
-from src.admin_server.core.document_store import DocumentStore
-from src.admin_server.core.legal import generations, read, search
-from src.admin_server.core.registry import Registry, StaleGenerationError
-from src.admin_server.vectors.reindex import published_collection, reindex
-from src.document_processing import Block, Document, Page, Result, Stage, write_artifact
+from src.admin.server.core import hybrid, semantic
+from src.admin.server.core.document_store import DocumentStore
+from src.admin.server.core.legal import generations, read, search
+from src.admin.server.core.registry import Registry, StaleGenerationError
+from src.admin.server.vectors.reindex import published_collection, reindex
+from src.admin.document_processing import Block, Document, Page, Result, Stage, write_artifact
 from tests.helpers.pdf_sample import sample_pdf
 
 
@@ -197,7 +197,7 @@ def run(
         assert stored.read() == original
 
     import json
-    from src.document_processing.tables import Cell, Table
+    from src.admin.document_processing.tables import Cell, Table
 
     grid = Table(
         rows=2,

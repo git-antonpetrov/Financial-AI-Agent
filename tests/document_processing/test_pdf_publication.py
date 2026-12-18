@@ -8,12 +8,12 @@ from uuid import uuid4
 import pymupdf
 import pytest
 
-from src.admin_server.core.document_store import DocumentStore
-from src.document_processing import Block, Document, Page, Result, Stage, extract_file, read_artifact, write_artifact
-from src.document_processing.layout import BoundingBox
-from src.document_processing.ocr import Reading, Retry
-from src.document_processing.preprocessing import Preparation
-from src.document_processing.upload import Manifest
+from src.admin.server.core.document_store import DocumentStore
+from src.admin.document_processing import Block, Document, Page, Result, Stage, extract_file, read_artifact, write_artifact
+from src.admin.document_processing.layout import BoundingBox
+from src.admin.document_processing.ocr import Reading, Retry
+from src.admin.document_processing.preprocessing import Preparation
+from src.admin.document_processing.upload import Manifest
 
 
 def _original(*, blank: bool = False) -> bytes:

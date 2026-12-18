@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from src.admin_server.document_worker import _headroom
+from src.admin.server.document_worker import _headroom
 
 
 def test_memory_budget(tmp_path: Path) -> None:
@@ -27,7 +27,7 @@ def test_worker_environment() -> None:
         [
             sys.executable,
             "-c",
-            "import os; from src.document_processing.offline import offline; offline(); "
+            "import os; from src.admin.document_processing.offline import offline; offline(); "
             "assert os.environ['DOCUMENT_POI_HOME'] == 'fixture'; "
             "assert not {'POSTGRES_PASSWORD', 'DATA_ENCRYPTION_KEY', 'REDIS_PASSWORD'}.intersection(os.environ)",
         ],

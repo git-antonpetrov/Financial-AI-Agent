@@ -1,0 +1,21 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+ENV PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+COPY src/admin/document_processing/*requirements.txt /deps/
+COPY src/admin/server/documents/requirements.txt /deps/worker.txt
+RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 \
+    && pip install --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 \
+    && pip install -r /deps/requirements.txt -r /deps/ocr-requirements.txt -r /deps/correction-requirements.txt -r /deps/worker.txt \
+    && pip check
+
+COPY src/admin/__init__.py /app/src/admin/__init__.py
+COPY src/admin/document_processing /app/src/admin/document_processing
+COPY src/common /app/src/common
+COPY src/admin/server/core /app/src/admin/server/core
+COPY src/admin/server/document_worker.py /app/src/admin/server/document_worker.py
+ENV HOME=/tmp HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+USER 10001:10001
+CMD ["python", "-m", "src.admin.server.document_worker"]

@@ -5,9 +5,9 @@ from io import BytesIO
 
 import pytest
 
-from src.admin_server.core.structure import Chunk, build, markdown
-from src.document_processing import Block
-from src.document_processing.tables import Cell, Table
+from src.admin.server.core.structure import Chunk, build, markdown
+from src.admin.document_processing import Block
+from src.admin.document_processing.tables import Cell, Table
 
 
 def _build(*blocks: Block) -> list[Chunk]:

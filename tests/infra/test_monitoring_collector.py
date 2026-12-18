@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from scripts.monitoring import collect_metrics as collector
-from src.admin_server.fastapi.routers import snapshot
+from src.admin.server.fastapi.routers import snapshot
 
 
 def test_compose_observation_boundary() -> None:
@@ -39,13 +39,13 @@ def test_documented_map_channels_match_compose() -> None:
             assert edge["from"] == "outside" and edge["to"] == "caddy"
             assert edge["network"] == "edge_net" and edge["port"] == 443
             assert any(port.endswith(":443") for port in compose["services"]["caddy"]["ports"])
-            assert "bind 10.90.10.10" in (root / "src/caddy/Caddyfile").read_text(encoding="utf-8")
+            assert "bind 10.90.10.10" in (root / "src/infra/caddy/Caddyfile").read_text(encoding="utf-8")
             continue
         if edge.get("boundary") == "egress":
             assert edge["from"] == "vertex-egress" and edge["network"] == "vertex_net"
             assert edge["port"] == 443 and "vertex_net" in compose["services"]["vertex-egress"]["networks"]
             host = {"google-oauth": "oauth2.googleapis.com", "google-vertex": "aiplatform.googleapis.com"}[edge["to"]]
-            assert f"{host}:443" in (root / "src/vertex_egress/haproxy.cfg").read_text(encoding="utf-8")
+            assert f"{host}:443" in (root / "src/infra/vertex_egress/haproxy.cfg").read_text(encoding="utf-8")
             continue
         source = compose["services"][edge["from"]]
         target = compose["services"][edge["to"]]
@@ -466,8 +466,8 @@ def test_python_traceback_and_exception_events(monkeypatch: pytest.MonkeyPatch) 
     """Извлекает только известные модули и типы исключений из трассировок с '/' и '\\'."""
     prefix = b"2026-12-14T08:00:00.111111111Z "
     logs = b"\n".join([
-        prefix + b'  File "/app/src/admin_server/fastapi/routers/dashboard.py", line 95, in secret_helper',
-        prefix + rb'  File "C:\repo\src\admin_server\fastapi\server.py", line 42, in secret_fn',
+        prefix + b'  File "/app/src/admin/server/fastapi/routers/dashboard.py", line 95, in secret_helper',
+        prefix + rb'  File "C:\repo\src\admin\server\fastapi\server.py", line 42, in secret_fn',
         prefix + b'  File "/app/private_secret_module.py", line 77, in secret_fn',
         prefix + rb'  File "C:\app\private_secret_module.py", line 78, in secret_fn',
         prefix + b"TimeoutError: timed out connecting to private-host:9999 token=private-secret",

@@ -20,13 +20,13 @@ repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
-backend_path = os.path.join(repo_root, "src", "admin_client", "backend")
+backend_path = os.path.join(repo_root, "src", "admin", "client", "backend")
 if backend_path not in sys.path:
     sys.path.insert(0, backend_path)
 
 try:
-    from src.admin_client.backend import main
-    from src.admin_client.backend.core.remote_client import (
+    from src.admin.client.backend import main
+    from src.admin.client.backend.core.remote_client import (
         RemoteAdminClient,
         AuthenticationError,
         SessionExpiredError,
@@ -399,7 +399,7 @@ def test_remote_admin_client_session_expiration():
 
 def test_frontend_zero_trust_strict_static_analysis():
     """Проверяет, что только транспортный слой клиента обращается к локальному HTTP API."""
-    native = Path(repo_root, "src", "admin_client", "native")
+    native = Path(repo_root, "src", "admin", "client", "native")
     transport = (native / "LocalApi.cs").read_text(encoding="utf-8")
     screens = "\n".join(
         path.read_text(encoding="utf-8") for path in native.glob("*.cs") if path.name != "LocalApi.cs"

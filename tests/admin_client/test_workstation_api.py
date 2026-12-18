@@ -13,8 +13,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from src.admin_client.backend import workstation_api as api
-from src.document_processing import Block, Document, Result, Stage, write_artifact
+from src.admin.client.backend import workstation_api as api
+from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
 
 _PATH = "/api/local/workstation"
 _MODEL = "qwen3-4b"
@@ -205,7 +205,7 @@ def test_registry_ipc(monkeypatch):
     """Проверяет общий лимит, оригинал, закрытые команды и отказ в доступе через локальный API."""
     import requests
 
-    from src.admin_client.backend import main
+    from src.admin.client.backend import main
 
     secret = str(uuid4())
     monkeypatch.setattr(main, "SIDECAR_IPC_SECRET", secret)

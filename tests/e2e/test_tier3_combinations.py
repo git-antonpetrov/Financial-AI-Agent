@@ -14,14 +14,14 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from src.admin_server.fastapi.db.audit import (
+from src.admin.server.fastapi.db.audit import (
     GENESIS_HASH,
     compute_audit_hash,
     format_audit_timestamp,
     verify_audit_chain,
 )
-from src.admin_server.fastapi.rbac import Permission, Role
-from src.admin_server.fastapi.security import (
+from src.admin.server.fastapi.rbac import Permission, Role
+from src.admin.server.fastapi.security import (
     CurrentUser,
     create_access_token,
     decode_access_token,

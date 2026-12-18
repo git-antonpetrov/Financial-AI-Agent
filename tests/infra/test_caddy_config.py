@@ -3,7 +3,7 @@ from pathlib import Path
 
 def load_caddyfile() -> str:
     """Загружает содержимое Caddyfile из проекта."""
-    caddy_path = Path(__file__).resolve().parents[2] / "src" / "caddy" / "Caddyfile"
+    caddy_path = Path(__file__).resolve().parents[2] / "src" / "infra" / "caddy" / "Caddyfile"
     assert caddy_path.exists(), f"Caddyfile не найден по пути {caddy_path}"
     return caddy_path.read_text(encoding="utf-8")
 

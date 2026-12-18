@@ -16,9 +16,9 @@ from cryptography.x509.oid import NameOID
 import pytest
 import requests
 
-from src.admin_client.backend.core.crypto import windows_enrollment as enrollment
-from src.admin_client.backend.core.crypto import windows_mtls as mtls
-from src.admin_client.backend.core.remote_client import RemoteAdminClient, SessionExpiredError
+from src.admin.client.backend.core.crypto import windows_enrollment as enrollment
+from src.admin.client.backend.core.crypto import windows_mtls as mtls
+from src.admin.client.backend.core.remote_client import RemoteAdminClient, SessionExpiredError
 from src.pki.core.cert_issuer import sign_admin_device_certificate
 from src.pki.renew_admin_device import RenewalIssuer
 

@@ -21,8 +21,8 @@ for mod in ["redis", "psycopg2", "psycopg2.pool"]:
         except ImportError:
             sys.modules[mod] = MagicMock()
 
-sys.path.insert(0, os.path.abspath("src/admin_server"))
-sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
+sys.path.insert(0, os.path.abspath("src/admin/server"))
+sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
 
 from server import extract_json_from_llm
 

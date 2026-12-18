@@ -19,20 +19,20 @@ from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.primitives import hashes, serialization
 
 # Настройка путей для импорта клиента и сервера
-backend_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin_client", "backend"))
+backend_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin", "client", "backend"))
 if backend_path not in sys.path:
     sys.path.insert(0, backend_path)
 
-admin_server_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin_server", "fastapi"))
+admin_server_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin", "server", "fastapi"))
 if admin_server_path not in sys.path:
     sys.path.insert(0, admin_server_path)
 
 try:
-    from src.admin_client.backend.core.crypto.canonical import compute_receipt_canonical_bytes
-    from src.admin_client.backend.core.crypto.hardware_bridge import HardwareSigningBridge, SimulatedTPMBridge
-    from src.admin_client.backend.core.crypto.software_bridge import SoftwareSigningBridge
-    from src.admin_client.backend.core.crypto.signer import ZeroTrustClientSigner
-    from src.admin_client.backend.core.crypto.cert_validator import (
+    from src.admin.client.backend.core.crypto.canonical import compute_receipt_canonical_bytes
+    from src.admin.client.backend.core.crypto.hardware_bridge import HardwareSigningBridge, SimulatedTPMBridge
+    from src.admin.client.backend.core.crypto.software_bridge import SoftwareSigningBridge
+    from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
+    from src.admin.client.backend.core.crypto.cert_validator import (
         CertificateMissingError,
         WindowsCertificateStoreError,
         CertificateValidationError,
@@ -42,8 +42,8 @@ try:
         resolve_and_validate_client_certificate,
     )
     from tests.helpers.crypto_material import create_test_ca_and_client_cert
-    from src.admin_client.backend.pipeline import DocumentPipeline
-    from src.admin_client.backend import main
+    from src.admin.client.backend.pipeline import DocumentPipeline
+    from src.admin.client.backend import main
 except ImportError:
     from core.crypto.canonical import compute_receipt_canonical_bytes
     from core.crypto.hardware_bridge import HardwareSigningBridge, SimulatedTPMBridge
@@ -171,9 +171,9 @@ def test_simulated_tpm_bridge_rejects_missing_or_self_signed_cert(test_pki_pair)
     """Проверяет строгий отказ SimulatedTPMBridge при отсутствии сертификата или самоподписанном сертификате."""
     # 1. Отсутствие сертификата выбрасывает CertificateMissingError
     with (
-        patch("src.admin_client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None),
+        patch("src.admin.client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None),
         patch(
-            "src.admin_client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store",
+            "src.admin.client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store",
             return_value=None,
         ),
     ):
@@ -224,10 +224,10 @@ def test_software_signing_bridge_key_generation_and_signing(test_pki_pair):
 def test_software_signing_bridge_rejects_missing_key_or_cert(test_pki_pair):
     """Проверяет строгий отказ SoftwareSigningBridge при отсутствии ключа или сертификата."""
     with (
-        patch("src.admin_client.backend.core.crypto.software_bridge.find_certificate_file", return_value=None),
-        patch("src.admin_client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None),
+        patch("src.admin.client.backend.core.crypto.software_bridge.find_certificate_file", return_value=None),
+        patch("src.admin.client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None),
         patch(
-            "src.admin_client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store",
+            "src.admin.client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store",
             return_value=None,
         ),
     ):
@@ -551,9 +551,9 @@ def test_resolve_and_validate_client_certificate_from_windows_store_mock(test_pk
     cli_cert_obj = x509.load_pem_x509_certificate(test_pki_pair["cert_pem"].encode("utf-8"))
     ca_cert_obj = x509.load_pem_x509_certificate(test_pki_pair["ca_pem"].encode("utf-8"))
 
-    with patch("src.admin_client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None):
-        with patch("src.admin_client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store", return_value=(test_pki_pair["cert_pem"], cli_cert_obj)):
-            with patch("src.admin_client.backend.core.crypto.cert_validator.find_root_ca_in_windows_store", return_value=(test_pki_pair["ca_pem"], ca_cert_obj)):
+    with patch("src.admin.client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None):
+        with patch("src.admin.client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store", return_value=(test_pki_pair["cert_pem"], cli_cert_obj)):
+            with patch("src.admin.client.backend.core.crypto.cert_validator.find_root_ca_in_windows_store", return_value=(test_pki_pair["ca_pem"], ca_cert_obj)):
                 pem, cert = resolve_and_validate_client_certificate(
                     cert_path=None,
                     ca_cert_path=None,
@@ -565,8 +565,8 @@ def test_resolve_and_validate_client_certificate_from_windows_store_mock(test_pk
 
 def test_resolve_and_validate_client_certificate_raises_when_missing_in_windows_store():
     """Проверяет выброс понятного WindowsCertificateStoreError, если сертификат отсутствует в certmgr.msc и на диске."""
-    with patch("src.admin_client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None):
-        with patch("src.admin_client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store", return_value=None):
+    with patch("src.admin.client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None):
+        with patch("src.admin.client.backend.core.crypto.cert_validator.find_client_cert_in_windows_store", return_value=None):
             with pytest.raises(WindowsCertificateStoreError) as exc_info:
                 resolve_and_validate_client_certificate(cert_path=None)
             err_msg = str(exc_info.value)
@@ -577,8 +577,8 @@ def test_resolve_and_validate_client_certificate_raises_when_missing_in_windows_
 
 def test_resolve_and_validate_client_certificate_raises_when_root_ca_missing_in_windows_store(test_pki_pair):
     """Проверяет выброс WindowsCertificateStoreError, если Root CA отсутствует в certmgr.msc и на диске."""
-    with patch("src.admin_client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None):
-        with patch("src.admin_client.backend.core.crypto.cert_validator.find_root_ca_in_windows_store", return_value=None):
+    with patch("src.admin.client.backend.core.crypto.cert_validator.find_certificate_file", return_value=None):
+        with patch("src.admin.client.backend.core.crypto.cert_validator.find_root_ca_in_windows_store", return_value=None):
             with pytest.raises(WindowsCertificateStoreError) as exc_info:
                 resolve_and_validate_client_certificate(
                     cert_pem=test_pki_pair["cert_pem"],

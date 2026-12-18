@@ -14,9 +14,9 @@ from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 
 # Предварительная настройка окружения
-sys.path.insert(0, os.path.abspath("src/admin_server"))
-sys.path.insert(0, os.path.abspath("src/admin_server/fastapi"))
-sys.path.insert(0, os.path.abspath("src/admin_server/vectors"))
+sys.path.insert(0, os.path.abspath("src/admin/server"))
+sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
+sys.path.insert(0, os.path.abspath("src/admin/server/vectors"))
 
 os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
 

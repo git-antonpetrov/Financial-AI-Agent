@@ -3,10 +3,10 @@
 from io import BytesIO
 from pathlib import Path
 
-from src.document_processing import Block, Page, extract_file, read_artifact
-from src.document_processing.layout import BoundingBox
-from src.document_processing.reading_order import structure
-from src.document_processing.tables import Cell, Table
+from src.admin.document_processing import Block, Page, extract_file, read_artifact
+from src.admin.document_processing.layout import BoundingBox
+from src.admin.document_processing.reading_order import structure
+from src.admin.document_processing.tables import Cell, Table
 
 
 def test_markup(tmp_path: Path) -> None:

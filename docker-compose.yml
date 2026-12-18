@@ -150,10 +150,10 @@ services:
       - /tmp/pg_certs:rw,noexec,nosuid,size=1m
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./src/storage/postgres/postgres-wrapper.sh:/usr/local/bin/postgres-wrapper.sh:ro
-      - ./src/storage/postgres/init_app_roles.sh:/docker-entrypoint-initdb.d/02-init_app_roles.sh:ro
-      - ./src/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro
-      - ./src/storage/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./src/infra/storage/postgres/postgres-wrapper.sh:/usr/local/bin/postgres-wrapper.sh:ro
+      - ./src/infra/storage/postgres/init_app_roles.sh:/docker-entrypoint-initdb.d/02-init_app_roles.sh:ro
+      - ./src/infra/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro
+      - ./src/infra/storage/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
       - ./src/agent_runtime/shared/migrations:/runtime-migrations:ro
       - postgres_certs:/certs:ro
     healthcheck:
@@ -194,7 +194,7 @@ services:
     volumes:
       - pgadmin_data:/var/lib/pgadmin
       - ca_public:/certs:ro
-      - ./src/storage/postgres/pgadmin_servers.json:/pgadmin4/servers.json:ro
+      - ./src/infra/storage/postgres/pgadmin_servers.json:/pgadmin4/servers.json:ro
     depends_on:
       postgres-db:
         condition: service_healthy
@@ -315,7 +315,7 @@ services:
   admin-server:
     build:
       context: .
-      dockerfile: src/admin_server/fastapi/Dockerfile
+      dockerfile: src/admin/server/fastapi/Dockerfile
     container_name: admin-server
     depends_on:
       root-ca:
@@ -446,8 +446,8 @@ services:
       - DOCUMENT_MINIO_PASSWORD=${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}
     volumes:
       - ca_public:/certs:ro
-      - ./src/storage/minio/document-policy.json:/policy.json:ro
-      - ./src/storage/minio/document-user.sh:/setup.sh:ro
+      - ./src/infra/storage/minio/document-policy.json:/policy.json:ro
+      - ./src/infra/storage/minio/document-user.sh:/setup.sh:ro
     entrypoint: ["/bin/sh", "/setup.sh"]
     user: "10001:10001"
     read_only: true
@@ -463,7 +463,7 @@ services:
   document-worker:
     build:
       context: .
-      dockerfile: src/admin_server/documents/Dockerfile
+      dockerfile: src/admin/server/documents/Dockerfile
     depends_on:
       document-storage-init:
         condition: service_completed_successfully
@@ -518,7 +518,7 @@ services:
   vector-worker:
     build:
       context: .
-      dockerfile: src/admin_server/vectors/Dockerfile
+      dockerfile: src/admin/server/vectors/Dockerfile
     container_name: vector-worker
     depends_on:
       admin-server:
@@ -618,7 +618,7 @@ services:
       - ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}
       - PROXY_INTERNAL_SECRET=${PROXY_INTERNAL_SECRET:?PROXY_INTERNAL_SECRET is required}
     volumes:
-      - ./src/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./src/infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ca_public:/etc/caddy/certs:ro
       - edge_certs:/etc/caddy/edge:ro
       - caddy_internal_certs:/etc/caddy/internal:ro
@@ -741,7 +741,7 @@ services:
     environment:
       VERTEX_LOCATION: ${VERTEX_LOCATION:-global}
     volumes:
-      - ./src/vertex_egress/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ./src/infra/vertex_egress/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
     networks:
       agent_runtime_net:
         ipv4_address: 10.90.40.20
