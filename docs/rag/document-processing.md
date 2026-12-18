@@ -51,7 +51,7 @@ python -m scripts.workstation.prepare_ocr .cache/ocr-models
 
 В каталог загружаются четыре модели PaddlePaddle с закреплёнными ревизиями. Сборщик и загрузчик проверяют SHA-256 графов, параметров и словарей по `ocr_models.py`. Повреждённый пакет отклоняется. Для восстановления собери новый каталог. Во время обработки каталог должен быть доступен только для чтения и защищён от подмены. На рабочую машину перенеси каталог целиком и установи ту же среду. Для запуска не нужны сеть и GPU. У процесса должен быть доступ к записи в собственный пользовательский кэш Paddle.
 
-Передай `model_dir=Path(".cache/ocr-models")` в `extract_file`. Этот аргумент и собственный обработчик `ocr=` взаимоисключающие. Без обоих параметров цифровое извлечение по-прежнему доступно, сканы ждут распознавания. Модели загружаются в дочернем процессе по мере необходимости. Для проверки с русским TrueType-шрифтом выполни `python -m tests.smoke_ocr .cache/ocr-models C:/Windows/Fonts/arial.ttf`. На другой системе укажи путь к установленному шрифту с кириллицей. Начертание влияет на результат проверки.
+Передай `model_dir=Path(".cache/ocr-models")` в `extract_file`. Этот аргумент и собственный обработчик `ocr=` взаимоисключающие. Без обоих параметров цифровое извлечение по-прежнему доступно, сканы ждут распознавания. Модели загружаются в дочернем процессе по мере необходимости. Для проверки с русским TrueType-шрифтом выполни `python -m tests.smoke.smoke_ocr .cache/ocr-models C:/Windows/Fonts/arial.ttf`. На другой системе укажи путь к установленному шрифту с кириллицей. Начертание влияет на результат проверки.
 
 Пакет использует Paddle Inference на CPU, PP-OCRv5 mobile для детекции, eslav PP-OCRv5 для чтения, PP-DocLayout-S для разметки и RT-DETR-L для ячеек таблиц с границами. Локальный OpenCV сравнивает исходное изображение с адаптивно преобразованным вариантом. Проверяются поворот, наклон, перспектива, изгиб строк, неравномерность освещения, шум и размер текста. Распознавание растра ограничено 4000 пикселями по каждой стороне. Для регулярной сетки предел составляет 2048 ячеек.
 
@@ -76,7 +76,7 @@ python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/
 python -m pip install llama-cpp-python==0.3.38 --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 python -m pip install -r src/document_processing/requirements.txt -r src/document_processing/correction-requirements.txt
 python -m scripts.workstation.prepare_correction .cache/correction
-python -m tests.smoke_correction .cache/correction
+python -m tests.smoke.smoke_correction .cache/correction
 ```
 
 Сборщик скачивает закреплённые ревизии SAGE FRED-T5 Distilled 95M и Qwen3 1.7B Q4_K_M. Сборщик и обработчики сверяют SHA-256 токенизатора, конфигурации и весов. Для проверки цепочки с реальным OCR укажи дополнительно `--ocr .cache/ocr-models --font C:/Windows/Fonts/arial.ttf`. Тесту с двумя конфигурациями нужен полный пакет.
@@ -144,7 +144,7 @@ python -m scripts.workstation.build_signed_package qwen3-4b --destination .cache
 
 Перед распространением сверяй лицензии конкретной сборки и сохраняй уведомления. [PyMuPDF](https://artifex.com/blog/pymupdf-acquired-by-artifex) предлагает AGPL-3.0 или коммерческую лицензию. Для закрытой поставки требуется отдельно решить вопрос совместимости. У [pikepdf](https://github.com/pikepdf/pikepdf) лицензия MPL-2.0. Учитывай лицензии вложенных библиотек [PDFium](https://github.com/pypdfium2-team/pypdfium2) и [OpenCV](https://github.com/opencv/opencv-python), включая мультимедийные компоненты. [Apache POI](https://poi.apache.org/download.html) поставляется под Apache-2.0. Сохраняй LICENSE и NOTICE из JAR и каталог `runtime/legal` конкретной [сборки OpenJDK](https://openjdk.org/legal/gplv2+ce.html). Набор лицензий и условия выдачи исходников проверяются для фактически распространяемого комплекта.
 
-Проверки выполняются в окружении тестов проекта командой `python -m pytest tests/test_source_formats.py tests/test_visual_formats.py tests/test_office_formats.py tests/test_poi.py`. Для генерации образцов в тестах Java нужны собранный компонент и JDK 21.
+Проверки выполняются в окружении тестов проекта командой `python -m pytest tests/document_processing/test_source_formats.py tests/document_processing/test_visual_formats.py tests/document_processing/test_office_formats.py tests/document_processing/test_poi.py`. Для генерации образцов в тестах Java нужны собранный компонент и JDK 21.
 
 ## Обмен
 
@@ -192,7 +192,7 @@ with TemporaryDirectory() as directory:
 
 `read_artifact` проверяет хеш оригинала, структуру, журнал правок, контрольные суммы и конец потока до первого вызова consume. Он сохраняет проверенные строки блоков в приватной временной копии и закрывает её при выходе, включая сбой потребителя. Нужен запас диска под эту копию. В памяти остаются реестр страниц, идентификаторы и текущая запись. Для чувствительных материалов каталог временных файлов должен находиться в защищённом хранилище. Контрольные суммы обнаруживают повреждение, подлинность отправителя проверяет транспорт.
 
-Проверки формата и совместимости находятся в [тестах записей](../../tests/test_document_contracts.py) и [тестах потока](../../tests/test_document_pipeline.py).
+Проверки формата и совместимости находятся в [тестах записей](../../tests/document_processing/test_document_contracts.py) и [тестах потока](../../tests/document_processing/test_document_pipeline.py).
 
 ## Постоянное хранение и повторная обработка
 
@@ -206,7 +206,7 @@ with TemporaryDirectory() as directory:
 
 Сбой индексации сохраняет оригинал и предыдущую публикацию. Если связь потеряна при подтверждении транзакции, перед удалением объектов нужно сверить ссылки с PostgreSQL. Общей транзакции между хранилищами нет. Непривязанные объекты и неопубликованные поколения после аварии могут остаться на диске. Автоматическая очистка постоянных объектов не выполняется.
 
-Для сквозной проверки собери клиент командой `docker build -t faa-document-check:local -f src/admin_server/vectors/Dockerfile .`, затем запусти `python tests/smoke_document_services.py`. На одноразовом стенде используются PostgreSQL с двумя прикладными ролями, MinIO по HTTPS и Chroma. Обработчик и вектора синтетические, внешних вызовов модели нет. [Проверка сохранности SQLite и HNSW](../deploy/local.md#проверка-постоянного-хранения-chromadb) выполняется отдельно.
+Для сквозной проверки собери клиент командой `docker build -t faa-document-check:local -f src/admin_server/vectors/Dockerfile .`, затем запусти `python tests/smoke/smoke_document_services.py`. На одноразовом стенде используются PostgreSQL с двумя прикладными ролями, MinIO по HTTPS и Chroma. Обработчик и вектора синтетические, внешних вызовов модели нет. [Проверка сохранности SQLite и HNSW](../deploy/local.md#проверка-постоянного-хранения-chromadb) выполняется отдельно.
 
 ## Актуальность редакций
 
@@ -298,4 +298,4 @@ SELECT status, count(*) FROM document_registry.uploads GROUP BY status;
 
 Незавершённая передача сохраняет зашифрованные части и резервирует идентификаторы. Автоматического удаления по сроку нет. Если после проверки на `finish` требуется заменить содержимое, создай новый `upload_id` и новый `document_id` для исправленного комплекта, включая заголовок JSONL. При обычном сетевом сбое менять идентификаторы не нужно.
 
-Команда `python tests/smoke_document_upload.py` запускает [проверку загрузки](../../tests/smoke_document_upload.py) с одноразовыми PostgreSQL и MinIO. Нужен локальный образ `faa-test-py311:local` с Python 3.11, зависимостями из корневого requirements.txt и pytest. Для другого тега задай `DOCUMENT_TEST_IMAGE`. Тест использует FastAPI TestClient, временные ключи, тестовый Redis в памяти и имитирует заголовки Caddy.
+Команда `python tests/smoke/smoke_document_upload.py` запускает [проверку загрузки](../../tests/smoke/smoke_document_upload.py) с одноразовыми PostgreSQL и MinIO. Нужен локальный образ `faa-test-py311:local` с Python 3.11, зависимостями из корневого requirements.txt и pytest. Для другого тега задай `DOCUMENT_TEST_IMAGE`. Тест использует FastAPI TestClient, временные ключи, тестовый Redis в памяти и имитирует заголовки Caddy.

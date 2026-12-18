@@ -57,7 +57,7 @@ jobs:
 
       - name: Verify ChromaDB index after container recreation
         timeout-minutes: 5
-        run: python tests/smoke_chroma_storage.py
+        run: python tests/smoke/smoke_chroma_storage.py
 
       - name: Build the Gramine Direct core and connector images
         run: |
@@ -67,16 +67,16 @@ jobs:
       - name: Verify Gramine Direct, TLS egress and signed connector updates
         timeout-minutes: 20
         run: |
-          python tests/smoke_vertex_egress.py
-          python tests/smoke_dynamic.py
+          python tests/smoke/smoke_vertex_egress.py
+          python tests/smoke/smoke_dynamic.py
 
       - name: Verify isolated PostgreSQL migration and restart
         timeout-minutes: 10
-        run: python tests/smoke_storage.py
+        run: python tests/smoke/smoke_storage.py
 
       - name: Verify signed dialogs through Gramine, LiteLLM and RAG in Compose
         timeout-minutes: 35
-        run: python tests/smoke_core.py
+        run: python tests/smoke/smoke_core.py
 
   test-documents-macos:
     name: Document extraction and local backend on macOS ARM64
@@ -100,9 +100,9 @@ jobs:
       # Изолирует общий пакет от серверных фикстур и зависимостей tests/conftest.py.
       - run: >-
           python -m pytest --noconftest
-          tests/test_source_formats.py tests/test_visual_formats.py tests/test_office_formats.py
-          tests/test_hub_download.py tests/test_model_packages.py
-          tests/test_workstation.py tests/test_workstation_api.py
+          tests/document_processing/test_source_formats.py tests/document_processing/test_visual_formats.py tests/document_processing/test_office_formats.py
+          tests/admin_client/test_hub_download.py tests/admin_client/test_model_packages.py
+          tests/admin_client/test_workstation.py tests/admin_client/test_workstation_api.py
 
   build-desktop:
     name: Windows desktop client
@@ -127,7 +127,7 @@ jobs:
       - name: Package the application
         run: ./src/admin_client/backend/build_all.ps1 -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
       - name: Verify bundled processor discovery and sidecar restart
-        run: python tests/smoke_workstation.py src/admin_client/backend/dist/admin-backend.exe --require-processor
+        run: python tests/smoke/smoke_workstation.py src/admin_client/backend/dist/admin-backend.exe --require-processor
       - name: Run native contract tests
         run: dotnet run --project tests/native -c Release
       - uses: actions/upload-artifact@v4

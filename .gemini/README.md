@@ -52,5 +52,5 @@ Antigravity App v2.36.0 поддерживает вложенную делега
    - **Custom Agents:** все 11 ролей (`dev-lead`, `backend-developer`, `desktop-developer`, `platform-developer`, `enclave-developer`, `qa-lead`, `code-reviewer`, `bank-auditor`, `security-auditor`, `deploy-auditor`, `test-author`).
    - **Plugins / MCP:** `GitHub MCP` (и `Cloudflare` после установки из Marketplace) в **Customizations > Installed**.
 3. Проведи два пробных вызова без записи в код:
-   - «Попроси `dev-lead` через `backend-developer` в режиме только чтения проверить контракт в `tests/test_requirements_alignment.py` и `docs/architecture/src.md`».
+   - «Попроси `dev-lead` через `backend-developer` в режиме только чтения проверить контракт в `tests/infra/test_requirements_alignment.py` и `docs/architecture/src.md`».
    - «Попроси `qa-lead` через `code-reviewer` в режиме только чтения проверить `.agents/agents.json` и `.gemini/agents/code-reviewer.md`».

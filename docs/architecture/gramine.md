@@ -76,8 +76,8 @@ docker compose ps
 ```sh
 docker build -t faa-runtime-smoke:local -t faa-direct-check:local -f src/agent_runtime/Dockerfile .
 docker build -t faa-connector-smoke:local -f src/connectors/Dockerfile .
-python tests/smoke_vertex_egress.py
-python tests/smoke_dynamic.py
+python tests/smoke/smoke_vertex_egress.py
+python tests/smoke/smoke_dynamic.py
 ```
 
 Первая проверка использует два закрытых сегмента, тестовые DNS-имена и сертификат, проверяет загрузку LiteLLM и разрешённые и запрещённые TLS-соединения. Проба выполняется с изменённой командой в одноразовой копии манифеста.
@@ -91,8 +91,8 @@ python tests/smoke_dynamic.py
 Запускай проверки последовательно из корня репозитория с Git, Python 3.11, зависимостями проекта и Docker Compose для Linux-контейнеров. Подсети `10.90.10.0/24`, `10.90.20.0/24`, `10.90.40.0/24`, `10.90.50.0/24` и `10.90.60.0/24` должны быть свободны. Если они заняты, выбери другой Docker-хост. Для получения образов и сборки может понадобиться сеть.
 
 ```sh
-python tests/smoke_storage.py
-python tests/smoke_core.py
+python tests/smoke/smoke_storage.py
+python tests/smoke/smoke_core.py
 ```
 
 Первая команда проверяет [создание и перенос хранилища](storage.md). Вторая создаёт временный проект по рабочим версиям отслеживаемых исходников, поднимает Compose с профилем `connectors` во внутренних сетях без публикации портов. У проекта собственные тома, ключи, сертификаты и тестовые данные. Рабочие `.env` и `data` для сценария не нужны. После проверки стенд выполняет `down --volumes` для своего проекта.

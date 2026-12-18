@@ -16,7 +16,7 @@ import litellm  # noqa: F401  # Гарантируем предзагрузку 
 import asyncpg  # noqa: F401  # Гарантируем предзагрузку реального пакета asyncpg
 import pytest
 from pathlib import Path
-from tests.memory_redis import MemoryRedis
+from tests.helpers.memory_redis import MemoryRedis
 from cryptography import x509
 from cryptography.x509.oid import NameOID
 from cryptography.hazmat.backends import default_backend
@@ -424,4 +424,4 @@ def pytest_runtest_call(item):
     if duration > timeout:
         raise TimeoutError(f"Test '{item.name}' exceeded timeout limit of {timeout}s (took {duration:.2f}s)")
 
-pytest_plugins = ["tests.pg_support"]
+pytest_plugins = ["tests.helpers.pg_support"]

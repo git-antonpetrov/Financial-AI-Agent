@@ -87,7 +87,7 @@ python -m scripts.security.sign_connector_catalog api /private/api.json --key-fi
 ```sh
 docker build -t faa-runtime-smoke:local -f src/agent_runtime/Dockerfile .
 docker build -t faa-connector-smoke:local -f src/connectors/Dockerfile .
-python tests/smoke_dynamic.py
+python tests/smoke/smoke_dynamic.py
 ```
 
 Только в тестовом контейнере включается `AGENT_RUNTIME_CONNECTOR_WRITES=true`. До подтверждения и после отказа пользователя журнал тестового API-драйвера должен оставаться без изменений. Для подтверждённой операции драйвер фиксирует вызов и закрывает соединение до отправки ответа. Ядро возвращает `operation_uncertain`. Следующее подтверждение с новой подписью вызывает `get_status` для исходного идентификатора. Ещё один повтор возвращает сохранённый результат. За весь сценарий драйвер должен получить один `execute` и один `get_status`.

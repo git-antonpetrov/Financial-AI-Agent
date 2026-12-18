@@ -9,4 +9,4 @@ description: Локальный запуск и безопасная прове�
 
 Из корня запусти docker compose up -d --build при необходимости живого стенда. Проверь docker compose ps и журналы конкретного сервиса с учётом правил secrets. Проверка /health выполняется внутри контейнера Caddy. Ключ GCP в data/gcp-service-account.json нужен для обращений к Vertex. Внешние шлюзы и их адреса настраиваются отдельно.
 
-Для проверки хранилищ используй python tests/smoke_storage.py, для диагностического pgAdmin — docker compose --profile tools up -d pgadmin. Для остановки используй docker compose down. Локальный режим использует учебные данные. Скрипты боевого выпуска и удаления томов не являются частью проверки.
+Для проверки хранилищ используй python tests/smoke/smoke_storage.py, для диагностического pgAdmin — docker compose --profile tools up -d pgadmin. Для остановки используй docker compose down. Локальный режим использует учебные данные. Скрипты боевого выпуска и удаления томов не являются частью проверки.
