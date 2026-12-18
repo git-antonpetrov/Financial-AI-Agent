@@ -19,7 +19,7 @@ import pytest
 
 from scripts.security.build_knowledge_catalog import declarations
 from src.common.connector_wire import canonical_json
-from src.connectors import knowledge, rag_driver, web_driver
+from src.connectors.api import knowledge, rag_driver, web_driver
 from tests.admin_server.test_admin_rag_search import _authorized_headers, _document, rag_system  # noqa: F401
 
 

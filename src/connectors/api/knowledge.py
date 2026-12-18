@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from src.common.connector_wire import MAX_WIRE_BYTES, WireResult, canonical_json, validate_payload, verify_request
 from .rag_driver import RagDriver
-from .service import parse_call, read_catalog, serve
+from ..service import parse_call, read_catalog, serve
 from .web_driver import WebDriver
 
 

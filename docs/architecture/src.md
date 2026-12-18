@@ -6,7 +6,7 @@
 | --- | --- |
 | `src/agent_runtime` | [Внутренний API](runtime-api.md), [Supervisor и CLI](runtime.md#локальный-запуск-supervisor), доменные правила, аналитика и privacy |
 | `src/agent_runtime/external.py`, `dynamic.py` | Обнаружение подписанных возможностей, проверка, подтверждения и журнал внешних операций |
-| `src/connectors` | [API, Browser и MCP](connectors.md). Протокол описан в `src/common/connector_wire.py` |
+| `src/connectors` | Общий UDS-шлюз и драйверы по типам (`api/`, `mcp/`, `browser/`) — см. [внешние инструменты](connectors.md). Протокол описан в `src/common/connector_wire.py` |
 | `src/infra/storage/postgres` | [Инициализация и миграция БД](storage.md), роли, pg_hba и регистрация сервера pgAdmin |
 | `src/agent_runtime/enclave` | Манифест и сборка [Gramine Direct](gramine.md), seccomp и мост Unix-сокетов |
 | `src/infra/vertex_egress` | Передача TLS к разрешённым узлам Vertex AI и OAuth |

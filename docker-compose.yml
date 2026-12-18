@@ -26,7 +26,7 @@ services:
   root-ca:
     build:
       context: .
-      dockerfile: src/pki/Dockerfile.ca
+      dockerfile: src/pki/Dockerfile
     container_name: root-ca-service
     environment:
       - ROOT_CA_PASSPHRASE=${ROOT_CA_PASSPHRASE:-}
@@ -79,7 +79,7 @@ services:
   admin-device-renewal:
     build:
       context: .
-      dockerfile: src/pki/Dockerfile.ca
+      dockerfile: src/pki/Dockerfile
     container_name: admin-device-renewal
     depends_on:
       root-ca:
@@ -670,7 +670,7 @@ services:
 
   rag-driver:
     <<: *driver
-    command: ["python", "-m", "src.connectors.knowledge", "rag"]
+    command: ["python", "-m", "src.connectors.api.knowledge", "rag"]
     depends_on:
       root-ca:
         condition: service_completed_successfully
@@ -687,7 +687,7 @@ services:
   tavily-driver:
     <<: *driver
     profiles: ["web"]
-    command: ["python", "-m", "src.connectors.knowledge", "tavily"]
+    command: ["python", "-m", "src.connectors.api.knowledge", "tavily"]
     networks: [tavily_net]
     environment:
       - CONNECTOR_KIND=tavily

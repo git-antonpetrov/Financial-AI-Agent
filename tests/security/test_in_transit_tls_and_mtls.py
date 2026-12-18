@@ -357,12 +357,12 @@ def test_in_transit_ssl_settings():
 
 def test_zero_trust_pki_dockerfile_and_bootstrap_exist():
     """
-    Проверяет наличие Dockerfile.ca и скрипта bootstrap_pki для изолированной генерации сертификатов в контейнере.
+    Проверяет наличие src/pki/Dockerfile и скрипта bootstrap_pki для изолированной генерации сертификатов в контейнере.
     """
     root_dir = Path(__file__).resolve().parents[2]
-    dockerfile_ca = root_dir / "src" / "pki" / "Dockerfile.ca"
+    dockerfile_ca = root_dir / "src" / "pki" / "Dockerfile"
     bootstrap_py = root_dir / "src" / "pki" / "bootstrap_pki.py"
-    assert dockerfile_ca.exists(), "src/pki/Dockerfile.ca должен существовать"
+    assert dockerfile_ca.exists(), "src/pki/Dockerfile должен существовать"
     dockerfile = dockerfile_ca.read_text(encoding="utf-8")
     assert "/export/postgres_certs" in dockerfile
     assert "/export/redis_certs" in dockerfile

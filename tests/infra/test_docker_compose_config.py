@@ -159,7 +159,7 @@ def test_docker_compose_zero_trust_in_transit_encryption():
 def test_docker_compose_root_ca_service_and_pki_network():
     """
     Проверяет сервис root-ca в docker-compose.yml:
-    - Сборка на базе src/pki/Dockerfile.ca;
+    - Сборка на базе src/pki/Dockerfile;
     - Изоляция в подсети pki_net;
     - Монтирование тома root_ca_data:/data/ca и certs_data:/shared_certs;
     - restart: 'no' (разовая инициализация при bootstrap).
@@ -172,7 +172,7 @@ def test_docker_compose_root_ca_service_and_pki_network():
     assert "root-ca" in services, "Сервис root-ca должен быть объявлен в docker-compose.yml"
 
     ca_svc = services["root-ca"]
-    assert ca_svc.get("build", {}).get("dockerfile") == "src/pki/Dockerfile.ca"
+    assert ca_svc.get("build", {}).get("dockerfile") == "src/pki/Dockerfile"
     assert ca_svc.get("container_name") == "root-ca-service"
     assert ca_svc.get("restart") == "no"
     assert ca_svc.get("networks") == ["pki_net"]

@@ -199,8 +199,8 @@ def test_bootstrap_isolate_private_keys_cleans_shared_dir_and_separates_runtime_
 
 
 def test_dockerfile_ca_and_host_bootstrap_directories_and_lf():
-    """Проверяет каталоги /export/* в Dockerfile.ca и отсутствие CRLF в инфраструктурных файлах."""
-    dockerfile_ca_raw = (PROJECT_ROOT / "src" / "pki" / "Dockerfile.ca").read_bytes()
+    """Проверяет каталоги /export/* в src/pki/Dockerfile и отсутствие CRLF в инфраструктурных файлах."""
+    dockerfile_ca_raw = (PROJECT_ROOT / "src" / "pki" / "Dockerfile").read_bytes()
     host_bootstrap_raw = (PROJECT_ROOT / "scripts" / "deploy" / "bootstrap_host.sh").read_bytes()
     assert b"\r\n" not in dockerfile_ca_raw
     assert b"\r\n" not in host_bootstrap_raw
