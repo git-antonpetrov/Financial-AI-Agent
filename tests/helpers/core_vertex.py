@@ -52,10 +52,7 @@ def prepare_vertex(root: Path, config: dict) -> dict[str, str]:
     Вызывается только в изолированной копии проекта. Сохраняет штатный шлюз, проверку
     TLS и генерацию хешей Gramine. Ключи двойника и ADC не входят в контекст сборки.
     """
-    if __package__:
-        from .smoke_vertex_egress import _certificate
-    else:
-        from smoke_vertex_egress import _certificate
+    from tests.smoke.smoke_vertex_egress import _certificate
 
     fixture = root / "vertex-fixture"
     fixture.mkdir()
@@ -122,12 +119,17 @@ def _generate(body: bytes) -> dict:
     if "coreprobe@example.test" in json.dumps(request).casefold():
         raise ValueError
     message = request["contents"][0]["parts"][0]["text"]
-    if "opalquartz" not in message or not re.search(r"\[EMAIL_\d+_[0-9a-f]{8}\]", message):
+    if "opalquartz" not in message:
         raise ValueError
-    schema = request["generationConfig"]["responseJsonSchema"]
-    if "rag" not in schema["properties"]["route"]["enum"]:
+    fields = request["generationConfig"]["responseJsonSchema"]["properties"]
+    email_ref = re.search(r"\[EMAIL_\d+_[0-9a-f]{8}\]", message)
+    if "route" in fields and "rag" in fields["route"]["enum"] and email_ref:
+        decision = {"route": "rag", "text": "Search"}
+    elif set(fields) == {"reading", "refinement"} and not email_ref:
+        decision = {"reading": "rag_read", "refinement": ""}
+    else:
         raise ValueError
-    reply = {"role": "model", "parts": [{"text": json.dumps({"route": "rag", "text": "Search"})}]}
+    reply = {"role": "model", "parts": [{"text": json.dumps(decision)}]}
     return {
         "candidates": [{"content": reply, "finishReason": "STOP", "index": 0}],
         "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "totalTokenCount": 15},
@@ -155,7 +157,8 @@ class _Provider(BaseHTTPRequestHandler):
                 and self.headers.get("Authorization") == f"Bearer {_TOKEN}"
             ):
                 response = _generate(body)
-                marker = "vertex rag ok"
+                fields = json.loads(body)["generationConfig"]["responseJsonSchema"]["properties"]
+                marker = "vertex rag ok" if "route" in fields else "vertex plan ok"
             else:
                 raise ValueError
         except (IndexError, KeyError, TypeError, ValueError, jwt.InvalidTokenError):

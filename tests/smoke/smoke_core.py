@@ -22,10 +22,8 @@ if str(_REPOSITORY) not in sys.path:
 
 from tests.helpers.core_scenario import run_scenario
 from tests.helpers.core_vertex import prepare_vertex
-if __package__:
-    from .smoke_dynamic import public_key
-else:
-    from smoke_dynamic import public_key
+from tests.smoke.smoke_dynamic import public_key
+
 _HOST_KEYS = (
     "PATH", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "PATHEXT",
     "TEMP", "TMP", "TMPDIR", "XDG_RUNTIME_DIR", "PROGRAMFILES", "PROGRAMDATA", "WINDIR",

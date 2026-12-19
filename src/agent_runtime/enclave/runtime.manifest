@@ -1,7 +1,7 @@
 # Прямой запуск на Linux. У аппаратного режима SGX отдельный процесс подписания и аттестации.
 loader.entrypoint.uri = "file:/usr/lib/x86_64-linux-gnu/gramine/libsysdb.so"
 libos.entrypoint = "/usr/local/bin/python3.11"
-loader.argv = ["/usr/local/bin/python3.11", "-B", "-s", "-m", "src.agent_runtime.service"]
+loader.argv = ["/usr/local/bin/python3.11", "-B", "-s", "-m", "src.agent_runtime.api.server"]
 loader.uid = 10001
 loader.gid = 10001
 loader.log_level = "error"

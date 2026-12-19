@@ -22,7 +22,7 @@ from typing import Any
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from ..shared import postgres
+from ..storage import postgres
 from .errors import PrivacyBindingError, PrivacyKeyError, PrivacyStorageError
 from .models import (
     TOKEN_REGEX,

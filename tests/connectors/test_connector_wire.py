@@ -11,8 +11,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
 from scripts.security.build_knowledge_catalog import declarations
-from src.agent_runtime.dynamic import DynamicRuntime
-from src.agent_runtime.external import ExternalDenied, ExternalGateway, ExternalUncertain
+from src.agent_runtime.tools.connectors.runtime import DynamicRuntime
+from src.agent_runtime.tools.connectors.gateway import ExternalDenied, ExternalGateway, ExternalUncertain
 from src.agent_runtime.privacy import PrivacyEngine, PrivacyPrincipal, PrivacyScope
 from src.common.wire.connector import (
     MAX_WIRE_BYTES,

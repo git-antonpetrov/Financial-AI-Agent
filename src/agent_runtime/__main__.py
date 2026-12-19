@@ -7,13 +7,7 @@ import json
 import os
 import sys
 
-from .external import ExternalGateway
-from .execution import ERROR_STATUSES, execute, install_privacy_log_filter
-from .privacy import PrivacyError, PrivacyStorageError, sanitize_exception_message
-from .rag.graph import RagSearchError
-from .rag.knowledge import KnowledgeAgent
-from .shared.postgres import PostgresError
-from .supervisor import MAX_MESSAGE_LENGTH
+from .shared.models import MAX_MESSAGE_LENGTH
 
 _MAX_INPUT_BYTES = MAX_MESSAGE_LENGTH * 4
 _CLIENT_ID_ENV = "AGENT_RUNTIME_CLIENT_ID"
@@ -45,6 +39,14 @@ def main() -> int:
     parser.add_argument("--operation-id", help="Идентификатор подтверждаемой или отклоняемой операции.")
     parser.add_argument("--draft-hash", help="Контрольный SHA-256 хэш проекта операции.")
     arguments = parser.parse_args()
+    # Справка работает без загрузки LangGraph, моделей и подключений к хранилищам.
+    from .agents.knowledge.graph import KnowledgeAgent
+    from .agents.knowledge.rag import RagSearchError
+    from .agents.supervisor.execution import ERROR_STATUSES, execute, install_privacy_log_filter
+    from .privacy import PrivacyError, PrivacyStorageError, sanitize_exception_message
+    from .storage.postgres import PostgresError
+    from .tools.connectors.gateway import ExternalGateway
+
     install_privacy_log_filter()
 
     try:

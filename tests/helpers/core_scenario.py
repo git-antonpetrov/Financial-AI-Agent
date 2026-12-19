@@ -6,13 +6,10 @@ import json
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-if __package__:
-    from .smoke_dynamic import _REQUEST, RuntimeClient
-else:
-    from smoke_dynamic import _REQUEST, RuntimeClient
+from tests.smoke.smoke_dynamic import _REQUEST, RuntimeClient
 
 if TYPE_CHECKING:
-    from .smoke_core import CoreStack
+    from tests.smoke.smoke_core import CoreStack
 
 
 _EMAIL = "coreprobe@example.test"
@@ -175,6 +172,7 @@ def run_scenario(stack: CoreStack) -> None:
     assert _persisted_task(stack, thread, 2) != task_id
     traces = stack.compose("logs", "--no-log-prefix", "vertex-fixture")
     assert "oauth ok" in traces and traces.count("vertex rag ok") == 4 and "rejected" not in traces
+    assert traces.count("vertex plan ok") == 4
     assert _EMAIL not in json.dumps([first, second], ensure_ascii=False)
     assert _EMAIL not in stack.compose("logs", "agent-runtime", "admin-server", "vertex-fixture", "vertex-egress")
     print("PASS restart, previous result, continued dialog, private OAuth/Vertex requests", flush=True)

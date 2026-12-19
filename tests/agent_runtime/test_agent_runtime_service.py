@@ -19,7 +19,8 @@ import jwt
 import pytest
 import uvicorn
 
-from src.agent_runtime import execution, service
+from src.agent_runtime.agents.supervisor import execution
+from src.agent_runtime.api import server as service
 
 _DIALOGS = "/v1/dialogs"
 
@@ -158,44 +159,6 @@ def test_worker_failure_stops_http_server(issuer: Ed25519PrivateKey) -> None:
         assert recovered["error"] == "reconciliation_required"
 
 
-def _bank_execution(**kwargs: object) -> dict:
-    """Исполняет банковский граф с отдельным счётчиком обращений к учебному инструменту."""
-    from functools import partial
-    from src.agent_runtime.adapters.wiring import build_runtime_tool_context
-    from tests.agent_runtime.test_agent_runtime_bank import FakeBankService, StubBankModel
-
-    class RecordingBank(FakeBankService):
-        """Регистрирует все попытки списания между независимыми запусками процесса."""
-
-        def transfer(self, **params):
-            """Считает вызовы до проверки идемпотентности адаптера."""
-            state = Path(os.environ["TEST_RUNTIME_STATE"])
-            with state.with_suffix(".calls").open("a") as log:
-                print(params["amount"], file=log)
-            if state.with_suffix(".lost").exists():
-                from src.agent_runtime.bank.models import BankServiceAmbiguousError
-
-                with state.with_suffix(".attempts").open("a") as log:
-                    print(params["idempotency_key"], params.get("is_retry", False), file=log)
-                if not params.get("is_retry"):
-                    raise BankServiceAmbiguousError("Нет ответа от тестового провайдера")
-            return super().transfer(**params)
-
-    intent = json.dumps({
-        "action": "transfer", "account_id": "acc-1", "transfer_type": "card",
-        "destination": "{PROMPT_CARD_TOKEN}", "amount": "250.50",
-    })
-    with (
-        patch.object(execution, "VertexModel", return_value=StubBankModel(intent)),
-        patch.object(
-            execution, "build_runtime_tool_context",
-            partial(build_runtime_tool_context, bank_service=RecordingBank(client_id="alice")),
-        ),
-    ):
-        pg_support.use_worker_state()
-        return execution.execute(**kwargs)
-
-
 def _result(client: TestClient, issuer: Ed25519PrivateKey, task_id: str) -> dict:
     """Ожидает завершения фоновой задачи по HTTP и проверяет успешность графа."""
     path = f"/v1/tasks/{task_id}"
@@ -207,38 +170,6 @@ def _result(client: TestClient, issuer: Ed25519PrivateKey, task_id: str) -> dict
             return task["result"]
         assert time.monotonic() < deadline
         time.sleep(0.1)
-
-
-def test_service_bank_approval_and_retry_after_restart(issuer: Ed25519PrivateKey, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проводит подтверждённый перевод один раз через два независимых перезапуска HTTP-сервиса."""
-    monkeypatch.setattr(service, "execute", _bank_execution)
-    calls = Path(os.environ["TEST_RUNTIME_STATE"]).with_suffix(".calls")
-    with TestClient(service._create_app()) as client:
-        thread = client.post(_DIALOGS, headers=_signed(issuer)).json()["thread_id"]
-        path = f"{_DIALOGS}/{thread}/messages"
-        body = json.dumps({"message": "Переведи 250.50 на карту 4276999900001111"}).encode()
-        sent = client.post(path, headers=_signed(issuer, path, "messages:send", body), content=body)
-        draft = _result(client, issuer, sent.json()["task_id"])
-        assert draft["status"] == "awaiting_confirmation"
-        assert draft["confirmation"]["recipient"] == "4276********1111"
-        assert not calls.exists()
-
-    path = f"{_DIALOGS}/{thread}/decisions"
-    request_id = str(uuid4())
-    refs = {name: draft["confirmation"][name] for name in ("operation_id", "draft_hash")}
-    body = json.dumps({**refs, "approved": True}).encode()
-    with TestClient(service._create_app()) as client:
-        headers = _signed(issuer, path, "operations:decide", body, request_id=request_id)
-        receipt = client.post(path, headers=headers, content=body)
-        assert receipt.status_code == 202
-        task_id = receipt.json()["task_id"]
-        assert _result(client, issuer, task_id)["status"] == "operation_completed"
-    with TestClient(service._create_app()) as client:
-        headers = _signed(issuer, path, "operations:decide", body, request_id=request_id)
-        retry = client.post(path, headers=headers, content=body)
-        assert retry.json()["task_id"] == task_id
-        assert _result(client, issuer, task_id)["status"] == "operation_completed"
-        assert calls.read_text().splitlines() == ["250.50"]
 
 
 def test_service_supervisor_and_owner(issuer: Ed25519PrivateKey) -> None:
@@ -266,19 +197,15 @@ def test_service_supervisor_and_owner(issuer: Ed25519PrivateKey) -> None:
 
 
 def _unconnected_execution(**kwargs: object) -> dict:
-    """Выбирает банковскую ветку с отключёнными финансовыми сервисами внутри worker."""
-    from tests.agent_runtime.test_agent_runtime_bank import StubBankModel
-
-    with patch.object(execution, "VertexModel", return_value=StubBankModel('{"action":"get_accounts"}')):
+    """Выбирает банковскую ветку без подключённых внешних провайдеров внутри worker."""
+    with patch.object(execution, "VertexModel") as model:
+        model.return_value.generate.return_value = '{"route":"bank"}'
         pg_support.use_worker_state()
         return execution.execute(**kwargs)
 
 
 def test_service_without_financial_providers(issuer: Ed25519PrivateKey, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверяет доступность подписанного API без финансовых клиентов даже с оставшимися адресами."""
-    for domain in ("BANK", "INVEST", "DIGITAL"):
-        monkeypatch.setenv(f"AGENT_RUNTIME_{domain}_PROVIDER", "disabled")
-        monkeypatch.setenv(f"AGENT_RUNTIME_{domain}_URL", "https://unused.invalid")
+    """Проверяет доступность подписанного API без внешних провайдеров."""
     monkeypatch.setattr(service, "execute", _unconnected_execution)
     with TestClient(service._create_app()) as client:
         assert client.get("/ready").status_code == 200
@@ -291,36 +218,6 @@ def test_service_without_financial_providers(issuer: Ed25519PrivateKey, monkeypa
         assert result["route"] == "bank"
         assert result["bank_data"] is None
         assert not result["requires_confirmation"]
-
-
-def test_service_uncertain_transfer_recovery(issuer: Ed25519PrivateKey, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверяет ключ и отсутствие повторной отправки после успешной сверки через подписанные решения."""
-    monkeypatch.setattr(service, "execute", _bank_execution)
-    state = Path(os.environ["TEST_RUNTIME_STATE"])
-    state.with_suffix(".lost").touch()
-    with TestClient(service._create_app()) as client:
-        thread = client.post(_DIALOGS, headers=_signed(issuer)).json()["thread_id"]
-        path = f"{_DIALOGS}/{thread}/messages"
-        body = json.dumps({"message": "Переведи 250.50 на карту 4276999900001111"}).encode()
-        sent = client.post(path, headers=_signed(issuer, path, "messages:send", body), content=body)
-        draft = _result(client, issuer, sent.json()["task_id"])
-        assert draft["status"] == "awaiting_confirmation"
-        refs = {name: draft["confirmation"][name] for name in ("operation_id", "draft_hash")}
-
-    path = f"{_DIALOGS}/{thread}/decisions"
-    body = json.dumps({**refs, "approved": True}).encode()
-    for expected in ("operation_uncertain", "operation_completed", "operation_completed"):
-        with TestClient(service._create_app()) as client:
-            request = _signed(issuer, path, "operations:decide", body)
-            receipt = client.post(path, headers=request, content=body)
-            assert receipt.status_code == 202
-            result = _result(client, issuer, receipt.json()["task_id"])
-            assert result["status"] == expected
-    attempts = state.with_suffix(".attempts").read_text().splitlines()
-    assert len(attempts) == 2
-    key, first = attempts[0].split()
-    assert key and first == "False"
-    assert attempts[1] == f"{key} True"
 
 
 @pytest.mark.parametrize("probe", ["idle", "health", "request"])

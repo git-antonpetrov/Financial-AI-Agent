@@ -1,26 +1,24 @@
-"""Проверяет классификацию, покрытие и совместное использование банковского потока."""
+"""Проверяет аналитический движок, периоды, часовые пояса, изоляцию снимков и маршрутизацию Supervisor."""
+
+from __future__ import annotations
 
 from datetime import UTC, datetime
-from decimal import Decimal
 import json
 from typing import Any
 
 import pytest
 
-from src.agent_runtime import InMemoryBankOperationStore, Supervisor
-from src.agent_runtime.analytics.engine import (
+from src.agent_runtime import Supervisor
+from src.agent_runtime.agents.analytics.engine import (
     DomainDataset,
     compute_market_revaluation,
     compute_period_report,
     resolve_period_bounds,
 )
-from src.agent_runtime.analytics.graph import AnalyticsRuntime
-from src.agent_runtime.analytics.models import AnalyticsIntent, sanitize_analytics_text
-from src.agent_runtime.analytics.store import AnalyticsStore
-from src.agent_runtime.digital.models import DigitalReadError
+from src.agent_runtime.agents.analytics.graph import AnalyticsRuntime
+from src.agent_runtime.agents.analytics.models import AnalyticsIntent, sanitize_analytics_text
+from src.agent_runtime.agents.analytics.store import AnalyticsStore
 from src.agent_runtime.shared.models import ModelCallError
-
-from tests.agent_runtime.test_agent_runtime_bank import FakeBankService, StubBankModel
 
 
 _NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
@@ -40,6 +38,23 @@ def _completed(tx_id: str, **changes: Any) -> dict[str, Any]:
         "date": "2026-11-01", "time": "00:00:00",
         **changes,
     }
+
+
+def _seed_bank_snapshot(store: AnalyticsStore, client_id: str = "client-1", balance: str = "1000.00") -> None:
+    """Сохраняет тестовый банковский снимок с покрытием истории для заданного владельца."""
+    store.save_snapshot(
+        client_id=client_id,
+        source="bank",
+        connection_id="bank-snapshot-1",
+        captured_at=_NOW,
+        history_from="2026-10-01T00:00:00+00:00",
+        history_to=_NOW.isoformat(),
+        payload={
+            "history_requested": True,
+            "accounts": [{"id": "acc-1", "client_id": client_id, "currency": "RUB", "balance": balance, "status": "active"}],
+            "transactions": [],
+        },
+    )
 
 
 @pytest.mark.parametrize("transfer_type", ["transfer_out_account", "transfer_sbp", "transfer_non_sbp"])
@@ -185,36 +200,25 @@ def test_smart_contract_flow_excludes_verified_return_of_reserve() -> None:
     assert {row["reason"] for row in unverified["unclassified"]} == {"smart_contract_settlement_unverified"}
 
 
-def test_supervisor_preserves_bank_interrupt_during_analytics_and_model_failure() -> None:
-    """Сохраняет незавершённый банковский запрос и разбирает сводку при отказе маршрутизатора."""
-    model = StubBankModel(
-        '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"client-2","amount":"45.00"}'
-    )
-    bank = FakeBankService()
-    operations = InMemoryBankOperationStore()
-    analytics = AnalyticsStore()
-    try:
-        runtime = AnalyticsRuntime(analytics, bank_reader=bank, clock=lambda: _NOW)
-        supervisor = Supervisor(model, bank_service=bank, operation_store=operations, analytics_runtime=runtime)
-        command = {"client_id": "client-1", "thread_id": "bank-and-analytics"}
-        draft = supervisor.run("Переведи 45 рублей", **command)
-        assert draft.status == "awaiting_confirmation" and draft.confirmation is not None
-        operation_id = draft.confirmation["operation_id"]
+def test_supervisor_routes_analytics_summary_on_router_model_failure() -> None:
+    """Разбирает аналитическую сводку по сохранённому снимку даже при отказе модели маршрутизатора."""
 
-        def unavailable(*_args: Any) -> str:
-            """Имитирует недоступность модели маршрутизации."""
+    class _FailingRouterModel:
+        """Имитирует недоступность модели маршрутизации."""
+
+        def generate(self, instruction: str, message: str) -> str:
+            """Вызывает ModelCallError при каждом обращении."""
             raise ModelCallError("Учебный отказ модели.")
 
-        model.generate = unavailable
-        summary = supervisor.run("Покажи текущие остатки", **command)
+    analytics = AnalyticsStore()
+    try:
+        _seed_bank_snapshot(analytics, client_id="client-1", balance="1000.00")
+        runtime = AnalyticsRuntime(analytics, clock=lambda: _NOW)
+        supervisor = Supervisor(_FailingRouterModel(), analytics_runtime=runtime)
+        summary = supervisor.run("Покажи текущие остатки", client_id="client-1", thread_id="analytics-fallback")
+        assert summary.route == "analytics"
         assert summary.status == "analytics_read" and summary.analytics_data is not None
         assert summary.analytics_data["totals_by_currency"]["RUB"]["total"] == "1000.00"
-        assert operations.get(operation_id).status == "draft"
-        assert bank.accounts[0].balance == Decimal("1000.00")
-
-        resumed = supervisor.resume(approved=True, operation_id=operation_id, **command)
-        assert resumed.status == "operation_completed"
-        assert bank.accounts[0].balance == Decimal("955.00")
     finally:
         analytics.close()
 
@@ -230,16 +234,38 @@ class _ModelWithWrongPeriod:
         })
 
 
+def test_local_history_is_owner_scoped_and_never_reported_as_live() -> None:
+    """Читает снимок текущего владельца и не подставляет его вместо запрошенного обновления."""
+    store = AnalyticsStore()
+    runtime = AnalyticsRuntime(store, clock=lambda: _NOW)
+    try:
+        for owner, amount in (("alice", "10.00"), ("bob", "500.00")):
+            store.save_snapshot(
+                client_id=owner, source="bank", connection_id="same-bank", captured_at=_NOW,
+                history_from=None, history_to=None,
+                payload={"accounts": [{"currency": "RUB", "balance": amount, "status": "active"}]},
+            )
+        context = {"client_id": "alice", "thread_id": "history"}
+        result = runtime.run("Покажи сохранённые остатки", **context)
+        assert result["status"] == "analytics_read"
+        report = result["analytics_data"]
+        assert report["sources"]["bank"]["status"] == "stale_snapshot"
+        assert report["totals_by_currency"]["RUB"]["total"] == "10.00"
+        assert runtime.run("Обнови остатки", **context)["status"] == "analytics_error"
+    finally:
+        runtime.close()
+        store.close()
+
+
 def test_request_period_and_timezone_take_precedence_over_model() -> None:
     """Применяет точные даты, названный год и пояс пользователя, а неполный период уточняет."""
     store = AnalyticsStore()
-    bank = FakeBankService()
     try:
-        runtime = AnalyticsRuntime(store, _ModelWithWrongPeriod(), bank_reader=bank, clock=lambda: _NOW)
+        _seed_bank_snapshot(store)
+        runtime = AnalyticsRuntime(store, _ModelWithWrongPeriod(), clock=lambda: _NOW)
         owner = {"client_id": "client-1", "thread_id": "explicit-period"}
         for message in ("Покажи отчёт за период", "Покажи отчёт за ноябрь"):
             assert runtime.run(message, **owner)["status"] == "analytics_clarify"
-        assert bank.calls == []
 
         result = runtime.run("Покажи отчёт с 2026-10-01 по 2026-10-31 в Europe/Berlin", **owner)
         assert result["analytics_data"]["period"] == {
@@ -261,6 +287,7 @@ def test_request_period_and_timezone_take_precedence_over_model() -> None:
 ])
 def test_named_month_does_not_replace_explicit_natural_language_range(message: str, start: str, end: str) -> None:
     """Принимает обе границы естественного диапазона или запрашивает их при отказе модели."""
+
     class RangeModel:
         """Распознаёт границы естественного диапазона или имитирует отказ."""
 
@@ -273,95 +300,85 @@ def test_named_month_does_not_replace_explicit_natural_language_range(message: s
             return json.dumps({"scenario": "period_report", "start_date": start, "end_date": end})
 
     store = AnalyticsStore()
-    bank = FakeBankService()
     model = RangeModel()
     try:
-        runtime = AnalyticsRuntime(store, model, bank_reader=bank, clock=lambda: _NOW)
+        _seed_bank_snapshot(store)
+        runtime = AnalyticsRuntime(store, model, clock=lambda: _NOW)
         result = runtime.run(message, client_id="client-1", thread_id="range-with-model")
         assert result["status"] == "analytics_read"
         assert result["analytics_data"]["period"]["start_at"][:10] == start
         assert result["analytics_data"]["period"]["end_at"][:10] == end
 
-        bank.calls.clear()
         model.available = False
         result = runtime.run(message, client_id="client-1", thread_id="range-without-model")
         assert result["status"] == "analytics_clarify"
-        assert bank.calls == []
     finally:
         store.close()
 
 
 def test_supervisor_prioritizes_multidomain_summary_and_explicit_period_followup() -> None:
-    """Продолжает аналитическое уточнение и сохраняет банковский черновик при ошибке маршрутизатора."""
-    model = StubBankModel(
-        '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"client-2","amount":"45.00"}'
-    )
-    bank = FakeBankService()
-    operations = InMemoryBankOperationStore()
+    """Приоритизирует многодоменную сводку и продолжает уточнение периода поверх маршрутизатора."""
+
+    class _SwitchRouteModel:
+        """Возвращает настраиваемый ответ маршрутизатора Supervisor."""
+
+        def __init__(self) -> None:
+            self.reply = '{"route":"answer","text":"Учебный ответ."}'
+
+        def generate(self, instruction: str, message: str) -> str:
+            """Возвращает заданный ответ маршрутизатора."""
+            return self.reply
+
+    model = _SwitchRouteModel()
     store = AnalyticsStore()
     try:
-        runtime = AnalyticsRuntime(store, _ModelWithWrongPeriod(), bank_reader=bank, clock=lambda: _NOW)
-        supervisor = Supervisor(model, bank_service=bank, operation_store=operations, analytics_runtime=runtime)
+        _seed_bank_snapshot(store)
+        runtime = AnalyticsRuntime(store, _ModelWithWrongPeriod(), clock=lambda: _NOW)
+        supervisor = Supervisor(model, analytics_runtime=runtime)
         owner = {"client_id": "client-1", "thread_id": "routed-analytics"}
-        draft = supervisor.run("Переведи 45 рублей", **owner)
-        assert draft.status == "awaiting_confirmation"
-        operation_id = draft.confirmation["operation_id"]
 
-        def answer(*_args: Any) -> str:
-            """Имитирует обычный ответ модели вместо аналитического маршрута."""
-            return '{"route":"answer","text":"Учебный ответ."}'
-
-        model.generate = answer
         summary = supervisor.run("Покажи сводку по банку, инвестициям и цифровым рублям", **owner)
         assert summary.route == "analytics" and summary.status == "analytics_read"
-        assert operations.get(operation_id).status == "draft"
 
-        def select_analytics(*_args: Any) -> str:
-            """Помечает предыдущий вопрос как запрос отчёта."""
-            return '{"route":"analytics"}'
-
-        model.generate = select_analytics
+        model.reply = '{"route":"analytics"}'
         assert supervisor.run("Покажи отчёт за период", **owner).status == "analytics_clarify"
 
-        def select_bank(*_args: Any) -> str:
-            """Имитирует выбор банковского подграфа при ответе датами."""
-            return '{"route":"bank"}'
-
-        model.generate = select_bank
+        model.reply = '{"route":"bank"}'
         followup = supervisor.run("с 2026-10-01 по 2026-10-31", **owner)
         assert followup.route == "analytics" and followup.status == "analytics_read"
+        assert followup.analytics_data is not None
         assert followup.analytics_data["period"]["start_at"].startswith("2026-10-01")
-        assert operations.get(operation_id).status == "draft"
         assert supervisor.run("Покажи остаток банковского счёта", client_id="client-1").route == "bank"
     finally:
         store.close()
-
-
-class _BlockedWallet:
-    """Имитирует заблокированный кошелёк с недоступной детализацией контрактов."""
-
-    connection_id = "fixture-digital-read"
-
-    def get_wallet(self, client_id: str) -> dict[str, Any]:
-        """Возвращает остаток кошелька и отдельный договорной резерв."""
-        return {
-            "id": "wallet-1", "client_id": client_id, "balance": "50.00",
-            "status": "blocked", "frozen_balance": "10.00",
-        }
-
-    def get_smart_contracts(self, wallet_id: str) -> list[dict[str, Any]]:
-        """Имитирует отказ сервиса детализации."""
-        raise DigitalReadError("Учебный сбой детализации.")
 
 
 def test_summary_does_not_treat_restricted_assets_or_missing_details_as_available() -> None:
     """Учитывает заблокированный остаток в итоге и оставляет неизвестную детализацию пустой."""
     store = AnalyticsStore()
     try:
-        runtime = AnalyticsRuntime(store, digital_reader=_BlockedWallet(), clock=lambda: _NOW)
+        store.save_snapshot(
+            client_id="client-1",
+            source="digital",
+            connection_id="fixture-digital-read",
+            captured_at=_NOW,
+            history_from=None,
+            history_to=None,
+            payload={
+                "wallet": {
+                    "id": "wallet-1",
+                    "client_id": "client-1",
+                    "balance": "50.00",
+                    "status": "blocked",
+                    "frozen_balance": "10.00",
+                },
+                "source_gaps": ["Детализация смарт-контрактов недоступна."],
+            },
+        )
+        runtime = AnalyticsRuntime(store, clock=lambda: _NOW)
         result = runtime.run("Покажи текущие остатки", client_id="client-1", thread_id="blocked-wallet")
         report = result["analytics_data"]
-        assert report is not None and report["sources"]["digital"]["status"] == "partial"
+        assert report is not None and report["sources"]["digital"]["status"] == "stale_snapshot"
         assert report["domains"]["digital"]["outgoing_active_contracts"] is None
         assert report["totals_by_currency"]["RUB"] == {
             "available_total": "0.00", "reserved_total": "10.00", "restricted_total": "50.00",

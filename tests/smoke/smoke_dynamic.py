@@ -186,7 +186,15 @@ def offline(self, client, instruction, message, **kwargs):
     except (ValueError, KeyError, TypeError):
         tools = []
     reply = {"route": "answer", "text": message if message.startswith("probe-") else "Empty"}
-    if any(topic in message for topic in ("Новости дня", "Найди инструкцию", "Проверь актуальность")):
+    fields = (kwargs.get("response_schema") or {}).get("properties", {})
+    if "reading" in fields:
+        reply = {"reading": "rag_read", "refinement": ""}
+    elif "supported" in fields:
+        sources = json.loads(message)["sources"]
+        assert all(row["quote"] == "Quote" for row in sources)
+        selected = [1, len(sources)] if len(sources) > 1 else [1]
+        reply = {"supported": True, "selected": selected, "conflict": [], "answer": "Quote"}
+    elif any(topic in message for topic in ("Новости дня", "Найди инструкцию", "Проверь актуальность")):
         assert not tools
         reply = {"route": "rag", "text": "Search"}
     elif tools:
@@ -333,6 +341,7 @@ def verify_knowledge(api: RuntimeClient, driver: str, catalog: Path, key: Ed2551
         result = api.task(thread, message)
         assert events() == before + expected
         evidence = result["knowledge_data"]
+        assert evidence["summary"] == "Quote" and evidence["citations"]
         assert evidence["mode"] == mode and evidence["sufficient"], evidence
         assert {fact["origin"] for fact in evidence["facts"]} == {item.split("_")[0] for item in expected}
         assert all(fact["quote"] == "Quote" for fact in evidence["facts"])
@@ -343,7 +352,7 @@ def verify_knowledge(api: RuntimeClient, driver: str, catalog: Path, key: Ed2551
 def wait_socket(container: str, path: str) -> None:
     """Ждёт UDS нового процесса и прекращает проверку при его аварийной остановке."""
     code = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(1); s.connect(sys.argv[1])"
-    probe = ["/app/src/agent_runtime/probe.py"] if path == "/app/run/runtime.sock" else ["-c", code, path]
+    probe = ["/app/src/agent_runtime/api/healthcheck.py"] if path == "/app/run/runtime.sock" else ["-c", code, path]
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         if docker("inspect", "--format", "{{.State.Running}}", container) != "true":
@@ -373,7 +382,7 @@ def verify_tamper_rejection(base: Path, options: tuple[str, ...]) -> None:
             *options,
             *_GRAMINE_OPTIONS,
             "--mount",
-            f"type=bind,src={changed},dst=/app/src/agent_runtime/service.py,readonly",
+            f"type=bind,src={changed},dst=/app/src/agent_runtime/api/server.py,readonly",
             "--entrypoint",
             "/usr/bin/gramine-direct",
             "faa-runtime-smoke:local",
@@ -385,7 +394,7 @@ def verify_tamper_rejection(base: Path, options: tuple[str, ...]) -> None:
     )
     output = result.stdout + result.stderr
     assert result.returncode == 1 and b"unexpected_execution" not in output
-    assert b"No module named src.agent_runtime.service" in output
+    assert b"No module named src.agent_runtime.api.server" in output
     print("PASS rejected modified service", flush=True)
 
 
@@ -486,7 +495,7 @@ def main() -> None:
     with ExitStack() as stack:
         base = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         model = base / "vertex.py"
-        module = "src/agent_runtime/shared/vertex.py"
+        module = "src/agent_runtime/llm/vertex.py"
         model.write_text((_ROOT / module).read_text(encoding="utf-8") + "\n" + _MODEL, encoding="utf-8")
         approval, issuer = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
         verify = "AGENT_RUNTIME_CONNECTOR_KEY=" + public_key(approval)

@@ -6,27 +6,24 @@ from typing import Any
 
 import pytest
 
-from src.agent_runtime.analytics import graph as analytics
-from src.agent_runtime.bank import graph as bank
-from src.agent_runtime.digital import author
-from src.agent_runtime.digital import graph as digital
-from src.agent_runtime.instructions import SUPERVISOR_INSTRUCTION
-from src.agent_runtime.invest import graph as invest
+from src.agent_runtime.agents.analytics import graph as analytics
+from src.agent_runtime.agents.digital_ruble import author
+from src.agent_runtime.agents.knowledge import instructions as knowledge_instructions
+from src.agent_runtime.agents.knowledge.models import Plan as KnowledgePlan
+from src.agent_runtime.agents.supervisor.instructions import SUPERVISOR_INSTRUCTION
 from src.agent_runtime.privacy import PrivacyEngine, PrivacyEgressViolationError, PrivacyPrincipal, PrivacyScope
-from src.agent_runtime.shared import vertex
+from src.agent_runtime.llm import vertex
 
 
 @pytest.mark.parametrize(
     ("instruction", "schema"),
     [
         (SUPERVISOR_INSTRUCTION, vertex._default_route_schema()),
-        (bank.BANK_AGENT_INSTRUCTION, bank.BANK_INTENT_JSON_SCHEMA),
-        (digital.DIGITAL_INSTRUCTION, digital._INTENT_SCHEMA),
         (author.DIGITAL_AUTHOR_INSTRUCTION, author._AUTHOR_RESPONSE_SCHEMA),
-        (invest.INVEST_INSTRUCTION, invest._INTENT_SCHEMA),
         (analytics.ANALYTICS_INTENT_INSTRUCTION, analytics.ANALYTICS_INTENT_JSON_SCHEMA),
+        (knowledge_instructions.PLAN, KnowledgePlan.model_json_schema()),
     ],
-    ids=["supervisor", "bank", "digital", "contract", "invest", "analytics"],
+    ids=["supervisor", "contract", "analytics", "knowledge"],
 )
 def test_outgoing_sdk_payload(
     instruction: str, schema: dict[str, Any], monkeypatch: pytest.MonkeyPatch,

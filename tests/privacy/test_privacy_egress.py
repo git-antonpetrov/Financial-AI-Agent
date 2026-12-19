@@ -4,7 +4,7 @@ import pytest
 
 from src.agent_runtime.privacy.detector import PrivacyDetector
 from src.agent_runtime.privacy.errors import PrivacyEgressViolationError
-from src.agent_runtime.privacy.validator import EgressValidator, sanitize_log_text
+from src.agent_runtime.privacy.egress import EgressValidator, sanitize_log_text
 
 
 @pytest.mark.parametrize("text", [

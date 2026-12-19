@@ -14,12 +14,12 @@ from types import SimpleNamespace
 import pytest
 from langsmith.utils import tracing_is_enabled
 
-from src.agent_runtime import InMemoryBankOperationStore, PostgresBankOperationStore, PostgresCheckpointSaver, Supervisor
+from src.agent_runtime import InMemoryThreadOwnerStore, PostgresCheckpointSaver, PostgresThreadOwnerStore, Supervisor
 from src.agent_runtime import __main__ as cli
-from src.agent_runtime import execution
-from src.agent_runtime.instructions import SUPERVISOR_INSTRUCTION
-from src.agent_runtime.supervisor import MAX_MESSAGE_LENGTH, ModelCallError
-from src.agent_runtime.shared.vertex import VertexModel, VertexModelConfig, _load_litellm
+from src.agent_runtime.agents.supervisor import execution
+from src.agent_runtime.agents.supervisor.instructions import SUPERVISOR_INSTRUCTION
+from src.agent_runtime.agents.supervisor.graph import MAX_MESSAGE_LENGTH, ModelCallError
+from src.agent_runtime.llm.vertex import VertexModel, VertexModelConfig, _load_litellm
 
 _VERTEX_MODEL = "vertex_ai/gemini-4-neon"
 
@@ -141,7 +141,7 @@ def test_vertex_loader_unsets_empty_sdk_overrides_before_import(monkeypatch: pyt
         assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "synthetic-adc.json"
         return SimpleNamespace()
 
-    monkeypatch.setattr("src.agent_runtime.shared.vertex.import_module", load)
+    monkeypatch.setattr("src.agent_runtime.llm.vertex.import_module", load)
 
     _load_litellm()
 
@@ -161,8 +161,8 @@ def stub_sdk(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         global_disable_no_log_param=False,
         error_logs={},
     )
-    monkeypatch.setattr("src.agent_runtime.shared.vertex._load_litellm", lambda: sdk)
-    monkeypatch.setattr("src.agent_runtime.shared.vertex._http_handler", lambda http: http)
+    monkeypatch.setattr("src.agent_runtime.llm.vertex._load_litellm", lambda: sdk)
+    monkeypatch.setattr("src.agent_runtime.llm.vertex._http_handler", lambda http: http)
     return sdk
 
 
@@ -376,7 +376,7 @@ def test_executor_uses_only_caller_identity_and_reloads_owned_thread(
     monkeypatch.setenv("TEST_RUNTIME_STATE", str(tmp_path / "runtime.db"))
     monkeypatch.setenv("AGENT_RUNTIME_CLIENT_ID", "local-cli")
     monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
-    monkeypatch.setattr(execution.HttpRagSearch, "from_env", lambda: None)
+    monkeypatch.setattr(execution.RagReportingClient, "from_env", lambda: None)
     model = StubModel('{"route":"answer","text":"Ответ"}')
     monkeypatch.setattr(execution, "VertexModel", lambda _: model)
     request = dict(thread_id="dialog", message="Привет", approved=None, operation_id=None, draft_hash=None)
@@ -389,6 +389,32 @@ def test_executor_uses_only_caller_identity_and_reloads_owned_thread(
             execution.execute(client_id=foreign, **request)
     assert len(model.calls) == 1
     assert execution.execute(client_id="server-client", **request)["status"] == "answer"
+
+
+def test_executor_returns_branch_unavailable_for_analytics_without_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Возвращает ``branch_unavailable`` на маршруте ``analytics`` при пустой таблице ``analytics_snapshots``."""
+    monkeypatch.setenv("TEST_RUNTIME_STATE", str(tmp_path / "runtime.db"))
+    monkeypatch.setenv("VERTEX_PROJECT", "unit-test")
+    monkeypatch.setattr(execution.RagReportingClient, "from_env", lambda: None)
+    monkeypatch.setattr(execution.ExternalGateway, "from_env", lambda: None)
+    model = StubModel('{"route":"analytics"}')
+    monkeypatch.setattr(execution, "VertexModel", lambda _: model)
+
+    payload = execution.execute(
+        client_id="server-client",
+        thread_id="analytics-empty",
+        message="Покажи сводку",
+        approved=None,
+        operation_id=None,
+        draft_hash=None,
+    )
+
+    assert payload["status"] == "branch_unavailable"
+    assert payload["route"] == "analytics"
+    assert payload["analytics_data"] is None
+    assert "недоступ" in payload["message"]
 
 
 @pytest.mark.parametrize("backend", ["memory", "postgres"])
@@ -407,9 +433,9 @@ def test_supervisor_run_claims_first_thread_owner_atomically(backend: str, tmp_p
             threading.Event().wait(0.05)
             return '{"route":"answer","text":"Готово"}'
 
-    store = InMemoryBankOperationStore() if backend == "memory" else PostgresBankOperationStore(tmp_path / "owners.db")
+    store = InMemoryThreadOwnerStore() if backend == "memory" else PostgresThreadOwnerStore(tmp_path / "owners.db")
     try:
-        sup = Supervisor(SlowAnswerModel(), operation_store=store)
+        sup = Supervisor(SlowAnswerModel(), thread_owner_store=store)
         barrier = threading.Barrier(2)
 
         def worker(cid: str) -> str:
@@ -428,11 +454,11 @@ def test_supervisor_run_claims_first_thread_owner_atomically(backend: str, tmp_p
 
         assert outcomes == {"answer", "permission_error"}
         # Также проверяем межэкземплярную защиту на общем store.
-        sup2 = Supervisor(SlowAnswerModel(), operation_store=store)
+        sup2 = Supervisor(SlowAnswerModel(), thread_owner_store=store)
         with pytest.raises(PermissionError):
             sup2.run("Попытка перехвата", client_id="client-c", thread_id="shared-thread-1")
     finally:
-        if isinstance(store, PostgresBankOperationStore):
+        if isinstance(store, PostgresThreadOwnerStore):
             store.close()
 
 

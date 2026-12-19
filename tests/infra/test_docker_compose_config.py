@@ -56,7 +56,8 @@ def test_storage_services_and_application_roles() -> None:
     postgres = services["postgres-db"]
     assert postgres["networks"] == ["data_net", "runtime_pg_net"]
     assert postgres["environment"]["POSTGRES_DB"] == "admin_db"
-    assert "./src/agent_runtime/shared/migrations:/runtime-migrations:ro" in postgres["volumes"]
+    assert "./src/agent_runtime/storage/migrations:/runtime-migrations:ro" in postgres["volumes"]
+    assert any((root / "src/agent_runtime/storage/migrations").glob("*.sql"))
     assert "./src/infra/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro" in (
         postgres["volumes"]
     )
@@ -504,7 +505,8 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     assert "simulation-api" not in runtime["depends_on"]
 
     assert not runtime.get("ports")
-    assert runtime["healthcheck"]["test"] == ["CMD", "python", "/app/src/agent_runtime/probe.py"]
+    assert runtime["healthcheck"]["test"] == ["CMD", "python", "/app/src/agent_runtime/api/healthcheck.py"]
+    assert (compose_path.parent / runtime["healthcheck"]["test"][-1].removeprefix("/app/")).is_file()
     assert runtime["stop_grace_period"] == "30s"
     runtime_env = runtime["environment"]
     for param in ("PROXY_INTERNAL_SECRET", "AGENT_RUNTIME_STATE_DB", "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD"):

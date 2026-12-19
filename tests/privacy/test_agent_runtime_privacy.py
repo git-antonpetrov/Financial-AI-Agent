@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+import hashlib
 import json
 import logging
 import os
@@ -19,16 +18,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 import pytest
 
-from src.agent_runtime import execution
-from src.agent_runtime.bank.graph import BankGraph, BankRuntimeContext
-from src.agent_runtime.bank.models import BankAccount, BankAdapterCapabilities, BankCard, BankTransferResult
-from src.agent_runtime.bank.store import PostgresBankOperationStore
-from src.agent_runtime.digital.graph import DigitalRuntime
-from src.agent_runtime.digital.models import DigitalAdapterCapabilities, DigitalConfirmationError
-from src.agent_runtime.digital.store import DigitalStore, _encode_operation as _encode_digital_op
-from src.agent_runtime.invest.graph import InvestRuntime
-from src.agent_runtime.invest.models import InvestConfirmationError, InvestOperation
-from src.agent_runtime.invest.store import InvestStore, _encode_operation as _encode_invest_op
+from src.agent_runtime.agents.supervisor import execution
 from src.agent_runtime.privacy import (
     DetectionContext,
     EgressValidator,
@@ -49,11 +39,14 @@ from src.agent_runtime.privacy import (
     sanitize_exception_message,
     sanitize_log_text,
 )
-from src.agent_runtime.rag.graph import RagGraph, RagHit
-from src.agent_runtime.shared.postgres_checkpointer import PostgresCheckpointSaver
-from src.agent_runtime.shared.postgres import resolve_state_cipher
-from src.agent_runtime.shared.vertex import VertexModel, VertexModelConfig
-from src.agent_runtime.supervisor import Supervisor
+from src.agent_runtime.agents.knowledge.graph import KnowledgeAgent
+from src.agent_runtime.storage.checkpointer import PostgresCheckpointSaver
+from src.agent_runtime.storage.postgres import resolve_state_cipher
+from src.agent_runtime.llm.vertex import VertexModel, VertexModelConfig
+from src.agent_runtime.agents.supervisor.graph import Supervisor
+from src.agent_runtime.tools.connectors.gateway import ExternalUncertain
+from src.agent_runtime.tools.connectors.runtime import DynamicRuntime, _owner as _dynamic_owner
+from src.common.wire.connector import ExternalTool, WireResult, canonical_json
 
 
 class _CapturingSupervisorModel:
@@ -82,262 +75,89 @@ class _StaticAttributeProvider:
         return dict(self._mapping.get(client_id, {}))
 
 
-class _FakeRagSearch:
-    """Возвращает подготовленные фрагменты базы знаний для проверки редактирования RAG."""
-
-    def __init__(self, hits: tuple[RagHit, ...] | list[RagHit]) -> None:
-        """Сохраняет кортеж фрагментов документа."""
-        self._hits = tuple(hits)
-        self.queries: list[str] = []
-
-    def search(self, query: str) -> tuple[RagHit, ...]:
-        """Фиксирует запрос к внешнему RAG и возвращает подготовленные выдержки."""
-        self.queries.append(query)
-        return self._hits
-
-
-class _StrictBankModel:
-    """Записывает банковский контекст и подставляет токен карты из полученного промпта."""
-
-    def __init__(self, *, route: str = "bank") -> None:
-        """Инициализирует журналы вызовов маршрутизатора и банковской модели."""
-        self._route = route
-        self.supervisor_calls: list[str] = []
-        self.structured_calls: list[str] = []
-
-    def generate(self, instruction: str, message: str) -> str:
-        """Фиксирует вход маршрутизатора и выбирает банковскую ветку."""
-        self.supervisor_calls.append(message)
-        return json.dumps({"route": self._route})
-
-    def generate_structured(self, instruction: str, message: str, *, response_schema: dict[str, Any]) -> str:
-        """Извлекает токен карты из промпта и формирует намерение перевода."""
-        _ = instruction, response_schema
-        self.structured_calls.append(message)
-        match = re.search(r"\[CARD_\d+_[0-9a-f]{8}\]", message)
-        dest = match.group(0) if match is not None else "4276********1111"
-        return json.dumps(
-            {
-                "action": "transfer",
-                "account_id": "acc-1",
-                "transfer_type": "card",
-                "destination": dest,
-                "amount": "100.00",
-            }
-        )
+def _dynamic_transfer_tool(*, supports_status: bool = True) -> ExternalTool:
+    """Создаёт описание внешнего платёжного инструмента для проверки привязки §13."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "destination": {"type": "string"},
+            "amount": {"type": "string"},
+            "note": {"type": "string"},
+        },
+        "required": ["destination", "amount"],
+        "additionalProperties": False,
+    }
+    return ExternalTool(
+        tool_id="privacy.transfer",
+        domain="bank",
+        version=1,
+        description="Тестовый внешний перевод",
+        effect="write",
+        input_schema=schema,
+        output_schema={
+            "type": "object",
+            "properties": {"tx_id": {"type": "string"}, "status": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        connection_id="privacy-conn:1",
+        provider_id="privacy-provider",
+        owners=["alice"],
+        kind="api",
+        digest="a" * 64,
+        supports_status=supports_status,
+        supports_cancel=False,
+        disclose={"destination": "card"},
+    )
 
 
-class _PrivacyBankService:
-    """Минимальный банковский сервис для проверки привязки §13 и исполнения перевода."""
+class _PrivacyDynamicGateway:
+    """Минимальный шлюз коннектора для проверки §13 привязки и сверки статуса."""
 
-    connection_id = "privacy-bank:1"
-    environment = "simulation"
-    capabilities = BankAdapterCapabilities(supports_tariff=False, supports_autopayments=False)
+    def __init__(self, tool: ExternalTool) -> None:
+        """Инициализирует инструмент, журнал вызовов и управляемый сбой отправки."""
+        self.tool = tool
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.execute_uncertain = False
+        self.status_uncertain = False
 
-    def __init__(self) -> None:
-        """Инициализирует один счёт, карту и счётчик отправленных переводов."""
-        self.transfer_calls: list[dict[str, Any]] = []
+    @property
+    def execute_count(self) -> int:
+        """Возвращает число фактических попыток отправки ``execute``."""
+        return sum(1 for method, _, _ in self.calls if method == "execute")
 
-    def get_accounts(self, client_id: str) -> tuple[BankAccount, ...]:
-        """Возвращает активный рублёвый счёт указанного клиента."""
-        return (
-            BankAccount(
-                id="acc-1",
-                client_id=client_id,
-                account_number="40817810000000000001",
-                balance=Decimal("5000.00"),
-                currency="RUB",
-                tariff_id="tariff-1",
-                status="active",
-            ),
-        )
+    @property
+    def status_count(self) -> int:
+        """Возвращает число запросов сверки статуса ``get_status``."""
+        return sum(1 for method, _, _ in self.calls if method == "get_status")
 
-    def get_cards(self, account_id: str) -> tuple[BankCard, ...]:
-        """Возвращает одну активную карту счёта."""
-        _ = account_id
-        return (
-            BankCard(
-                id="card-1",
-                account_id="acc-1",
-                card_number="4276123456789012",
-                status="active",
-            ),
-        )
+    def available(self, client_id: str) -> dict[str, ExternalTool]:
+        """Возвращает тестовый инструмент для владельца ``alice``."""
+        if client_id != "alice":
+            return {}
+        return {self.tool.tool_id: self.tool}
 
-    def transfer(self, **params: Any) -> BankTransferResult:
-        """Регистрирует подтверждённый перевод без обращения к внешнему сервису."""
-        self.transfer_calls.append(dict(params))
-        return BankTransferResult(
-            transaction_id="tx-privacy-1",
-            status="completed",
-            amount=Decimal(str(params["amount"])),
-            currency="RUB",
-            balance=Decimal("4900.00"),
-        )
-
-
-class _FixedInvestModel:
-    """Возвращает заранее заданное инвестиционное намерение."""
-
-    def __init__(self, intent: dict[str, Any]) -> None:
-        """Сохраняет шаблон ответа модели."""
-        self._intent = intent
-        self.inputs: list[str] = []
-
-    def generate_structured(self, instruction: str, message: str, *, response_schema: dict[str, Any]) -> str:
-        """Сохраняет вход модели и сериализует намерение."""
-        _ = instruction, response_schema
-        self.inputs.append(message)
-        return json.dumps(self._intent)
-
-
-class _PrivacyInvestService:
-    """Минимальный инвестиционный адаптер для проверки привязки §13."""
-
-    connection_id = "privacy-invest:1"
-
-    def __init__(self) -> None:
-        """Инициализирует счётчик реальных отправок и управляемый результат сверки."""
-        self.execute_calls = 0
-        self.reconcile_calls = 0
-        self.reconcile_result: dict[str, Any] | None = None
-
-    def get_portfolio(self, client_id: str) -> dict[str, list[dict[str, Any]]]:
-        """Возвращает пустой портфель указанного клиента."""
-        _ = client_id
-        return {"deposits": [], "savings_accounts": [], "broker_accounts": []}
-
-    def get_product_terms(self) -> dict[str, Any]:
-        """Возвращает фиксированные ставки учебных продуктов."""
-        return {"deposit_rates": {"6": "15.00"}, "savings_account_rate": "10.00"}
-
-    def get_funding_accounts(self, client_id: str) -> list[dict[str, Any]]:
-        """Возвращает активный рублёвый счёт указанного клиента."""
-        return [
-            {
-                "id": "bank-1",
-                "client_id": client_id,
-                "status": "active",
-                "balance": "10000.00",
-                "currency": "RUB",
-            }
-        ]
-
-    def get_strategies(self) -> list[dict[str, Any]]:
-        """Возвращает пустой каталог стратегий."""
-        return []
-
-    def execute(self, operation: InvestOperation) -> dict[str, Any]:
-        """Фиксирует вызов исполнения вклада."""
-        _ = operation
-        self.execute_calls += 1
-        return {"deposit_id": "dep-1", "rate": "15.00"}
-
-    def read_receipt(self, operation: InvestOperation) -> dict[str, Any] | None:
-        """Читает ранее полученный результат без восстановления платежа."""
-        self.reconcile_calls += 1
-        return self.reconcile_result
-
-    def reconcile(self, operation: InvestOperation) -> dict[str, Any] | None:
-        """Возвращает настроенную квитанцию сверки."""
-        _ = operation
-        self.reconcile_calls += 1
-        return self.reconcile_result
-
-
-class _DigitalTokenModel:
-    """Возвращает намерение перевода ЦР с подстановкой токена кошелька из промпта."""
-
-    def __init__(self) -> None:
-        """Инициализирует журнал входов модели."""
-        self.inputs: list[str] = []
-
-    def generate_structured(self, instruction: str, message: str, *, response_schema: dict[str, Any]) -> str:
-        """Подставляет найденный токен кошелька в ответ модели."""
-        _ = instruction, response_schema
-        self.inputs.append(message)
-        match = re.search(r"\[(?:WALLET|CARD)_\d+_[0-9a-f]{8}\]", message)
-        receiver = match.group(0) if match is not None else "bob"
-        return json.dumps({"action": "transfer", "receiver_identifier": receiver, "amount": "150.00"})
-
-
-class _PrivacyDigitalService:
-    """Минимальный сервис цифрового рубля для проверки привязки §13."""
-
-    connection_id = "privacy-digital:1"
-    capabilities = DigitalAdapterCapabilities()
-
-    def __init__(self) -> None:
-        """Инициализирует счётчик выполненных операций."""
-        self.execute_calls = 0
-
-    def get_wallet(self, client_id: str) -> dict[str, Any]:
-        """Возвращает активный кошелёк отправителя."""
-        return {
-            "id": "wallet-alice",
-            "client_id": client_id,
-            "wallet_number": "5123456789014321",
-            "balance": "5000.00",
-            "status": "active",
-        }
-
-    def get_transactions(self, wallet_id: str) -> list[dict[str, Any]]:
-        """Возвращает пустую историю операций."""
-        _ = wallet_id
-        return []
-
-    def get_smart_contracts(self, wallet_id: str) -> list[dict[str, Any]]:
-        """Возвращает пустой список смарт-контрактов."""
-        _ = wallet_id
-        return []
-
-    def get_smart_contract(self, contract_id: str) -> dict[str, Any]:
-        """Возвращает заглушку карточки контракта."""
-        return {"id": contract_id, "status": "active"}
-
-    def get_contract_settlement(
+    def call(
         self,
-        contract: dict[str, Any],
+        tool: ExternalTool,
         *,
-        require_local_hash: bool = True,
-    ) -> dict[str, Any] | None:
-        """Возвращает отсутствие расчётной квитанции."""
-        _ = contract, require_local_hash
-        return None
-
-    def get_funding_accounts(self, client_id: str) -> list[dict[str, Any]]:
-        """Возвращает рублёвый счёт финансирования клиента."""
-        return [
-            {
-                "id": "bank-alice-1",
-                "client_id": client_id,
-                "account_number": "40817810000000000001",
-                "balance": "10000.00",
-                "currency": "RUB",
-                "status": "active",
-            }
-        ]
-
-    def lookup_wallet(self, identifier: str) -> dict[str, Any]:
-        """Возвращает публичные данные кошелька получателя."""
-        _ = identifier
-        return {
-            "id": "wallet-bob",
-            "client_id": "bob",
-            "wallet_number": "5987654321098765",
-            "status": "active",
-        }
-
-    def execute(self, operation: Any) -> dict[str, Any]:
-        """Фиксирует вызов исполнения операции цифрового рубля."""
-        _ = operation
-        self.execute_calls += 1
-        return {"transaction_id": "dtx-1", "status": "completed"}
-
-    def reconcile(self, operation: Any) -> dict[str, Any] | None:
-        """Возвращает отсутствие квитанции при сверке."""
-        _ = operation
-        return None
+        client_id: str,
+        arguments: dict[str, Any],
+        operation_id: str,
+        method: str = "execute",
+        confirmed: bool = False,
+    ) -> WireResult:
+        """Регистрирует вызов внешнего инструмента без сетевых запросов."""
+        _ = tool, client_id, confirmed
+        self.calls.append((method, operation_id, dict(arguments)))
+        if method == "execute" and self.execute_uncertain:
+            raise ExternalUncertain("таймаут внешнего провайдера")
+        if method == "get_status" and self.status_uncertain:
+            raise ExternalUncertain("сверка статуса временно недоступна")
+        return WireResult(
+            operation_id=operation_id,
+            status="succeeded",
+            data={"tx_id": "tx-privacy-1", "status": "completed"},
+        )
 
 
 def _run_privacy_binding_tamper_suite(
@@ -349,29 +169,25 @@ def _run_privacy_binding_tamper_suite(
     privacy_engine: PrivacyEngine,
     operation_id_fn: Any,
     client_id: str,
-    thread_id: str,
-    domain: str,
-    draft_hash_fn: Any,
     token_needed: bool,
 ) -> None:
-    """Проверяет все 6 сценариев срыва §13 привязки для заданного транзакционного домена."""
+    """Проверяет все 6 сценариев срыва §13 привязки для подтверждаемой операции."""
     # 1. Подмена подтверждаемых деталей после создания черновика -> исполнение заблокировано.
     draft1 = prepare_draft("t1")
     op1 = operation_id_fn(draft1)
-    tamper_details(op1)
-    confirm_draft(draft1, client_id=client_id)
+    tampered1 = tamper_details(op1, draft1)
+    confirm_draft(tampered1, client_id=client_id)
     assert get_execute_count() == 0
 
-    # 2. Подмена draft_hash или чужой client_id -> блокировка без вызова адаптера.
+    # 2. Чужой client_id и подмена draft_hash -> блокировка без вызова адаптера.
     draft2 = prepare_draft("t2")
-    with pytest.raises((ValueError, PermissionError, InvestConfirmationError, DigitalConfirmationError)):
+    with pytest.raises((ValueError, PermissionError)):
         confirm_draft(draft2, client_id="foreign-attacker")
     tampered_hash_draft = replace_draft_hash(draft2, "0" * 64)
-    with pytest.raises((ValueError, InvestConfirmationError, DigitalConfirmationError)):
-        confirm_draft(tampered_hash_draft, client_id=client_id)
+    confirm_draft(tampered_hash_draft, client_id=client_id)
     assert get_execute_count() == 0
 
-    # 3. Удаление записи токена в privacy_mappings (для доменов с токенами ПДн).
+    # 3. Удаление записи токена в privacy_mappings.
     if token_needed:
         draft3 = prepare_draft("t3")
         with privacy_engine.store._write_tx() as db:
@@ -406,7 +222,6 @@ def _run_privacy_binding_tamper_suite(
         db.execute("UPDATE privacy_draft_bindings SET consumed = 1 WHERE operation_id = %s", (op6,))
     confirm_draft(draft6, client_id=client_id)
     assert get_execute_count() == 0
-    _ = thread_id, domain, draft_hash_fn
 
 
 def replace_draft_hash(draft: dict[str, Any], new_hash: str) -> dict[str, Any]:
@@ -510,26 +325,18 @@ def test_token_isolation_forged_and_obfuscated_tokens_across_principals_and_rag(
         assert forged.text.count("[UNTRUSTED_REF]") == 2
         assert forged.neutralized_forged_count == 2
 
-        rag = RagGraph(
-            _FakeRagSearch(
-                [
-                    RagHit(
-                        document_id="doc-1",
-                        version="v1",
-                        title="Тариф для [CARD_1_deadbeef]",
-                        snippet="Секрет AIzaFakeTestKey1234567890abcd и Иванов Пётр",
-                        source_url="https://docs.example.test/doc-1",
-                    )
-                ]
-            ),
-            privacy_engine=engine,
-        )
-        rag_res = rag.run("Тарифы")
-        assert rag_res.status == "rag_results"
-        assert "[UNTRUSTED_REF]" in rag_res.hits[0].title
-        assert "[REDACTED_SECRET]" in rag_res.hits[0].snippet
-        assert "AIzaFakeTestKey1234567890abcd" not in rag_res.hits[0].snippet
-        assert "Иванов Пётр" not in rag_res.hits[0].snippet
+        with engine.use_principal(p_alice_1):
+            fact, = KnowledgeAgent._facts({"hits": [{
+                "document_id": "doc-1",
+                "version": "v1",
+                "title": "Тариф для [CARD_1_deadbeef]",
+                "snippet": "Секрет AIzaFakeTestKey1234567890abcd и Иванов Пётр",
+                "source_url": "https://docs.example.test/doc-1",
+            }]}, "rag")
+        assert "[UNTRUSTED_REF]" in fact["title"]
+        assert "[REDACTED_SECRET]" in fact["quote"]
+        assert "AIzaFakeTestKey1234567890abcd" not in fact["quote"]
+        assert "Иванов Пётр" not in fact["quote"]
     finally:
         engine.close()
 
@@ -736,259 +543,86 @@ def test_privacy_key_lifecycle_aad_and_pickle_rejection(
         cp.close()
 
 
-def test_draft_binding_invariants_across_bank_invest_and_digital(tmp_path: Path) -> None:
-    """Проверяет неизменность §13 привязки и блокировку подмены/просрочки/повтора в 3 доменах."""
-    # 1. Банковская ветка.
-    bank_db = tmp_path / "bank_sec13"
-    bank_engine = PrivacyEngine.from_db_path(bank_db)
-    bank_cp = PostgresCheckpointSaver(bank_db, state_cipher=bank_engine.state_cipher)
-    bank_store = PostgresBankOperationStore(bank_db, state_cipher=bank_engine.state_cipher)
-    bank_service = _PrivacyBankService()
-    sup = Supervisor(
-        _StrictBankModel(),
-        bank_service=bank_service,
-        checkpointer=bank_cp,
-        operation_store=bank_store,
-        privacy_engine=bank_engine,
-    )
+def test_draft_binding_invariants_for_dynamic_runtime(tmp_path: Path) -> None:
+    """Проверяет неизменность §13 привязки и блокировку подмены/просрочки/повтора в DynamicRuntime."""
+    dyn_db = tmp_path / "dynamic_sec13"
+    engine = PrivacyEngine.from_db_path(dyn_db)
+    tool = _dynamic_transfer_tool()
+    gateway = _PrivacyDynamicGateway(tool)
+    runtime = DynamicRuntime(gateway, engine, str(dyn_db))
     try:
-        def _prep_bank(tid: str) -> dict[str, Any]:
-            """Создаёт банковский черновик для проверки §13 привязки."""
-            res = sup.run(
-                "Переведи 100 на карту 4276999900001111",
-                client_id="alice",
-                thread_id=tid,
+        def _prep(tid: str) -> dict[str, Any]:
+            """Создаёт черновик внешнего перевода с привязанным токеном карты."""
+            principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, tid)
+            card_tok = engine.tokenize_value(
+                "4276999900001111", category=EntityCategory.CARD, principal=principal,
             )
-            assert res.status == "awaiting_confirmation"
-            assert res.confirmation is not None
-            return {"thread_id": tid, "confirmation": res.confirmation}
+            res = runtime.run(
+                tool,
+                principal=principal,
+                arguments={"destination": card_tok, "amount": "100.00"},
+                allowed_tokens=(card_tok,),
+            )
+            assert res["status"] == "awaiting_confirmation"
+            assert res["confirmation"] is not None
+            return {"thread_id": tid, "confirmation": res["confirmation"]}
 
-        def _confirm_bank(draft: dict[str, Any], *, client_id: str) -> None:
+        def _confirm(draft: dict[str, Any], *, client_id: str) -> None:
             """Подтверждает черновик и проверяет блокировку исполнения."""
-            res = sup.resume(
-                thread_id=draft["thread_id"],
-                client_id=client_id,
-                approved=True,
-                operation_id=draft["confirmation"]["operation_id"],
+            principal = PrivacyPrincipal(client_id, PrivacyScope.DIALOG, draft["thread_id"])
+            res = runtime.resume(
+                draft["confirmation"]["operation_id"],
+                principal=principal,
                 draft_hash=draft["confirmation"]["draft_hash"],
+                approved=True,
             )
-            assert res.status == "bank_rejected"
+            assert res is not None and res["status"] == "operation_rejected"
 
-        def _tamper_bank(op_id: str) -> None:
-            """Подменяет реквизит получателя в зашифрованной записи операции."""
-            rec = bank_store.get(op_id)
-            assert rec is not None
-            bad_params = dict(rec.execution_params)
-            bad_params["destination"] = "4276000011112222"
-            enc_params = bank_engine.state_cipher.encrypt_json(
-                bad_params,
-                table="bank_operations.execution_params_json",
-                row_key=op_id,
-                client_id=rec.client_id,
-            )
-            with closing(pg_support.connect(bank_db)) as conn:
-                conn.execute(
-                    "UPDATE bank_operations SET execution_params_json = %s WHERE operation_id = %s",
-                    (enc_params, op_id),
-                )
-                conn.commit()
+        def _tamper(op_id: str, draft: dict[str, Any]) -> dict[str, Any]:
+            """Подменяет сумму в зашифрованной записи операции и пересчитывает draft_hash."""
+            principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, draft["thread_id"])
+            saved = runtime._read(op_id, principal)
+            assert saved is not None
+            state, previous = saved
+            tampered_state = json.loads(json.dumps(state))
+            tampered_state["draft"]["arguments"]["amount"] = "9999.00"
+            new_hash = hashlib.sha256(canonical_json(tampered_state["draft"])).hexdigest()
+            runtime._save(tampered_state, principal, previous)
+            return replace_draft_hash(draft, new_hash)
 
         _run_privacy_binding_tamper_suite(
-            prepare_draft=_prep_bank,
-            confirm_draft=_confirm_bank,
-            tamper_details=_tamper_bank,
-            get_execute_count=lambda: len(bank_service.transfer_calls),
-            privacy_engine=bank_engine,
+            prepare_draft=_prep,
+            confirm_draft=_confirm,
+            tamper_details=_tamper,
+            get_execute_count=lambda: gateway.execute_count,
+            privacy_engine=engine,
             operation_id_fn=lambda d: d["confirmation"]["operation_id"],
             client_id="alice",
-            thread_id="t-bank",
-            domain="bank",
-            draft_hash_fn=lambda d: d["confirmation"]["draft_hash"],
             token_needed=True,
         )
-        # Дополнительная проверка прямого BankGraph.resume_draft после consume_draft_binding.
-        bank_graph = BankGraph(privacy_engine=bank_engine)
-        d_consume = _prep_bank("t-consume")
+
+        # Дополнительная проверка прямого DynamicRuntime.resume после consume_draft_binding.
+        d_consume = _prep("t-consume")
         op_c = d_consume["confirmation"]["operation_id"]
-        rec_c = bank_store.get(op_c)
-        assert rec_c is not None
-        bank_engine.consume_draft_binding(
+        hash_c = d_consume["confirmation"]["draft_hash"]
+        engine.consume_draft_binding(
             operation_id=op_c,
             client_id="alice",
             thread_id="t-consume",
             domain="bank",
-            draft_hash=rec_c.draft_hash,
-            resolved_details=rec_c.execution_params,
+            draft_hash=hash_c,
+            resolved_details={"destination": "4276999900001111", "amount": "100.00"},
         )
-        ctx_c = BankRuntimeContext(
-            client_id="alice",
-            bank_service=bank_service,
-            bank_model=_StrictBankModel(),
-            operation_store=bank_store,
-            privacy_engine=bank_engine,
+        out_c = runtime.resume(
+            op_c,
+            principal=PrivacyPrincipal("alice", PrivacyScope.DIALOG, "t-consume"),
+            draft_hash=hash_c,
+            approved=True,
         )
-        with bank_engine.use_principal(PrivacyPrincipal("alice", PrivacyScope.DIALOG, "t-consume")):
-            out_c = bank_graph.resume_draft(op_c, approved=True, draft_hash=rec_c.draft_hash, context=ctx_c)
-        assert out_c["status"] == "bank_rejected"
-        assert len(bank_service.transfer_calls) == 0
+        assert out_c is not None and out_c["status"] == "operation_rejected"
+        assert gateway.execute_count == 0
     finally:
-        sup.close()
-        bank_store.close()
-        bank_cp.close()
-        bank_engine.close()
-
-    # 2. Инвестиционная ветка.
-    invest_db = tmp_path / "invest_sec13"
-    invest_engine = PrivacyEngine.from_db_path(invest_db)
-    invest_store = InvestStore(invest_db, state_cipher=invest_engine.state_cipher)
-    invest_service = _PrivacyInvestService()
-    invest_rt = InvestRuntime(
-        invest_service,
-        invest_store,
-        _FixedInvestModel({"action": "open_deposit", "bank_account_id": "bank-1", "amount": "1200.00", "term_months": 6}),
-        privacy_engine=invest_engine,
-    )
-    try:
-        def _prep_invest(tid: str) -> dict[str, Any]:
-            """Создаёт инвестиционный черновик для проверки §13 привязки."""
-            res = invest_rt.run("Открой вклад 1200 на 6 месяцев", client_id="alice", thread_id=tid)
-            assert res["status"] == "awaiting_confirmation"
-            return res
-
-        def _confirm_invest(draft: dict[str, Any], *, client_id: str) -> None:
-            """Подтверждает черновик и проверяет отклонение операции."""
-            res = invest_rt.resume(
-                client_id=client_id,
-                thread_id=draft["thread_id"],
-                approved=True,
-                operation_id=draft["confirmation"]["operation_id"],
-                draft_hash=draft["confirmation"]["draft_hash"],
-            )
-            assert res["status"] == "operation_rejected"
-
-        def _tamper_invest(op_id: str) -> None:
-            """Подменяет сумму вклада в сохранённом черновике."""
-            op = invest_store.get(op_id)
-            assert op is not None
-            new_details = json.loads(json.dumps(op.details))
-            new_details["request"]["amount"] = "9999.00"
-            tampered_op = replace(op, details=new_details)
-            from src.agent_runtime.invest.models import draft_digest as invest_digest
-
-            tampered_op = replace(tampered_op, draft_hash=invest_digest(tampered_op))
-            encoded = _encode_invest_op(tampered_op, state_cipher=invest_engine.state_cipher)
-            with closing(pg_support.connect(invest_db)) as conn:
-                conn.execute(
-                    "UPDATE invest_operations SET draft_hash = %s, payload = %s WHERE operation_id = %s",
-                    (tampered_op.draft_hash, encoded, op_id),
-                )
-                conn.commit()
-
-        # Обновлённый draft_hash хранится в store, но передадим актуальный для проверки срыва в confirm.
-        def _confirm_invest_after_tamper(draft: dict[str, Any], *, client_id: str) -> None:
-            """Повторно отправляет актуальный draft_hash при подмене деталей в БД."""
-            op = invest_store.get(draft["confirmation"]["operation_id"])
-            assert op is not None
-            current_draft = replace_draft_hash(draft, op.draft_hash)
-            _confirm_invest(current_draft, client_id=client_id)
-
-        _run_privacy_binding_tamper_suite(
-            prepare_draft=_prep_invest,
-            confirm_draft=lambda d, client_id: (
-                _confirm_invest_after_tamper(d, client_id=client_id)
-                if client_id == "alice" and d["confirmation"]["draft_hash"] != "0" * 64
-                else _confirm_invest(d, client_id=client_id)
-            ),
-            tamper_details=_tamper_invest,
-            get_execute_count=lambda: invest_service.execute_calls,
-            privacy_engine=invest_engine,
-            operation_id_fn=lambda d: d["confirmation"]["operation_id"],
-            client_id="alice",
-            thread_id="t-inv",
-            domain="invest",
-            draft_hash_fn=lambda d: d["confirmation"]["draft_hash"],
-            token_needed=False,
-        )
-    finally:
-        invest_rt.close()
-        invest_store.close()
-        invest_engine.close()
-
-    # 3. Ветка цифрового рубля.
-    digital_db = tmp_path / "digital_sec13"
-    digital_engine = PrivacyEngine.from_db_path(digital_db)
-    digital_store = DigitalStore(digital_db, state_cipher=digital_engine.state_cipher)
-    digital_service = _PrivacyDigitalService()
-    digital_rt = DigitalRuntime(
-        digital_service,
-        digital_store,
-        _DigitalTokenModel(),
-        privacy_engine=digital_engine,
-    )
-    try:
-        def _prep_digital(tid: str) -> dict[str, Any]:
-            """Создаёт черновик цифрового рубля для проверки §13 привязки."""
-            res = digital_rt.run("Переведи 150 ЦР на 5987654321098765", client_id="alice", thread_id=tid)
-            assert res["status"] == "awaiting_confirmation"
-            return res
-
-        def _confirm_digital(draft: dict[str, Any], *, client_id: str) -> None:
-            """Подтверждает черновик и проверяет отклонение операции."""
-            res = digital_rt.resume(
-                client_id=client_id,
-                thread_id=draft["thread_id"],
-                approved=True,
-                operation_id=draft["confirmation"]["operation_id"],
-                draft_hash=draft["confirmation"]["draft_hash"],
-            )
-            assert res["status"] == "operation_rejected"
-
-        def _tamper_digital(op_id: str) -> None:
-            """Подменяет сумму перевода ЦР в сохранённом черновике."""
-            op = digital_store.get(op_id)
-            assert op is not None
-            new_details = json.loads(json.dumps(op.details))
-            new_details["amount"] = "9999.00"
-            from src.agent_runtime.digital.models import draft_digest as digital_digest
-
-            tampered = replace(op, details=new_details)
-            tampered = replace(tampered, draft_hash=digital_digest(tampered))
-            encoded = _encode_digital_op(tampered, state_cipher=digital_engine.state_cipher)
-            with closing(pg_support.connect(digital_db)) as conn:
-                conn.execute(
-                    "UPDATE digital_operations SET draft_hash = %s, payload = %s WHERE operation_id = %s",
-                    (tampered.draft_hash, encoded, op_id),
-                )
-                conn.commit()
-
-        def _confirm_digital_after_tamper(draft: dict[str, Any], *, client_id: str) -> None:
-            """Повторно отправляет актуальный draft_hash при подмене деталей в БД."""
-            op = digital_store.get(draft["confirmation"]["operation_id"])
-            assert op is not None
-            current_draft = replace_draft_hash(draft, op.draft_hash)
-            _confirm_digital(current_draft, client_id=client_id)
-
-        _run_privacy_binding_tamper_suite(
-            prepare_draft=_prep_digital,
-            confirm_draft=lambda d, client_id: (
-                _confirm_digital_after_tamper(d, client_id=client_id)
-                if client_id == "alice" and d["confirmation"]["draft_hash"] != "0" * 64
-                else _confirm_digital(d, client_id=client_id)
-            ),
-            tamper_details=_tamper_digital,
-            get_execute_count=lambda: digital_service.execute_calls,
-            privacy_engine=digital_engine,
-            operation_id_fn=lambda d: d["confirmation"]["operation_id"],
-            client_id="alice",
-            thread_id="t-dig",
-            domain="digital",
-            draft_hash_fn=lambda d: d["confirmation"]["draft_hash"],
-            token_needed=True,
-        )
-    finally:
-        digital_rt.close()
-        digital_store.close()
-        digital_engine.close()
+        engine.close()
 
 
 def test_vertex_model_egress_boundary_blocks_leaks_before_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1133,105 +767,130 @@ def test_privacy_log_filter_and_validation_error_sanitization() -> None:
     assert "[REDACTED_SECRET]" in rendered
 
 
-def test_invest_reconcile_after_consumed_binding_and_tamper_protection(tmp_path: Path) -> None:
-    """Допускает повторную сверку уже погашенной привязки и блокирует подмену или повторный запуск."""
-    invest_db = tmp_path / "invest_reconcile_consumed"
-    invest_engine = PrivacyEngine.from_db_path(invest_db)
-    invest_store = InvestStore(invest_db, state_cipher=invest_engine.state_cipher)
-    invest_service = _PrivacyInvestService()
-    invest_service.reconcile_result = {"deposit_id": "dep-1", "rate": "15.00"}
-    invest_rt = InvestRuntime(
-        invest_service,
-        invest_store,
-        _FixedInvestModel({"action": "open_deposit", "bank_account_id": "bank-1", "amount": "1200.00", "term_months": 6}),
-        privacy_engine=invest_engine,
-    )
+@pytest.mark.parametrize(
+    "binding_mutation",
+    [
+        "UPDATE privacy_draft_bindings SET expires_at='2000-01-01T00:00:00+00:00'",
+        "DELETE FROM privacy_draft_bindings",
+    ],
+)
+def test_dynamic_reconcile_after_consumed_binding_and_tamper_protection(
+    tmp_path: Path,
+    binding_mutation: str,
+) -> None:
+    """Блокирует повтор execute после погашения или потери привязки и сохраняет read-only сверку."""
+    dyn_db = tmp_path / "dynamic_reconcile_consumed"
+    engine = PrivacyEngine.from_db_path(dyn_db)
+    principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "t-rec-ok")
+    tool = _dynamic_transfer_tool(supports_status=True)
+    gateway = _PrivacyDynamicGateway(tool)
+    gateway.execute_uncertain = True
+    runtime = DynamicRuntime(gateway, engine, str(dyn_db))
     try:
-        draft = invest_rt.run("Открой вклад 1200 на 6 месяцев", client_id="alice", thread_id="t-rec-ok")
+        card_tok = engine.tokenize_value("4276999900001111", category=EntityCategory.CARD, principal=principal)
+        draft = runtime.run(
+            tool,
+            principal=principal,
+            arguments={"destination": card_tok, "amount": "1200.00"},
+            allowed_tokens=(card_tok,),
+        )
         assert draft["status"] == "awaiting_confirmation"
         op_id = draft["confirmation"]["operation_id"]
         draft_hash = draft["confirmation"]["draft_hash"]
+        resolved_details = {"destination": "4276999900001111", "amount": "1200.00"}
 
-        completed = invest_rt.resume(
-            client_id="alice",
-            thread_id="t-rec-ok",
-            approved=True,
-            operation_id=op_id,
-            draft_hash=draft_hash,
-        )
-        assert completed["status"] == "operation_completed"
-        assert invest_service.execute_calls == 1
+        uncertain = runtime.resume(op_id, principal=principal, draft_hash=draft_hash, approved=True)
+        assert uncertain is not None and uncertain["status"] == "operation_uncertain"
+        assert gateway.execute_count == 1
 
-        stored_done = invest_store.get(op_id)
-        assert stored_done is not None
-
-        # 1. При allow_consumed=False (по умолчанию) повторное подтверждение или проверка запрещены.
+        # 1. При allow_consumed=False повторная проверка привязки запрещена.
         with pytest.raises(PrivacyBindingError):
-            invest_engine.verify_draft_binding(
+            engine.verify_draft_binding(
                 operation_id=op_id,
                 client_id="alice",
                 thread_id="t-rec-ok",
-                domain="invest",
+                domain="bank",
                 draft_hash=draft_hash,
-                resolved_details=stored_done.details,
+                resolved_details=resolved_details,
                 consume=False,
             )
 
-        reverted = replace(stored_done, status="draft")
-        reverted_enc = _encode_invest_op(reverted, state_cipher=invest_engine.state_cipher)
-        with closing(pg_support.connect(invest_db)) as conn:
-            conn.execute(
-                "UPDATE invest_operations SET status = 'draft', payload = %s WHERE operation_id = %s",
-                (reverted_enc, op_id),
-            )
-            conn.commit()
-        blocked_resume = invest_rt.resume(
+        # 2. В режиме allow_consumed=True read-only сверка допускается, а подмена деталей отклоняется.
+        verified = engine.verify_draft_binding(
+            operation_id=op_id,
             client_id="alice",
             thread_id="t-rec-ok",
-            approved=True,
-            operation_id=op_id,
+            domain="bank",
             draft_hash=draft_hash,
+            resolved_details=resolved_details,
+            consume=False,
+            allow_consumed=True,
         )
-        assert blocked_resume["status"] == "operation_rejected"
-        assert invest_service.execute_calls == 1
-
-        # 2. Возврат завершённой операции в uncertain: повторная сверка проходит, execute не повторяется.
-        uncertain_op = replace(stored_done, status="uncertain")
-        uncertain_enc = _encode_invest_op(uncertain_op, state_cipher=invest_engine.state_cipher)
-        with closing(pg_support.connect(invest_db)) as conn:
-            conn.execute(
-                "UPDATE invest_operations SET status = 'uncertain', payload = %s WHERE operation_id = %s",
-                (uncertain_enc, op_id),
+        assert verified.consumed is True
+        with pytest.raises(PrivacyBindingError):
+            engine.verify_draft_binding(
+                operation_id=op_id,
+                client_id="alice",
+                thread_id="t-rec-ok",
+                domain="bank",
+                draft_hash=draft_hash,
+                resolved_details={"destination": "4276999900001111", "amount": "9999.00"},
+                consume=False,
+                allow_consumed=True,
             )
+
+        # 3. Откат статуса операции обратно в draft не позволяет повторить execute.
+        saved = runtime._read(op_id, principal)
+        assert saved is not None
+        state, previous = saved
+        previous = runtime._save(dict(state, status="draft"), principal, previous)
+        blocked = runtime.resume(op_id, principal=principal, draft_hash=draft_hash, approved=True)
+        assert blocked is not None and blocked["status"] == "operation_rejected"
+        assert gateway.execute_count == 1
+
+        # 4. Возврат в sending при просрочке/удалении привязки не допускает повторного execute.
+        saved_after = runtime._read(op_id, principal)
+        assert saved_after is not None
+        runtime._save(dict(saved_after[0], status="sending"), principal, saved_after[1])
+        with closing(pg_support.connect(dyn_db)) as conn:
+            assert conn.execute(binding_mutation).rowcount == 1
             conn.commit()
+        gateway.execute_uncertain = False
+        reconciled = runtime.resume(op_id, principal=principal, draft_hash=draft_hash, approved=True)
+        assert reconciled is not None and reconciled["status"] == "operation_completed"
+        assert gateway.execute_count == 1
+        assert gateway.status_count == 1
 
-        reconciled = invest_rt.reconcile_operation(op_id, client_id="alice")
-        assert reconciled["status"] == "operation_completed"
-        assert invest_service.execute_calls == 1
-        assert invest_service.reconcile_calls == 1
-
-        # 3. Подмена details в БД при возврате в uncertain по-прежнему отклоняется при сверке.
-        tampered_details = json.loads(json.dumps(stored_done.details))
-        tampered_details["request"]["amount"] = "9999.00"
-        from src.agent_runtime.invest.models import draft_digest as invest_digest
-
-        tampered_op = replace(stored_done, status="uncertain", details=tampered_details)
-        tampered_op = replace(tampered_op, draft_hash=invest_digest(tampered_op))
-        tampered_enc = _encode_invest_op(tampered_op, state_cipher=invest_engine.state_cipher)
-        with closing(pg_support.connect(invest_db)) as conn:
-            conn.execute(
-                "UPDATE invest_operations SET status = 'uncertain', draft_hash = %s, payload = %s WHERE operation_id = %s",
-                (tampered_op.draft_hash, tampered_enc, op_id),
-            )
+        # 5. Запись вне аналитики без supports_status отклоняется схемой, а при недоступной сверке после
+        # первого execute потеря привязки сохраняет operation_uncertain без повторного execute.
+        with pytest.raises(ValueError, match="возможность сверки"):
+            _dynamic_transfer_tool(supports_status=False)
+        no_status_tool = _dynamic_transfer_tool(supports_status=True)
+        no_status_gw = _PrivacyDynamicGateway(no_status_tool)
+        no_status_gw.execute_uncertain = True
+        no_status_rt = DynamicRuntime(no_status_gw, engine, str(dyn_db))
+        p2 = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "t-rec-nostatus")
+        tok2 = engine.tokenize_value("4276999900002222", category=EntityCategory.CARD, principal=p2)
+        d2 = no_status_rt.run(
+            no_status_tool,
+            principal=p2,
+            arguments={"destination": tok2, "amount": "50.00"},
+            allowed_tokens=(tok2,),
+        )
+        op2 = d2["confirmation"]["operation_id"]
+        hash2 = d2["confirmation"]["draft_hash"]
+        res2 = no_status_rt.resume(op2, principal=p2, draft_hash=hash2, approved=True)
+        assert res2 is not None and res2["status"] == "operation_uncertain"
+        with closing(pg_support.connect(dyn_db)) as conn:
+            conn.execute(binding_mutation)
             conn.commit()
-
-        rejected_reconcile = invest_rt.reconcile_operation(op_id, client_id="alice")
-        assert rejected_reconcile["status"] == "operation_rejected"
-        assert invest_service.reconcile_calls == 1
+        no_status_gw.execute_uncertain = False
+        no_status_gw.status_uncertain = True
+        checked2 = no_status_rt.resume(op2, principal=p2, draft_hash=hash2, approved=True)
+        assert checked2 is not None and checked2["status"] == "operation_uncertain"
+        assert no_status_gw.execute_count == 1
     finally:
-        invest_rt.close()
-        invest_store.close()
-        invest_engine.close()
+        engine.close()
 
 
 def test_detector_sentence_boundaries_preposition_fio() -> None:
@@ -1261,6 +920,8 @@ def test_runtime_rejects_unencrypted_legacy_rows(tmp_path: Path) -> None:
     meta_blob = json.dumps({"source": "input", "step": 0, "parents": {}}).encode("utf-8")
     msg_blob = json.dumps("Привет из этапа 1", ensure_ascii=False).encode("utf-8")
     resolve_state_cipher(legacy_db)
+    principal = PrivacyPrincipal("alice", PrivacyScope.DIALOG, "legacy-thr")
+    owner_hash = _dynamic_owner(principal)
     with closing(pg_support.connect(legacy_db)) as raw:
         with pytest.raises(pg_support.postgres.IntegrityError):
             raw.execute("UPDATE privacy_keys SET legacy_compat=1")
@@ -1281,39 +942,45 @@ def test_runtime_rejects_unencrypted_legacy_rows(tmp_path: Path) -> None:
             (msg_blob,),
         )
         raw.execute(
-            """
-            INSERT INTO digital_dialog_context (thread_id, client_id, payload, updated_at)
-            VALUES ('legacy-thr', 'alice', '{"receiver_identifier":"Иван Петров +7 999 123-45-67"}', '2026-10-01T00:00:00Z')
-            """
+            "INSERT INTO runtime_connector_operations VALUES ('legacy-op', %s, %s)",
+            (owner_hash, b'{"draft":{"operation_id":"legacy-op"},"status":"draft"}'),
         )
         raw.commit()
 
     cp = PostgresCheckpointSaver(legacy_db)
-    dig_store = DigitalStore(legacy_db, state_cipher=cp._state_cipher)
+    engine = PrivacyEngine.from_db_path(legacy_db)
+    tool = _dynamic_transfer_tool()
+    runtime = DynamicRuntime(_PrivacyDynamicGateway(tool), engine, str(legacy_db))
     try:
         with pytest.raises(PrivacyStorageError):
             cp.get_tuple({"configurable": {"thread_id": "legacy-thr"}})
         with pytest.raises(PrivacyStorageError):
-            dig_store.get_dialog_context("legacy-thr", "alice")
+            runtime._read("legacy-op", principal)
         ctx = {"receiver_identifier": "Иван Петров +7 999 123-45-67"}
-        engine = PrivacyEngine.from_db_path(legacy_db)
-        try:
-            dep_ctx = engine.depersonalize_structured(
-                ctx,
-                principal=PrivacyPrincipal("alice", PrivacyScope.DIALOG, "legacy-thr"),
-                trust_zone=TrustZone.USER_INPUT,
-            )
-            assert "Иван Петров" not in json.dumps(dep_ctx, ensure_ascii=False)
-            assert "+7 999 123-45-67" not in json.dumps(dep_ctx, ensure_ascii=False)
-        finally:
-            engine.close()
+        dep_ctx = engine.depersonalize_structured(
+            ctx,
+            principal=principal,
+            trust_zone=TrustZone.USER_INPUT,
+        )
+        assert "Иван Петров" not in json.dumps(dep_ctx, ensure_ascii=False)
+        assert "+7 999 123-45-67" not in json.dumps(dep_ctx, ensure_ascii=False)
 
-        dig_store.save_dialog_context("legacy-thr", "alice", {"amount": "100.00"})
+        tok = engine.tokenize_value("4276999900001111", category=EntityCategory.CARD, principal=principal)
+        draft = runtime.run(
+            tool,
+            principal=principal,
+            arguments={"destination": tok, "amount": "100.00"},
+            allowed_tokens=(tok,),
+        )
+        assert draft["status"] == "awaiting_confirmation"
+        saved_op_id = draft["confirmation"]["operation_id"]
         with closing(pg_support.connect(legacy_db)) as conn:
             row = conn.execute(
-                "SELECT payload FROM digital_dialog_context WHERE thread_id = 'legacy-thr'"
+                "SELECT payload FROM runtime_connector_operations WHERE operation_id = %s",
+                (saved_op_id,),
             ).fetchone()
-            assert row is not None and str(row[0]).startswith("PENC1:")
+            assert row is not None and bytes(row[0]).startswith(b"PENC1\x00")
+            assert b"4276999900001111" not in bytes(row[0])
     finally:
-        dig_store.close()
+        engine.close()
         cp.close()

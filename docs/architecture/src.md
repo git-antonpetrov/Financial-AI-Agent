@@ -4,8 +4,15 @@
 
 | Каталог | Ответственность |
 | --- | --- |
-| `src/agent_runtime` | [Внутренний API](runtime-api.md), [Supervisor и CLI](runtime.md#локальный-запуск-supervisor), доменные правила, аналитика, privacy и песочница `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |
-| `src/agent_runtime/external.py`, `dynamic.py` | Обнаружение подписанных возможностей, проверка, подтверждения и журнал внешних операций |
+| `src/agent_runtime/agents/supervisor` | [Supervisor и CLI](runtime.md#локальный-запуск-supervisor), выбор маршрута (`answer`, `clarify`, `rag`, `external`, `analytics`), согласование, идемпотентность и возобновление операций |
+| `src/agent_runtime/agents/knowledge` | [Агент знаний](runtime.md#база-знаний), выбор и проверка источников, поиск по корпусу и в интернете через подписанные каталоги и отчётность через `RagReportingClient` |
+| `src/agent_runtime/agents/analytics` | Аналитика (`AnalyticsRuntime`, `AnalyticsStore`): прямое чтение сохранённых снимков из `runtime_db` |
+| `src/agent_runtime/agents/digital_ruble` | Контур DSL смарт-контрактов цифрового рубля: автор, каталог шаблонов, компилятор, модели и песочница исполнения (`smart_contracts/`) |
+| `src/agent_runtime/api`, `jobs` | [Внутренний API](runtime-api.md), аутентификация, проверка доступности, очередь и изоляция заданий |
+| `src/agent_runtime/tools` | [Динамические инструменты рантайма](tools.md): реэкспорт `ExternalGateway` и `DynamicRuntime` из `tools/connectors` (`gateway.py`, `runtime.py`) для обнаружения подписанных каталогов, проверки схем и прав, подтверждений и журнала внешних операций |
+| `src/agent_runtime/privacy` | Обезличивание, восстановление разрешённых данных, проверка идентификаторов и [исходящих запросов](../security/privacy.md) |
+| `src/agent_runtime/storage` | [Миграции](storage.md) (`001_initial.sql`, `002_domains.sql`), соединения с PostgreSQL, контрольные точки LangGraph, блокировки диалогов и привязка владельцев потоков (`thread_owners.py`, таблица `operations.thread_owners`) |
+| `src/agent_runtime/llm`, `shared` | Клиент Vertex AI в `llm`. Общие типы, хелперы маскирования (`shared/models.py`), TLS и адреса локального транспорта в `shared` |
 | `src/connectors` | Общий UDS-шлюз и драйверы по типам (`api/`, `mcp/`, `browser/`) — см. [внешние инструменты](connectors.md). Протокол описан в `src/common/wire/connector.py` |
 | `src/infra/storage/postgres` | [Инициализация и миграция БД](storage.md), роли, pg_hba и регистрация сервера pgAdmin |
 | `src/agent_runtime/enclave` | Манифест и сборка [Gramine Direct](gramine.md), seccomp и мост Unix-сокетов |

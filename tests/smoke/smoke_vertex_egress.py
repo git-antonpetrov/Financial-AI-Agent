@@ -59,7 +59,7 @@ def _serve() -> None:
 def _probe(gramine: bool = False) -> None:
     """Сверяет разрешённые имена, запрет остальных SNI и отсутствие прямого маршрута."""
     if gramine:
-        from src.agent_runtime.shared.vertex import _load_litellm
+        from src.agent_runtime.llm.vertex import _load_litellm
 
         assert callable(_load_litellm().completion)
     context = ssl.create_default_context(cafile="/app/certs/server.crt" if gramine else "/server.crt")

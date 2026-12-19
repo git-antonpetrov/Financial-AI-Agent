@@ -18,7 +18,7 @@ import sys
 if __name__ == "__main__":
     sys.path.insert(0, "/app")
 
-from src.agent_runtime.transport import API_PORT, CONNECTOR_PORTS, HOST
+from src.agent_runtime.shared.transport import API_PORT, CONNECTOR_PORTS, HOST
 
 _API = Path("/app/run/runtime.sock")
 _KEYS = Path("/app/jobs-key")

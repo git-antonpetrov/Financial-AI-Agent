@@ -9,7 +9,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from src.agent_runtime.jobs import JobError, Jobs
+from src.agent_runtime.jobs.queue import JobError, Jobs
 
 
 def _execute(**params: Any) -> dict[str, Any]:

@@ -7,6 +7,7 @@ import re
 from typing import Literal
 
 Route = Literal["answer", "clarify", "rag", "bank", "invest", "digital", "analytics"]
+MAX_MESSAGE_LENGTH = 8192
 
 _MAX_IDENTIFIER_LENGTH = 128
 _FORBIDDEN_ID_FRAGMENTS = ("/", "\\", "?", "#", "%", "..")

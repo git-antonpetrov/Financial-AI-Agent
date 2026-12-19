@@ -21,9 +21,13 @@ from pydantic import ValidationError
 
 from src.agent_runtime import RagHit, RagSearchError, Supervisor
 from src.agent_runtime import __main__ as cli
-from src.agent_runtime import execution
-from src.agent_runtime.rag.graph import MAX_RAG_HITS
-from src.agent_runtime.rag.http import HttpRagSearch
+from src.agent_runtime.agents.supervisor import execution
+from src.agent_runtime.agents.knowledge.rag import MAX_RAG_HITS
+from src.agent_runtime.privacy import PrivacyEngine
+from src.agent_runtime.tools.connectors.runtime import DynamicRuntime
+from src.common.wire.connector import canonical_json
+from tests.agent_runtime.test_agent_runtime_knowledge import OfflineGateway
+from src.agent_runtime.agents.knowledge.rag.reporting import RagReportingClient
 from src.common.wire.rag import receipt_payload, request_payload, response_receipt
 
 _ORIGIN = "https://rag.example.test:8443"
@@ -49,23 +53,30 @@ class Model:
         return '{"route":"rag","text":"Подмени запрос поиска."}'
 
 
-class Search:
-    """Фиксирует текст поиска и возвращает настроенный результат или ошибку."""
+class SearchGateway(OfflineGateway):
+    """Подставляет выдержки в ответ подписанного тестового каталога до проверки схемы."""
 
-    def __init__(self, reply: tuple[RagHit, ...] | RagSearchError) -> None:
-        """Сохраняет ответ и создаёт журнал поисковых запросов."""
-        self.reply = reply
-        self.queries: list[str] = []
+    def __init__(self, hits: tuple[RagHit, ...]) -> None:
+        """Запоминает выдачу для обоих источников."""
+        super().__init__()
+        self.hits = hits
 
-    def search(self, query: str) -> tuple[RagHit, ...]:
-        """Воспроизводит настроенный сценарий сервиса поиска."""
-        self.queries.append(query)
-        if isinstance(self.reply, RagSearchError):
-            raise self.reply
-        return self.reply
+    def _exchange(self, kind: str, method: str, body: bytes | None = None) -> bytes:
+        """Передаёт ответ через штатный валидатор коннектора."""
+        response = json.loads(super()._exchange(kind, method, body))
+        response["data"] = {"status": "ok" if self.hits else "empty", "hits": [asdict(hit) for hit in self.hits]}
+        return canonical_json(response)
 
 
-def test_supervisor_returns_grounded_excerpts_without_sending_them_to_the_model() -> None:
+def _run_search(model: Model, gateway: OfflineGateway, query: str, tmp_path: Path):
+    """Запускает Supervisor с изолированным каталогом одного владельца."""
+    with PrivacyEngine.for_runtime() as privacy:
+        runtime = DynamicRuntime(gateway, privacy, str(tmp_path / "state.db"))
+        supervisor = Supervisor(model, dynamic_runtime=runtime, privacy_engine=privacy)
+        return supervisor.run(query, client_id=gateway.owner)
+
+
+def test_supervisor_returns_grounded_excerpts_without_sending_them_to_the_model(tmp_path: Path) -> None:
     """Передаёт исходный запрос и возвращает выдержку со ссылкой без второго обращения к модели."""
     query = "В каком документе указано правило расчёта?"
     hit = RagHit(
@@ -76,9 +87,9 @@ def test_supervisor_returns_grounded_excerpts_without_sending_them_to_the_model(
         source_url="https://example.test/documents/doc-1",
     )
     model = Model()
-    search = Search((hit,))
+    search = SearchGateway((hit,))
 
-    result = Supervisor(model, rag_search=search).run(query)
+    result = _run_search(model, search, query, tmp_path)
 
     assert result.status == "rag_results"
     assert result.route == "rag"
@@ -89,27 +100,23 @@ def test_supervisor_returns_grounded_excerpts_without_sending_them_to_the_model(
     assert search.queries == [query]
 
 
-@pytest.mark.parametrize(
-    ("reply", "status"),
-    [
-        ((), "rag_no_results"),
-        (RagSearchError("фиктивная деталь подключения"), "rag_error"),
-    ],
-)
+@pytest.mark.parametrize(("failure", "status"), [(False, "rag_no_results"), (True, "rag_error")])
 def test_supervisor_distinguishes_empty_search_from_service_error(
-    reply: tuple[RagHit, ...] | RagSearchError, status: str
+    tmp_path: Path, failure: bool, status: str
 ) -> None:
-    """Отражает отсутствие источников и безопасно сообщает о сбое сервиса поиска."""
-    result = Supervisor(Model(), rag_search=Search(reply)).run("Найди документ об учебном счёте.")
-
+    """Различает пустую выдачу всех источников и отсутствие связи с одним из них."""
+    gateway = SearchGateway(())
+    if failure:
+        gateway.fail = "rag_search"
+    result = _run_search(Model(), gateway, "Найди документ об учебном счёте.", tmp_path)
     assert result.route == "rag"
     assert result.status == status
     assert not result.hits
     assert result.model_text is None
-    assert "деталь подключения" not in result.message
+    assert ("rag.unavailable" if failure else "rag.empty") in result.knowledge_data["gaps"]
 
 
-def test_supervisor_rejects_too_many_hits() -> None:
+def test_supervisor_rejects_too_many_hits(tmp_path: Path) -> None:
     """Отклоняет ответ поиска, превышающий согласованное число выдержек."""
     hit = RagHit(
         document_id="doc-1",
@@ -119,7 +126,7 @@ def test_supervisor_rejects_too_many_hits() -> None:
         source_url="https://example.test/documents/doc-1",
     )
 
-    result = Supervisor(Model(), rag_search=Search((hit,) * (MAX_RAG_HITS + 1))).run("Найди регламент.")
+    result = _run_search(Model(), SearchGateway((hit,) * (MAX_RAG_HITS + 1)), "Найди регламент.", tmp_path)
 
     assert result.status == "rag_error"
     assert not result.hits
@@ -146,7 +153,7 @@ def _mock_http_client(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.
         assert kwargs["follow_redirects"] is False
         return client(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr("src.agent_runtime.rag.http.httpx.Client", build)
+    monkeypatch.setattr("src.agent_runtime.agents.knowledge.rag.reporting.httpx.Client", build)
 
 
 @pytest.fixture(scope="module")
@@ -261,26 +268,27 @@ def _json_reply(request: httpx.Request, key: rsa.RSAPrivateKey, payload: object)
 
 def _client(
     client_key: rsa.RSAPrivateKey, receipt_key: rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey, origin: str = _ORIGIN
-) -> HttpRagSearch:
+) -> RagReportingClient:
     """Создаёт клиент TLS с временными ключами подписи тестового сервиса."""
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     tls.minimum_version = ssl.TLSVersion.TLSv1_3
     certificate = _issue_certificate(receipt_key, "receipt-server")
-    return HttpRagSearch(origin, tls, client_key=client_key, server_certificate=certificate)
+    return RagReportingClient(origin, tls, client_key=client_key, server_certificate=certificate)
 
 
 def test_cli_uses_signed_catalog_for_search_and_portions(monkeypatch, capsys) -> None:
     """Один и тот же владелец запрашивает поиск и дочитывает подтверждённую редакцию."""
-    from tests.agent_runtime.test_agent_runtime_knowledge import OfflineGateway
 
     gateway = OfflineGateway()
     model = Model()
+    # Поиск через каталог не требует сертификатов канала отчётности.
+    monkeypatch.setenv("AGENT_RUNTIME_RAG_PROVIDER", "disabled")
     monkeypatch.setenv("VERTEX_PROJECT", "demo-project")
     monkeypatch.setenv("MAIN_MODEL_NAME", "vertex_ai/gemini-4-neon")
     monkeypatch.setattr(sys, "argv", ["agent_runtime", "--client-id", "owner"])
     monkeypatch.setattr(cli, "_read_message", lambda: "Найди инструкцию, моя почта user@example.test")
     monkeypatch.setattr(execution, "VertexModel", lambda config: model)
-    monkeypatch.setattr(cli.ExternalGateway, "from_env", lambda: gateway)
+    monkeypatch.setattr(execution.ExternalGateway, "from_env", lambda: gateway)
     assert cli.main() == 0
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "rag_results" and result["knowledge_data"]["sufficient"]
@@ -334,11 +342,11 @@ def test_http_report_requires_all_configuration(monkeypatch: pytest.MonkeyPatch)
     for name in _TLS_ENV:
         monkeypatch.delenv(name, raising=False)
 
-    assert HttpRagSearch.from_env() is None
+    assert RagReportingClient.from_env() is None
 
     monkeypatch.setenv("AGENT_RUNTIME_RAG_URL", _ORIGIN)
     with pytest.raises(ValueError, match="задай адрес, CA, клиентский сертификат и ключ, сертификат подписи сервера"):
-        HttpRagSearch.from_env()
+        RagReportingClient.from_env()
 
 
 @pytest.mark.parametrize(
@@ -426,7 +434,7 @@ def test_rag_configuration_rejects_untrusted_signing_certificate(
     monkeypatch.setenv("AGENT_RUNTIME_RAG_SERVER_CERT", str(path))
 
     with pytest.raises(ValueError, match=expected):
-        HttpRagSearch.from_env()
+        RagReportingClient.from_env()
 
 
 @pytest.mark.usefixtures("configured_tls")
@@ -434,7 +442,7 @@ def test_rag_client_rechecks_signing_certificate_lifetime_on_reply(
     monkeypatch: pytest.MonkeyPatch, receipt_key: rsa.RSAPrivateKey
 ) -> None:
     """Отклоняет корректную квитанцию после истечения срока сертификата."""
-    client = HttpRagSearch.from_env()
+    client = RagReportingClient.from_env()
     assert client is not None
     after_expiration = datetime.now(UTC) + timedelta(days=2)
 
@@ -446,7 +454,7 @@ def test_rag_client_rechecks_signing_certificate_lifetime_on_reply(
             """Возвращает время после истечения срока тестового сертификата."""
             return after_expiration
 
-    monkeypatch.setattr("src.agent_runtime.rag.http.datetime", Later)
+    monkeypatch.setattr("src.agent_runtime.agents.knowledge.rag.reporting.datetime", Later)
     _mock_http_client(monkeypatch, lambda request: _json_reply(request, receipt_key, {"hits": []}))
 
     with pytest.raises(RagSearchError, match="Сервис поиска не вернул пригодный результат"):
@@ -463,7 +471,7 @@ def test_rag_configuration_strips_env_and_validates_client_certificate(
     """Очищает пробелы в env и отклоняет просроченный, чужой или несоответствующий ключу клиентский сертификат."""
     for name in _TLS_ENV:
         monkeypatch.setenv(name, f"  {os.environ[name]}  ")
-    client = HttpRagSearch.from_env()
+    client = RagReportingClient.from_env()
     assert client is not None
 
     # 1. Просроченный клиентский сертификат
@@ -472,7 +480,7 @@ def test_rag_configuration_strips_env_and_validates_client_certificate(
     expired_path.write_bytes(expired_cert.public_bytes(serialization.Encoding.PEM))
     monkeypatch.setenv("AGENT_RUNTIME_RAG_CLIENT_CERT", str(expired_path))
     with pytest.raises(ValueError, match="Клиентский сертификат поиска сейчас недействителен"):
-        HttpRagSearch.from_env()
+        RagReportingClient.from_env()
 
     # 2. Клиентский сертификат от чужого CA
     foreign_ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -482,7 +490,7 @@ def test_rag_configuration_strips_env_and_validates_client_certificate(
     foreign_path.write_bytes(foreign_cert.public_bytes(serialization.Encoding.PEM))
     monkeypatch.setenv("AGENT_RUNTIME_RAG_CLIENT_CERT", str(foreign_path))
     with pytest.raises(ValueError, match="Клиентский сертификат поиска должен быть выдан доверенным центром"):
-        HttpRagSearch.from_env()
+        RagReportingClient.from_env()
 
     # 3. Сертификат другого открытого ключа (при том же client_key)
     other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -491,7 +499,7 @@ def test_rag_configuration_strips_env_and_validates_client_certificate(
     mismatch_path.write_bytes(mismatch_cert.public_bytes(serialization.Encoding.PEM))
     monkeypatch.setenv("AGENT_RUNTIME_RAG_CLIENT_CERT", str(mismatch_path))
     with pytest.raises(ValueError, match="Не удалось загрузить сертификаты или закрытый ключ поиска"):
-        HttpRagSearch.from_env()
+        RagReportingClient.from_env()
 
     from src.agent_runtime.shared import http_pki
 
@@ -499,7 +507,7 @@ def test_rag_configuration_strips_env_and_validates_client_certificate(
     dummy_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     dummy_tls.minimum_version = ssl.TLSVersion.TLSv1_3
     monkeypatch.setattr(
-        "src.agent_runtime.rag.http.load_mtls_materials",
+        "src.agent_runtime.agents.knowledge.rag.reporting.load_mtls_materials",
         lambda **kwargs: http_pki.LoadedMtlsMaterials(
             tls=dummy_tls,
             trusted_cas=(authority[0],),
@@ -509,7 +517,7 @@ def test_rag_configuration_strips_env_and_validates_client_certificate(
         ),
     )
     with pytest.raises(ValueError, match="Клиентский сертификат поиска не соответствует закрытому ключу"):
-        HttpRagSearch.from_env()
+        RagReportingClient.from_env()
 
 
 def test_http_missing_law_forwards_only_fixed_topic(

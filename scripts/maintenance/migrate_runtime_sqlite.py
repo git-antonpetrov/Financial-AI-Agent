@@ -263,7 +263,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Зафиксировать перенос после проверки.")
     args = parser.parse_args()
-    from src.agent_runtime.shared.postgres import open_postgres
+    from src.agent_runtime.storage.postgres import open_postgres
 
     try:
         with closing(open_postgres("runtime", for_import=True)) as dest:

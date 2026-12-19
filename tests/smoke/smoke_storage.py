@@ -127,7 +127,7 @@ class Cluster:
                 RUNTIME_DB_PASSWORD=self.passwords["runtime_app"],
             )
             for mount in self.service["volumes"]:
-                if mount.startswith(("./src/infra/storage/postgres/", "./src/agent_runtime/shared/migrations:")):
+                if mount.startswith(("./src/infra/storage/postgres/", "./src/agent_runtime/storage/migrations:")):
                     args.extend(["-v", f"{ROOT / mount.split(':')[0]}:{mount.split(':')[1]}:ro"])
             entrypoint, *params = self.service["entrypoint"]
             args.extend(["-v", f"{self.certs}:/certs:ro", "--entrypoint", entrypoint])
@@ -146,7 +146,14 @@ class Cluster:
                         return
                 raise RuntimeError("PostgreSQL остановился до готовности")
             # Временный сервер миграции доступен только через Unix-сокет.
-            if docker("exec", self.container, "sh", "-c", "pg_isready -q -h 127.0.0.1 && echo ok || true") == "ok":
+            try:
+                ready = docker("exec", self.container, "sh", "-c", "pg_isready -q -h 127.0.0.1 && echo ok || true")
+            except RuntimeError:
+                # При конфликте контейнер может остановиться между inspect и exec. Проверяет причину по журналу.
+                if expected_error and docker("inspect", "-f", "{{.State.Running}}", self.container) == "false":
+                    continue
+                raise
+            if ready == "ok":
                 if expected_error:
                     raise RuntimeError("PostgreSQL открыл TCP при конфликте миграции")
                 return
@@ -249,7 +256,11 @@ def main() -> None:
         certs.chmod(0o755)
         certificates(certs)
         sys.path.insert(0, str(ROOT))
-        with patch.dict(os.environ, {"POSTGRES_USER": "admin_app", "SSL_CERT_FILE": str(certs / "ca.crt")}, clear=True):
+        environment = {"POSTGRES_USER": "admin_app", "SSL_CERT_FILE": str(certs / "ca.crt")}
+        if os.name == "nt":
+            # OpenSSL при первом создании контекста TLS обращается к системному каталогу Windows.
+            environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        with patch.dict(os.environ, environment, clear=True):
             grant_vector_access = runpy.run_path(str(ROOT / "src/admin/server/fastapi/db/database.py"))[
                 "grant_vector_access"
             ]

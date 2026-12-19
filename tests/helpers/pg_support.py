@@ -11,7 +11,7 @@ import psycopg2
 from psycopg2.extensions import parse_dsn
 import pytest
 
-from src.agent_runtime.shared import postgres
+from src.agent_runtime.storage import postgres
 
 
 def connect(state="runtime"):

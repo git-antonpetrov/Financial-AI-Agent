@@ -41,7 +41,7 @@ from src.admin.server.fastapi.security import (
     validate_x509_certificate_chain,
 )
 from src.admin.server.fastapi.server import VALID_ADMIN_USERS
-from src.agent_runtime.smart_contracts.sandbox import (
+from src.agent_runtime.agents.digital_ruble.smart_contracts.sandbox import (
     SandboxExecutionError,
     SmartContractSandbox,
 )

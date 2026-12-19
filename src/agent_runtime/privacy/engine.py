@@ -29,7 +29,7 @@ from .policies import (
     redacted_placeholder_for_span,
 )
 from .store import PrivacyStore, StateCipher
-from .validator import EgressValidator, sanitize_exception_message, sanitize_log_text
+from .egress import EgressValidator, sanitize_exception_message, sanitize_log_text
 
 
 @dataclass(frozen=True, slots=True)

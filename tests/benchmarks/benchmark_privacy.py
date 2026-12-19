@@ -19,12 +19,15 @@ from src.agent_runtime.privacy import (
     EntityCategory,
     PrivacyClassifier,
     PrivacyDetector,
+    PrivacyEngine,
     PrivacyPrincipal,
     PrivacyScope,
 )
-from src.agent_runtime.rag import RagHit
-from src.agent_runtime.shared import PostgresCheckpointSaver, postgres
-from src.agent_runtime.supervisor import Supervisor
+from src.agent_runtime.tools.connectors.runtime import DynamicRuntime
+from tests.agent_runtime.test_agent_runtime_knowledge import OfflineGateway
+from src.agent_runtime.shared import PostgresCheckpointSaver
+from src.agent_runtime.storage import postgres
+from src.agent_runtime.agents.supervisor.graph import Supervisor
 from tests.helpers import pg_support
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -200,23 +203,6 @@ class _FakeModel:
             ensure_ascii=False,
         )
 
-    def generate_structured(self, instruction: str, message: str, *, response_schema: dict) -> str:
-        return json.dumps({"action": "clarify", "clarification_question": "Уточните параметры."})
-
-
-class _FakeRag:
-    def search(self, query: str) -> tuple[RagHit, ...]:
-        return (
-            RagHit(
-                document_id="doc-1",
-                title="Doc",
-                version="v1",
-                snippet="Норма перевода.",
-                source_url="https://kb.internal/doc-1",
-            ),
-        )
-
-
 def _measure_perf() -> dict:
     short_msg = "Переведи Ивану Петрову 15 000 рублей по номеру +7 999 123-45-67 с карты 4276 3800 1122 9012"
     long_msg = (short_msg + ". Проверь договор ДГ-2026/045, СНИЛС 112-233-445 95, ИНН 770708389312. ") * 25
@@ -242,7 +228,16 @@ def _measure_perf() -> dict:
         db_path = postgres.state_locator()
         t_init = time.perf_counter()
         checkpointer = PostgresCheckpointSaver(db_path)
-        supervisor = Supervisor(model=_FakeModel(), checkpointer=checkpointer, rag_search=_FakeRag())
+        privacy = PrivacyEngine.from_db_path(db_path)
+
+        def build_supervisor(owner: str) -> Supervisor:
+            """Связывает подписанный тестовый каталог с отдельным владельцем."""
+            runtime = DynamicRuntime(OfflineGateway(owner=owner), privacy, db_path)
+            return Supervisor(
+                model=_FakeModel(), checkpointer=checkpointer, dynamic_runtime=runtime, privacy_engine=privacy,
+            )
+
+        supervisor = build_supervisor("user-bench")
         try:
             init_ms = (time.perf_counter() - t_init) * 1000.0
 
@@ -278,17 +273,18 @@ def _measure_perf() -> dict:
                         ).fetchone()[0]
                     mapping_counts.append(cnt)
 
+            workers = [build_supervisor(f"conc-{i}") for i in range(2)]
             t_conc = time.perf_counter()
 
             def _run_one(k: int) -> str:
-                res = supervisor.run(short_msg, client_id=f"conc-{k % 2}", thread_id=f"conc-thr-{k}")
+                res = workers[k % 2].run(short_msg, client_id=f"conc-{k % 2}", thread_id=f"conc-thr-{k}")
                 return res.status
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
                 statuses = list(pool.map(_run_one, range(16)))
             conc_total_ms = (time.perf_counter() - t_conc) * 1000.0
         finally:
-            supervisor._privacy_engine.close()
+            privacy.close()
             checkpointer.close()
 
     current_mem, peak_mem = tracemalloc.get_traced_memory()
@@ -299,7 +295,7 @@ def _measure_perf() -> dict:
         [
             sys.executable,
             "-c",
-            "import src.agent_runtime; import src.agent_runtime.jobs_worker; import src.agent_runtime.privacy",
+            "import src.agent_runtime; import src.agent_runtime.jobs.worker; import src.agent_runtime.privacy",
         ],
         cwd=str(ROOT),
         check=True,

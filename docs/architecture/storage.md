@@ -19,7 +19,7 @@
 
 [PostgreSQL](../../src/infra/storage/postgres) обрабатывает первичную и повторную инициализацию до открытия сетевого порта. Владелец кластера использует локальный Unix-сокет. Каждой роли нужен отдельный пароль. Сетевые клиенты используют TLS с проверкой имени сервера и CA.
 
-- `runtime_app` использует `RUNTIME_DB_PASSWORD`. Роль работает с данными и последовательностями своего контура. [Версионные миграции](../../src/agent_runtime/shared/migrations) применяет инициализатор PostgreSQL. Схемы `conversations`, `jobs`, `checkpoints`, `privacy`, `confirmations`, `operations`, `analytics`, `security` и `connectors` разделяют таблицы по назначению.
+- `runtime_app` использует `RUNTIME_DB_PASSWORD`. Роль работает с данными и последовательностями своего контура. [Версионные миграции](../../src/agent_runtime/storage/migrations) применяет инициализатор PostgreSQL. Схемы `conversations`, `jobs`, `checkpoints`, `privacy`, `confirmations`, `operations`, `analytics`, `security` и `connectors` разделяют таблицы по назначению.
 - `POSTGRES_USER` и `POSTGRES_PASSWORD` нужны для инициализации. На существующем томе сохраняй действующие значения. Изменение переменной в Compose не меняет автоматически пароль владельца кластера.
 - `admin_app` получает `ADMIN_DB_PASSWORD` и владеет рабочими таблицами схемы `public`. При инициализации административный сервер выдаёт права индексатору после создания таблиц в той же транзакции.
 - `vector_app` получает `VECTOR_DB_PASSWORD`. В схеме `public` может читать только `file_hash`, `agent_name`, `status`, `short_name` и изменять `status`, `message` таблицы `documents`. Прав на чтение `raw_content`, изменение владельца и удаление документов нет.

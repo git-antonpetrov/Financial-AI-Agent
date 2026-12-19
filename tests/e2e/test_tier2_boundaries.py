@@ -34,8 +34,8 @@ from src.admin.server.vectors.chroma_envelope import (
     decrypt_chroma_chunk,
     encrypt_chroma_chunk,
 )
-from src.agent_runtime.smart_contracts.context import ContractContext
-from src.agent_runtime.smart_contracts.sandbox import SmartContractSandbox
+from src.agent_runtime.agents.digital_ruble.smart_contracts.context import ContractContext
+from src.agent_runtime.agents.digital_ruble.smart_contracts.sandbox import SmartContractSandbox
 
 
 # -----------------------------------------------------------------------------

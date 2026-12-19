@@ -6,13 +6,13 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
 import pytest
-from src.agent_runtime.smart_contracts import (
+from src.agent_runtime.agents.digital_ruble.smart_contracts import (
     ContractContext as PackageContractContext,
     SandboxExecutionError as PackageSandboxExecutionError,
     SmartContractSandbox as PackageSmartContractSandbox,
 )
-from src.agent_runtime.smart_contracts.context import ContractContext
-from src.agent_runtime.smart_contracts.sandbox import (
+from src.agent_runtime.agents.digital_ruble.smart_contracts.context import ContractContext
+from src.agent_runtime.agents.digital_ruble.smart_contracts.sandbox import (
     SandboxExecutionError,
     SmartContractSandbox,
 )
@@ -88,7 +88,7 @@ def test_context_amount_and_identifiers_immutable():
 
 
 def test_smart_contracts_reexports_identity():
-    """Проверяет реэкспорты DSL и песочницы в src.agent_runtime.smart_contracts."""
+    """Проверяет реэкспорты DSL и песочницы в src.agent_runtime.agents.digital_ruble.smart_contracts."""
     assert PackageContractContext is ContractContext
     assert PackageSandboxExecutionError is SandboxExecutionError
     assert PackageSmartContractSandbox is SmartContractSandbox

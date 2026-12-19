@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import json
-from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -19,21 +18,19 @@ from src.agent_runtime import (
     AnalyticsResult,
     AnalyticsRuntime,
     AnalyticsStore,
-    BankAccount,
-    DigitalAdapterCapabilities,
-    DigitalRuntime,
-    DigitalStore,
-    InvestRuntime,
-    InvestStore,
+    DynamicRuntime,
+    ExternalGateway,
+    InMemoryThreadOwnerStore,
     ModelCallError,
-    PostgresBankOperationStore,
     PostgresCheckpointSaver,
+    PostgresThreadOwnerStore,
     Supervisor,
+    ThreadOwnerStore,
 )
-from src.agent_runtime.analytics.models import ReadOnlyAnalyticsInvestAdapter
-from src.agent_runtime.shared import postgres
-from src.agent_runtime.shared.vertex import _TIMEOUT_SECONDS as VERTEX_TIMEOUT_SECONDS
-from src.agent_runtime.shared.vertex import VertexModel, VertexModelConfig
+from src.agent_runtime.llm.vertex import _TIMEOUT_SECONDS as VERTEX_TIMEOUT_SECONDS
+from src.agent_runtime.llm.vertex import VertexModel, VertexModelConfig
+from src.agent_runtime.storage import postgres
+import src.agent_runtime.tools as runtime_tools
 
 _ORIG_HTTPX_CLIENT = httpx.Client
 
@@ -51,10 +48,9 @@ def _patch_httpx_transport(monkeypatch: pytest.MonkeyPatch, module: Any, handler
     monkeypatch.setattr(module.httpx, "Client", _client_factory)
 
 
-
 def test_vertex_model_uses_direct_google_endpoint_and_adc(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет реальный запрос LiteLLM к Vertex AI и отключение маршрута через прежний шлюз."""
-    import src.agent_runtime.shared.vertex as vertex_mod
+    import src.agent_runtime.llm.vertex as vertex_mod
 
     project = "supervisor-contract-test"
     assert VERTEX_TIMEOUT_SECONDS >= 150.0
@@ -109,639 +105,127 @@ def test_vertex_model_uses_direct_google_endpoint_and_adc(monkeypatch: pytest.Mo
     assert len(captured) == 1
 
 
-def test_agent_runtime_exports_analytics_and_formats_instruments() -> None:
-    """Проверяет публичный экспорт аналитики и чтение ключа ``instruments``/``instrument``."""
+def test_agent_runtime_public_exports_match_clean_core() -> None:
+    """Проверяет актуальные публичные экспорты ``src.agent_runtime`` и отсутствие удалённых легаси-символов."""
     assert AnalyticsRuntime is agent_runtime.AnalyticsRuntime
     assert AnalyticsStore is agent_runtime.AnalyticsStore
     assert AnalyticsResult is agent_runtime.AnalyticsResult
     assert AnalyticsAccessDenied is agent_runtime.AnalyticsAccessDenied
+    assert DynamicRuntime is agent_runtime.DynamicRuntime
+    assert ExternalGateway is agent_runtime.ExternalGateway
+    assert ThreadOwnerStore is agent_runtime.ThreadOwnerStore
+    assert InMemoryThreadOwnerStore is agent_runtime.InMemoryThreadOwnerStore
+    assert PostgresThreadOwnerStore is agent_runtime.PostgresThreadOwnerStore
 
-    class _DummyClient:
-        connection_id = "invest-conn-1"
+    for name in agent_runtime.__all__:
+        assert getattr(agent_runtime, name) is not None
 
-        def get_portfolio(self, client_id: str) -> dict[str, list[dict[str, Any]]]:
-            """Возвращает пустой портфель."""
-            return {"deposits": [], "savings_accounts": [], "broker_accounts": []}
-
-    class _DummyInvestStore:
-        def list_strategies(self, client_id: str) -> list[dict[str, Any]]:
-            """Возвращает стратегии с полем ``instruments`` и запасным полем ``instrument``."""
-            return [
-                {
-                    "strategy_id": "s-list",
-                    "version": 1,
-                    "status": "active",
-                    "instruments": ["SBER", "GAZP"],
-                    "budget": "1000.00",
-                },
-                {
-                    "strategy_id": "s-legacy",
-                    "version": 2,
-                    "status": "draft",
-                    "instrument": "LKOH",
-                    "budget": "500.00",
-                },
-            ]
-
-        def list_orders(self, client_id: str) -> list[dict[str, Any]]:
-            """Возвращает пустой список ордеров."""
-            return []
-
-    adapter = ReadOnlyAnalyticsInvestAdapter(_DummyClient(), invest_store=_DummyInvestStore())
-    state = adapter.get_local_state("client-1")
-    assert [row["instrument"] for row in state["strategies"]] == ["SBER, GAZP", "LKOH"]
+    removed_legacy = (
+        "BankAccount",
+        "BankService",
+        "InMemoryBankOperationStore",
+        "PostgresBankOperationStore",
+        "InvestRuntime",
+        "InvestStore",
+        "DigitalRuntime",
+        "DigitalStore",
+    )
+    for legacy_name in removed_legacy:
+        assert legacy_name not in agent_runtime.__all__
+        with pytest.raises(AttributeError):
+            getattr(agent_runtime, legacy_name)
 
 
-def test_supervisor_syncs_invest_digital_analytics_checkpoints_and_reconcile_lock(tmp_path: Path) -> None:
-    """Проверяет синхронизацию checkpointer для invest/digital/analytics и реентерабельную блокировку."""
+def test_runtime_tools_have_no_static_registry_or_builtin_adapters() -> None:
+    """Гарантирует отсутствие статического реестра инструментов и встроенных адаптеров в ``src/agent_runtime/tools``."""
+    tools_dir = Path(runtime_tools.__file__).resolve().parent
+    agents_dir = tools_dir.parent / "agents"
+
+    forbidden_tool_paths = (
+        "registry.py",
+        "executor.py",
+        "capabilities.py",
+        "connections.py",
+        "contracts.py",
+        "errors.py",
+        "policies.py",
+        "results.py",
+        "adapters",
+    )
+    for rel in forbidden_tool_paths:
+        assert not (tools_dir / rel).exists(), f"Неожиданный легаси-артефакт: {tools_dir / rel}"
+
+    for legacy_domain in ("bank", "invest"):
+        assert not (agents_dir / legacy_domain).exists(), f"Неожиданный легаси-домен: {agents_dir / legacy_domain}"
+
+    assert set(runtime_tools.__all__) == {"DynamicRuntime", "ExternalGateway"}
+    assert (tools_dir / "connectors" / "gateway.py").is_file()
+    assert (tools_dir / "connectors" / "runtime.py").is_file()
+
+
+def test_supervisor_syncs_analytics_checkpoint_and_reentrant_thread_lock(tmp_path: Path) -> None:
+    """Проверяет синхронизацию checkpointer для аналитики и реентерабельность блокировки потока."""
 
     class _RouteModel:
-        """Маршрутизирует запрос в заданную ветку."""
-
-        def __init__(self, route: str) -> None:
-            self._route = route
+        """Маршрутизирует запрос в аналитическую ветку."""
 
         def generate(self, _instruction: str, _message: str) -> str:
             """Возвращает решение маршрутизатора."""
-            return json.dumps({"route": self._route})
-
-    class _InvestServiceStub:
-        connection_id = "invest-stub-1"
-
-        def get_portfolio(self, _cid: str) -> dict[str, list[dict[str, Any]]]:
-            """Возвращает пустой портфель."""
-            return {"deposits": [], "savings_accounts": [], "broker_accounts": []}
-
-        def get_funding_accounts(self, client_id: str) -> list[dict[str, Any]]:
-            """Возвращает активный рублёвый счёт финансирования."""
-            return [{"id": "acc-1", "client_id": client_id, "status": "active", "balance": "5000.00", "currency": "RUB"}]
-
-        def get_product_terms(self) -> dict[str, Any]:
-            """Возвращает фиксированные ставки продуктов."""
-            return {"deposit_rates": {"6": "15.00"}, "savings_account_rate": "10.00"}
-
-        def get_strategies(self) -> list[dict[str, Any]]:
-            """Возвращает пустой список стратегий."""
-            return []
-
-        def execute(self, operation: Any) -> dict[str, Any]:
-            """Возвращает подтверждённый результат открытия вклада."""
-            return {"deposit_id": "dep-1", "status": "active", "returned_amount": "0.00", "receipt_id": "r-1"}
-
-        def reconcile(self, operation: Any) -> dict[str, Any] | None:
-            """Запрещает потенциальный повтор операции с погашенной привязкой."""
-            raise AssertionError("Ожидалось только чтение исходной квитанции")
-
-        def read_receipt(self, operation: Any) -> dict[str, Any] | None:
-            """Возвращает подтверждённый результат при сверке."""
-            return {"deposit_id": "dep-1", "status": "active", "receipt_id": "r-1"}
-
-    class _InvestModelStub:
-        def generate_structured(self, _inst: str, _message: str, *, response_schema: dict[str, Any]) -> str:
-            """Готовит черновик открытия вклада."""
-            return json.dumps(
-                {
-                    "action": "open_deposit",
-                    "bank_account_id": "acc-1",
-                    "amount": "1000.00",
-                    "term_months": 6,
-                }
-            )
-
-    class _DigitalServiceStub:
-        connection_id = "digital-stub-1"
-        capabilities = DigitalAdapterCapabilities()
-
-        def get_wallet(self, client_id: str) -> dict[str, Any]:
-            """Возвращает активный кошелёк."""
-            return {
-                "id": "w-1",
-                "client_id": client_id,
-                "wallet_number": "5000000000000001",
-                "balance": "1000.00",
-                "frozen_balance": "0.00",
-                "status": "active",
-            }
-
-        def lookup_wallet(self, identifier: str) -> dict[str, Any]:
-            """Возвращает кошелёк получателя."""
-            return {"id": identifier, "wallet_number": "5000000000000002", "status": "active"}
-
-        def get_transactions(self, _wid: str) -> list[dict[str, Any]]:
-            """Возвращает пустую историю операций."""
-            return []
-
-        def get_contracts(self, _wid: str) -> list[dict[str, Any]]:
-            """Возвращает пустой список контрактов."""
-            return []
-
-        def get_contract_status(self, _cid: str, _wid: str) -> dict[str, Any]:
-            """Возвращает пустой статус контракта."""
-            return {"status": "active"}
-
-        def execute(self, _op: Any) -> dict[str, Any]:
-            """Возвращает результат перевода."""
-            return {"transaction_id": "dtx-1", "status": "completed", "receipt_id": "dr-1"}
-
-        def reconcile(self, _op: Any) -> dict[str, Any] | None:
-            """Возвращает подтверждение при сверке."""
-            return {"transaction_id": "dtx-1", "status": "completed", "receipt_id": "dr-1"}
-
-    class _DigitalModelStub:
-        def generate_structured(self, _inst: str, _message: str, *, response_schema: dict[str, Any]) -> str:
-            """Готовит простой перевод цифровых рублей."""
-            return json.dumps(
-                {"action": "transfer", "receiver_identifier": "w-2", "amount": "100.00"}
-            )
-
-    class _DigitalAuthorStub:
-        def compose(self, _conditions: dict[str, Any], _caps: tuple[str, ...]) -> dict[str, Any]:
-            """Заглушка автора контрактов."""
-            return {}
-
-    class _AnalyticsBankStub:
-        connection_id = "bank-an-1"
-
-        def get_accounts(self, client_id: str) -> list[BankAccount]:
-            """Возвращает один счёт с остатком."""
-            return [
-                BankAccount(
-                    id="acc-1",
-                    client_id=client_id,
-                    account_number="40817810000000000001",
-                    balance=Decimal("500.00"),
-                    currency="RUB",
-                    tariff_id="tariff-1",
-                    status="active",
-                )
-            ]
-
-        def get_transactions(self, _account_id: str) -> list[Any]:
-            """Возвращает пустую выписку."""
-            return []
+            return json.dumps({"route": "analytics"})
 
     db_path = tmp_path / "sup_state"
     cp = PostgresCheckpointSaver(db_path)
-    inv_store = InvestStore(db_path)
-    dig_store = DigitalStore(db_path)
     an_store = AnalyticsStore(db_path)
+    owner_store = PostgresThreadOwnerStore(db_path)
     try:
-        invest_rt = InvestRuntime(_InvestServiceStub(), inv_store, _InvestModelStub())
-        sup_inv = Supervisor(_RouteModel("invest"), invest_runtime=invest_rt, checkpointer=cp)
-        paused_inv = sup_inv.run("Открой вклад", client_id="cl-1", thread_id="t-inv")
-        assert paused_inv.status == "awaiting_confirmation"
-        op_id = paused_inv.confirmation["operation_id"]
-        done_inv = sup_inv.resume(
-            thread_id="t-inv",
+        an_store.save_snapshot(
             client_id="cl-1",
-            approved=True,
-            operation_id=op_id,
-            draft_hash=paused_inv.confirmation["draft_hash"],
+            source="bank",
+            connection_id="bank-an-1",
+            captured_at=datetime(2026, 12, 4, 12, tzinfo=UTC),
+            history_from=None,
+            history_to=None,
+            payload={"accounts": [{"id": "acc-1", "client_id": "cl-1", "balance": "500.00", "currency": "RUB", "status": "active"}]},
         )
-        assert done_inv.status == "operation_completed"
-        snap_inv = sup_inv._graph.get_state({"configurable": {"thread_id": "t-inv"}}).values["result_payload"]
-        assert snap_inv["status"] == "operation_completed"
-
-        # Имитируем незавершённую операцию и проверяем reconcile_operation с блокировкой + обновлением checkpointer.
-        inv_store.finish(op_id, ("completed",), "uncertain")
-        reconciled = sup_inv.reconcile_operation(operation_id=op_id, client_id="cl-1")
-        assert reconciled.status == "operation_completed"
-        snap_rec = sup_inv._graph.get_state({"configurable": {"thread_id": "t-inv"}}).values["result_payload"]
-        assert snap_rec["status"] == "operation_completed"
-
-        # Вложенный reconcile_operation внутри захваченной файловой блокировки того же thread_id не блокируется (RLock).
-        with sup_inv._acquire_thread_lock("t-inv"):
-            nested_rec = sup_inv.reconcile_operation(operation_id=op_id, client_id="cl-1")
-            assert nested_rec.status == "operation_completed"
-
-        dig_rt = DigitalRuntime(_DigitalServiceStub(), dig_store, _DigitalModelStub(), author=_DigitalAuthorStub())
-        sup_dig = Supervisor(_RouteModel("digital"), digital_runtime=dig_rt, checkpointer=cp)
-        paused_dig = sup_dig.run("Переведи цифровой рубль", client_id="cl-1", thread_id="t-dig")
-        assert paused_dig.status == "awaiting_confirmation"
-        done_dig = sup_dig.resume(
-            thread_id="t-dig",
-            client_id="cl-1",
-            approved=True,
-            operation_id=paused_dig.confirmation["operation_id"],
-            draft_hash=paused_dig.confirmation["draft_hash"],
-        )
-        assert done_dig.status == "operation_completed"
-        snap_dig = sup_dig._graph.get_state({"configurable": {"thread_id": "t-dig"}}).values["result_payload"]
-        assert snap_dig["status"] == "operation_completed"
-
-        an_rt = AnalyticsRuntime(an_store, bank_reader=_AnalyticsBankStub())
-        sup_an = Supervisor(_RouteModel("analytics"), analytics_runtime=an_rt, checkpointer=cp)
+        an_rt = AnalyticsRuntime(an_store)
+        sup_an = Supervisor(_RouteModel(), analytics_runtime=an_rt, checkpointer=cp, thread_owner_store=owner_store)
         an_res = sup_an.run("Покажи сводку", client_id="cl-1", thread_id="t-an")
         assert an_res.analytics_data is not None
         snap_an = sup_an._graph.get_state({"configurable": {"thread_id": "t-an"}}).values["result_payload"]
         assert snap_an["analytics_data"] == an_res.analytics_data
+
+        # Повторный захват файловой блокировки того же thread_id в текущем потоке реентерабелен (RLock).
+        with sup_an._acquire_thread_lock("t-an"):
+            with sup_an._acquire_thread_lock("t-an"):
+                resumed = sup_an.resume(thread_id="t-an", client_id="cl-1", approved=True)
+                assert resumed.analytics_data == an_res.analytics_data
     finally:
+        owner_store.close()
         an_store.close()
-        dig_store.close()
-        inv_store.close()
         cp.close()
 
 
-def test_invest_store_rolls_back_on_conflict(tmp_path: Path) -> None:
-    """После конфликта ключа транзакция целиком откатывается, а сессия пригодна для следующей записи."""
-    store = InvestStore(tmp_path / "invest")
+def test_postgres_transaction_rolls_back_on_conflict_and_owner_store_guards_thread(tmp_path: Path) -> None:
+    """После конфликта ключа транзакция целиком откатывается, а чужой владелец потока отклоняется."""
+    db_path = tmp_path / "owners_contract"
+    conn = postgres.open_postgres(db_path)
     insert = "INSERT INTO thread_owners(thread_id, client_id, created_at) VALUES (%s, %s, %s)"
     params = ("th-test", "client-a", "2026-01-01T00:00:00Z")
     try:
         with pytest.raises(postgres.IntegrityError):
-            with store.transaction() as db:
-                db.execute(insert, params)
-                db.execute(insert, params)
-        with store.transaction() as db:
-            assert db.execute("SELECT client_id FROM thread_owners WHERE thread_id=%s", params[:1]).fetchone() is None
-            db.execute(insert, params)
+            conn.begin_write("operations")
+            try:
+                conn.execute(insert, params)
+                conn.execute(insert, params)
+                conn.commit()
+            except Exception:
+                postgres._rollback_if_active(conn)
+                raise
+        assert conn.execute("SELECT client_id FROM thread_owners WHERE thread_id=%s", params[:1]).fetchone() is None
     finally:
-        store.close()
+        conn.close()
 
-
-def test_digital_store_guards_owner(tmp_path: Path) -> None:
-    """Сторонний клиент не может перезаписать состояние диалога."""
-    dig_store = DigitalStore(tmp_path / "digital")
-    try:
-        dig_store.save_dialog_context("th-owner-1", "client-a", {"step": "amount"})
-        dig_store.save_dialog_context("th-owner-1", "client-a", {"step": "confirm"})
-        with pytest.raises(PermissionError):
-            dig_store.save_dialog_context("th-owner-1", "client-b", {"step": "hijack"})
-        assert dig_store.get_dialog_context("th-owner-1", "client-a") == {"step": "confirm"}
-    finally:
-        dig_store.close()
-
-
-def test_supervisor_analytics_clears_active_op_and_reconcile_guards_newer_drafts(
-    tmp_path: Path,
-) -> None:
-    """Проверяет сброс active_operation_id в аналитике и защиту новых черновиков при сверке."""
-    db_path = tmp_path / "sup_guards"
-    cp = PostgresCheckpointSaver(db_path)
-    op_store = PostgresBankOperationStore(db_path)
-    try:
-        # 1. Завершённая банковская операция -> аналитика -> resume не цепляет старый active_operation_id
-        class _SwitchModel:
-            def __init__(self) -> None:
-                self.route = "bank"
-
-            def generate(self, _inst: str, _msg: str) -> str:
-                return json.dumps({"route": self.route})
-
-        class _BankSpy:
-            def __init__(self) -> None:
-                self.transfers = 0
-
-            def get_accounts(self, client_id: str) -> list[dict[str, Any]]:
-                return [{"id": "acc-1", "client_id": client_id, "status": "active", "balance": "500.00", "currency": "RUB"}]
-
-            def transfer(self, **kwargs: Any) -> dict[str, Any]:
-                self.transfers += 1
-                return {"status": "success", "transaction_id": "tx-1", "receipt_id": "rc-1"}
-
-            def get_transfer_status(self, **kwargs: Any) -> None:
-                return None
-
-        from tests.agent_runtime.test_agent_runtime_bank import FakeBankService, StubBankModel
-
-        bank = FakeBankService()
-        model = _SwitchModel()
-        an_store = AnalyticsStore(db_path)
-
-        class _AnalyticsStub:
-            def matches_multidomain_summary(self, _msg: str) -> bool:
-                return False
-
-            def can_continue(self, _msg: str, **_kwargs: Any) -> bool:
-                return False
-
-            def run(self, _msg: str, *, client_id: str, thread_id: str) -> AnalyticsResult:
-                return AnalyticsResult(status="completed", message="Аналитика готова", thread_id=thread_id, data={"ok": True})
-
-        sup = Supervisor(
-            model,
-            bank_service=bank,
-            bank_model=StubBankModel(
-                '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"10.00"}'
-            ),
-            analytics_runtime=_AnalyticsStub(),  # type: ignore[arg-type]
-            checkpointer=cp,
-            operation_store=op_store,
-        )
-        paused = sup.run("Переведи 10", client_id="client-1", thread_id="t-stale-op")
-        assert paused.status == "awaiting_confirmation"
-        op_id = paused.confirmation["operation_id"]
-        done = sup.resume(thread_id="t-stale-op", client_id="client-1", approved=True, operation_id=op_id)
-        assert done.status == "operation_completed"
-
-        model.route = "analytics"
-        an_res = sup.run("Покажи статистику", client_id="client-1", thread_id="t-stale-op")
-        assert an_res.route == "analytics"
-        snap_after_an = sup._graph.get_state({"configurable": {"thread_id": "t-stale-op"}})
-        assert snap_after_an.values.get("active_operation_id") is None
-
-        after_resume = sup.resume(thread_id="t-stale-op", client_id="client-1", approved=True)
-        assert after_resume.route == "analytics"
-
-        # 2. Сверка старой uncertain-операции не перезаписывает checkpoint нового черновика и работает без _store
-        dig_store = DigitalStore(db_path)
-        from src.agent_runtime.digital.models import DigitalOperation
-
-        old_op_id = "op-old-uncertain"
-        new_op_id = "op-new-draft"
-        t_shared = "t-shared-draft"
-        old_op = DigitalOperation(
-            operation_id=old_op_id,
-            thread_id=t_shared,
-            client_id="client-1",
-            action="transfer",
-            connection_id="dig-1",
-            draft_hash="1" * 64,
-            contract_hash="2" * 64,
-            details={"wallet_id": "w1"},
-            status="uncertain",
-            prepared_at=datetime.now(UTC),
-            expires_at=datetime.now(UTC) + timedelta(minutes=10),
-        )
-        new_op = DigitalOperation(
-            operation_id=new_op_id,
-            thread_id=t_shared,
-            client_id="client-1",
-            action="transfer",
-            connection_id="dig-1",
-            draft_hash="3" * 64,
-            contract_hash="4" * 64,
-            details={"wallet_id": "w1"},
-            status="draft",
-            prepared_at=datetime.now(UTC),
-            expires_at=datetime.now(UTC) + timedelta(minutes=10),
-        )
-        dig_store.save_draft(new_op)
-
-        custom_events: list[str] = []
-
-        class _CustomDigitalNoStore:
-            # Намеренно без _store, но с operation_thread_id
-            def operation_owner(self, op_id_arg: str) -> str | None:
-                if op_id_arg == old_op_id:
-                    return "client-1"
-                return None
-
-            def operation_thread_id(self, op_id_arg: str) -> str | None:
-                return t_shared if op_id_arg == old_op_id else None
-
-            def has_draft_or_expire(self, tid: str, *, client_id: str) -> bool:
-                return tid == t_shared and client_id == "client-1"
-
-            def has_operation(self, tid: str, *, client_id: str, draft_hash: str) -> bool:
-                return tid == t_shared and client_id == "client-1" and draft_hash == new_op.draft_hash
-
-            def cancel_pending(self, *_args: Any, **_kwargs: Any) -> bool:
-                return False
-
-            def reconcile_operation(self, op_id_arg: str, *, client_id: str) -> dict[str, Any]:
-                custom_events.append(f"reconciled:{op_id_arg}")
-                return {
-                    "status": "operation_completed",
-                    "message": "Старая операция завершена.",
-                    "thread_id": t_shared,
-                    "digital_data": {"operation_id": op_id_arg},
-                }
-
-        _ = old_op
-        sup_custom = Supervisor(
-            _SwitchModel(),
-            bank_service=bank,
-            bank_model=StubBankModel(
-                '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"5.00"}'
-            ),
-            digital_runtime=_CustomDigitalNoStore(),  # type: ignore[arg-type]
-            checkpointer=cp,
-            operation_store=op_store,
-        )
-        # Создаём активный interrupt в t_shared для банковского нового черновика op2_bank
-        model_bank = _SwitchModel()
-        sup_custom._model = model_bank
-        paused_b2 = sup_custom.run("Переведи 5", client_id="client-1", thread_id=t_shared)
-        assert paused_b2.status == "awaiting_confirmation"
-        bank_draft_id = paused_b2.confirmation["operation_id"]
-
-        rec_out = sup_custom.reconcile_operation(operation_id=old_op_id, client_id="client-1")
-        assert rec_out.status == "operation_completed"
-        assert custom_events == [f"reconciled:{old_op_id}"]
-        # Interrupt нового черновика в t_shared не затёрт!
-        snap_t = sup_custom._graph.get_state({"configurable": {"thread_id": t_shared}})
-        assert snap_t.interrupts
-        res_b2 = sup_custom.resume(
-            thread_id=t_shared, client_id="client-1", approved=True, operation_id=bank_draft_id
-        )
-        assert res_b2.status == "operation_completed"
-    finally:
-        an_store_close = getattr(locals().get("an_store"), "close", None)
-        if callable(an_store_close):
-            an_store_close()
-        dig_store_close = getattr(locals().get("dig_store"), "close", None)
-        if callable(dig_store_close):
-            dig_store_close()
-        op_store.close()
-        cp.close()
-
-
-def test_supervisor_reconcile_digital_and_invest_clears_stale_bank_active_operation_id(
-    tmp_path: Path,
-) -> None:
-    """Проверяет сброс устаревшего bank active_operation_id при сверке веток digital и invest."""
-    from src.agent_runtime.digital.models import DigitalUncertainError
-    from src.agent_runtime.invest.models import InvestUncertainError
-    from tests.agent_runtime.test_agent_runtime_bank import FakeBankService, StubBankModel
-
-    db_path = tmp_path / "sup_reconcile_clear"
-    cp = PostgresCheckpointSaver(db_path)
-    op_store = PostgresBankOperationStore(db_path)
-    dig_store = DigitalStore(db_path)
-    inv_store = InvestStore(db_path)
-    try:
-        class _RouteModel:
-            def __init__(self, route: str = "bank") -> None:
-                self.route = route
-
-            def generate(self, _inst: str, _msg: str) -> str:
-                return json.dumps({"route": self.route})
-
-        class _DigitalServiceStub:
-            connection_id = "dig-rec-1"
-            capabilities = DigitalAdapterCapabilities()
-
-            def __init__(self) -> None:
-                self.fail_execute = True
-
-            def get_wallet(self, client_id: str) -> dict[str, Any]:
-                return {
-                    "id": "w-1",
-                    "client_id": client_id,
-                    "wallet_number": "5000000000000001",
-                    "balance": "1000.00",
-                    "frozen_balance": "0.00",
-                    "status": "active",
-                }
-
-            def lookup_wallet(self, identifier: str) -> dict[str, Any]:
-                return {"id": identifier, "wallet_number": "5000000000000002", "status": "active"}
-
-            def get_transactions(self, _wid: str) -> list[dict[str, Any]]:
-                return []
-
-            def get_contracts(self, _wid: str) -> list[dict[str, Any]]:
-                return []
-
-            def get_contract_status(self, _cid: str, _wid: str) -> dict[str, Any]:
-                return {"status": "active"}
-
-            def execute(self, _op: Any) -> dict[str, Any]:
-                if self.fail_execute:
-                    raise DigitalUncertainError("Таймаут цифрового рубля")
-                return {"transaction_id": "dtx-rec-1", "status": "completed", "receipt_id": "dr-rec-1"}
-
-            def reconcile(self, _op: Any) -> dict[str, Any] | None:
-                return {"transaction_id": "dtx-rec-1", "status": "completed", "receipt_id": "dr-rec-1"}
-
-        class _DigitalModelStub:
-            def generate_structured(self, _inst: str, _message: str, *, response_schema: dict[str, Any]) -> str:
-                return json.dumps({"action": "transfer", "receiver_identifier": "w-2", "amount": "50.00"})
-
-        class _DigitalAuthorStub:
-            def compose(self, _conditions: dict[str, Any], _caps: tuple[str, ...]) -> dict[str, Any]:
-                return {}
-
-        class _InvestServiceStub:
-            connection_id = "inv-rec-1"
-
-            def __init__(self) -> None:
-                self.fail_execute = True
-
-            def get_portfolio(self, _cid: str) -> dict[str, list[dict[str, Any]]]:
-                return {"deposits": [], "savings_accounts": [], "broker_accounts": []}
-
-            def get_funding_accounts(self, client_id: str) -> list[dict[str, Any]]:
-                return [{"id": "acc-1", "client_id": client_id, "status": "active", "balance": "5000.00", "currency": "RUB"}]
-
-            def get_product_terms(self) -> dict[str, Any]:
-                return {"deposit_rates": {"6": "15.00"}, "savings_account_rate": "10.00"}
-
-            def get_strategies(self) -> list[dict[str, Any]]:
-                return []
-
-            def execute(self, _op: Any) -> dict[str, Any]:
-                if self.fail_execute:
-                    raise InvestUncertainError("Таймаут инвестиций")
-                return {"deposit_id": "dep-rec-1", "status": "active", "returned_amount": "0.00", "receipt_id": "ir-1"}
-
-            def reconcile(self, _op: Any) -> dict[str, Any] | None:
-                return {"deposit_id": "dep-rec-1", "status": "active", "receipt_id": "ir-1"}
-
-        class _InvestModelStub:
-            def generate_structured(self, _inst: str, _message: str, *, response_schema: dict[str, Any]) -> str:
-                return json.dumps(
-                    {
-                        "action": "open_deposit",
-                        "bank_account_id": "acc-1",
-                        "amount": "1000.00",
-                        "term_months": 6,
-                    }
-                )
-
-        bank = FakeBankService()
-        dig_rt = DigitalRuntime(_DigitalServiceStub(), dig_store, _DigitalModelStub(), author=_DigitalAuthorStub())
-        inv_rt = InvestRuntime(_InvestServiceStub(), inv_store, _InvestModelStub())
-        model = _RouteModel("digital")
-        sup = Supervisor(
-            model,
-            bank_service=bank,
-            bank_model=StubBankModel(
-                '{"action":"transfer","account_id":"acc-1","transfer_type":"phone","destination":"c2","amount":"10.00"}'
-            ),
-            digital_runtime=dig_rt,
-            invest_runtime=inv_rt,
-            checkpointer=cp,
-            operation_store=op_store,
-        )
-
-        # 1. Ветка digital: digital uncertain в потоке t_dig -> bank completed в t_dig -> reconcile(digital) -> resume
-        t_dig = "t-bank-then-dig-rec"
-        p_dig = sup.run("Переведи цифровой рубль", client_id="client-1", thread_id=t_dig)
-        assert p_dig.status == "awaiting_confirmation"
-        dig_op_id = p_dig.confirmation["operation_id"]
-        unc_dig = sup.resume(
-            thread_id=t_dig,
-            client_id="client-1",
-            approved=True,
-            operation_id=dig_op_id,
-            draft_hash=p_dig.confirmation["draft_hash"],
-        )
-        assert unc_dig.status == "operation_uncertain"
-
-        model.route = "bank"
-        p_bank_dig = sup.run("Переведи 10", client_id="client-1", thread_id=t_dig)
-        assert p_bank_dig.status == "awaiting_confirmation"
-        done_bank_dig = sup.resume(
-            thread_id=t_dig,
-            client_id="client-1",
-            approved=True,
-            operation_id=p_bank_dig.confirmation["operation_id"],
-        )
-        assert done_bank_dig.status == "operation_completed"
-        assert sup._graph.get_state({"configurable": {"thread_id": t_dig}}).values.get("active_operation_id") == (
-            p_bank_dig.confirmation["operation_id"]
-        )
-
-        rec_dig = sup.reconcile_operation(operation_id=dig_op_id, client_id="client-1")
-        assert rec_dig.status == "operation_completed"
-        assert rec_dig.route == "digital"
-        assert sup._graph.get_state({"configurable": {"thread_id": t_dig}}).values.get("active_operation_id") is None
-
-        resumed_after_dig = sup.resume(thread_id=t_dig, client_id="client-1", approved=True)
-        assert resumed_after_dig.route == "digital"
-        assert resumed_after_dig.status == "operation_completed"
-
-        # 2. Ветка invest: invest uncertain в потоке t_inv -> bank completed в t_inv -> reconcile(invest) -> resume
-        t_inv = "t-bank-then-inv-rec"
-        model.route = "invest"
-        p_inv = sup.run("Открой вклад", client_id="client-1", thread_id=t_inv)
-        assert p_inv.status == "awaiting_confirmation"
-        inv_op_id = p_inv.confirmation["operation_id"]
-        unc_inv = sup.resume(
-            thread_id=t_inv,
-            client_id="client-1",
-            approved=True,
-            operation_id=inv_op_id,
-            draft_hash=p_inv.confirmation["draft_hash"],
-        )
-        assert unc_inv.status == "operation_uncertain"
-
-        model.route = "bank"
-        p_bank_inv = sup.run("Переведи 10", client_id="client-1", thread_id=t_inv)
-        assert p_bank_inv.status == "awaiting_confirmation"
-        done_bank_inv = sup.resume(
-            thread_id=t_inv,
-            client_id="client-1",
-            approved=True,
-            operation_id=p_bank_inv.confirmation["operation_id"],
-        )
-        assert done_bank_inv.status == "operation_completed"
-        assert sup._graph.get_state({"configurable": {"thread_id": t_inv}}).values.get("active_operation_id") == (
-            p_bank_inv.confirmation["operation_id"]
-        )
-
-        rec_inv = sup.reconcile_operation(operation_id=inv_op_id, client_id="client-1")
-        assert rec_inv.status == "operation_completed"
-        assert rec_inv.route == "invest"
-        assert sup._graph.get_state({"configurable": {"thread_id": t_inv}}).values.get("active_operation_id") is None
-
-        resumed_after_inv = sup.resume(thread_id=t_inv, client_id="client-1", approved=True)
-        assert resumed_after_inv.route == "invest"
-        assert resumed_after_inv.status == "operation_completed"
-    finally:
-        inv_store.close()
-        dig_store.close()
-        op_store.close()
-        cp.close()
+    with PostgresThreadOwnerStore(db_path) as store:
+        assert store.claim_thread_owner("th-owner-1", "client-a") is True
+        assert store.claim_thread_owner("th-owner-1", "client-a") is True
+        assert store.claim_thread_owner("th-owner-1", "client-b") is False

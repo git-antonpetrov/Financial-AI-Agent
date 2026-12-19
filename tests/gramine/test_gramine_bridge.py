@@ -11,7 +11,7 @@ import sys
 import pytest
 import yaml
 
-from src.agent_runtime import probe
+from src.agent_runtime.api import healthcheck as probe
 from src.agent_runtime.enclave import bridge
 
 
@@ -56,7 +56,7 @@ def test_compose_bounds_gramine() -> None:
     assert runtime["cpus"] == 2.0 and runtime["mem_limit"] == "2048m" and runtime["pids_limit"] == 100
     assert runtime["deploy"]["resources"]["limits"] == {"cpus": "2.0", "memory": "2048M", "pids": 100}
     assert not {"privileged", "ports", "cap_add", "network_mode", "command", "entrypoint"}.intersection(runtime)
-    assert runtime["healthcheck"]["test"] == ["CMD", "python", "/app/src/agent_runtime/probe.py"]
+    assert runtime["healthcheck"]["test"] == ["CMD", "python", "/app/src/agent_runtime/api/healthcheck.py"]
 
 
 def test_knowledge_driver_isolation() -> None:

@@ -13,7 +13,7 @@
 Модуль `src/agent_runtime/privacy/` обеспечивает двунаправленную защиту персональных данных (ПДн), платёжных реквизитов и авторизационных секретов внутри единого процесса рантайма `src/agent_runtime/` без создания отдельных микросервисов и сетевых API восстановления ПДн:
 
 - **Обработка входа до LLM и сохранения:** обнаружение секретов (`AUTH_SECRET`), нормализация текста, классификация категорий ПДн/реквизитов, контекстная псевдонимизация непрозрачными токенами `[TAG_seq_mac8]` и криптографическое шифрование состояния PostgreSQL до записи контрольных точек и обращения к внешней языковой модели.
-- **Финальная граница исходящего трафика (`EgressValidator`):** обязательная программная проверка перед отправкой запроса в LiteLLM / Vertex AI ([`VertexModel`](../../src/agent_runtime/shared/vertex.py)) с блокировкой сырых ПДн, секретов, частичных масок, чужих или поддельных токенов.
+- **Финальная граница исходящего трафика (`EgressValidator`):** обязательная программная проверка перед отправкой запроса в LiteLLM / Vertex AI ([`VertexModel`](../../src/agent_runtime/llm/vertex.py)) с блокировкой сырых ПДн, секретов, частичных масок, чужих или поддельных токенов.
 - **Обратная персонализация инструментов (`Personalizer`):** восстановление только типизированных разрешённых реквизитов для авторизованных инструментов после проверки владельца, области видимости и криптографической привязки подтверждённой операции (`privacy_draft_bindings`).
 
 **Ограничения области действия:**
@@ -57,7 +57,7 @@
 2. **Natasha / Slovnet / PyMorphy3:** внешние пакеты и словари требуют расширения списков зависимостей и отдельной верификации совместимости с `python:3.11-slim` и песочницей `spawn` (при этом `pymorphy2` несовместим с Python 3.11 из-за удаления `inspect.getargspec`).
 3. **Встроенный гибридный детектор на чистом Python 3.11 (`stdlib` + существующие `cryptography`/`pydantic`):**
    - Сохраняющая позиции нормализация (`normalizer.py`: NFKC, zero-width и типографские тире/пробелы, смешанный кириллическо-латинский фолдинг гомоглифов);
-   - Алгоритмические контрольные суммы (`validators.py`: Luhn, ИНН 10 и 12 цифр, СНИЛС, ОГРН/ОГРНИП, БИК + контроль 20-значных счетов, IBAN ISO 13616, IPv4/IPv6);
+   - Алгоритмические контрольные суммы (`identifiers.py`: Luhn, ИНН 10 и 12 цифр, СНИЛС, ОГРН/ОГРНИП, БИК + контроль 20-значных счетов, IBAN ISO 13616, IPv4/IPv6);
    - Ограниченные по квантификаторам ReDoS-безопасные шаблоны секретов, документов, адресов и частных организаций;
    - Морфолого-словарный падежный NER (`lexicons.py` + `detector.py`) для ФИО (все падежи, инициалы `Петрову И. С.`, `И. П. Сидоров`, английские имена, распознавание после предлогов), усиленный контекстом известных атрибутов клиента через `UserAttributeProvider` и структурными подсказками полей JSON;
    - Разрешение пересечений, канонизация и маркировка неоднозначных склеенных числовых цепочек в `[AMBIGUOUS_NUMBER]` (`classifier.py`), подавление ложных срабатываний на суммы, даты, публичные банки, тикеры (`PUBLIC_TICKERS`), технические ID и 64-hex хеши.
@@ -83,14 +83,14 @@
 | `context.py` | `DetectionContext`, интерфейс `UserAttributeProvider` и реализация по умолчанию `EmptyUserAttributeProvider` |
 | `lexicons.py` | Словари публичных банков, тикеров, падежных форм русских и английских имён/отчеств/фамилий, триггеров адресов/документов и стоп-слов |
 | `normalizer.py` | Отображение нормализованных индексов обратно в исходные байтовые/символьные границы текста и гомоглиф-фолдинг |
-| `validators.py` | Контрольные суммы (Luhn, ИНН, СНИЛС, ОГРН, БИК, IBAN, IP) и эвристики отсечения сумм/дат/количеств |
+| `identifiers.py` | Контрольные суммы (Luhn, ИНН, СНИЛС, ОГРН, БИК, IBAN, IP) и эвристики отсечения сумм/дат/количеств |
 | `detector.py` | Линейно-ограниченный гибридный распознаватель (включая быстрый путь `detect_auth_secrets` для полей `PRESERVE`) |
 | `classifier.py` | Снятие пересечений приоритетами, слияние неоднозначных цифр в `[AMBIGUOUS_NUMBER]`, канонизация и `canonical_key` |
 | `policies.py` | Правила структурных полей (`PRESERVED_STRUCTURED_FIELDS`, `PAYMENT_STRUCTURED_FIELDS`, `DESTINATION_STRUCTURED_FIELDS`), теги категорий и необратимые плейсхолдеры |
 | `store.py` | `PrivacyKeyring`, `StateCipher`, `PrivacyStore` (`privacy_keys`, `privacy_mappings`, `privacy_draft_bindings`), AAD и блокировки файлов |
 | `depersonalizer.py` | `Depersonalizer` для строк и рекурсивных структур с учётом `sibling_context` |
 | `personalizer.py` | Строгое восстановление `Personalizer` (только типизированные и подтверждённые токены текущего контекста) |
-| `validator.py` | `EgressValidator` для `VertexModel`, `PrivacyLogFilter` и `sanitize_exception_message` (включая Pydantic `ValidationError`) |
+| `egress.py` | `EgressValidator` для `VertexModel`, `PrivacyLogFilter` и `sanitize_exception_message` (включая Pydantic `ValidationError`) |
 | `engine.py` | Координатор `PrivacyEngine`, управление `ActivePrivacyContext` через `contextvars` и обёртка `validate_active_llm_egress` |
 
 ---
@@ -116,7 +116,7 @@
 `StateCipher` шифрует данные алгоритмом `AES-256-GCM` со случайным 96-битным nonce, префиксами `PENC1:` / `PENC1\x00` и привязкой `AAD = v1|{table}|{row_key}|{client_id}`:
 
 - Для полей соответствий и привязок в `privacy_mappings` и `privacy_draft_bindings` применяются собственные ключи и контекст проверки целостности. Срок действия соответствия входит в AAD версии 2. Обслуживающие столбцы и индексы остаются доступны PostgreSQL.
-- Контрольные точки [`PostgresCheckpointSaver`](../../src/agent_runtime/shared/postgres_checkpointer.py): `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` (`type` вида `enc:v1:json`/`enc:v1:msgpack`, при этом `pickle` отбрасывается до расшифровки);
+- Контрольные точки [`PostgresCheckpointSaver`](../../src/agent_runtime/storage/checkpointer.py): `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` (`type` вида `enc:v1:json`/`enc:v1:msgpack`, при этом `pickle` отбрасывается до расшифровки);
 - Журнал `runtime_connector_operations` хранит зашифрованное состояние внешних операций. В `connector_versions` и `connector_sends` остаются технические метаданные для защиты от отката и дублирования. Правила переноса описаны в [регламенте хранения](../architecture/storage.md).
 - Предметные таблицы: `bank_operations`, `invest_operations`, `invest_strategy_versions`, `digital_operations`, `digital_dialog_context`, `digital_contracts`, `analytics_snapshots`, `analytics_dialog_state`.
 - Подключение к `runtime_db` требует TLS с проверкой CA и имени PostgreSQL. Ключи находятся в отдельном томе. [Переход и резервные копии](../architecture/storage.md).

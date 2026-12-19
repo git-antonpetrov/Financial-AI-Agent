@@ -48,7 +48,7 @@ from .policies import (
     redacted_placeholder_for_span,
 )
 from .store import PrivacyKeyring, PrivacyStore, StateCipher
-from .validator import (
+from .egress import (
     EgressValidator,
     PrivacyLogFilter,
     sanitize_exception_message,

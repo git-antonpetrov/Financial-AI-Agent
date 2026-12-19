@@ -8,11 +8,11 @@ from decimal import Decimal
 
 import pytest
 
-from src.agent_runtime.digital.catalog import TemplateCatalog
-from src.agent_runtime.digital.compiler import compile_and_simulate
-from src.agent_runtime.digital.models import DigitalAdapterCapabilities, StructuredDealConditions
-from src.agent_runtime.smart_contracts.context import ContractContext
-from src.agent_runtime.smart_contracts.sandbox import SandboxExecutionError, SmartContractSandbox
+from src.agent_runtime.agents.digital_ruble.catalog import TemplateCatalog
+from src.agent_runtime.agents.digital_ruble.compiler import compile_and_simulate
+from src.agent_runtime.agents.digital_ruble.models import DigitalAdapterCapabilities, StructuredDealConditions
+from src.agent_runtime.agents.digital_ruble.smart_contracts.context import ContractContext
+from src.agent_runtime.agents.digital_ruble.smart_contracts.sandbox import SandboxExecutionError, SmartContractSandbox
 
 
 def test_valid_smart_contract_execution():

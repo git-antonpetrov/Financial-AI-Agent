@@ -2,7 +2,7 @@
 !src/common/**/*.py
 !src/agent_runtime/**/*.py
 !src/agent_runtime/requirements.txt
-!src/agent_runtime/digital/catalog.json
+!src/agent_runtime/agents/digital_ruble/catalog.json
 !src/agent_runtime/enclave/runtime.manifest
 **/__pycache__/
 **/.secrets/

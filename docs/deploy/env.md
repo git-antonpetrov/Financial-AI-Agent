@@ -47,7 +47,7 @@
 
 | Переменная | Где задаётся и для чего |
 | --- | --- |
-| `AGENT_RUNTIME_CLIENT_ID` | В окружении CLI и `execution.py`. Необязательный владелец контекста инструментов по умолчанию: `resolve_owner_client_id` в `adapters/wiring.py` и `execution.py` подставляет его в `ConnectionRegistry` при отсутствии явного аргумента `client_id` (включая проверку конфигурации при старте и CLI без `--client-id`, иначе используется `default-client`); для подписанных HTTP-запросов [внутреннего API](../architecture/runtime-api.md) клиент передаётся из JWT `sub` |
+| `AGENT_RUNTIME_CLIENT_ID` | В окружении CLI и `agents/supervisor/execution.py`. Необязательный владелец запуска по умолчанию: функция `resolve_owner_client_id` в [`agents/supervisor/execution.py`](../../src/agent_runtime/agents/supervisor/execution.py) использует его при отсутствии явного аргумента `client_id` (например, при запуске CLI без `--client-id`; если переменная не задана, применяется `default-client`). Для подписанных HTTP-запросов [внутреннего API](../architecture/runtime-api.md) владелец берётся из JWT `sub` |
 | `AGENT_RUNTIME_ISSUER_KEY` | Публичный ключ Ed25519 пользовательского сервера (Base64 от 32 байт). При пустом значении [API рантайма](../architecture/runtime-api.md) закрыт, CLI доступен |
 | `AGENT_RUNTIME_SOCKET` | Unix-сокет внутреннего HTTP. В Compose мост использует фиксированный путь `/app/run/runtime.sock` |
 | `AGENT_RUNTIME_JOBS_KEY_FILE` | Файл ключа очереди. В Compose задан путь `/app/jobs-key/jobs.key` в отдельном постоянном томе |

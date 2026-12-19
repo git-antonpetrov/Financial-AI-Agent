@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from src.agent_runtime.shared import postgres
-from src.agent_runtime.shared.thread_lock import lock_postgres_thread
+from src.agent_runtime.storage import postgres
+from src.agent_runtime.storage.thread_lock import lock_postgres_thread
 
 
 def test_old_data_requires_matching_import(monkeypatch, tmp_path: Path):

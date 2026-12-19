@@ -10,7 +10,9 @@ import httpx
 from fastapi.testclient import TestClient
 import pytest
 
-from src.agent_runtime import external, service, transport
+from src.agent_runtime.tools.connectors import gateway as external
+from src.agent_runtime.api import server as service
+from src.agent_runtime.shared import transport
 
 
 def _gateway(tmp_path: Path) -> external.ExternalGateway:

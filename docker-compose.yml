@@ -154,7 +154,7 @@ services:
       - ./src/infra/storage/postgres/init_app_roles.sh:/docker-entrypoint-initdb.d/02-init_app_roles.sh:ro
       - ./src/infra/storage/postgres/document_registry.sql:/docker-entrypoint-initdb.d/document_registry.sql.inc:ro
       - ./src/infra/storage/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
-      - ./src/agent_runtime/shared/migrations:/runtime-migrations:ro
+      - ./src/agent_runtime/storage/migrations:/runtime-migrations:ro
       - postgres_certs:/certs:ro
     healthcheck:
       test:
@@ -824,7 +824,7 @@ services:
       - agent_runtime_rag_certs:/app/certs:ro
       - ./data:/app/data:ro
     healthcheck:
-      test: ["CMD", "python", "/app/src/agent_runtime/probe.py"]
+      test: ["CMD", "python", "/app/src/agent_runtime/api/healthcheck.py"]
       interval: 10s
       timeout: 5s
       retries: 3

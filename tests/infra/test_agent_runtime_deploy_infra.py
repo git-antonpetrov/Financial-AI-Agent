@@ -41,6 +41,10 @@ def test_agent_runtime_dockerfile_pins_gramine_direct_and_unprivileged_user() ->
     assert "COPY src/agent_runtime/requirements.txt /app/requirements.txt" in text
     assert "COPY --chown=10001:10001 src/common /app/src/common" in text
     assert "COPY --chown=10001:10001 src/agent_runtime /app/src/agent_runtime" in text
+    ignore = dockerfile_path.with_name("Dockerfile.dockerignore").read_text(encoding="utf-8").splitlines()
+    catalog = "src/agent_runtime/agents/digital_ruble/catalog.json"
+    assert (PROJECT_ROOT / catalog).is_file()
+    assert f"!{catalog}" in ignore
     assert "PYTHONPATH=/app" in text
     assert "USER 10001:10001" in text
     assert text.rstrip().endswith('CMD ["python", "-I", "-B", "/app/src/agent_runtime/enclave/bridge.py"]')
@@ -53,7 +57,8 @@ def test_gramine_manifest_limits_external_inputs() -> None:
     loader = manifest["loader"]
     assert loader["uid"] == loader["gid"] == 10001
     assert loader["log_level"] == "error"
-    assert loader["argv"] == [manifest["libos"]["entrypoint"], "-B", "-s", "-m", "src.agent_runtime.service"]
+    assert loader["argv"] == [manifest["libos"]["entrypoint"], "-B", "-s", "-m", "src.agent_runtime.api.server"]
+    assert PROJECT_ROOT.joinpath(*loader["argv"][-1].split(".")).with_suffix(".py").is_file()
     assert not any(name.startswith("insecure__") for name in loader)
     env = loader["env"]
     assert env["AGENT_RUNTIME_TRANSPORT"] == "loopback"

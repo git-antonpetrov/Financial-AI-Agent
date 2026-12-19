@@ -13,9 +13,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 import pytest
 
-from src.agent_runtime import service
-from src.agent_runtime.jobs import JobError, Jobs
-from src.agent_runtime.jobs_worker import GramineWorker
+from src.agent_runtime.api import server as service
+from src.agent_runtime.jobs.queue import JobError, Jobs
+from src.agent_runtime.jobs.worker import GramineWorker
 from tests.helpers import pg_support
 from tests.agent_runtime.test_agent_runtime_service import _DIALOGS, _signed, issuer as issuer
 from tests.helpers.worker_stub import execute as _execute

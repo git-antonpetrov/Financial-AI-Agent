@@ -65,7 +65,7 @@ Compose направляет эти имена через `/etc/hosts` на 10.9
 docker compose config --quiet
 docker compose up -d --build --wait agent-runtime
 docker compose exec -T agent-runtime gramine-direct --version
-docker compose exec -T agent-runtime python /app/src/agent_runtime/probe.py
+docker compose exec -T agent-runtime python /app/src/agent_runtime/api/healthcheck.py
 docker compose ps
 ```
 

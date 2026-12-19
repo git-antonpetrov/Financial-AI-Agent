@@ -10,9 +10,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 import pytest
 
-from src.agent_runtime import execution, service
-from src.agent_runtime.dynamic import DynamicRuntime
-from src.agent_runtime.external import ExternalUncertain
+from src.agent_runtime.agents.supervisor import execution
+from src.agent_runtime.api import server as service
+from src.agent_runtime.tools.connectors.runtime import DynamicRuntime
+from src.agent_runtime.tools.connectors.gateway import ExternalUncertain
 from src.agent_runtime.privacy import PrivacyEngine, PrivacyPrincipal, PrivacyScope
 from src.agent_runtime.privacy.models import EntityCategory
 from src.common.wire.connector import ExternalTool, WireResult

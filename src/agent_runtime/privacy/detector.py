@@ -25,7 +25,7 @@ from .lexicons import (
 )
 from .models import SAFE_PLACEHOLDERS, TOKEN_REGEX, DetectedSpan, EntityCategory, EntityHandling
 from .normalizer import NormalizedText, canonicalize_digits, normalize_preserving_spans
-from .validators import (
+from .identifiers import (
     is_likely_money_or_date_or_quantity,
     is_valid_bik,
     is_valid_iban,
