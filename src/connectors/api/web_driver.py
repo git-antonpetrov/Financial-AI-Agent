@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from src.common.connector_wire import MAX_WIRE_BYTES, knowledge_schemas, validate_payload
+from src.common.wire.connector import MAX_WIRE_BYTES, knowledge_schemas, validate_payload
 from .rag_driver import limited_body
 
 

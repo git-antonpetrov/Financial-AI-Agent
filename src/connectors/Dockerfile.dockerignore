@@ -1,7 +1,8 @@
 **
 !src/common/__init__.py
-!src/common/connector_wire.py
-!src/common/rag_wire.py
+!src/common/wire/__init__.py
+!src/common/wire/connector.py
+!src/common/wire/rag.py
 !src/connectors/api/__init__.py
 !src/connectors/api/knowledge.py
 !src/connectors/api/rag_driver.py

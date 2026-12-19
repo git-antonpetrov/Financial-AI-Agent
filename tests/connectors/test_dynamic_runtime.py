@@ -15,7 +15,7 @@ from src.agent_runtime.dynamic import DynamicRuntime
 from src.agent_runtime.external import ExternalUncertain
 from src.agent_runtime.privacy import PrivacyEngine, PrivacyPrincipal, PrivacyScope
 from src.agent_runtime.privacy.models import EntityCategory
-from src.common.connector_wire import ExternalTool, WireResult
+from src.common.wire.connector import ExternalTool, WireResult
 from tests.agent_runtime.test_agent_runtime_service import _DIALOGS, _result, _signed, issuer as issuer
 
 

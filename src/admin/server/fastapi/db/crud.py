@@ -20,10 +20,10 @@ except ImportError:
     rsa = None
 
 try:
-    from src.common.crypto.zeroize import secure_zero_memory
+    from src.common.security.zeroize import secure_zero_memory
 except ImportError:
     try:
-        from common.crypto.zeroize import secure_zero_memory
+        from common.security.zeroize import secure_zero_memory
     except ImportError:
         try:
             import ctypes

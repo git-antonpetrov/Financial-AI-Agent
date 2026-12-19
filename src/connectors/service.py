@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 import httpx
 import uvicorn
 
-from src.common.connector_wire import (
+from src.common.wire.connector import (
     KINDS,
     MAX_WIRE_BYTES,
     VerifiedCatalog,

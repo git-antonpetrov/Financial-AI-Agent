@@ -58,10 +58,10 @@ except ImportError:
     )
 
 try:
-    from src.common.crypto.zeroize import secure_zero_memory
+    from src.common.security.zeroize import secure_zero_memory
 except ImportError:
     try:
-        from common.crypto.zeroize import secure_zero_memory
+        from common.security.zeroize import secure_zero_memory
     except ImportError:
         def secure_zero_memory(target: Any) -> None:
             raise RuntimeError(
@@ -69,9 +69,9 @@ except ImportError:
             )
 
 try:
-    from src.common.production_secrets import reject_known_placeholder_secrets
+    from src.common.security.production_secrets import reject_known_placeholder_secrets
 except ImportError:
-    from common.production_secrets import reject_known_placeholder_secrets
+    from common.security.production_secrets import reject_known_placeholder_secrets
 
 VALID_ADMIN_USERS: set[str] = {"admin", "operator", "auditor"}
 
@@ -454,7 +454,7 @@ REDIS_SSL_CA = os.getenv("REDIS_SSL_CA_CERTS", "/certs/ca.crt")
 
 try:
     if redis is not None:
-        from src.common.redis_factory import redis_connection_kwargs
+        from src.common.storage.redis_factory import redis_connection_kwargs
 
         redis_kwargs = redis_connection_kwargs(
             REDIS_HOST,
@@ -1600,7 +1600,7 @@ def _reject_revoked_client_certificate(cert_info: dict[str, Any], *, require_crl
     Вызывает:
         HTTPException: Сертификат отозван либо в строгом режиме список отзыва недоступен.
     """
-    from src.common.crl import client_serial_is_revoked
+    from src.common.security.crl import client_serial_is_revoked
 
     serial = cert_info.get("serial")
     verified = bool(cert_info.get("verified"))
@@ -1673,7 +1673,7 @@ def rag_client_fingerprint(*, driver: bool = False) -> str:
 
 def verify_rag_client_certificate(request: Request) -> dict[str, Any]:
     """Требует проверенный Caddy сертификат, выделенный для чтения корпуса."""
-    from src.common.rag_wire import REPORT_PATH, REQUEST_PATH
+    from src.common.wire.rag import REPORT_PATH, REQUEST_PATH
 
     driver = request.url.path not in (REPORT_PATH, REQUEST_PATH)
     fingerprint = rag_client_fingerprint(driver=driver)

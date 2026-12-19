@@ -24,7 +24,7 @@ from src.agent_runtime import __main__ as cli
 from src.agent_runtime import execution
 from src.agent_runtime.rag.graph import MAX_RAG_HITS
 from src.agent_runtime.rag.http import HttpRagSearch
-from src.common.rag_wire import receipt_payload, request_payload, response_receipt
+from src.common.wire.rag import receipt_payload, request_payload, response_receipt
 
 _ORIGIN = "https://rag.example.test:8443"
 _TLS_ENV = (

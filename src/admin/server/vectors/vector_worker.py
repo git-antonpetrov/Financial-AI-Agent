@@ -18,13 +18,13 @@ from minio import Minio
 try:
     from src.common.llm import default_llm_client
     from src.common.llm.client import sanitize_llm_error_text
-    from src.common.logger import log_error, log_info, log_success, log_warning
-    from src.common.production_secrets import reject_known_placeholder_secrets, strict_security_enabled
+    from src.common.logging import log_error, log_info, log_success, log_warning
+    from src.common.security.production_secrets import reject_known_placeholder_secrets, strict_security_enabled
 except ImportError:
     from common.llm import default_llm_client
     from common.llm.client import sanitize_llm_error_text
-    from common.logger import log_error, log_info, log_success, log_warning
-    from common.production_secrets import reject_known_placeholder_secrets, strict_security_enabled
+    from common.logging import log_error, log_info, log_success, log_warning
+    from common.security.production_secrets import reject_known_placeholder_secrets, strict_security_enabled
 from psycopg2.pool import SimpleConnectionPool
 from redis import Redis
 from redis.exceptions import ResponseError
@@ -132,9 +132,9 @@ log_info("Worker Init", "Инициализация клиентов...")
 
 REDIS_SSL_CA = os.getenv("REDIS_SSL_CA_CERTS", "/certs/ca.crt")
 try:
-    from src.common.redis_factory import open_redis_or_none, redis_connection_kwargs
+    from src.common.storage.redis_factory import open_redis_or_none, redis_connection_kwargs
 except ImportError:
-    from common.redis_factory import open_redis_or_none, redis_connection_kwargs
+    from common.storage.redis_factory import open_redis_or_none, redis_connection_kwargs
 
 def _open_queue_client() -> Redis | None:
     """Открывает очередь от имени индексатора без перехода на учётную запись администратора."""
@@ -237,9 +237,9 @@ def get_db_pool() -> SimpleConnectionPool:
         "dbname": POSTGRES_DB,
     }
     try:
-        from src.common.db.asyncpg_ssl import libpq_sslmode
+        from src.common.storage.asyncpg_ssl import libpq_sslmode
     except ImportError:
-        from common.db.asyncpg_ssl import libpq_sslmode
+        from common.storage.asyncpg_ssl import libpq_sslmode
 
     ca_cert_path = os.getenv("SSL_CERT_FILE", "/certs/ca.crt")
     resolved_mode = libpq_sslmode(POSTGRES_SSLMODE, ca_cert_path)

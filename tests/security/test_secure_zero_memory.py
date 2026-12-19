@@ -1,6 +1,6 @@
 """Проверяет затирание буфера, в котором лежал ключ."""
 
-from src.common.crypto.zeroize import secure_zero_memory
+from src.common.security.zeroize import secure_zero_memory
 
 
 def test_secure_zero_memory_wipes_writable_buffers():

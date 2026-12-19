@@ -923,7 +923,7 @@ def test_rag_documents_size_limit_unavailable_stores_and_serial_matching(
         details = json.loads(mock_db_session.logs[-1].details)
         assert details["reason"] == "Замена редакции"
         assert details["receipt_id"] == response.json()["receipt_id"]
-        monkeypatch.setattr("src.common.crl.client_serial_is_revoked", lambda _s: False)
+        monkeypatch.setattr("src.common.security.crl.client_serial_is_revoked", lambda _s: False)
         if hasattr(server, "client_serial_is_revoked"):
             monkeypatch.setattr(server, "client_serial_is_revoked", lambda _s: False)
         orig_blacklist = security.redis_blacklist

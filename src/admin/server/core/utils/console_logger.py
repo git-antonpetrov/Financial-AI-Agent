@@ -1,17 +1,17 @@
 """
 Модуль обратной совместимости консольного логирования для admin_server.
-Делегирует вызовы в стандартизированный общий пакет src.common.logger.
+Делегирует вызовы в стандартизированный общий пакет src.common.logging.
 """
 
 try:
-    from src.common.logger import (
+    from src.common.logging import (
         log_error,
         log_info,
         log_success,
         log_warning,
     )
 except ImportError:
-    from common.logger import (
+    from common.logging import (
         log_error,
         log_info,
         log_success,

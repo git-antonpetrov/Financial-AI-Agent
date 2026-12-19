@@ -23,7 +23,7 @@ from langgraph.types import Command
 from langsmith import tracing_context
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.common.connector_wire import decode_json
+from src.common.wire.connector import decode_json
 
 from .analytics.models import AnalyticsResult, AnalyticsStatus, sanitize_analytics_text
 from .bank.graph import BankGraph, BankRuntimeContext, outcome_from_record
@@ -63,7 +63,7 @@ from .tools.executor import AdapterRegistry, ToolExecutor
 from .tools.registry import ToolRegistry, build_default_tool_registry
 
 if TYPE_CHECKING:
-    from src.common.connector_wire import ExternalTool
+    from src.common.wire.connector import ExternalTool
 
     from .analytics.graph import AnalyticsRuntime
     from .digital.graph import DigitalRuntime

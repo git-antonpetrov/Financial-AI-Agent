@@ -3,7 +3,7 @@
 import argparse
 import json
 
-from src.common.connector_wire import DeclaredTool, KnowledgeAction, knowledge_schemas
+from src.common.wire.connector import DeclaredTool, KnowledgeAction, knowledge_schemas
 
 
 _ACTIONS: dict[KnowledgeAction, str] = {

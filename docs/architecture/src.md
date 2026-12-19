@@ -4,15 +4,15 @@
 
 | Каталог | Ответственность |
 | --- | --- |
-| `src/agent_runtime` | [Внутренний API](runtime-api.md), [Supervisor и CLI](runtime.md#локальный-запуск-supervisor), доменные правила, аналитика и privacy |
+| `src/agent_runtime` | [Внутренний API](runtime-api.md), [Supervisor и CLI](runtime.md#локальный-запуск-supervisor), доменные правила, аналитика, privacy и песочница `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |
 | `src/agent_runtime/external.py`, `dynamic.py` | Обнаружение подписанных возможностей, проверка, подтверждения и журнал внешних операций |
-| `src/connectors` | Общий UDS-шлюз и драйверы по типам (`api/`, `mcp/`, `browser/`) — см. [внешние инструменты](connectors.md). Протокол описан в `src/common/connector_wire.py` |
+| `src/connectors` | Общий UDS-шлюз и драйверы по типам (`api/`, `mcp/`, `browser/`) — см. [внешние инструменты](connectors.md). Протокол описан в `src/common/wire/connector.py` |
 | `src/infra/storage/postgres` | [Инициализация и миграция БД](storage.md), роли, pg_hba и регистрация сервера pgAdmin |
 | `src/agent_runtime/enclave` | Манифест и сборка [Gramine Direct](gramine.md), seccomp и мост Unix-сокетов |
 | `src/infra/vertex_egress` | Передача TLS к разрешённым узлам Vertex AI и OAuth |
 | `src/infra/caddy` | Публичный mTLS-вход и внутренние маршруты RAG |
 | `src/pki` | Выпуск сертификатов и отдельный сервис продления для рабочих станций |
-| `src/common` | Код, который подключают несколько сервисов: журнал, разбор и проверка безопасных технических деталей журналов (`log_details.py`), клиент Redis, разбор CRL, клиент LLM, мелкие криптографические помощники, параметры TLS для asyncpg и общий пакет `smart_contracts` (`SmartContractSandbox`, `ContractContext`, `SandboxExecutionError`) |
+| `src/common` | Код, который подключают несколько сервисов: протоколы обмена (`wire/`), безопасность и валидация (`security/` — затирание памяти, CRL, проверка доменов и секретов), хранилища (`storage/` — TLS для asyncpg и клиент Redis), журналирование (`logging/` — консольный журнал и безопасные технические детали `log_details.py`) и клиент LLM (`llm/`) |
 | `src/admin/server/fastapi` | Административный API: вход, JWT, TOTP, RBAC, журнал аудита, документы RAG |
 | `src/admin/server/vectors` | Воркер нарезки документов, запись в MinIO и ChromaDB |
 | `src/admin/document_processing` | [Общий формат документа](../rag/document-processing.md), проверка блоков и контрольные точки для клиента и сервера |

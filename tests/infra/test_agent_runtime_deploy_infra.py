@@ -9,8 +9,8 @@ import tomllib
 import pytest
 
 from src.agent_runtime.enclave import build_manifest
-from src.common import production_secrets
-from src.common.production_secrets import is_known_placeholder_secret, reject_known_placeholder_secrets
+from src.common.security import production_secrets
+from src.common.security.production_secrets import is_known_placeholder_secret, reject_known_placeholder_secrets
 from src.pki.bootstrap_pki import bootstrap_pki
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]

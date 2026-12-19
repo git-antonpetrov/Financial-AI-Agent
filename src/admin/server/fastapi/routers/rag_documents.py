@@ -31,9 +31,9 @@ except ImportError:
     from ..admin_device_renewal import get_rag_workstation_issuer
 
 try:
-    from src.common.crl import parse_serial_number
+    from src.common.security.crl import parse_serial_number
 except ImportError:
-    from common.crl import parse_serial_number
+    from common.security.crl import parse_serial_number
 
 try:
     from core.utils.console_logger import log_error, log_success, log_warning

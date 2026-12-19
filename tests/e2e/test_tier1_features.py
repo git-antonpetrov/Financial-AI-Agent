@@ -33,8 +33,8 @@ from src.admin.server.vectors.chroma_envelope import (
     encrypt_chroma_chunk,
     is_encrypted_chunk,
 )
-from src.common.smart_contracts.context import ContractContext
-from src.common.smart_contracts.sandbox import SmartContractSandbox
+from src.agent_runtime.smart_contracts.context import ContractContext
+from src.agent_runtime.smart_contracts.sandbox import SmartContractSandbox
 
 
 

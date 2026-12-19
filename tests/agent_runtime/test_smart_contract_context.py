@@ -6,13 +6,13 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
 import pytest
-from src.common.smart_contracts import (
-    ContractContext as CommonContractContext,
-    SandboxExecutionError as CommonSandboxExecutionError,
-    SmartContractSandbox as CommonSmartContractSandbox,
+from src.agent_runtime.smart_contracts import (
+    ContractContext as PackageContractContext,
+    SandboxExecutionError as PackageSandboxExecutionError,
+    SmartContractSandbox as PackageSmartContractSandbox,
 )
-from src.common.smart_contracts.context import ContractContext
-from src.common.smart_contracts.sandbox import (
+from src.agent_runtime.smart_contracts.context import ContractContext
+from src.agent_runtime.smart_contracts.sandbox import (
     SandboxExecutionError,
     SmartContractSandbox,
 )
@@ -87,11 +87,11 @@ def test_context_amount_and_identifiers_immutable():
         ctx._amount = 999999.0
 
 
-def test_common_smart_contracts_reexports_identity():
-    """Проверяет перенос DSL и песочницы в src.common.smart_contracts с сохранением реэкспортов."""
-    assert CommonContractContext is ContractContext
-    assert CommonSandboxExecutionError is SandboxExecutionError
-    assert CommonSmartContractSandbox is SmartContractSandbox
+def test_smart_contracts_reexports_identity():
+    """Проверяет реэкспорты DSL и песочницы в src.agent_runtime.smart_contracts."""
+    assert PackageContractContext is ContractContext
+    assert PackageSandboxExecutionError is SandboxExecutionError
+    assert PackageSmartContractSandbox is SmartContractSandbox
 
 
 def test_events_require_trusted_oracle_when_configured():

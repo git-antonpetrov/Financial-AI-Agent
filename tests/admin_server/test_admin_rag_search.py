@@ -19,7 +19,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from src.common.rag_wire import REPORT_PATH, REQUEST_PATH, receipt_payload, request_payload, response_receipt
+from src.common.wire.rag import REPORT_PATH, REQUEST_PATH, receipt_payload, request_payload, response_receipt
 from tests.helpers.crypto_material import create_test_ca_and_client_cert
 from tests.helpers.memory_redis import MemoryRedis
 
@@ -117,7 +117,7 @@ def rag_system(monkeypatch):
     monkeypatch.setenv("PROXY_INTERNAL_SECRET", "synthetic-test-proxy")
     monkeypatch.setenv("RAG_DRIVER_CERT_SHA256", certificate.fingerprint(hashes.SHA256()).hex())
     monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", "1" * 64)
-    monkeypatch.setattr("src.common.crl.client_serial_is_revoked", lambda serial: False)
+    monkeypatch.setattr("src.common.security.crl.client_serial_is_revoked", lambda serial: False)
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     models.AgentRequest.__table__.create(engine)
     models.Document.__table__.create(engine)

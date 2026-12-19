@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 import pytest
 
 from scripts.security.sign_connector_catalog import publish_catalog
-from src.common.connector_wire import verify_catalog
+from src.common.wire.connector import verify_catalog
 
 
 def test_publish_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

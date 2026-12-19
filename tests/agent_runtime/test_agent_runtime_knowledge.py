@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from src.agent_runtime.external import ExternalGateway
 from src.agent_runtime.rag.knowledge import KnowledgeAgent, choose_mode
-from src.common.connector_wire import (
+from src.common.wire.connector import (
     KnowledgeAction, VerifiedCatalog, WireRequest, canonical_json, knowledge_schemas, verify_catalog,
 )
 

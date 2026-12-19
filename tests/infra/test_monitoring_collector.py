@@ -462,6 +462,18 @@ def test_haproxy_vertex_egress_events(monkeypatch: pytest.MonkeyPatch) -> None:
         snapshot._Event.model_validate_json(json.dumps(event))
 
 
+@pytest.mark.parametrize(
+    "module", ["connector_wire.py", "rag_wire.py", "connector.py", "rag.py", "console_logger.py", "console.py"]
+)
+def test_snapshot_accepts_known_traceback_modules(module: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет чтение кадров с прежними и текущими именами модулей в снимке."""
+    line = f'2026-12-14T08:00:00.111111111Z   File "/app/{module}", line 95, in handler'
+    monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: line.encode())
+    (event,) = collector._events("admin-server", "a" * 64)
+    saved = snapshot._Event.model_validate_json(json.dumps(event))
+    assert saved.detail == f"File {module}, line 95"
+
+
 def test_python_traceback_and_exception_events(monkeypatch: pytest.MonkeyPatch) -> None:
     """Извлекает только известные модули и типы исключений из трассировок с '/' и '\\'."""
     prefix = b"2026-12-14T08:00:00.111111111Z "
@@ -556,11 +568,11 @@ def test_collect_validates_details_and_blocks_leaks(monkeypatch: pytest.MonkeyPa
 
 
 def test_isolated_python_import_and_cli(tmp_path: Path) -> None:
-    """Подтверждает импорт src.common.log_details и запуск сборщика в режиме python -I -B без PYTHONPATH."""
+    """Проверяет импорт и запуск сборщика без PYTHONPATH и сторонних пакетов."""
     script = collector.ROOT / "scripts" / "monitoring" / "collect_metrics.py"
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     cli = subprocess.run(
-        [sys.executable, "-I", "-B", "-X", "utf8", str(script), "--help"],
+        [sys.executable, "-I", "-S", "-B", "-X", "utf8", str(script), "--help"],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -578,7 +590,7 @@ def test_isolated_python_import_and_cli(tmp_path: Path) -> None:
         "print(json.dumps(mod.parse_log('admin-server', b'\"GET /api/monitoring HTTP/1.1\" 500').detail))"
     )
     imported = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", snippet, str(script)],
+        [sys.executable, "-I", "-S", "-B", "-c", snippet, str(script)],
         cwd=tmp_path,
         env=env,
         capture_output=True,

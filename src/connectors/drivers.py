@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from src.common.connector_wire import MAX_WIRE_BYTES, WireRequest, WireResult, canonical_json, decode_json
+from src.common.wire.connector import MAX_WIRE_BYTES, WireRequest, WireResult, canonical_json, decode_json
 
 
 def browser_origins(setting: str) -> dict[str, str]:

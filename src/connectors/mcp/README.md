@@ -23,6 +23,6 @@
     }
   }
   ```
-- **Формат ответа:** JSON-RPC 2.0 с тем же `id`, без поля `error`, `result.isError: false` и объектом `result.structuredContent`, соответствующим схеме `WireResult` из `src/common/connector_wire.py`.
+- **Формат ответа:** JSON-RPC 2.0 с тем же `id`, без поля `error`, `result.isError: false` и объектом `result.structuredContent`, соответствующим схеме `WireResult` из `src/common/wire/connector.py`.
 
 Подробное описание публикации подписанных каталогов и подключения провайдеров см. в [docs/architecture/connectors.md](../../../docs/architecture/connectors.md).

@@ -405,7 +405,7 @@ async def test_audit_error_hides_reason(monkeypatch) -> None:
 
 def test_log_details_contract_and_boundaries(monkeypatch) -> None:
     """Проверяет извлечение безопасных признаков, границы валидации и совместимость HTTPStatus."""
-    from src.common import log_details
+    from src.common.logging import log_details
 
     assert log_details.validate_detail("POST /api/monitoring · HTTP 401 Unauthorized")
     assert log_details.validate_detail("POST /api/v1/rag/documents · HTTP 413 Request Entity Too Large")

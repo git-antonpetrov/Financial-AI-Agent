@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 import httpx
 
-from src.common.rag_wire import REPORT_PATH, REQUEST_PATH, TOPICS, receipt_payload, request_payload, response_receipt
+from src.common.wire.rag import REPORT_PATH, REQUEST_PATH, TOPICS, receipt_payload, request_payload, response_receipt
 
 from ..shared.http_pki import (
     certificate_is_current,

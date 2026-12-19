@@ -1,11 +1,11 @@
 """
 Консольный логгер для клиентского приложения admin_client.
-Использует централизованный src.common.logger при наличии в PYTHONPATH,
+Использует централизованный src.common.logging при наличии в PYTHONPATH,
 с автономным резервным механизмом при упаковке в standalone-бинарник.
 """
 
 try:
-    from src.common.logger import (
+    from src.common.logging import (
         log_error,
         log_info,
         log_success,
@@ -13,7 +13,7 @@ try:
     )
 except ImportError:
     try:
-        from common.logger import (
+        from common.logging import (
             log_error,
             log_info,
             log_success,

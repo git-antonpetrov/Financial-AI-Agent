@@ -68,25 +68,25 @@ from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 
 try:
-    from src.common.domain_validation import (
+    from src.common.security.domain_validation import (
         DEFAULT_ADMIN_DOMAIN as DEFAULT_ADMIN_DOMAIN,
         DEFAULT_ADMIN_LOCAL_DOMAIN as DEFAULT_ADMIN_LOCAL_DOMAIN,
         build_service_cors_origins,
     )
     from src.common.llm import default_llm_client
     from src.common.llm.client import sanitize_llm_error_text
-    from src.common.logger import log_error, log_info, log_success, log_warning
-    from src.common.redis_factory import redis_connection_kwargs
+    from src.common.logging import log_error, log_info, log_success, log_warning
+    from src.common.storage.redis_factory import redis_connection_kwargs
 except ImportError:
-    from common.domain_validation import (
+    from common.security.domain_validation import (
         DEFAULT_ADMIN_DOMAIN as DEFAULT_ADMIN_DOMAIN,
         DEFAULT_ADMIN_LOCAL_DOMAIN as DEFAULT_ADMIN_LOCAL_DOMAIN,
         build_service_cors_origins,
     )
     from common.llm import default_llm_client
     from common.llm.client import sanitize_llm_error_text
-    from common.logger import log_error, log_info, log_success, log_warning
-    from common.redis_factory import redis_connection_kwargs
+    from common.logging import log_error, log_info, log_success, log_warning
+    from common.storage.redis_factory import redis_connection_kwargs
 
 VALID_AGENTS = {"main", "bank", "invest", "digital"}
 VALID_ACTIONS = {"upsert", "delete"}

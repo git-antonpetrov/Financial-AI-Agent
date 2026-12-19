@@ -23,7 +23,7 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from src.common.domain_validation import (  # noqa: E402
+from src.common.security.domain_validation import (  # noqa: E402
     DEFAULT_ADMIN_DOMAIN,
     DEFAULT_ADMIN_LOCAL_DOMAIN,
     MAX_CN_LENGTH,

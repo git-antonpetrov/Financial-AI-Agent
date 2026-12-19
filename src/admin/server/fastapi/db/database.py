@@ -7,9 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionm
 from sqlalchemy.orm import declarative_base
 
 try:
-    from src.common.db.asyncpg_ssl import build_asyncpg_ssl, database_url_without_ssl_query
+    from src.common.storage.asyncpg_ssl import build_asyncpg_ssl, database_url_without_ssl_query
 except ImportError:
-    from common.db.asyncpg_ssl import build_asyncpg_ssl, database_url_without_ssl_query
+    from common.storage.asyncpg_ssl import build_asyncpg_ssl, database_url_without_ssl_query
 
 POSTGRES_USER = os.getenv("POSTGRES_USER", "admin_app")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")

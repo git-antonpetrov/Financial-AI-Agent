@@ -33,7 +33,7 @@ except ImportError:
 
 
 try:
-    from src.common.domain_validation import (
+    from src.common.security.domain_validation import (
         DEFAULT_ADMIN_DOMAIN as PUBLIC_ADMIN_DNS_NAME,
         DEFAULT_ADMIN_LOCAL_DOMAIN as LOCAL_ADMIN_DNS_NAME,
         MAX_CN_LENGTH,
@@ -42,7 +42,7 @@ try:
         validate_dns_domain as validate_dns_domain,
     )
 except ImportError:
-    from common.domain_validation import (
+    from common.security.domain_validation import (
         DEFAULT_ADMIN_DOMAIN as PUBLIC_ADMIN_DNS_NAME,
         DEFAULT_ADMIN_LOCAL_DOMAIN as LOCAL_ADMIN_DNS_NAME,
         MAX_CN_LENGTH,

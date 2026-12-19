@@ -29,8 +29,8 @@ from src.admin.server.fastapi.security import (
     require_permission,
     require_role,
 )
-from src.common.smart_contracts.context import ContractContext
-from src.common.smart_contracts.sandbox import SmartContractSandbox
+from src.agent_runtime.smart_contracts.context import ContractContext
+from src.agent_runtime.smart_contracts.sandbox import SmartContractSandbox
 
 
 # -----------------------------------------------------------------------------

@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 import pytest
 import yaml
 
-from src.common.connector_wire import KINDS, WireRequest, WireResult, canonical_json
+from src.common.wire.connector import KINDS, WireRequest, WireResult, canonical_json
 from src.connectors import service
 from src.connectors.drivers import browser_origins, driver_envelope, parse_response
 

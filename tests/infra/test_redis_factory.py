@@ -1,6 +1,6 @@
 """Проверяет TLS-параметры фабрики клиента Redis."""
 
-from src.common.redis_factory import redis_connection_kwargs
+from src.common.storage.redis_factory import redis_connection_kwargs
 
 
 def test_redis_tls_checks_hostname_and_keeps_password(tmp_path):

@@ -15,7 +15,7 @@ except ImportError:
     from core.crypto.windows_mtls import WindowsMtlsSession
 
 try:
-    from src.common.logger import log_info, log_warning
+    from src.common.logging import log_info, log_warning
 except ImportError:
     from core.utils.console_logger import log_info, log_warning
 

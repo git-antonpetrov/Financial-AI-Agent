@@ -16,9 +16,9 @@ from pydantic import (
 )
 
 try:
-    from src.common.log_details import validate_detail
+    from src.common.logging.log_details import validate_detail
 except ImportError:
-    from common.log_details import validate_detail
+    from common.logging.log_details import validate_detail
 
 _SNAPSHOT_PATH = Path("/monitoring/snapshot.json")
 _MAX_BYTES = 512 * 1024

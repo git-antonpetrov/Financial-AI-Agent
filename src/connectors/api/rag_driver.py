@@ -14,8 +14,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 import httpx
 
-from src.common.connector_wire import canonical_json, decode_json, knowledge_schemas, validate_payload
-from src.common.rag_wire import receipt_payload, request_payload, response_receipt
+from src.common.wire.connector import canonical_json, decode_json, knowledge_schemas, validate_payload
+from src.common.wire.rag import receipt_payload, request_payload, response_receipt
 
 _SEARCH = "/api/v1/rag/search"
 _PREFIX = "/api/v1/rag/sources/"

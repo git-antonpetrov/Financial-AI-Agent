@@ -177,7 +177,7 @@ def test_sec10_strict_security_rejects_example_placeholders(name, value):
 
 def test_placeholder_key_remains_allowed_when_strict_disabled(monkeypatch):
     """Тестовый ключ из примера остаётся допустимым, пока STRICT_SECURITY выключен."""
-    from src.common.production_secrets import reject_known_placeholder_secrets
+    from src.common.security.production_secrets import reject_known_placeholder_secrets
 
     monkeypatch.setenv("STRICT_SECURITY", "false")
     monkeypatch.setenv("DATA_ENCRYPTION_KEY", "0123456789abcdef" * 4)

@@ -10,7 +10,7 @@ import secrets
 from typing import Any
 from uuid import uuid4
 
-from src.common.connector_wire import ExternalTool, WireResult, canonical_json, validate_payload
+from src.common.wire.connector import ExternalTool, WireResult, canonical_json, validate_payload
 
 from .external import ExternalDenied, ExternalGateway, ExternalUncertain
 from .privacy import TOKEN_REGEX, PrivacyEngine, PrivacyError, PrivacyPrincipal, PrivacyScope, TrustZone

@@ -13,10 +13,10 @@ from typing import Any
 import litellm
 
 try:
-    from src.common.logger import log_error, log_info, log_warning
+    from src.common.logging import log_error, log_info, log_warning
 except ImportError:
     try:
-        from common.logger import log_error, log_info, log_warning
+        from common.logging import log_error, log_info, log_warning
     except ImportError:
 
         def log_info(p: str, m: str) -> None:

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.common.db.asyncpg_ssl import build_asyncpg_ssl, libpq_sslmode
+from src.common.storage.asyncpg_ssl import build_asyncpg_ssl, libpq_sslmode
 
 
 def test_empty_postgres_sslmode_is_verify_full():

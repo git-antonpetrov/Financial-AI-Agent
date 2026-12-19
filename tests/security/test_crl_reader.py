@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from src.common.crl import client_serial_is_revoked, parse_serial_number
+from src.common.security.crl import client_serial_is_revoked, parse_serial_number
 
 
 def _identity(common_name: str) -> x509.Name:

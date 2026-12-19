@@ -13,7 +13,7 @@ import psutil
 from redis import Redis
 import urllib3
 
-from src.common.redis_factory import redis_connection_kwargs
+from src.common.storage.redis_factory import redis_connection_kwargs
 
 from .core.document_processor import ResourcesUnavailable, process
 from .core.document_slots import candidate, claim, finish, supervise

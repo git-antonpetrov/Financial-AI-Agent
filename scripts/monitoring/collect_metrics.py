@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.common.log_details import parse_log  # noqa: E402
+from src.common.logging.log_details import parse_log  # noqa: E402
 
 OUTPUT = ROOT / ".monitoring" / "snapshot.json"
 MAX_BYTES = 512 * 1024

@@ -16,7 +16,7 @@ from uuid import uuid4
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from src.common.rag_wire import SUBGRAPHS
+from src.common.wire.rag import SUBGRAPHS
 
 from . import jobs_worker
 from .privacy import sanitize_log_text

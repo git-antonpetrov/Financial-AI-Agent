@@ -10,7 +10,7 @@ import json
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from src.common.smart_contracts import ContractContext, SandboxExecutionError, SmartContractSandbox
+from src.agent_runtime.smart_contracts import ContractContext, SandboxExecutionError, SmartContractSandbox
 
 from ..shared.models import format_money, validate_identifier, validate_money
 from .models import (

@@ -24,8 +24,8 @@ from starlette.concurrency import run_in_threadpool
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
-from src.common.crl import parse_serial_number
-from src.common.rag_wire import REPORT_PATH, REQUEST_PATH, SUBGRAPHS, TOPICS, request_payload, response_receipt
+from src.common.security.crl import parse_serial_number
+from src.common.wire.rag import REPORT_PATH, REQUEST_PATH, SUBGRAPHS, TOPICS, request_payload, response_receipt
 
 try:
     from db import database

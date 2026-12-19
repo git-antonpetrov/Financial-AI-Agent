@@ -17,6 +17,6 @@
     "request": {}
   }
   ```
-- **Формат ответа:** JSON-объект `WireResult` из `src/common/connector_wire.py` с совпадающим `operation_id`.
+- **Формат ответа:** JSON-объект `WireResult` из `src/common/wire/connector.py` с совпадающим `operation_id`.
 
 Подробное описание публикации подписанных каталогов и подключения провайдеров см. в [docs/architecture/connectors.md](../../../docs/architecture/connectors.md).

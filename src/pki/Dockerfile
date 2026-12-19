@@ -20,7 +20,8 @@ COPY src/pki/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY --chown=appuser:appgroup src/pki /app
-COPY --chown=appuser:appgroup src/common/domain_validation.py /app/common/domain_validation.py
+COPY --chown=appuser:appgroup src/common/__init__.py /app/common/__init__.py
+COPY --chown=appuser:appgroup src/common/security/__init__.py src/common/security/zeroize.py src/common/security/domain_validation.py /app/common/security/
 
 ENV ROOT_CA_DATA_DIR=/data/ca \
     SHARED_CERTS_DIR=/shared_certs \
