@@ -121,7 +121,7 @@ def test_rag_redis_acl() -> None:
     command = services["redis"]["command"][-1]
     acl = command.split("user rag_api_app ", 1)[1].split(r"\n", 1)[0]
     assert acl == (
-        "reset on #%s -@all +ping (+exists ~revoked:cert:*) (+set ~admin:nonce:rag:*) "
+        "reset on #%s -@all +ping (+exists ~revoked:cert:* ~revoked:agent:*) (+set ~admin:nonce:rag:*) "
         "(+setex ~rag:runtime-report) (+subscribe &security:revocations)"
     )
     assert {name for name, svc in services.items() if "REDIS_RAG_PASSWORD" in str(svc.get("environment"))} == {

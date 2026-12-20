@@ -5,7 +5,8 @@ import sys
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.admin.servers.app.db import audit, crud, schemas
+from src.admin.servers.app.db import crud, schemas
+from src.admin.servers.shared.db import audit
 from src.admin.servers.app.db.database import get_db
 from src.admin.servers.app.security import CurrentUser, Permission, require_permission
 

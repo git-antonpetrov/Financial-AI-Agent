@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.admin.servers.app.db.database import get_db
-from src.admin.servers.app.db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
+from src.admin.servers.shared.db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
 from src.admin.servers.app.security import CurrentUser, Permission, Role, require_permission
 from src.admin.servers.app.services.monitoring.diagnostics import Certificate, Check, diagnostics
 from src.admin.servers.app.services.monitoring.network_catalog import NetworkReference, read_network_catalog

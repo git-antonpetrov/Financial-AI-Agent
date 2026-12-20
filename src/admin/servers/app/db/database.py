@@ -47,7 +47,7 @@ async def grant_vector_access(conn: AsyncConnection) -> None:
 
 
 async def grant_rag_api_access(conn: AsyncConnection) -> None:
-    """Выдаёт роли rag_api_app минимальные права чтения корпуса и записи заявок/аудита.
+    """Выдаёт роли rag_api_app минимальные права проверки корпуса и регистрации заявок.
 
     Выполняется безопасно только при наличии роли ``rag_api_app`` в кластере PostgreSQL.
     """
@@ -60,8 +60,7 @@ async def grant_rag_api_access(conn: AsyncConnection) -> None:
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rag_api_app') THEN
                 GRANT SELECT (id, agent_name) ON TABLE public.documents TO rag_api_app;
                 GRANT SELECT, INSERT ON TABLE public.agent_requests TO rag_api_app;
-                GRANT INSERT ON TABLE public.audit_logs TO rag_api_app;
-                GRANT USAGE, SELECT ON SEQUENCE public.agent_requests_id_seq, public.audit_logs_id_seq TO rag_api_app;
+                GRANT USAGE, SELECT ON SEQUENCE public.agent_requests_id_seq TO rag_api_app;
             END IF;
         END
         $$;

@@ -1,6 +1,6 @@
 def test_external_registry_has_no_routes_permissions_or_new_tables():
     from src.admin.servers.app.app import app
-    from src.admin.servers.app.db.models import Base
+    from src.admin.servers.shared.db.models import Base
     from src.admin.servers.app.security.rbac import Permission
 
     assert not {"agents", "agent_keys"}.intersection(Base.metadata.tables)

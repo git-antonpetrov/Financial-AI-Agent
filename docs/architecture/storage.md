@@ -22,7 +22,7 @@
 - `runtime_app` использует `RUNTIME_DB_PASSWORD`. Роль работает с данными и последовательностями своего контура. [Версионные миграции](../../src/agent_runtime/storage/migrations) применяет инициализатор PostgreSQL. Схемы `conversations`, `jobs`, `checkpoints`, `privacy`, `confirmations`, `operations`, `analytics`, `security` и `connectors` разделяют таблицы по назначению.
 - `POSTGRES_USER` и `POSTGRES_PASSWORD` нужны для инициализации. На существующем томе сохраняй действующие значения. Изменение переменной в Compose не меняет автоматически пароль владельца кластера.
 - `admin_app` получает `ADMIN_DB_PASSWORD` и владеет рабочими таблицами схемы `public`. При инициализации административный сервер выдаёт права индексатору после создания таблиц в той же транзакции.
-- `rag_api_app` получает `RAG_API_DB_PASSWORD`. Сервис читает корпус и реестр, регистрирует заявки и записывает аудит. Роль не имеет прав на таблицы пользователей и токенов администратора или подключение к `runtime_db`.
+- `rag_api_app` получает `RAG_API_DB_PASSWORD`. Сервис читает реестр документов, подтверждает наличие корпуса в `public.documents` и регистрирует заявки. Роль не имеет прав на `audit_logs`, таблицы настроек администратора или подключение к `runtime_db`.
 - `vector_app` получает `VECTOR_DB_PASSWORD`. В схеме `public` может читать только `file_hash`, `agent_name`, `status`, `short_name` и изменять `status`, `message` таблицы `documents`. Прав на чтение `raw_content`, изменение владельца и удаление документов нет.
 
 ### Отдельный реестр документов
@@ -39,7 +39,7 @@
 
 В Redis административный API использует существующую учётную запись с `REDIS_PASSWORD`. Индексатор использует отдельного пользователя `vector_app` с `REDIS_VECTOR_PASSWORD`. Его команды ограничены проверкой связи и работой с `document_tasks` и `document_tasks_processing`. Это отдельная учётная запись от одноимённой роли PostgreSQL. В MinIO и ChromaDB приложения пока используют общие учётные данные каждого сервиса. Ключ KMS SSE-S3 нужен серверу MinIO. Закрытая сеть не заменяет проверку прав.
 
-Сервис `rag-api` подключается к Redis как `rag_api_app` с отдельным паролем `REDIS_RAG_PASSWORD`. Он проверяет наличие ключей `revoked:cert:*`, подписывается на `security:revocations`, записывает одноразовые значения в `admin:nonce:rag:*` и отчёт ядра в `rag:runtime-report`. Сервис не получает учётные данные MinIO.
+Сервис `rag-api` подключается к Redis как `rag_api_app` с отдельным паролем `REDIS_RAG_PASSWORD`. Он проверяет наличие ключей `revoked:cert:*` и `revoked:agent:*`, подписывается на `security:revocations`, записывает одноразовые значения в `admin:nonce:rag:*` и отчёт ядра в `rag:runtime-report`. Сервис не получает учётные данные MinIO.
 
 ## Обновление существующей установки
 

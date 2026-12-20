@@ -696,7 +696,7 @@ def test_vector_worker_sha256_mismatch_aborts():
 
 def test_encrypted_text_corrupted_payload_raises_value_error():
     """Проверяет, что EncryptedText при поврежденном шифротексте ENC1 выбрасывает ValueError."""
-    from src.admin.servers.app.db.custom_types import EncryptedText
+    from src.admin.servers.shared.db.custom_types import EncryptedText
 
     enc_type = EncryptedText()
 

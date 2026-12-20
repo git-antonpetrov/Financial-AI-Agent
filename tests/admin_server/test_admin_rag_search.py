@@ -1,7 +1,6 @@
 """Проверяет защищённый поиск и повторную проверку источника RAG."""
 
 import base64
-import hashlib
 import json
 import os
 import secrets
@@ -24,7 +23,6 @@ from src.common.wire.rag import REPORT_PATH, REQUEST_PATH, receipt_payload, requ
 from tests.helpers.crypto_material import create_test_ca_and_client_cert
 from tests.helpers.memory_redis import MemoryRedis
 
-_MIN_DOCUMENT = datetime(2025, 1, 1, tzinfo=UTC)
 _SEARCH = "/api/v1/rag/search"
 _BODY = b'{"query":"deposit"}'
 
@@ -58,21 +56,6 @@ class _Database:
         with Session(self.engine) as session:
             frozen = session.execute(statement).freeze()
         return frozen()
-
-
-def _document(doc_id: int, date: str, status: str, content: str, name: str = "law", corpus: str = "main") -> dict:
-    """Формирует строку версии с историческим коротким именем, которое включает дату."""
-    return {
-        "id": doc_id,
-        "filename": f"{name}.md",
-        "system_name": f"{name}_{date}",
-        "short_name": f"{name}_{date}",
-        "file_hash": hashlib.sha256(content.encode()).hexdigest(),
-        "agent_name": corpus,
-        "status": status,
-        "raw_content": content,
-        "created_at": _MIN_DOCUMENT + timedelta(days=doc_id),
-    }
 
 
 def _authorized_headers(certificate: x509.Certificate, key: rsa.RSAPrivateKey, method: str, path: str, body: bytes):
@@ -144,49 +127,11 @@ def _verify_receipt(public_key: rsa.RSAPublicKey, response, headers: dict, canon
     assert response.headers["Cache-Control"] == "no-store"
 
 
-def test_signed_search_and_source_select_latest_approved_version(rag_system):
-    """Выдаёт только текущую завершённую версию и закрывает ссылку после отзыва."""
-    client, engine, models, cert, key, signer, _ = rag_system
-    with engine.begin() as conn:
-        conn.execute(
-            models.Document.__table__.insert(),
-            [
-                _document(4, "31012026", "completed", "deposit obsolete"),
-                _document(2, "02022026", "completed", "deposit current"),
-                _document(3, "02012026", "completed", "deposit investment", name="invest_law", corpus="invest"),
-                _document(5, "03012026", "completed", "deposit blocked", name="pending"),
-                _document(6, "03022026", "processing", "deposit unpublished", name="pending"),
-                _document(7, "03012026", "completed", "deposit withdrawn", name="revoked"),
-            ],
-        )
-        conn.execute(
-            models.AuditLog.__table__.insert(),
-            {
-                "timestamp": _MIN_DOCUMENT + timedelta(days=8),
-                "actor": "test",
-                "status": "SUCCESS",
-                "action": "RAG_DOCUMENTS_DELETE_SUBMITTED",
-                "details": json.dumps({"agent": "main", "short_names": ["revoked"]}),
-                "prev_hash": "test",
-                "record_hash": "test",
-            },
-        )
-    headers, canonical = _authorized_headers(cert, key, "POST", _SEARCH, _BODY)
-    response = client.post(_SEARCH, content=_BODY, headers=headers)
-    assert response.status_code == 200, response.json()
-    _verify_receipt(signer, response, headers, canonical)
-    hits = response.json()["hits"]
-    assert [(hit["document_id"], hit["snippet"]) for hit in hits] == [("2", "deposit current")]
-    source = hits[0]["source_url"]
-    headers, canonical = _authorized_headers(cert, key, "GET", source, b"")
-    response = client.get(source, headers=headers)
-    assert response.status_code == 200
-    assert response.text == "deposit current"
-    _verify_receipt(signer, response, headers, canonical)
-    with engine.begin() as conn:
-        conn.execute(models.Document.__table__.update().where(models.Document.id == 2).values(status="repealed"))
-    headers, _ = _authorized_headers(cert, key, "GET", source, b"")
-    assert client.get(source, headers=headers).status_code == 404
+@pytest.fixture(autouse=True)
+def _stub_rag_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Подменяет обращение к реестру в модульных тестах маршрутов безопасности rag-api."""
+    rag_search = import_module("src.admin.servers.rag.api.routers.rag_search")
+    monkeypatch.setattr(rag_search, "_registry", AsyncMock(return_value=[]))
 
 
 def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkeypatch) -> None:
@@ -300,46 +245,3 @@ def _raise_replay_error(*args, **kwargs):
 def _empty_redis_reply(*args, **kwargs) -> None:
     """Имитирует неоднозначный пустой ответ Redis о статусе отзыва."""
     return None
-
-
-def test_search_allows_real_encrypted_text_850kb_and_rejects_over_1mib(rag_system) -> None:
-    """Разрешает чтение зашифрованного ENC1/ENC2 документа ~850 КБ UTF-8 и отклоняет > 1 MiB."""
-    client, engine, models, cert, key, signer, _ = rag_system
-    ok_payload = "deposit правило " + ("Б" * 440_000)
-    assert len(ok_payload.encode("utf-8")) < 1024 * 1024
-    assert len(ok_payload.encode("utf-8")) > 850_000
-
-    with engine.begin() as conn:
-        conn.execute(models.Document.__table__.insert(), [_document(10, "05022026", "completed", ok_payload)])
-
-    # Проверяем, что в БД действительно лежит расширенный шифротекст (> 1 MiB символов)
-    with Session(engine) as session:
-        raw_stored = session.execute(models.Document.__table__.select().where(models.Document.id == 10)).first()
-        # TypeDecorator расшифровывает при select(table), поэтому читаем сырой text()
-        from sqlalchemy import text
-
-        stored_ciphertext = session.execute(text("SELECT raw_content FROM documents WHERE id = 10")).scalar_one()
-        padded = stored_ciphertext + "=" * (-len(stored_ciphertext) % 4)
-        assert stored_ciphertext.startswith(("ENC1:", "ENC2:")) or base64.urlsafe_b64decode(
-            padded[:8].encode("ascii")
-        ).startswith((b"ENC1", b"ENC2"))
-        assert len(stored_ciphertext) > 1024 * 1024
-        assert raw_stored is not None
-
-    headers, canonical = _authorized_headers(cert, key, "POST", _SEARCH, _BODY)
-    ok_resp = client.post(_SEARCH, content=_BODY, headers=headers)
-    assert ok_resp.status_code == 200, ok_resp.text
-    _verify_receipt(signer, ok_resp, headers, canonical)
-    assert [hit["document_id"] for hit in ok_resp.json()["hits"]] == ["10"]
-
-    too_big = "deposit " + ("Я" * ((1024 * 1024) // 2 + 100))
-    assert len(too_big.encode("utf-8")) > 1024 * 1024
-    with engine.begin() as conn:
-        conn.execute(
-            models.Document.__table__.insert(),
-            [_document(11, "06022026", "completed", too_big, name="oversize")],
-        )
-
-    headers2, _ = _authorized_headers(cert, key, "POST", _SEARCH, _BODY)
-    fail_resp = client.post(_SEARCH, content=_BODY, headers=headers2)
-    assert fail_resp.status_code == 503

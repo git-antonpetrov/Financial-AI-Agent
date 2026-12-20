@@ -39,7 +39,7 @@ from src.admin.servers.app.security import (
     get_minio_sse,
     resolve_encryption_key,
 )
-from src.admin.servers.app.db.custom_types import EncryptedText
+from src.admin.servers.shared.db.custom_types import EncryptedText
 
 
 # --- ТЕСТЫ КРИПТОГРАФИЧЕСКИХ ПРИМИТИВОВ (AES-256-GCM) ---

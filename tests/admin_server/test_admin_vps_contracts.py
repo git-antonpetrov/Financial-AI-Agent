@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
@@ -18,7 +17,6 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
 from fastapi import HTTPException
 from sqlalchemy import create_engine
-from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -139,10 +137,9 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
     """Проверяет ECDSA sign_server_receipt, лимит байтов UTF-8 RAG, запрет reader-cert, TOTP и suspended."""
     security = import_module("src.admin.servers.app.security")
     crud = import_module("src.admin.servers.app.db.crud")
-    models = import_module("src.admin.servers.app.db.models")
+    import_module("src.admin.servers.shared.db.models")
     database = import_module("src.admin.servers.app.db.database")
     server = import_module("src.admin.servers.app.app")
-    rag_search_mod = import_module("src.admin.servers.rag.api.routers.rag_search")
     rag_documents_mod = import_module("src.admin.servers.app.routers.rag_documents")
 
     # 1. ECDSA P-256 подпись квитанции и проверка подписи.
@@ -158,36 +155,7 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
     assert fp == security.calculate_key_fingerprint(ec_pub_pem)
     assert security.verify_digital_signature(ec_pub_pem, sig_b64, b'{"doc_id": 1, "sha256": "abc"}')
 
-    # 2. RAG лимит документа в UTF-8 байтах (PostgreSQL octet_length и SQLite runtime на кириллице).
-    pg_sql = str(rag_search_mod._current_documents().compile(dialect=postgresql.dialect()))
-    assert "octet_length" in pg_sql
-    rag_eng = create_engine("sqlite+pysqlite:///:memory:")
-    try:
-        database.Base.metadata.create_all(rag_eng)
-        max_doc_bytes = rag_search_mod._MAX_DOCUMENT_SIZE
-        heavy_cyrillic = "А" * (max_doc_bytes // 2 + 100)  # < 1M символов, но > 1MiB UTF-8 байт.
-        assert len(heavy_cyrillic) < max_doc_bytes
-        assert len(heavy_cyrillic.encode("utf-8")) > max_doc_bytes
-        with rag_eng.begin() as conn:
-            conn.execute(
-                models.Document.__table__.insert().values(
-                    id=1,
-                    filename="heavy.md",
-                    file_hash=hashlib.sha256(heavy_cyrillic.encode("utf-8")).hexdigest(),
-                    system_name="heavy_20261201",
-                    short_name="heavy_20261201",
-                    agent_name="main",
-                    status="completed",
-                    raw_content=heavy_cyrillic,
-                    created_at=datetime(2026, 12, 1, tzinfo=UTC),
-                )
-            )
-            row = conn.execute(rag_search_mod._current_documents()).mappings().first()
-            assert row is not None and row["content"] is None
-    finally:
-        rag_eng.dispose()
-
-    # 3. rag_client_fingerprint fallback из файла + отказ reader-сертификату и подмене mTLS fingerprint.
+    # 2. rag_client_fingerprint fallback из файла + отказ reader-сертификату и подмене mTLS fingerprint.
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "rag-ca")])
     now = datetime.now(UTC)

@@ -8,7 +8,7 @@ from sqlalchemy import or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from src.admin.servers.app.db import models
+from src.admin.servers.shared.db import models
 from src.common.security.zeroize import secure_zero_memory
 
 try:

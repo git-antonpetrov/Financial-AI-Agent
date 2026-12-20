@@ -37,7 +37,13 @@ def test_migration_privileges_and_password_handling() -> None:
         assert f"WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{role}')" in sql
     assert "GRANT SELECT (id, agent_name) ON public.documents TO rag_api_app" in sql
     assert "GRANT SELECT, INSERT ON public.agent_requests TO rag_api_app" in sql
-    assert "GRANT INSERT ON public.audit_logs TO rag_api_app" in sql
+    assert "public.audit_logs TO rag_api_app" not in sql
+    assert "pg_get_serial_sequence('public.audit_logs'" not in sql
+    app_db_py = (ROOT / "src" / "admin" / "servers" / "app" / "db" / "database.py").read_text(encoding="utf-8")
+    assert "GRANT SELECT (id, agent_name) ON TABLE public.documents TO rag_api_app;" in app_db_py
+    assert "GRANT SELECT, INSERT ON TABLE public.agent_requests TO rag_api_app;" in app_db_py
+    assert "GRANT USAGE, SELECT ON SEQUENCE public.agent_requests_id_seq TO rag_api_app;" in app_db_py
+    assert "audit_logs" not in app_db_py
     registry_sql = (STORAGE / "document_registry.sql").read_text(encoding="utf-8")
     assert "GRANT USAGE ON SCHEMA document_registry TO admin_app, vector_app, document_app, rag_api_app;" in registry_sql
     assert "GRANT SELECT ON ALL TABLES IN SCHEMA document_registry TO rag_api_app;" not in registry_sql

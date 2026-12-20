@@ -25,7 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 
-from src.admin.servers.app.db import audit, crud, models
+from src.admin.servers.app.db import crud
+from src.admin.servers.shared.db import audit, models
 from src.admin.servers.app.db.database import get_db
 from src.admin.servers.app.routers.device_renewal import get_rag_workstation_issuer
 from src.admin.servers.app.security import (

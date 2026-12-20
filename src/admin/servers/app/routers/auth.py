@@ -13,7 +13,8 @@ from fastapi import APIRouter, Body, Depends, Form, Header, HTTPException, Reque
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.admin.servers.app.db import audit, crud, schemas
+from src.admin.servers.app.db import crud, schemas
+from src.admin.servers.shared.db import audit
 from src.admin.servers.app.db.database import get_db
 from src.admin.servers.app.routers.two_factor import _totp_setting_key, check_totp_enrolled
 from src.admin.servers.app.security import (

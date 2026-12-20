@@ -27,8 +27,8 @@ for mod in ["redis", "minio", "litellm", "asyncpg"]:
 
 from src.admin.servers.app import app as server, security
 from src.admin.servers.app.app import app
-from src.admin.servers.app.db import models
-from src.admin.servers.app.db.audit import (
+from src.admin.servers.shared.db import models
+from src.admin.servers.shared.db.audit import (
     GENESIS_HASH,
     compute_audit_hash,
     get_audit_logs,

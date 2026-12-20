@@ -14,7 +14,7 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from src.admin.servers.app.db.audit import (
+from src.admin.servers.shared.db.audit import (
     GENESIS_HASH,
     compute_audit_hash,
     format_audit_timestamp,

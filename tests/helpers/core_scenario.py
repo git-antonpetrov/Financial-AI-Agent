@@ -117,7 +117,7 @@ def _check_missing_document(stack: CoreStack, api: _ComposeClient) -> None:
 import asyncio, json
 from sqlalchemy import select
 from src.admin.servers.app.db.database import async_session, engine
-from src.admin.servers.app.db.models import AgentRequest
+from src.admin.servers.shared.db.models import AgentRequest
 
 async def read_requests():
     '''Считывает только реквизиты заявок из одноразовой базы.'''

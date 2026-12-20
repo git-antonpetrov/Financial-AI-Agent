@@ -19,7 +19,7 @@ from src.admin.servers.app.security import (
     verify_totp_code,
     validate_x509_certificate_chain,
 )
-from src.admin.servers.app.db.audit import (
+from src.admin.servers.shared.db.audit import (
     GENESIS_HASH,
     compute_audit_hash,
     format_audit_timestamp,

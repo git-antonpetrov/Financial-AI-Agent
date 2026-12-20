@@ -8,7 +8,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.admin.servers.app.db import audit, crud, schemas
+from src.admin.servers.app.db import crud, schemas
+from src.admin.servers.shared.db import audit
 from src.admin.servers.app.db.database import get_db
 from src.admin.servers.app.security import (
     VALID_ADMIN_USERS,
@@ -87,7 +88,7 @@ async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool
         return False
     try:
         from sqlalchemy import select
-        from src.admin.servers.app.db.models import AuditLog
+        from src.admin.servers.shared.db.models import AuditLog
 
         res = await db.execute(
             select(AuditLog.id)

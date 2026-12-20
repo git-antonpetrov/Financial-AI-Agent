@@ -82,15 +82,10 @@ SELECT 'GRANT SELECT (id, agent_name) ON public.documents TO rag_api_app'
 WHERE to_regclass('public.documents') IS NOT NULL \gexec
 SELECT 'GRANT SELECT, INSERT ON public.agent_requests TO rag_api_app'
 WHERE to_regclass('public.agent_requests') IS NOT NULL \gexec
-SELECT 'GRANT INSERT ON public.audit_logs TO rag_api_app'
-WHERE to_regclass('public.audit_logs') IS NOT NULL \gexec
 SELECT format('GRANT USAGE, SELECT ON SEQUENCE %s TO rag_api_app', seq)
 FROM (
     SELECT pg_get_serial_sequence('public.agent_requests', 'id') AS seq
     WHERE to_regclass('public.agent_requests') IS NOT NULL
-    UNION ALL
-    SELECT pg_get_serial_sequence('public.audit_logs', 'id') AS seq
-    WHERE to_regclass('public.audit_logs') IS NOT NULL
 ) AS seqs WHERE seq IS NOT NULL \gexec
 \i /docker-entrypoint-initdb.d/document_registry.sql.inc
 COMMIT;

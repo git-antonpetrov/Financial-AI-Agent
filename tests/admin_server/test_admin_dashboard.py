@@ -294,7 +294,7 @@ def catalog(monkeypatch):
     """Выполняет запросы каталога в общей для теста SQLite без обращения к PostgreSQL."""
     from src.admin.servers.app.app import app
     from src.admin.servers.app.db.database import Base, get_db
-    from src.admin.servers.app.db.models import AuditLog, Document
+    from src.admin.servers.shared.db.models import AuditLog, Document
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
 

@@ -24,13 +24,15 @@ LEGACY_DB = "financial_agent"
 OWNER = "bootstrap_test"
 DOCUMENTS = """
 CREATE TABLE documents (
-    id serial PRIMARY KEY, file_hash text, agent_name text, status text, short_name text,
-    message text, raw_content text
+    id serial PRIMARY KEY, filename text, file_hash text, system_name text, short_name text,
+    agent_name text, status text, message text, raw_content text, created_at timestamptz
 );
-INSERT INTO documents(file_hash, agent_name, status, short_name, raw_content)
-VALUES ('sample', 'main', 'new', 'doc', 'private');
+INSERT INTO documents(filename, file_hash, system_name, short_name, agent_name, status, message, raw_content)
+VALUES ('doc.md', 'sample', 'doc_01012026', 'doc', 'main', 'new', 'ok', 'private');
 CREATE TABLE agent_requests(id serial PRIMARY KEY, status text);
-CREATE TABLE audit_logs(id serial PRIMARY KEY, action text);
+CREATE TABLE audit_logs(
+    id serial PRIMARY KEY, timestamp timestamptz, actor text, action text, status text, details text
+);
 CREATE TABLE system_settings(id serial PRIMARY KEY, value text);
 INSERT INTO system_settings(value) VALUES ('retained');
 """
@@ -214,11 +216,12 @@ class Cluster:
         assert self.sql("SELECT id,agent_name FROM documents", "rag_api_app") == "1|main"
         self.sql("SELECT * FROM document_registry.search_epoch", "rag_api_app")
         self.sql("INSERT INTO agent_requests(status) VALUES ('pending') RETURNING id", "rag_api_app")
-        self.sql("INSERT INTO audit_logs(action) VALUES ('search')", "rag_api_app")
         for statement in (
             "SELECT raw_content FROM documents",
+            "SELECT message FROM documents",
             "SELECT * FROM system_settings",
             "SELECT * FROM audit_logs",
+            "INSERT INTO audit_logs(action) VALUES ('search')",
             "UPDATE agent_requests SET status='approved'",
             "DELETE FROM document_registry.revisions",
         ):

@@ -288,7 +288,7 @@ services:
         printf 'user document_app reset on #%s ~document_jobs -@all +ping +lpush +rpop +llen\n'
         "$$document_digest" >>/run/redis-private/auth.conf;
         unset REDIS_DOCUMENT_PASSWORD document_digest;
-        printf 'user rag_api_app reset on #%s -@all +ping (+exists ~revoked:cert:*) (+set ~admin:nonce:rag:*) (+setex ~rag:runtime-report) (+subscribe &security:revocations)\n'
+        printf 'user rag_api_app reset on #%s -@all +ping (+exists ~revoked:cert:* ~revoked:agent:*) (+set ~admin:nonce:rag:*) (+setex ~rag:runtime-report) (+subscribe &security:revocations)\n'
         "$$rag_digest" >>/run/redis-private/auth.conf;
         unset REDIS_RAG_PASSWORD rag_digest;
         chown redis:redis /run/redis-private /run/redis-private/auth.conf;

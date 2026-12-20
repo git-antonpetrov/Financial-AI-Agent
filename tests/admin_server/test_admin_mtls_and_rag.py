@@ -30,7 +30,7 @@ for mod in ["redis", "psycopg2", "psycopg2.pool"]:
 
 from src.admin.servers.app import app as server
 from src.admin.servers.app.app import app
-from src.admin.servers.app.db import models
+from src.admin.servers.shared.db import models
 from src.admin.servers.app.db.database import get_db
 from src.admin.servers.app.security import (
     _revoked_certs_memory,
