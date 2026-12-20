@@ -20,21 +20,14 @@ _trusted_root_ca_cache: Any | None = None
 
 
 def parse_x509_certificate(cert_input: Any) -> Any | None:
-    """
-    Универсально парсит X.509 сертификат из объекта Certificate, пути Path/str, PEM-строки или байт (DER/PEM).
-    """
+    """Разбирает сертификат X.509 из объекта, PEM, Base64, байтов DER/PEM или пути к файлу."""
     if not cert_input:
         return None
-
-    from cryptography import x509
 
     if isinstance(cert_input, x509.Certificate):
         return cert_input
 
     try:
-        from pathlib import Path
-
-        # 1. Если передан Path или строка пути к файлу
         if isinstance(cert_input, (str, Path)):
             cert_str = str(cert_input).strip()
             if "%" in cert_str:
@@ -46,36 +39,33 @@ def parse_x509_certificate(cert_input: Any) -> Any | None:
                         cert_str = unquoted
                 except Exception:
                     pass
-            if len(cert_str) < 1024 and "\n" not in cert_str:
-                p = Path(cert_str)
-                if p.exists() and p.is_file():
-                    content = p.read_bytes().strip()
-                    if b"BEGIN CERTIFICATE" in content:
-                        return x509.load_pem_x509_certificate(content)
-                    else:
-                        return x509.load_der_x509_certificate(content)
-
-            # 2. Если это PEM-строка с заголовком
             if "BEGIN CERTIFICATE" in cert_str:
                 return x509.load_pem_x509_certificate(cert_str.encode("utf-8"))
 
-            # 3. Если это Base64-закодированный PEM или DER
+            # Проверка пути до разбора Base64 может вернуть ENAMETOOLONG для заголовка X-Cert.
             try:
                 raw = base64.b64decode(cert_str)
                 if b"BEGIN CERTIFICATE" in raw:
                     return x509.load_pem_x509_certificate(raw)
                 return x509.load_der_x509_certificate(raw)
-            except Exception:
+            except ValueError:
                 pass
 
-        # 4. Если переданы байты
+            if len(cert_str) < 1024 and "\n" not in cert_str:
+                path = Path(cert_str)
+                if path.exists() and path.is_file():
+                    content = path.read_bytes()
+                    if b"BEGIN CERTIFICATE" in content:
+                        return x509.load_pem_x509_certificate(content.strip())
+                    return x509.load_der_x509_certificate(content)
+
         if isinstance(cert_input, (bytes, bytearray)):
             b = bytes(cert_input).strip()
             if b"BEGIN CERTIFICATE" in b:
                 return x509.load_pem_x509_certificate(b)
             return x509.load_der_x509_certificate(b)
     except Exception as e:
-        log_warning("X509Parser", f"Ошибка парсинга X.509 сертификата: {e}")
+        log_warning("X509Parser", f"Ошибка разбора сертификата X.509 ({type(e).__name__})")
         return None
 
     return None

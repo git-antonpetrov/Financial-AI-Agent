@@ -1,8 +1,11 @@
 """Проверяет подпись операций, размер пакета и полномочия загрузки v2."""
 
+import base64
+import errno
 import json
 import os
 import time
+from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -57,10 +60,8 @@ def signed_upload(client_keypair, client_x509_cert, root_ca_fixture, monkeypatch
     dispatch.assert_not_called()
 
 
-def test_v2_requires_write_role(signed_upload, root_ca_fixture, client_x509_cert):  # noqa: F811
+def test_v2_requires_write_role(signed_upload, root_ca_fixture, client_x509_cert, monkeypatch):  # noqa: F811
     """Отклоняет подпись доверенного клиента без роли записи до вызова очереди."""
-    import base64
-
     ca_key, ca_cert, _ = root_ca_fixture
     client = client_x509_cert[0]
     certificate = (
@@ -75,6 +76,16 @@ def test_v2_requires_write_role(signed_upload, root_ca_fixture, client_x509_cert
         .sign(ca_key, hashes.SHA256())
     )
     encoded = base64.b64encode(certificate.public_bytes(serialization.Encoding.DER)).decode("ascii")
+    cert_as_path = Path(encoded)
+    original_exists = Path.exists
+
+    def exists(path):
+        """Воспроизводит отказ Linux при попытке принять заголовок X-Cert за имя файла."""
+        if path == cert_as_path:
+            raise OSError(errno.ENAMETOOLONG, "File name too long")
+        return original_exists(path)
+
+    monkeypatch.setattr(Path, "exists", exists)
     body = json.dumps({"operation": "status", "upload_id": str(uuid4())}).encode()
     response = signed_upload(body, certificate=encoded, serial="100501")
     assert response.status_code == 403
