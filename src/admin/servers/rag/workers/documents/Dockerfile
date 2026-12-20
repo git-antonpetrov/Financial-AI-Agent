@@ -8,7 +8,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libgli
     && rm -rf /var/lib/apt/lists/*
 
 # Устанавливает зависимости обработки документов и воркера.
-COPY src/admin/document_processing/*requirements.txt /deps/
+COPY src/admin/document_processing/requirements.txt /deps/requirements.txt
+COPY src/admin/document_processing/ocr/requirements.txt /deps/ocr-requirements.txt
+COPY src/admin/document_processing/correction/requirements.txt /deps/correction-requirements.txt
 COPY src/admin/servers/rag/workers/documents/requirements.txt /deps/worker.txt
 RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 \
     && pip install --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 \

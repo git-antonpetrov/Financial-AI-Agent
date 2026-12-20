@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from src.admin.document_processing.ocr_grid import grid
-from src.admin.document_processing.ocr_lines import Line
-from src.admin.document_processing.ocr_pipeline import _table
+from src.admin.document_processing.ocr.grid import grid
+from src.admin.document_processing.ocr.lines import Line
+from src.admin.document_processing.ocr.pipeline import _table
 
 
 def _image():

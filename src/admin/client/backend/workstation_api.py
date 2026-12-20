@@ -12,9 +12,9 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.admin.document_processing import read_artifact
-from src.admin.document_processing.formats import detect_format
-from src.admin.document_processing.model_packages import PackageManager, processor_command
-from src.admin.document_processing.upload import PIPELINE_VERSION
+from src.admin.document_processing.contracts.upload import PIPELINE_VERSION
+from src.admin.document_processing.packages.manager import PackageManager, processor_command
+from src.admin.document_processing.pipeline.formats import detect_format
 
 from . import workstation as station
 

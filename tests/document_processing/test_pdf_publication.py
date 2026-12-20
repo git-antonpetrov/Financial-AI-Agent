@@ -10,10 +10,8 @@ import pytest
 
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.document_processing import Block, Document, Page, Result, Stage, extract_file, read_artifact, write_artifact
-from src.admin.document_processing.layout import BoundingBox
-from src.admin.document_processing.ocr import Reading, Retry
-from src.admin.document_processing.preprocessing import Preparation
-from src.admin.document_processing.upload import Manifest
+from src.admin.document_processing.contracts import BoundingBox, Preparation, Reading, Retry
+from src.admin.document_processing.contracts.upload import Manifest
 
 
 def _original(*, blank: bool = False) -> bytes:

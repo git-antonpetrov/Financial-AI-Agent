@@ -8,8 +8,7 @@ import pymupdf
 import pytest
 
 from src.admin.document_processing import Block, extract_file, read_artifact
-from src.admin.document_processing.layout import BoundingBox
-from src.admin.document_processing.tables import Cell, Table
+from src.admin.document_processing.contracts import BoundingBox, Cell, Table
 
 _SCAN = 67
 _COUNT = 121

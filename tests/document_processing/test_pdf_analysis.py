@@ -7,8 +7,8 @@ import pymupdf
 import pytest
 
 from src.admin.document_processing import Block, extract_file, read_artifact
-from src.admin.document_processing import visual_formats
-from src.admin.document_processing.layout import BoundingBox
+from src.admin.document_processing.contracts import BoundingBox
+from src.admin.document_processing.extractors import visual as visual_formats
 
 
 def _recognize(png: bytes, number: int, region: BoundingBox) -> list[Block]:
@@ -82,8 +82,8 @@ def test_damaged_page(tmp_path: Path, monkeypatch) -> None:
 @pytest.mark.parametrize("answer", ["text", "empty", "partial", "changed", "complete"])
 def test_partial_grid(tmp_path: Path, monkeypatch, answer: str) -> None:
     """Требует структуру вместо надписи при неполном цифровом слое таблицы."""
-    from src.admin.document_processing import pdf_vision
-    from src.admin.document_processing.tables import Cell, Table
+    from src.admin.document_processing.contracts import Cell, Table
+    from src.admin.document_processing.extractors.pdf import vision as pdf_vision
     from tests.document_processing.test_visual_formats import _sample
 
     path = tmp_path / "grid.pdf"
@@ -127,8 +127,8 @@ def test_partial_grid(tmp_path: Path, monkeypatch, answer: str) -> None:
 @pytest.mark.parametrize("mode", ["broken", "alternative", "partial"])
 def test_grid_and_prose(tmp_path: Path, monkeypatch, mode: str) -> None:
     """Требует отдельное покрытие строк вокруг сетки при повреждении слоя."""
-    from src.admin.document_processing import pdf_layer
-    from src.admin.document_processing.tables import Cell, Table
+    from src.admin.document_processing.contracts import Cell, Table
+    from src.admin.document_processing.extractors.pdf import layer as pdf_layer
     from tests.document_processing.test_visual_formats import _sample
 
     path = tmp_path / "prose.pdf"

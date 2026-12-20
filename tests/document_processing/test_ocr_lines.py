@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from src.admin.document_processing import ocr_lines
+from src.admin.document_processing.ocr import lines as ocr_lines
 
 
 class Engine:

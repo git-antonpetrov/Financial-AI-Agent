@@ -22,8 +22,8 @@ from src.admin.servers.shared.documents.registry import Registry
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.documents.uploads import materialize
 from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
-from src.admin.document_processing.tables import Cell, Table
-from src.admin.document_processing.upload import PIPELINE_VERSION, SIGNATURE_PREFIX, UPLOAD_PATH, Request
+from src.admin.document_processing.contracts import Cell, Table
+from src.admin.document_processing.contracts.upload import PIPELINE_VERSION, SIGNATURE_PREFIX, UPLOAD_PATH, Request
 from tests.admin_server.test_admin_mtls_and_rag import client_keypair, client_x509_cert, root_ca_fixture  # noqa: F401
 from tests.admin_server.test_admin_rag_search import _SEARCH, _authorized_headers, _verify_receipt, rag_system  # noqa: F401
 from tests.document_processing.test_document_registry import registries, registry_sessions  # noqa: F401

@@ -9,8 +9,7 @@ import pytest
 
 from src.admin.client.backend.document_artifact import save_artifact
 from src.admin.document_processing import Block, Checkpoint, Document, Page, Result, Stage, read_artifact, write_artifact
-from src.admin.document_processing.correction import Correction
-from src.admin.document_processing.layout import BoundingBox
+from src.admin.document_processing.contracts import BoundingBox, Correction
 
 SOURCE = "Заголовок\nлереработка\n".encode()
 DOCUMENT = Document(

@@ -11,8 +11,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from psycopg2.extensions import connection as Connection
 from psycopg2.extensions import cursor as Cursor
 
+from src.admin.document_processing.artifacts.presentation import value
 from src.admin.document_processing.contracts import Block, Result
-from src.admin.document_processing.presentation import value
 
 
 @dataclass(frozen=True)

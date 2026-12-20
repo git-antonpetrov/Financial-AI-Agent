@@ -47,8 +47,9 @@ def _runtime(work: Path) -> Path:
     tools = work / "tools"
     pip = [tools / "python.exe", "-I", "-X", "utf8", "-m", "pip", "install", "--no-compile"]
     dependencies = [
-        "-r", DOCUMENTS / "requirements.txt", "-r", DOCUMENTS / "ocr-requirements.txt",
-        "-r", DOCUMENTS / "correction-requirements.txt",
+        "-r", DOCUMENTS / "requirements.txt",
+        "-r", DOCUMENTS / "ocr" / "requirements.txt",
+        "-r", DOCUMENTS / "correction" / "requirements.txt",
     ]
     subprocess.run(
         [*pip, *dependencies],

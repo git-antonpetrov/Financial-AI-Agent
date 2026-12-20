@@ -7,7 +7,7 @@ import pytest
 
 from src.admin.servers.rag.engine.structure import Chunk, build, markdown
 from src.admin.document_processing import Block
-from src.admin.document_processing.tables import Cell, Table
+from src.admin.document_processing.contracts import Cell, Table
 
 
 def _build(*blocks: Block) -> list[Chunk]:

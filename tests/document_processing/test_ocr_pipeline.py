@@ -7,9 +7,9 @@ from PIL import Image
 import pytest
 
 from src.admin.document_processing import Block, extract_file, read_artifact
-from src.admin.document_processing.layout import BoundingBox
-from src.admin.document_processing.ocr_pipeline import LocalOCR
-from src.admin.document_processing.visual_formats import extract
+from src.admin.document_processing.contracts import BoundingBox
+from src.admin.document_processing.extractors.visual import extract
+from src.admin.document_processing.ocr.pipeline import LocalOCR
 
 
 class _Engine:

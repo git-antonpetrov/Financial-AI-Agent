@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import requests
 
 from src.admin.document_processing import read_artifact, source_sha256
-from src.admin.document_processing.upload import (
+from src.admin.document_processing.contracts.upload import (
     CHUNK_SIZE,
     PIPELINE_VERSION,
     SIGNATURE_PREFIX,

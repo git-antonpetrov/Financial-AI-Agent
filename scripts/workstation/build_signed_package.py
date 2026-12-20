@@ -10,9 +10,9 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from PIL import Image, ImageDraw, ImageFont
 
-from src.admin.document_processing.correction_models import QWEN_MODELS, SAGE_FILES, verify
-from src.admin.document_processing.model_packages import target
-from src.admin.document_processing.ocr_models import verify_models
+from src.admin.document_processing.correction.models import QWEN_MODELS, SAGE_FILES, verify
+from src.admin.document_processing.ocr.models import verify_models
+from src.admin.document_processing.packages.manager import target
 
 ROOT = Path(__file__).resolve().parents[2]
 

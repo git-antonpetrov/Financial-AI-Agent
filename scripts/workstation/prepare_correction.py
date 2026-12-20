@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
-from src.admin.document_processing.correction_models import QWEN_MODELS, SAGE, SAGE_FILES, verify
+from src.admin.document_processing.correction.models import QWEN_MODELS, SAGE, SAGE_FILES, verify
 
 
 def _download(target: Path, source: str, digest: str) -> None:

@@ -17,8 +17,8 @@ REQUIREMENT_FILES = (
     ROOT / "src" / "agent_runtime" / "requirements.txt",
     ROOT / "src" / "connectors" / "requirements.txt",
     ROOT / "src" / "admin" / "document_processing" / "requirements.txt",
-    ROOT / "src" / "admin" / "document_processing" / "ocr-requirements.txt",
-    ROOT / "src" / "admin" / "document_processing" / "correction-requirements.txt",
+    ROOT / "src" / "admin" / "document_processing" / "ocr" / "requirements.txt",
+    ROOT / "src" / "admin" / "document_processing" / "correction" / "requirements.txt",
 )
 
 

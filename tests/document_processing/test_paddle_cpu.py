@@ -5,8 +5,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from src.admin.document_processing.ocr_models import MODELS
-from src.admin.document_processing.paddle_cpu import PaddleCPU, _ctc, _regions
+from src.admin.document_processing.ocr.models import MODELS
+from src.admin.document_processing.ocr.paddle_cpu import PaddleCPU, _ctc, _regions
 
 
 def test_ctc() -> None:

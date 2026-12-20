@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from src.admin.document_processing.poi import bundle_path, extract
+from src.admin.document_processing.extractors.poi import bundle_path, extract
 
 
 def test_missing_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -70,7 +70,7 @@ class Examples {
 @pytest.mark.parametrize("fmt", ["xls", "ppt", "xlsx", "pptx", "docx"])
 def test_poi_reader(samples: Path, fmt: str) -> None:
     """Проверяет текст, адрес и сохранение пустой первой колонки."""
-    from src.admin.document_processing.reader import extract_file
+    from src.admin.document_processing.pipeline.runner import extract_file
 
     path = samples / f"test.{fmt}"
     blocks = list(extract(path, fmt))

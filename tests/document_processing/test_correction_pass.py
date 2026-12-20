@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from src.admin.document_processing import extract_file, read_artifact
-from src.admin.document_processing.presentation import present
+from src.admin.document_processing.artifacts.presentation import present
 
 
 def _run(path: Path):
@@ -60,7 +60,7 @@ def test_table(tmp_path: Path):
 @pytest.mark.skipif(os.name != "posix", reason="Права POSIX")
 def test_shared_checkpoint(tmp_path: Path):
     """Отклоняет чужую область хранения без изменения её прав."""
-    from src.admin.document_processing.correction_pass import private_path
+    from src.admin.document_processing.correction.runner import private_path
 
     folder = tmp_path / "shared"
     folder.mkdir()
@@ -74,7 +74,7 @@ def test_offline():
     """Проверяет запрет создания сетевых сокетов и разрешения адресов в отдельном процессе."""
     code = """
 import os, socket
-from src.admin.document_processing.offline import offline
+from src.admin.document_processing.pipeline.offline import offline
 offline()
 assert os.environ["HF_HUB_OFFLINE"] == "1"
 for call in [socket.socket, lambda: socket.getaddrinfo("localhost", 80)]:

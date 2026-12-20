@@ -120,7 +120,7 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
     from src.admin.servers.shared.documents.store import DocumentStore
     from src.admin.servers.shared.documents.uploads import materialize
     from src.admin.document_processing import Block, Document, Page, Result, Stage, write_artifact
-    from src.admin.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION
+    from src.admin.document_processing.contracts.upload import CHUNK_SIZE, PIPELINE_VERSION
     from tests.helpers.pdf_sample import sample_pdf
 
     api = TestClient(app, base_url="https://testserver")

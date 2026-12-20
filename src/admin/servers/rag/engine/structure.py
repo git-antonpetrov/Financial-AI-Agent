@@ -9,7 +9,7 @@ import re
 from typing import BinaryIO
 
 from src.admin.document_processing import Block
-from src.admin.document_processing.presentation import present
+from src.admin.document_processing.artifacts.presentation import present
 
 from src.admin.servers.rag.engine import categories
 from src.admin.servers.shared.documents.registry import index_text

@@ -9,10 +9,10 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from uuid import UUID, uuid5
 
 from src.admin.document_processing import Result, extract_file, read_artifact
-from src.admin.document_processing.correction_models import QWEN_MODELS, SAGE_FILES, verify
-from src.admin.document_processing.correction_pass import private_path
-from src.admin.document_processing.ocr_models import verify_models
-from src.admin.document_processing.poi import bundle_path
+from src.admin.document_processing.correction.models import QWEN_MODELS, SAGE_FILES, verify
+from src.admin.document_processing.correction.runner import private_path
+from src.admin.document_processing.extractors.poi import bundle_path
+from src.admin.document_processing.ocr.models import verify_models
 
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.documents.uploads import materialize

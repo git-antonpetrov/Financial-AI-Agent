@@ -3,13 +3,20 @@
 import pytest
 from pydantic import ValidationError
 
-from src.admin.document_processing.contracts import Block, Document, Page, Result, Stage
-from src.admin.document_processing.correction import Correction
-from src.admin.document_processing.layout import BoundingBox
-from src.admin.document_processing.ocr import Retry
-from src.admin.document_processing.pdf import ProblemArea
-from src.admin.document_processing.preprocessing import Preparation
-from src.admin.document_processing.tables import Cell, Table
+from src.admin.document_processing.contracts import (
+    Block,
+    BoundingBox,
+    Cell,
+    Correction,
+    Document,
+    Page,
+    Preparation,
+    ProblemArea,
+    Result,
+    Retry,
+    Stage,
+    Table,
+)
 
 
 def test_page_regions_round_trip() -> None:

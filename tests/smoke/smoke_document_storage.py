@@ -197,7 +197,7 @@ def run(
         assert stored.read() == original
 
     import json
-    from src.admin.document_processing.tables import Cell, Table
+    from src.admin.document_processing.contracts import Cell, Table
 
     grid = Table(
         rows=2,

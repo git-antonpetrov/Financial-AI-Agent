@@ -13,9 +13,9 @@ from minio.error import S3Error
 from minio.sse import SseCustomerKey, SseS3
 
 from src.admin.document_processing import Block, Document, Result, read_artifact, source_sha256
-from src.admin.document_processing.correction_guard import allowed, ambiguous, normalize
-from src.admin.document_processing.ocr import MIN_CONFIDENCE
-from src.admin.document_processing.presentation import present
+from src.admin.document_processing.artifacts.presentation import present
+from src.admin.document_processing.contracts import MIN_CONFIDENCE
+from src.admin.document_processing.correction.guard import allowed, ambiguous, normalize
 
 from src.admin.servers.rag.workers.shared.pdf_publication import verify_pdf
 from src.admin.servers.shared.documents.registry import Artifact, Registry, Revision

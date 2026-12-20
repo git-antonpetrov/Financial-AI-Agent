@@ -12,7 +12,7 @@ from psycopg2.extensions import connection as Connection
 from psycopg2.extras import DictCursor, DictRow
 
 from src.admin.document_processing import Document
-from src.admin.document_processing.upload import CHUNK_SIZE, Manifest, Receipt, Request
+from src.admin.document_processing.contracts.upload import CHUNK_SIZE, Manifest, Receipt, Request
 
 from src.admin.servers.shared.documents.registry import DocumentConflict
 from src.admin.servers.shared.documents.store import DocumentStore

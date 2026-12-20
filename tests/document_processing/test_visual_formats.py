@@ -7,7 +7,7 @@ from PIL import Image
 import pytest
 
 from src.admin.document_processing import extract_file, read_artifact
-from src.admin.document_processing import visual_formats as visual
+from src.admin.document_processing.extractors import visual
 
 
 def _read(path: Path):

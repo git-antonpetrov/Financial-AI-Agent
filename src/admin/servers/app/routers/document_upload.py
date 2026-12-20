@@ -11,7 +11,7 @@ import psycopg2
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from src.admin.document_processing.upload import (
+from src.admin.document_processing.contracts.upload import (
     MAX_BODY,
     SIGNATURE_PREFIX,
     UPLOAD_PATH,

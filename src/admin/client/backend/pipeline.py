@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 
 if TYPE_CHECKING:
-    from src.admin.document_processing.upload import Receipt
+    from src.admin.document_processing.contracts.upload import Receipt
 
 try:
     from src.admin.client.backend.core.crypto.windows_enrollment import get_active_windows_identity

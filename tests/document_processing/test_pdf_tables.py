@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pymupdf
 
-from src.admin.document_processing.visual_formats import extract
+from src.admin.document_processing.extractors.visual import extract
 
 
 def test_merged_headers(tmp_path: Path) -> None:

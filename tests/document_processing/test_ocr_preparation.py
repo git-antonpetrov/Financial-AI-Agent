@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from src.admin.document_processing.ocr_preparation import prepare
+from src.admin.document_processing.ocr.preparation import prepare
 
 
 def test_blank() -> None:

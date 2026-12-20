@@ -27,7 +27,7 @@ def test_worker_environment() -> None:
         [
             sys.executable,
             "-c",
-            "import os; from src.admin.document_processing.offline import offline; offline(); "
+            "import os; from src.admin.document_processing.pipeline.offline import offline; offline(); "
             "assert os.environ['DOCUMENT_POI_HOME'] == 'fixture'; "
             "assert not {'POSTGRES_PASSWORD', 'DATA_ENCRYPTION_KEY', 'REDIS_PASSWORD'}.intersection(os.environ)",
         ],

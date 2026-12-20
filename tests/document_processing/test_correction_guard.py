@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.admin.document_processing.correction_guard import allowed, ambiguous, normalize, suggestions
+from src.admin.document_processing.correction.guard import allowed, ambiguous, normalize, suggestions
 
 
 def test_normalization():

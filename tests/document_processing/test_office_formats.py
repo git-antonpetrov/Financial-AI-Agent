@@ -12,8 +12,8 @@ from PIL import Image
 from pptx import Presentation
 import pytest
 
-from src.admin.document_processing.office import FormatLimit, extract
 from src.admin.document_processing import extract_file, read_artifact
+from src.admin.document_processing.extractors.office import FormatLimit, extract
 
 
 def _image() -> BytesIO:

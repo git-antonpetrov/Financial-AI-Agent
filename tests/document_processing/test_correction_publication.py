@@ -8,7 +8,7 @@ import pytest
 
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
-from src.admin.document_processing.correction import Correction
+from src.admin.document_processing.contracts import Correction
 
 
 def _validate(block: Block, *, status: str = "completed") -> Document:

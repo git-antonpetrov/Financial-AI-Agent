@@ -142,7 +142,7 @@ def test_timeout_refreshes_descendants(tmp_path: Path, monkeypatch: pytest.Monke
 
     import psutil
 
-    from src.admin.document_processing import reader
+    from src.admin.document_processing.pipeline import runner as reader
 
     context, parser, jvm = Mock(), Mock(), Mock()
     child = context.Process.return_value

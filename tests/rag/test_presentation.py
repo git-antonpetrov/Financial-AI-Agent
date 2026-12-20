@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from src.admin.document_processing import Block, extract_file, read_artifact
-from src.admin.document_processing.presentation import present
-from src.admin.document_processing.tables import Cell, Table
+from src.admin.document_processing.artifacts.presentation import present
+from src.admin.document_processing.contracts import Cell, Table
 
 
 def _view(*blocks):
