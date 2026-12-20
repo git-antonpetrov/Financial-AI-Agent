@@ -73,8 +73,9 @@ _MODULES = frozenset((
     "routing.py",
     "middleware.py",
     "connection.py",
-    # Модули проекта без цифр в имени
+    # Разрешённые модули проекта
     "admin_device_renewal.py",
+    "agent_requests.py",
     "analytics.py",
     "app.py",
     "asyncpg_ssl.py",
@@ -98,6 +99,7 @@ _MODULES = frozenset((
     "classifier.py",
     "client.py",
     "compiler.py",
+    "config.py",
     "connections.py",
     "connector.py",
     "connector_wire.py",
@@ -120,10 +122,12 @@ _MODULES = frozenset((
     "document_registry.py",
     "document_slots.py",
     "document_upload.py",
+    "documents_tools.py",
     "domain_validation.py",
     "drivers.py",
     "dynamic.py",
     "egress.py",
+    "encryption.py",
     "engine.py",
     "errors.py",
     "evidence.py",
@@ -149,6 +153,7 @@ _MODULES = frozenset((
     "log_details.py",
     "main.py",
     "models.py",
+    "mtls.py",
     "network_catalog.py",
     "normalizer.py",
     "passphrase_vault.py",
@@ -183,6 +188,7 @@ _MODULES = frozenset((
     "server.py",
     "service.py",
     "service_auth.py",
+    "signatures.py",
     "signer.py",
     "snapshot.py",
     "software_bridge.py",
@@ -192,7 +198,9 @@ _MODULES = frozenset((
     "supervisor.py",
     "thread_lock.py",
     "tools.py",
+    "totp.py",
     "transport.py",
+    "two_factor.py",
     "uploads.py",
     "validator.py",
     "validators.py",
@@ -204,6 +212,7 @@ _MODULES = frozenset((
     "wiring.py",
     "worker.py",
     "worker_store.py",
+    "x509.py",
     "zeroize.py",
 ))
 _EXCEPTIONS = (
@@ -340,13 +349,13 @@ _FIXED = frozenset((
     "PostgreSQL LOG",
     *(f"{method} {route}" for method in _METHODS for route in (*_ROUTES, "[path omitted]")),
 ))
-_FRAME = re.compile(r"File ([a-z_]+\.py), line ([1-9][0-9]{0,4})")
+_FRAME = re.compile(r"File ([a-z][a-z0-9_]*\.py), line ([1-9][0-9]{0,4})")
 _ACCESS_RE = re.compile(r'"([A-Z]+) (\S+) HTTP/[0-9.]+" ([1-5]\d\d)\b')
 _PG_LEVEL_RE = re.compile(r"\b(FATAL|PANIC|ERROR|WARNING|LOG):")
 _HAPROXY_DNS_RE = re.compile(r"(?:ip changed|changed its ip) from \S+ to \S+ by \S+/dns")
 _HAPROXY_STATE_RE = re.compile(r"server \S+ is (up|down)\b")
 _TRACEBACK_ANY_FRAME_RE = re.compile(r'\bFile "[^"\r\n]*", line [0-9]+\b')
-_TRACEBACK_FRAME_RE = re.compile(r'File "(?:[^"\r\n]*[\\/])?([a-z_]+\.py)", line ([1-9][0-9]{0,4})\b')
+_TRACEBACK_FRAME_RE = re.compile(r'File "(?:[^"\r\n]*[\\/])?([a-z][a-z0-9_]*\.py)", line ([1-9][0-9]{0,4})\b')
 _EXCEPTION_PATTERNS = tuple((name, re.compile(rf"\b{re.escape(name)}(?::|$)")) for name in _EXCEPTIONS)
 
 

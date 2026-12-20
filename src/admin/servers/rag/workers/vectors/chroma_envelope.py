@@ -8,7 +8,6 @@
 """
 
 import base64
-import hashlib
 import os
 from typing import Any
 
@@ -82,13 +81,10 @@ def resolve_encryption_key(key: bytes | str | None = None) -> bytes:
         if len(encoded) == 32:
             return encoded
         # 4. Деривация через derive_key / SHA-256
-        try:
-            from src.admin.servers.app.security import derive_key
+        from src.admin.servers.shared.security.encryption import derive_key
 
-            derivation_method = os.getenv("KEY_DERIVATION_METHOD", "sha256").lower()
-            return derive_key(encoded, method=derivation_method)
-        except Exception:
-            return hashlib.sha256(encoded).digest()
+        derivation_method = os.getenv("KEY_DERIVATION_METHOD", "sha256").lower()
+        return derive_key(encoded, method=derivation_method)
 
     raise TypeError(f"Неподдерживаемый тип ключа шифрования: {type(key).__name__}")
 

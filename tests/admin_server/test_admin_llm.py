@@ -39,8 +39,9 @@ def test_rag_handlers_request_structured_response(
 ) -> None:
     """Передаёт нативные параметры Gemini 4 и сохраняет контракт прежних моделей."""
     server = import_module("src.admin.servers.app.app")
-    monkeypatch.setattr(server, "RAG_DATA_MODEL_NAME", model)
-    monkeypatch.setattr(server, "RAG_DATA_REASONING_EFFORT", "low")
+    documents_tools = import_module("src.admin.servers.app.routers.documents_tools")
+    monkeypatch.setattr(documents_tools, "RAG_DATA_MODEL_NAME", model)
+    monkeypatch.setattr(documents_tools, "RAG_DATA_REASONING_EFFORT", "low")
     request_schema = getattr(server.schemas, f"{schema_name}Request")
     response_schema = getattr(server.schemas, f"{schema_name}Response")
     reply = SimpleNamespace(message=SimpleNamespace(content=json.dumps(response_data)))
@@ -75,11 +76,12 @@ def test_rag_hydrogen_sends_native_vertex_generation_config(monkeypatch: pytest.
     from src.common.llm import LLMClient
 
     server = import_module("src.admin.servers.app.app")
+    documents_tools = import_module("src.admin.servers.app.routers.documents_tools")
     project = "rag-chat-contract-test"
     credentials = MagicMock(token="test-adc-token", expired=False)
     monkeypatch.setattr(google.auth, "default", lambda scopes: (credentials, project))
-    monkeypatch.setattr(server, "RAG_DATA_MODEL_NAME", "vertex_ai/gemini-4-hydrogen")
-    monkeypatch.setattr(server, "RAG_DATA_REASONING_EFFORT", "low")
+    monkeypatch.setattr(documents_tools, "RAG_DATA_MODEL_NAME", "vertex_ai/gemini-4-hydrogen")
+    monkeypatch.setattr(documents_tools, "RAG_DATA_REASONING_EFFORT", "low")
     monkeypatch.setattr(server, "default_llm_client", LLMClient(vertex_project=project, max_retries=0))
     response_data = {"system_name": "fz_1_01012026", "short_name": "fz_1"}
     captured: list[httpx.Request] = []

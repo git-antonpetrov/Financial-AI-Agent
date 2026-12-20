@@ -7,7 +7,6 @@
 - Эндпоинты /api/auth/2fa/status и /api/auth/2fa/setup.
 """
 
-import os
 import sys
 import time
 import pytest
@@ -185,8 +184,8 @@ def test_pure_python_fallback_verification(monkeypatch):
     totp = pyotp.TOTP(secret)
     code = totp.now()
 
-    # Временно скрываем pyotp в security
-    monkeypatch.setattr(security, "pyotp", None)
+    # Временно скрываем pyotp в модуле TOTP
+    monkeypatch.setattr("src.admin.servers.app.security.totp.pyotp", None)
 
     # Верификация должна успешно отработать через стандартный алгоритм HMAC-SHA1
     assert verify_totp_code(secret, code) is True
@@ -497,8 +496,8 @@ def test_operator_and_auditor_2fa_recovery_with_setup_token_and_rate_limit(
     monkeypatch.setattr(settings, f"{username.upper()}_PASSWORD_HASH", get_password_hash(test_password))
     monkeypatch.setattr(settings, "REQUIRE_2FA", True)
     monkeypatch.setenv("ADMIN_SETUP_TOKEN", "recovery-setup-token-777")
-    monkeypatch.setattr(server, "_in_memory_login_failures", {})
-    monkeypatch.setattr(server, "_in_memory_rate_limits", {})
+    monkeypatch.setattr("src.admin.servers.app.routers.auth._in_memory_login_failures", {})
+    monkeypatch.setattr("src.admin.servers.app.routers.auth._in_memory_rate_limits", {})
 
     stored_settings: dict[str, str] = {}
     old_secret = generate_totp_secret()
