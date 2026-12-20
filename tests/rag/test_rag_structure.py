@@ -5,7 +5,7 @@ from io import BytesIO
 
 import pytest
 
-from src.admin.server.core.structure import Chunk, build, markdown
+from src.admin.servers.rag.engine.structure import Chunk, build, markdown
 from src.admin.document_processing import Block
 from src.admin.document_processing.tables import Cell, Table
 

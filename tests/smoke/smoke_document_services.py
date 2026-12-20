@@ -1,7 +1,7 @@
 """Проверяет реестр с PostgreSQL, MinIO и ChromaDB в одноразовой внутренней сети.
 
 Сборка тестового клиента использует образ воркера и команду
-docker build -t faa-document-check:local -f src/admin/server/vectors/Dockerfile .
+docker build -t faa-document-check:local -f src/admin/servers/rag/workers/vectors/Dockerfile .
 Сами проверки выполняет команда python tests/smoke/smoke_document_services.py.
 """
 
@@ -163,7 +163,7 @@ def document_services(*, with_chroma: bool) -> Iterator[tuple[list[str], dict[st
 def main() -> None:
     """Проверяет постоянное хранение и индексацию на одноразовом стенде."""
     with document_services(with_chroma=True) as (args, env):
-        args.extend(["-v", f"{ROOT / 'src' / 'admin' / 'server'}:/check/src/admin/server:ro"])
+        args.extend(["-v", f"{ROOT / 'src' / 'admin' / 'servers'}:/check/src/admin/servers:ro"])
         subprocess.run(
             [
                 *args,

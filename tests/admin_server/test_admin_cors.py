@@ -14,29 +14,23 @@ from fastapi.testclient import TestClient
 
 @contextmanager
 def _reimported_admin_server() -> Iterator[Any]:
-    """Временно переимпортирует ``src.admin.server.fastapi.server`` и восстанавливает ссылки."""
-    module_name = "src.admin.server.fastapi.server"
-    package_name = "src.admin.server.fastapi"
+    """Временно переимпортирует ``src.admin.servers.app.app`` и восстанавливает ссылки."""
+    module_name = "src.admin.servers.app.app"
+    package_name = "src.admin.servers.app"
     sentinel = object()
 
     saved_pkg_mod = sys.modules.get(module_name, sentinel)
-    saved_plain_mod = sys.modules.get("server", sentinel)
     package_obj = sys.modules.get(package_name)
-    saved_pkg_attr = getattr(package_obj, "server", sentinel) if package_obj is not None else sentinel
+    saved_pkg_attr = getattr(package_obj, "app", sentinel) if package_obj is not None else sentinel
     saved_overrides = (
         dict(saved_pkg_mod.app.dependency_overrides)
         if saved_pkg_mod is not sentinel and hasattr(saved_pkg_mod, "app")
         else None
     )
-    saved_plain_overrides = (
-        dict(saved_plain_mod.app.dependency_overrides)
-        if saved_plain_mod is not sentinel and hasattr(saved_plain_mod, "app")
-        else None
-    )
 
     sys.modules.pop(module_name, None)
-    if package_obj is not None and hasattr(package_obj, "server"):
-        delattr(package_obj, "server")
+    if package_obj is not None and hasattr(package_obj, "app"):
+        delattr(package_obj, "app")
 
     try:
         reloaded = importlib.import_module(module_name)
@@ -53,22 +47,15 @@ def _reimported_admin_server() -> Iterator[Any]:
             package_obj = sys.modules.get(package_name)
         if package_obj is not None:
             if saved_pkg_attr is sentinel:
-                if hasattr(package_obj, "server"):
-                    delattr(package_obj, "server")
+                if hasattr(package_obj, "app"):
+                    delattr(package_obj, "app")
             else:
-                setattr(package_obj, "server", saved_pkg_attr)
-
-        if saved_plain_mod is sentinel:
-            sys.modules.pop("server", None)
-        else:
-            sys.modules["server"] = saved_plain_mod
-            if saved_plain_overrides is not None and hasattr(saved_plain_mod, "app"):
-                saved_plain_mod.app.dependency_overrides = saved_plain_overrides
+                setattr(package_obj, "app", saved_pkg_attr)
 
 
 def test_build_cors_allowed_origins_defaults_when_unset_and_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет сборку CORS-ориджинов по умолчанию при отсутствующих и пустых переменных."""
-    from src.admin.server.fastapi.server import (
+    from src.admin.servers.app.app import (
         ADMIN_WEBVIEW_ORIGINS,
         DEFAULT_ADMIN_DOMAIN,
         DEFAULT_ADMIN_LOCAL_DOMAIN,
@@ -97,7 +84,7 @@ def test_build_cors_allowed_origins_custom_domains_and_deduplication(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Проверяет подстановку кастомных доменов и дедупликацию при их совпадении."""
-    from src.admin.server.fastapi.server import ADMIN_WEBVIEW_ORIGINS, build_cors_allowed_origins
+    from src.admin.servers.app.app import ADMIN_WEBVIEW_ORIGINS, build_cors_allowed_origins
 
     monkeypatch.setenv("ADMIN_DOMAIN", " Admin.Finance-AI.Site ")
     monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "local.finance-ai.site")
@@ -118,7 +105,7 @@ def test_build_cors_allowed_origins_custom_domains_and_deduplication(
 
 def test_build_cors_allowed_origins_merges_valid_extra_origins(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет добавление валидных CORS_ALLOWED_ORIGINS без потери WebView и доменов админки."""
-    from src.admin.server.fastapi.server import ADMIN_WEBVIEW_ORIGINS, build_cors_allowed_origins
+    from src.admin.servers.app.app import ADMIN_WEBVIEW_ORIGINS, build_cors_allowed_origins
 
     monkeypatch.setenv("ADMIN_DOMAIN", "admin.finance-ai.site")
     monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "local.finance-ai.site")
@@ -151,7 +138,7 @@ def test_build_cors_allowed_origins_merges_valid_extra_origins(monkeypatch: pyte
 
 def test_cors_default_ports_match_serialized_browser_origins(monkeypatch: pytest.MonkeyPatch) -> None:
     """Удаляет стандартные порты у DNS, IPv4 и IPv6 и сохраняет нестандартные порты."""
-    from src.admin.server.fastapi.server import build_cors_allowed_origins
+    from src.admin.servers.app.app import build_cors_allowed_origins
 
     monkeypatch.setenv("ADMIN_DOMAIN", "admin.finance-ai.site")
     monkeypatch.delenv("ADMIN_LOCAL_DOMAIN", raising=False)
@@ -195,7 +182,7 @@ def test_build_cors_allowed_origins_rejects_invalid_admin_domain(
     invalid_domain: str,
 ) -> None:
     """Проверяет отклонение невалидного ADMIN_DOMAIN через ValueError."""
-    from src.admin.server.fastapi.server import build_cors_allowed_origins
+    from src.admin.servers.app.app import build_cors_allowed_origins
 
     monkeypatch.setenv("ADMIN_DOMAIN", invalid_domain)
     monkeypatch.delenv("ADMIN_LOCAL_DOMAIN", raising=False)
@@ -223,7 +210,7 @@ def test_build_cors_allowed_origins_rejects_invalid_local_admin_domain(
     invalid_local_domain: str,
 ) -> None:
     """Проверяет отклонение невалидного ADMIN_LOCAL_DOMAIN через ValueError."""
-    from src.admin.server.fastapi.server import build_cors_allowed_origins
+    from src.admin.servers.app.app import build_cors_allowed_origins
 
     monkeypatch.delenv("ADMIN_DOMAIN", raising=False)
     monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", invalid_local_domain)
@@ -264,7 +251,7 @@ def test_build_cors_allowed_origins_rejects_unsafe_extra_origins(
     unsafe_origin: str,
 ) -> None:
     """Проверяет отклонение wildcard, путей, параметров и небезопасных схем в CORS_ALLOWED_ORIGINS."""
-    from src.admin.server.fastapi.server import build_cors_allowed_origins
+    from src.admin.servers.app.app import build_cors_allowed_origins
 
     monkeypatch.delenv("ADMIN_DOMAIN", raising=False)
     monkeypatch.delenv("ADMIN_LOCAL_DOMAIN", raising=False)

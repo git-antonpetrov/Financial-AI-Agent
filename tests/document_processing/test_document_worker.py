@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from src.admin.server.document_worker import _headroom
+from src.admin.servers.rag.workers.documents.worker import _headroom
 
 
 def test_memory_budget(tmp_path: Path) -> None:

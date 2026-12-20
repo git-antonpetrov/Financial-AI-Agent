@@ -17,8 +17,8 @@ _DOCUMENT = "Памятка. Правило opalquartz действует по �
 _SEED_DOCUMENT = """
 import hashlib, os, sys, psycopg2
 from uuid import uuid4
-from core.legal import stage
-from core.registry import Artifact, Registry
+from src.admin.servers.shared.legal.validity import stage
+from src.admin.servers.shared.documents.registry import Artifact, Registry
 from src.admin.document_processing import Block, Result, Stage
 
 doc, revision = sys.argv[1:]
@@ -28,7 +28,7 @@ db = psycopg2.connect(host=os.environ["DB_HOST"], dbname=os.environ["POSTGRES_DB
                       user=os.environ["POSTGRES_USER"], password=os.environ["POSTGRES_PASSWORD"],
                       sslmode="verify-full", sslrootcert="/certs/ca.crt")
 if os.environ["POSTGRES_USER"] == "admin_app":
-    from security import resolve_encryption_key
+    from src.admin.servers.app.security import resolve_encryption_key
     registry = Registry(db, resolve_encryption_key())
     rid, digest = str(uuid4()), hashlib.sha256(content).hexdigest()
     registry.create_revision(doc, revision, digest, "guide.txt", "txt", f"v2/{doc}/original/{digest}", len(content))
@@ -38,7 +38,7 @@ if os.environ["POSTGRES_USER"] == "admin_app":
     ]
     registry.save_result(revision, rid, artifacts, [block], Result(stages=(Stage(name="extract", status="completed"),)))
 else:
-    from chroma_envelope import resolve_encryption_key
+    from src.admin.servers.rag.workers.vectors.chroma_envelope import resolve_encryption_key
     registry = Registry(db, resolve_encryption_key(os.environ["DATA_ENCRYPTION_KEY"]))
     generation, _ = registry.start_index(revision)
     stage(registry, generation, [block])
@@ -116,8 +116,8 @@ def _check_missing_document(stack: CoreStack, api: _ComposeClient) -> None:
     query = """
 import asyncio, json
 from sqlalchemy import select
-from db.database import async_session, engine
-from db.models import AgentRequest
+from src.admin.servers.app.db.database import async_session, engine
+from src.admin.servers.app.db.models import AgentRequest
 
 async def read_requests():
     '''Считывает только реквизиты заявок из одноразовой базы.'''

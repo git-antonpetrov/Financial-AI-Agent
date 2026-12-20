@@ -16,18 +16,18 @@ for mod in ["redis", "psycopg2", "psycopg2.pool"]:
 
 os.environ["POSTGRES_PASSWORD"] = "test"
 
-sys.path.insert(0, os.path.abspath("."))
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/vectors"))
-
-from src.admin.server.vectors.vector_worker import extract_metadata_from_markdown, sanitize_chroma_metadata, process_task
+from src.admin.servers.rag.workers.vectors.worker import (
+    extract_metadata_from_markdown,
+    process_task,
+    sanitize_chroma_metadata,
+)
 import datetime
 import json
 
 
 def test_worker_uses_dedicated_redis_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет обязательность пароля и запрет подключения от имени пользователя default."""
-    from src.admin.server.vectors import vector_worker as worker
+    from src.admin.servers.rag.workers.vectors import worker
 
     connect = MagicMock()
     monkeypatch.setattr(worker, "open_redis_or_none", connect)
@@ -108,7 +108,7 @@ def test_sanitize_chroma_metadata():
 
 def test_process_task_preserves_minio_file_on_error(monkeypatch):
     """Проверяет сохранение файла в MinIO при возникновении ошибки обработки."""
-    from src.admin.server.vectors import vector_worker
+    from src.admin.servers.rag.workers.vectors import worker as vector_worker
 
     mock_client = MagicMock()
     monkeypatch.setattr(vector_worker, "minio_client", mock_client)
@@ -133,7 +133,7 @@ def test_process_task_preserves_minio_file_on_error(monkeypatch):
 
 def test_process_task_deletes_minio_file_on_success(monkeypatch):
     """Проверяет удаление файла из MinIO после успешного выполнения задачи."""
-    from src.admin.server.vectors import vector_worker
+    from src.admin.servers.rag.workers.vectors import worker as vector_worker
 
     mock_client = MagicMock()
     monkeypatch.setattr(vector_worker, "minio_client", mock_client)
@@ -158,7 +158,7 @@ def test_process_task_deletes_minio_file_on_success(monkeypatch):
 
 def test_progress_heartbeat(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет путь метки здоровья и обработку отказа tmpfs без потери задания."""
-    from src.admin.server.vectors import vector_worker as worker
+    from src.admin.servers.rag.workers.vectors import worker
 
     path = MagicMock()
     monkeypatch.setattr(worker, "Path", path)

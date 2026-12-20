@@ -14,7 +14,7 @@
 
 | Область | Ответственность |
 | --- | --- |
-| `src/admin/server` | Административный API, аутентификация, RBAC, аудит и индексирование RAG |
+| `src/admin/servers` | Административный API, аутентификация, RBAC, аудит и индексирование RAG |
 | `src/admin/client` | WPF на .NET 10 и локальный Python sidecar |
 | `src/admin/document_processing` | Извлечение текста, OCR, локальная коррекция и управление пакетами моделей |
 | `src/agent_runtime` | Supervisor, privacy, состояние, доменные модули и подписанный API |

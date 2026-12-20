@@ -14,10 +14,7 @@ except ImportError:
     from core.crypto.windows_enrollment import get_active_windows_identity
     from core.crypto.windows_mtls import WindowsMtlsSession
 
-try:
-    from src.common.logging import log_info, log_warning
-except ImportError:
-    from core.utils.console_logger import log_info, log_warning
+from src.common.logging import log_info, log_warning
 
 try:
     from src.admin.client.backend.core.crypto import (

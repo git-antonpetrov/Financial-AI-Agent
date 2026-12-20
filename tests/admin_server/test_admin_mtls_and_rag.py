@@ -28,30 +28,27 @@ for mod in ["redis", "psycopg2", "psycopg2.pool"]:
         except ImportError:
             sys.modules[mod] = MagicMock()
 
-# Настройка путей
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-
-from security import (
-    settings,
-    verify_mtls_client_identity,
-    revoke_certificate_in_redis,
-    is_certificate_revoked_in_redis,
-    record_admin_nonce_if_new,
+from src.admin.servers.app import app as server
+from src.admin.servers.app.app import app
+from src.admin.servers.app.db import models
+from src.admin.servers.app.db.database import get_db
+from src.admin.servers.app.security import (
+    _revoked_certs_memory,
     clear_admin_nonces_cache,
     compute_rag_canonical_digest,
-    verify_digital_signature,
-    sign_server_receipt,
-    _revoked_certs_memory,
-    set_trusted_root_ca,
+    is_certificate_revoked_in_redis,
+    record_admin_nonce_if_new,
     reset_trusted_root_ca,
+    revoke_certificate_in_redis,
+    set_trusted_root_ca,
+    settings,
+    sign_server_receipt,
+    verify_digital_signature,
+    verify_mtls_client_identity,
 )
-from server import app
-import server
+
 server.minio_client = MagicMock()
 server.minio_client.bucket_exists.return_value = True
-from db import models
-from db.database import get_db
 
 
 # --- Хелперы для генерации тестовых ключей и сертификатов ---
@@ -307,7 +304,7 @@ class MockDbSession:
 def mock_db_session(monkeypatch):
     """Создает сессию базы данных в памяти и изолирует MinIO для тестов."""
     try:
-        import routers.rag_documents as rag_docs
+        from src.admin.servers.app.routers import rag_documents as rag_docs
         mock_minio = MagicMock()
         mock_minio.bucket_exists.return_value = True
         from tests.helpers.memory_redis import MemoryRedis
@@ -836,8 +833,8 @@ def test_rag_documents_size_limit_unavailable_stores_and_serial_matching(
 ):
     """Отклоняет > 1 MiB (413), недоступные Redis/подпись квитанции (503) с откатом БД и hex-serial."""
     import re
-    import routers.rag_documents as rag_docs
-    import security
+    from src.admin.servers.app import security
+    from src.admin.servers.app.routers import rag_documents as rag_docs
     from sqlalchemy import create_engine, event, select as sa_select
     from sqlalchemy.orm import Session, sessionmaker
     from sqlalchemy.pool import StaticPool
@@ -951,7 +948,7 @@ def test_rag_documents_size_limit_unavailable_stores_and_serial_matching(
         app.dependency_overrides.pop(get_db, None)
 
     # 4. Сбой lpush при удалении откатывает статус документа в БД обратно из repealed и возвращает 503
-    from db.database import Base as AdminBase
+    from src.admin.servers.app.db.database import Base as AdminBase
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
 

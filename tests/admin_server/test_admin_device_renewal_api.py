@@ -22,14 +22,12 @@ import pytest
 from tests.helpers.memory_redis import MemoryRedis
 
 
-_ADMIN_SERVER_DIR = Path(__file__).resolve().parents[2] / "src" / "admin" / "server"
-for _path in (str(_ADMIN_SERVER_DIR), str(_ADMIN_SERVER_DIR / "fastapi")):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
-renewal = import_module("admin_device_renewal")
-security = import_module("security")
-server = import_module("server")
-_authorize_rag_write_certificate = import_module("routers.rag_documents")._authorize_rag_write_certificate
+renewal = import_module("src.admin.servers.app.device_renewal")
+security = import_module("src.admin.servers.app.security")
+server = import_module("src.admin.servers.app.app")
+_authorize_rag_write_certificate = import_module(
+    "src.admin.servers.app.routers.rag_documents"
+)._authorize_rag_write_certificate
 
 
 _ENDPOINT = "/api/auth/device-certificate/renew"

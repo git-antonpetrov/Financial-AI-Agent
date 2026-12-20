@@ -20,18 +20,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
 
-# Защита от затенения пакета fastapi локальной папкой src/admin/server/fastapi
-repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-admin_server_path = os.path.abspath(os.path.join(repo_root, "src", "admin", "server"))
-while admin_server_path in sys.path:
-    sys.path.remove(admin_server_path)
-if (
-    "fastapi" in sys.modules
-    and getattr(sys.modules["fastapi"], "__file__", "")
-    and os.path.abspath(sys.modules["fastapi"].__file__).startswith(admin_server_path)
-):
-    del sys.modules["fastapi"]
-
 from fastapi.testclient import TestClient
 
 # Моки внешних сервисов при автономном тестировании
@@ -46,7 +34,6 @@ if repo_root not in sys.path:
 
 for p in [
     os.path.join(repo_root, "src", "pki"),
-    os.path.join(repo_root, "src", "admin", "server", "fastapi"),
     os.path.join(repo_root, "src", "admin", "client", "backend"),
 ]:
     if p not in sys.path:
@@ -61,7 +48,7 @@ import datetime
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
 from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
-from security import (
+from src.admin.servers.app.security import (
     settings,
     sign_server_receipt,
 )
@@ -79,9 +66,9 @@ def bind_ipc_secret(monkeypatch):
 
 @contextlib.contextmanager
 def patch_rag_external_services():
-    """Мокирует _get_external_services по всем возможным алиасам модуля в sys.modules."""
+    """Мокирует _get_external_services для модуля rag_documents."""
     patches = []
-    for mod_name in ["routers.rag_documents", "src.admin.server.fastapi.routers.rag_documents"]:
+    for mod_name in ["src.admin.servers.app.routers.rag_documents"]:
         try:
             from tests.helpers.memory_redis import MemoryRedis
 
@@ -91,10 +78,7 @@ def patch_rag_external_services():
         except Exception:
             pass
     from unittest.mock import MagicMock
-    try:
-        from db.database import get_db
-    except ImportError:
-        from src.admin.server.fastapi.db.database import get_db
+    from src.admin.servers.app.db.database import get_db
 
     class MockRemediationDbSession:
         def __init__(self):
@@ -120,7 +104,7 @@ def patch_rag_external_services():
             m.scalar_one_or_none.return_value = None
             return m
 
-    from src.admin.server.fastapi.server import app
+    from src.admin.servers.app.app import app
     app.dependency_overrides[get_db] = lambda: MockRemediationDbSession()
 
     try:
@@ -201,7 +185,7 @@ def test_server_keys_and_cert_loading_from_file_and_endpoint(pki_setup, tmp_path
         assert "BEGIN PUBLIC KEY" in settings.PUBLIC_KEY
 
     # Тестируем эндпоинт /api/auth/public-key
-    from src.admin.server.fastapi.server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
     resp = client.get("/api/auth/public-key")
     assert resp.status_code == 200
@@ -296,7 +280,7 @@ def test_vector_worker_short_name_and_metadata_fallback():
 
     # Устанавливаем POSTGRES_PASSWORD для импорта воркера
     with patch.dict(os.environ, {"POSTGRES_PASSWORD": "test_secure_postgres_pass"}):
-        from src.admin.server.vectors.vector_worker import (
+        from src.admin.servers.rag.workers.vectors.worker import (
             extract_metadata_from_markdown,
             sanitize_chroma_metadata
         )
@@ -479,8 +463,8 @@ def test_receipt_verification_intermediate_ca_and_expiration(pki_setup, tmp_path
 
 def test_rag_documents_endpoint_returns_server_cert_header_and_body(pki_setup):
     """Проверяет эндпоинт POST /api/v1/rag/documents с активным SERVER_CERT."""
-    from src.admin.server.fastapi.server import app
-    from security import set_trusted_root_ca, compute_rag_canonical_digest
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.security import set_trusted_root_ca, compute_rag_canonical_digest
     client = TestClient(app)
 
     # Устанавливаем Root CA и SERVER_CERT
@@ -534,7 +518,7 @@ def test_rag_documents_endpoint_returns_server_cert_header_and_body(pki_setup):
 
 def test_vector_worker_process_task_content_fallback():
     """Проверяет выполнение process_task с fallback на task['content'] при сбое MinIO."""
-    from src.admin.server.vectors import vector_worker
+    from src.admin.servers.rag.workers.vectors import worker as vector_worker
 
     task = {
         "agent": "bank",
@@ -577,8 +561,8 @@ def test_rag_documents_and_delete_unauthorized_role_rejected(pki_setup):
     сертификата, выданного Root CA, но с неавторизованной ролью / CN (например, guest_viewer).
     """
     from src.pki.core.ca_engine import RootCAEngine
-    from src.admin.server.fastapi.server import app
-    from security import set_trusted_root_ca, compute_rag_canonical_digest
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.security import set_trusted_root_ca, compute_rag_canonical_digest
     client = TestClient(app)
 
     set_trusted_root_ca(pki_setup["ca_pem"])
@@ -673,7 +657,7 @@ def test_rag_documents_and_delete_unauthorized_role_rejected(pki_setup):
 
 def test_vector_worker_sha256_mismatch_aborts():
     """Проверяет отклонение задачи и пометку ошибки при несовпадении 64-символьного SHA-256."""
-    from src.admin.server.vectors import vector_worker
+    from src.admin.servers.rag.workers.vectors import worker as vector_worker
 
     content = "# Важный регламент\nНормативный текст."
     hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -712,7 +696,7 @@ def test_vector_worker_sha256_mismatch_aborts():
 
 def test_encrypted_text_corrupted_payload_raises_value_error():
     """Проверяет, что EncryptedText при поврежденном шифротексте ENC1 выбрасывает ValueError."""
-    from db.custom_types import EncryptedText
+    from src.admin.servers.app.db.custom_types import EncryptedText
 
     enc_type = EncryptedText()
 
@@ -798,8 +782,8 @@ def test_rag_documents_delete_endpoint_and_x_agent_cert(pki_setup):
     2. Наличие поля document_id и deleted_targets в ответе RAGDocumentDeleteResponse;
     3. Корректную валидацию квитанции сервера клиентом (AckReceipt).
     """
-    from src.admin.server.fastapi.server import app
-    from security import set_trusted_root_ca, compute_rag_canonical_digest
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.security import set_trusted_root_ca, compute_rag_canonical_digest
     client = TestClient(app)
 
     set_trusted_root_ca(pki_setup["ca_pem"])
@@ -870,7 +854,7 @@ def test_validate_production_env_disk_file_checks(tmp_path):
     - JWT_PUBLIC_KEY_PATH несуществующий файл вызывает RuntimeError;
     - SERVER_CERT_PATH несуществующий файл вызывает RuntimeError.
     """
-    from security import Settings
+    from src.admin.servers.app.security import Settings
 
     non_existent = str(tmp_path / "definitely_does_not_exist.pem")
     test_settings = Settings()
@@ -893,7 +877,7 @@ def test_validate_production_env_disk_file_checks(tmp_path):
 
 def test_cors_middleware_allows_agent_and_enclave_headers():
     """Проверяет наличие 'x-agent-cert' и 'x-enclave-cert' в CORSMiddleware."""
-    from src.admin.server.fastapi.server import app
+    from src.admin.servers.app.app import app
 
     cors_middleware = None
     for mw in app.user_middleware:

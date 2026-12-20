@@ -23,8 +23,6 @@ for mod in ["minio", "litellm", "asyncpg", "chromadb", "psycopg2"]:
 
 # Пути
 sys.path.insert(0, os.path.abspath("src/pki"))
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
 
 from src.pki.bootstrap_pki import (
     LOCAL_ADMIN_DNS_NAME,
@@ -35,7 +33,7 @@ from src.pki.bootstrap_pki import (
 )
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
-from security import (
+from src.admin.servers.app.security import (
     verify_mtls_client_identity,
     revoke_certificate_in_redis,
     is_certificate_revoked_in_redis,
@@ -464,7 +462,7 @@ def test_certificate_revoke_fails_closed_without_redis(monkeypatch):
             return 1
 
     monkeypatch.setenv("STRICT_SECURITY", "true")
-    monkeypatch.setattr("security.redis_blacklist", None)
+    monkeypatch.setattr("src.admin.servers.app.security.redis_blacklist", None)
     with pytest.raises(HTTPException) as missing:
         revoke_certificate_in_redis(serial="5150")
     assert missing.value.status_code == 503

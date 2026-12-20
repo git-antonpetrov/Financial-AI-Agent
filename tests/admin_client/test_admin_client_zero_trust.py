@@ -18,14 +18,10 @@ from cryptography.x509.oid import NameOID
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.primitives import hashes, serialization
 
-# Настройка путей для импорта клиента и сервера
+# Настройка путей для импорта клиента
 backend_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin", "client", "backend"))
 if backend_path not in sys.path:
     sys.path.insert(0, backend_path)
-
-admin_server_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "admin", "server", "fastapi"))
-if admin_server_path not in sys.path:
-    sys.path.insert(0, admin_server_path)
 
 try:
     from src.admin.client.backend.core.crypto.canonical import compute_receipt_canonical_bytes
@@ -314,7 +310,7 @@ def test_zero_trust_client_signer_headers_generation_and_replay_protection(test_
 
 def test_zero_trust_client_signature_interoperability_with_server(test_pki_pair):
     """Проверяет, что подпись, сгенерированная клиентом, успешно валидируется функцией verify_digital_signature сервера."""
-    from security import verify_digital_signature, compute_rag_canonical_digest as server_canonical
+    from src.admin.servers.app.security import verify_digital_signature, compute_rag_canonical_digest as server_canonical
 
     signer = ZeroTrustClientSigner(
         mode="simulated_tpm",

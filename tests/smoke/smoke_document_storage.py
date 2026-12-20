@@ -14,11 +14,11 @@ from minio import Minio
 from psycopg2.errors import InsufficientPrivilege
 from psycopg2.extensions import connection
 
-from src.admin.server.core import hybrid, semantic
-from src.admin.server.core.document_store import DocumentStore
-from src.admin.server.core.legal import generations, read, search
-from src.admin.server.core.registry import Registry, StaleGenerationError
-from src.admin.server.vectors.reindex import published_collection, reindex
+from src.admin.servers.rag.engine import hybrid, semantic
+from src.admin.servers.rag.workers.vectors.reindex import published_collection, reindex
+from src.admin.servers.shared.documents.registry import Registry, StaleGenerationError
+from src.admin.servers.shared.documents.store import DocumentStore
+from src.admin.servers.shared.legal.validity import generations, read, search
 from src.admin.document_processing import Block, Document, Page, Result, Stage, write_artifact
 from tests.helpers.pdf_sample import sample_pdf
 

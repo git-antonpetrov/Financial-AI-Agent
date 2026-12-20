@@ -315,7 +315,7 @@ services:
   admin-server:
     build:
       context: .
-      dockerfile: src/admin/server/fastapi/Dockerfile
+      dockerfile: src/admin/servers/app/Dockerfile
     container_name: admin-server
     depends_on:
       root-ca:
@@ -463,7 +463,7 @@ services:
   document-worker:
     build:
       context: .
-      dockerfile: src/admin/server/documents/Dockerfile
+      dockerfile: src/admin/servers/rag/workers/documents/Dockerfile
     depends_on:
       document-storage-init:
         condition: service_completed_successfully
@@ -518,7 +518,7 @@ services:
   vector-worker:
     build:
       context: .
-      dockerfile: src/admin/server/vectors/Dockerfile
+      dockerfile: src/admin/servers/rag/workers/vectors/Dockerfile
     container_name: vector-worker
     depends_on:
       admin-server:

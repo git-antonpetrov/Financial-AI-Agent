@@ -18,10 +18,10 @@ import psycopg2
 from psycopg2 import sql
 import pytest
 
-from src.admin.server.core.document_store import DocumentStore
-from src.admin.server.core.registry import Registry
-from src.admin.server.core.uploads import UploadConflict, UploadNotFound, UploadQueue, materialize
-from src.admin.server.core.document_slots import Job, candidate, claim, finish
+from src.admin.servers.shared.documents.store import DocumentStore
+from src.admin.servers.shared.documents.registry import Registry
+from src.admin.servers.shared.documents.uploads import UploadConflict, UploadNotFound, UploadQueue, materialize
+from src.admin.servers.rag.workers.shared.document_slots import Job, candidate, claim, finish
 from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
 from src.admin.document_processing.upload import CHUNK_SIZE, PIPELINE_VERSION, Manifest, Request
 from tests.document_processing.test_document_registry import registries, registry_sessions  # noqa: F401

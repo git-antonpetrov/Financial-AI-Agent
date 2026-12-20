@@ -97,10 +97,10 @@ def _authorized_headers(certificate: x509.Certificate, key: rsa.RSAPrivateKey, m
 @pytest.fixture
 def rag_system(monkeypatch):
     """Подключает реальное приложение к учебной базе и тестовым сертификатам."""
-    server = import_module("server")
+    server = import_module("src.admin.servers.app.app")
     monkeypatch.setattr(server.app.state, "runtime_report", None, raising=False)
-    security = import_module("security")
-    models = import_module("db.models")
+    security = import_module("src.admin.servers.app.security")
+    models = import_module("src.admin.servers.app.db.models")
     ca_pem, client_pem, client_key = create_test_ca_and_client_cert(cn="rag-runtime")
     certificate = x509.load_pem_x509_certificate(client_pem.encode())
     signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -186,7 +186,7 @@ def test_signed_search_and_source_select_latest_approved_version(rag_system):
 
 def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkeypatch) -> None:
     """Проверяет время входящего запроса на реальном маршруте и исключает утечку данных."""
-    from routers import dashboard
+    from src.admin.servers.app.routers import dashboard
 
     client, _, _, cert, key, signer, security = rag_system
     reports = ([], [])

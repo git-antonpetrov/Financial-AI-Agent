@@ -1,6 +1,6 @@
 # Каталог src
 
-Серверная обработка документов начинается в [document_worker.py](../../src/admin/server/document_worker.py). Модули в `src/admin/server/core` координируют [очередь и допуск](../rag/document-processing.md#серверная-очередь). `src/admin/document_processing` выполняет извлечение и коррекцию, `src/admin/server/vectors` публикует готовые поколения индекса.
+Серверная обработка документов начинается в [worker.py](../../src/admin/servers/rag/workers/documents/worker.py). Модули в `src/admin/servers/shared` и `src/admin/servers/rag/workers/shared` координируют [очередь и допуск](../rag/document-processing.md#серверная-очередь). `src/admin/document_processing` выполняет извлечение и коррекцию, `src/admin/servers/rag/workers/vectors` публикует готовые поколения индекса.
 
 | Каталог | Ответственность |
 | --- | --- |
@@ -20,10 +20,10 @@
 | `src/infra/caddy` | Публичный mTLS-вход и внутренние маршруты RAG |
 | `src/pki` | Выпуск сертификатов и отдельный сервис продления для рабочих станций |
 | `src/common` | Код, который подключают несколько сервисов: протоколы обмена (`wire/`), безопасность и валидация (`security/` — затирание памяти, CRL, проверка доменов и секретов), хранилища (`storage/` — TLS для asyncpg и клиент Redis), журналирование (`logging/` — консольный журнал и безопасные технические детали `log_details.py`) и клиент LLM (`llm/`) |
-| `src/admin/server/fastapi` | Административный API: вход, JWT, TOTP, RBAC, журнал аудита, документы RAG |
-| `src/admin/server/vectors` | Воркер нарезки документов, запись в MinIO и ChromaDB |
+| `src/admin/servers/app` | Административный API: вход, JWT, TOTP, RBAC, журнал аудита, документы RAG, сервисы мониторинга |
+| `src/admin/servers/shared` | Общие доменные модули реестра документов, хранилища, загрузок и правовой применимости |
+| `src/admin/servers/rag` | Поисковый движок (`engine/`) и воркеры обработки документов (`workers/documents/`) и векторизации (`workers/vectors/`) |
 | `src/admin/document_processing` | [Общий формат документа](../rag/document-processing.md), проверка блоков и контрольные точки для клиента и сервера |
-| `src/admin/server/core` | Общий для сервера и воркера журнал |
 | `src/admin/client/backend` | Локальный API рабочей станции: загрузка документа, подпись, проверка сертификата, связь с сервером |
 | `src/admin/client/native` | [Клиент Windows](../../src/admin/client/README.md) на WPF и .NET 10. Запускает локальный API и управляет его временем жизни |
 

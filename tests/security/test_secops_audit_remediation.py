@@ -22,14 +22,9 @@ import pytest
 import jwt
 from fastapi import HTTPException, status
 
-# Пути к исходным модулям
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-sys.path.insert(0, os.path.abspath("src/admin/server/vectors"))
-
 os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
 
-from security import (
+from src.admin.servers.app.security import (
     settings,
     decode_access_token,
     get_current_admin,
@@ -38,7 +33,7 @@ from security import (
     derive_key,
     MAGIC_ENCRYPTION_V1,
 )
-from vectors.chroma_envelope import (
+from src.admin.servers.rag.workers.vectors.chroma_envelope import (
     encrypt_chroma_chunk,
     decrypt_chroma_chunk,
     is_encrypted_chunk,

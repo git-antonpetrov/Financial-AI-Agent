@@ -15,16 +15,13 @@ for mod in ["redis", "minio", "litellm", "asyncpg"]:
         sys.modules[mod] = MagicMock()
 
 # Настройка путей
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-
-from security import (
+from src.admin.servers.app.security import (
     settings,
     extract_cn_from_subject,
     parse_mtls_client_certificate,
     verify_mtls_client_certificate,
 )
-from server import app
+from src.admin.servers.app.app import app
 
 
 # ------------------------------------------------------------------------------
@@ -346,12 +343,12 @@ def test_in_transit_ssl_settings():
     assert hasattr(settings, "MINIO_SECURE")
     assert hasattr(settings, "REDIS_SSL")
     assert hasattr(settings, "POSTGRES_SSLMODE")
-    security_source = (Path(__file__).resolve().parents[2] / "src" / "admin" / "server" / "fastapi" / "security.py").read_text(
+    security_source = (Path(__file__).resolve().parents[2] / "src" / "admin" / "servers" / "app" / "security.py").read_text(
         encoding="utf-8"
     )
     assert 'os.getenv("POSTGRES_SSLMODE", "verify-full")' in security_source
 
-    from db import database
+    from src.admin.servers.app.db import database
     assert hasattr(database, "POSTGRES_SSLMODE")
 
 

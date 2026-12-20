@@ -11,7 +11,8 @@ import chromadb
 import httpx
 import pytest
 
-from src.admin.server.core import hybrid, legal, semantic
+from src.admin.servers.rag.engine import hybrid, semantic
+from src.admin.servers.shared.legal import validity as legal
 
 
 def local_chroma(module, db):

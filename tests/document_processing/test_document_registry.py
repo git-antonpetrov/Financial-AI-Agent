@@ -11,7 +11,7 @@ from cryptography.exceptions import InvalidTag
 import psycopg2
 import pytest
 
-from src.admin.server.core.registry import Artifact, Registry, StaleGenerationError
+from src.admin.servers.shared.documents.registry import Artifact, Registry, StaleGenerationError
 from src.admin.document_processing.contracts import Block, Result, Stage
 from tests.helpers.pg_support import _connection
 

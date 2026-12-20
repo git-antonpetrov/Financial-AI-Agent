@@ -13,11 +13,6 @@ from unittest.mock import MagicMock
 from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 
-# Предварительная настройка окружения
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-sys.path.insert(0, os.path.abspath("src/admin/server/vectors"))
-
 os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
 
 # Изоляция внешних сервисов
@@ -25,20 +20,20 @@ for mod in ["litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chro
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 
-import security
-from security import (
+from src.admin.servers.app import security
+from src.admin.servers.app.rbac import (
+    CurrentUser,
+    Permission,
+    Role,
+    get_permissions_for_role,
+)
+from src.admin.servers.app.security import (
     create_access_token,
     create_refresh_token,
     decode_access_token,
-    verify_and_rotate_refresh_token,
-    require_role,
     require_permission,
-)
-from rbac import (
-    Role,
-    Permission,
-    CurrentUser,
-    get_permissions_for_role,
+    require_role,
+    verify_and_rotate_refresh_token,
 )
 
 
@@ -84,8 +79,8 @@ class MockAuditSession:
 
 @pytest.fixture(autouse=True)
 def setup_mock_db():
-    from server import app
-    from db.database import get_db
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.db.database import get_db
     mock_session = MockAuditSession()
     app.dependency_overrides[get_db] = lambda: mock_session
     yield mock_session
@@ -217,7 +212,7 @@ def test_token_constructors_reject_empty_and_unknown_role():
 
 def test_login_mapping_keeps_admin_as_superadmin():
     """Логин по-прежнему явно сопоставляет учётную запись admin с SUPERADMIN."""
-    from server import USER_ROLE_MAPPING
+    from src.admin.servers.app.app import USER_ROLE_MAPPING
 
     assert USER_ROLE_MAPPING["admin"] is Role.SUPERADMIN
 
@@ -293,7 +288,7 @@ async def test_require_permission_dependency():
 
 def test_api_auth_me_endpoint():
     """Проверяет эндпоинт GET /api/auth/me для текущего авторизованного пользователя."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     # Тестируем для оператора
@@ -310,7 +305,7 @@ def test_api_auth_me_endpoint():
 
 def test_api_auth_roles_endpoint():
     """Проверяет эндпоинт GET /api/auth/roles с полной матрицей ролей."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     admin_token = create_access_token({"sub": "admin"}, role=Role.SUPERADMIN)
@@ -327,7 +322,7 @@ def test_api_auth_roles_endpoint():
 
 def test_operator_access_restrictions():
     """Проверяет, что оператор имеет доступ к своим операциям, но заблокирован на аудите и изменении настроек безопасности."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     op_token = create_access_token({"sub": "operator"}, role=Role.OPERATOR)
@@ -351,7 +346,7 @@ def test_operator_access_restrictions():
 
 def test_auditor_access_restrictions():
     """Проверяет, что аудитор имеет Read-Only доступ, но заблокирован на мутациях документов и заявок."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     aud_token = create_access_token({"sub": "auditor"}, role=Role.AUDITOR)
@@ -370,7 +365,7 @@ def test_auditor_access_restrictions():
 
 def test_login_always_issues_superadmin_role():
     """Проверяет выпуск токенов строго с ролью superadmin и невозможность подмены роли через заголовок X-Role."""
-    from server import app, settings
+    from src.admin.servers.app.app import app, settings
     client = TestClient(app)
 
     settings.ADMIN_PASSWORD_HASH = security.get_password_hash("SecretPassword123!")

@@ -16,7 +16,7 @@ import pytest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from src.admin.server.vectors.chroma_envelope import (
+from src.admin.servers.rag.workers.vectors.chroma_envelope import (
     is_envelope_encryption_enabled,
     encrypt_chroma_chunk,
     decrypt_chroma_chunk,
@@ -244,7 +244,7 @@ def test_vector_worker_stores_only_encrypted_chunks(monkeypatch: pytest.MonkeyPa
     # При первом импорте воркер инициализирует клиентов Redis и ChromaDB.
     monkeypatch.delenv("REDIS_PASSWORD", raising=False)
     monkeypatch.setattr("chromadb.HttpClient", MagicMock(return_value=None))
-    from src.admin.server.vectors import vector_worker
+    from src.admin.servers.rag.workers.vectors import worker as vector_worker
 
     chroma = MagicMock()
     mock_collection = chroma.get_or_create_collection.return_value

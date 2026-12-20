@@ -4,8 +4,8 @@ from datetime import date
 from hashlib import sha256
 from uuid import uuid4
 
-from src.admin.server.core.legal import read, search, stage
-from src.admin.server.core.registry import Registry
+from src.admin.servers.shared.legal.validity import read, search, stage
+from src.admin.servers.shared.documents.registry import Registry
 from src.admin.document_processing import Block
 from tests.document_processing.test_document_registry import _save, registries, registry_sessions  # noqa: F401
 

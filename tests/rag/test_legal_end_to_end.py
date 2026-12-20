@@ -13,11 +13,11 @@ import chromadb
 import pytest
 
 from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
-from src.admin.server.core.document_slots import claim, finish
-from src.admin.server.core.document_store import DocumentStore
-from src.admin.server.core.registry import Registry
-from src.admin.server.core.uploads import materialize
-from src.admin.server.vectors.reindex import reindex
+from src.admin.servers.rag.workers.shared.document_slots import claim, finish
+from src.admin.servers.rag.workers.vectors.reindex import reindex
+from src.admin.servers.shared.documents.registry import Registry
+from src.admin.servers.shared.documents.store import DocumentStore
+from src.admin.servers.shared.documents.uploads import materialize
 from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
 from src.admin.document_processing.tables import Cell, Table
 from src.admin.document_processing.upload import PIPELINE_VERSION, SIGNATURE_PREFIX, UPLOAD_PATH, Request
@@ -34,9 +34,9 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
     """Разделяет ключи загрузки и чтения, подменяет MinIO и внешнюю модель векторов."""
     client, _, _, cert, reader, public, security = rag_system
     sessions, key, roles, database = registry_sessions
-    api = import_module("routers.rag_search")
-    upload = import_module("routers.document_upload")
-    server = import_module("server")
+    api = import_module("src.admin.servers.app.routers.rag_search")
+    upload = import_module("src.admin.servers.app.routers.document_upload")
+    server = import_module("src.admin.servers.app.app")
     session = Mock()
     session.get_bind.return_value.dialect.name = "postgresql"
     monkeypatch.setitem(server.app.dependency_overrides, server.get_db, lambda: session)
@@ -47,7 +47,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
         mode="software", key_pem=client_keypair[1], cert_pem=client_x509_cert[1], ca_cert_pem=root_ca_fixture[2]
     )
     chroma = chromadb.EphemeralClient()
-    semantic = import_module("core.semantic" if api.__package__ == "routers" else "src.admin.server.core.semantic")
+    semantic = import_module("src.admin.servers.rag.engine.semantic")
     # EphemeralClient разделяет хранилище в процессе. Каждой временной PostgreSQL
     # нужен собственный ANN, иначе HNSW строит граф по данным предыдущих тестов.
     index = "test-" + uuid4().hex
@@ -362,7 +362,7 @@ def test_lexical_api(legal_api, monkeypatch):
     (hit,) = result["hits"]
     assert hit["path"] == "Статья 7"
     assert fetch("ст. 7.7 115-ФЗ", day)[0]["path"] == "Статья 7.7"
-    legal = import_module(fetch.semantic.__package__ + ".legal")
+    legal = import_module("src.admin.servers.shared.legal.validity")
     monkeypatch.setattr(legal, "search", Mock(side_effect=RuntimeError))
     fetch("депозит", day, status=503)
     monkeypatch.setattr(fetch.semantic, "nearest", lambda *args: [(hit["version"].split(".")[0], 1)])
@@ -389,8 +389,8 @@ def test_registry_dashboard(legal_api, registry_sessions, queue, monkeypatch):  
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    registry = import_module("routers.document_registry")
-    security = import_module("security")
+    registry = import_module("src.admin.servers.app.routers.document_registry")
+    security = import_module("src.admin.servers.app.security")
     app = FastAPI()
     app.include_router(registry.router)
     sessions, key, roles, database = registry_sessions
@@ -440,7 +440,7 @@ def test_registry_dashboard(legal_api, registry_sessions, queue, monkeypatch):  
         assert client.get(path + "/status").json()["stage"] == "ocr"
 
     # Неудавшаяся индексация нового результата не должна подменять данные публикации.
-    from src.admin.server.core.legal import stage
+    from src.admin.servers.shared.legal.validity import stage
     from tests.document_processing.test_document_registry import _save
 
     admin, vector = Registry(sessions[0], key), Registry(sessions[1], key)

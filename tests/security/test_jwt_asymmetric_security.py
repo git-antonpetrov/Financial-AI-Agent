@@ -22,11 +22,8 @@ for mod in ["redis", "minio", "litellm", "asyncpg"]:
         sys.modules[mod] = MagicMock()
 
 # Настройка путей для импорта модулей admin_server
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-
-import security
-from security import (
+from src.admin.servers.app import security
+from src.admin.servers.app.security import (
     Settings,
     create_access_token,
     decode_access_token,
@@ -181,7 +178,7 @@ def test_validate_production_env():
 
 def test_public_key_endpoint():
     """Проверяет эндпоинт /api/auth/public-key в FastAPI."""
-    from server import app
+    from src.admin.servers.app.app import app
 
     client = TestClient(app)
     response = client.get("/api/auth/public-key")

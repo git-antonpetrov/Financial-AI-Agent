@@ -14,8 +14,8 @@ from unittest.mock import MagicMock
 import jwt
 import pytest
 
-from src.admin.server.fastapi.rbac import Role
-from src.admin.server.fastapi.security import (
+from src.admin.servers.app.rbac import Role
+from src.admin.servers.app.security import (
     HTTPException,
     create_access_token,
     decode_access_token,
@@ -24,13 +24,13 @@ from src.admin.server.fastapi.security import (
     verify_totp_code,
     validate_x509_certificate_chain,
 )
-from src.admin.server.fastapi.db.audit import (
+from src.admin.servers.app.db.audit import (
     GENESIS_HASH,
     compute_audit_hash,
     format_audit_timestamp,
     verify_audit_chain,
 )
-from src.admin.server.vectors.chroma_envelope import (
+from src.admin.servers.rag.workers.vectors.chroma_envelope import (
     decrypt_chroma_chunk,
     encrypt_chroma_chunk,
 )
@@ -61,7 +61,7 @@ def test_jwt_expired_token_rejection():
     Tier 2 Boundary: Expired JWT Token Rejection.
     Verifies that tokens beyond expiration delta raise HTTPException 401 or PyJWT error.
     """
-    from src.admin.server.fastapi.security import settings
+    from src.admin.servers.app.security import settings
 
     past_time = datetime.now(timezone.utc) - timedelta(seconds=60)
     expired_payload = {

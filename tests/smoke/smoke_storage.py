@@ -261,7 +261,7 @@ def main() -> None:
             # OpenSSL при первом создании контекста TLS обращается к системному каталогу Windows.
             environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
         with patch.dict(os.environ, environment, clear=True):
-            grant_vector_access = runpy.run_path(str(ROOT / "src/admin/server/fastapi/db/database.py"))[
+            grant_vector_access = runpy.run_path(str(ROOT / "src/admin/servers/app/db/database.py"))[
                 "grant_vector_access"
             ]
 

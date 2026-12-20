@@ -29,12 +29,9 @@ if hasattr(sys.stdout, "reconfigure"):
 project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
-fastapi_dir = os.path.join(project_root, "src", "admin", "server", "fastapi")
-if fastapi_dir not in sys.path:
-    sys.path.insert(0, fastapi_dir)
 
 try:
-    from security import (
+    from src.admin.servers.app.security import (
         generate_totp_secret,
         get_totp_uri,
         verify_totp_code,

@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from src.admin.server.core.legal_extract import Key, extract
+from src.admin.servers.shared.legal.extract import Key, extract
 
 _TARGET = "Федерального закона от 07.08.2001 № 115-ФЗ"
 _LAW = "Федеральный закон от 3 марта 2025 года № 42-ФЗ"

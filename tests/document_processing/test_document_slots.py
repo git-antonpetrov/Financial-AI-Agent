@@ -7,8 +7,8 @@ from uuid import uuid4
 import psycopg2
 import pytest
 
-from src.admin.server.core.document_slots import candidate, claim, finish, legacy_slot
-from src.admin.server.core.registry import Registry
+from src.admin.servers.rag.workers.shared.document_slots import candidate, claim, finish, legacy_slot
+from src.admin.servers.shared.documents.registry import Registry
 from tests.document_processing.test_document_registry import registry_sessions, _register, _save  # noqa: F401
 
 

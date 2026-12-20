@@ -26,28 +26,23 @@ for mod in ["redis", "minio", "litellm", "asyncpg"]:
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 
-# Настройка путей
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-
-import security
-from security import (
-    settings,
-    create_access_token,
-    get_password_hash,
-)
-import server
-from server import app
-from db import models
-from db.audit import (
+from src.admin.servers.app import app as server, security
+from src.admin.servers.app.app import app
+from src.admin.servers.app.db import models
+from src.admin.servers.app.db.audit import (
     GENESIS_HASH,
     compute_audit_hash,
-    log_audit_event,
-    verify_audit_chain,
     get_audit_logs,
     get_audit_summary,
+    log_audit_event,
+    verify_audit_chain,
 )
-from db.database import get_db
+from src.admin.servers.app.db.database import get_db
+from src.admin.servers.app.security import (
+    create_access_token,
+    get_password_hash,
+    settings,
+)
 
 
 # ------------------------------------------------------------------------------

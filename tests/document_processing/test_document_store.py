@@ -8,8 +8,8 @@ from uuid import uuid4
 import pytest
 from minio import Minio
 
-from src.admin.server.core.document_store import DocumentStore
-from src.admin.server.core.registry import Artifact, Registry
+from src.admin.servers.shared.documents.store import DocumentStore
+from src.admin.servers.shared.documents.registry import Artifact, Registry
 from src.admin.document_processing import Document
 
 

@@ -15,11 +15,6 @@ from unittest.mock import MagicMock, patch
 
 # Предварительный импорт fastapi до модификаций sys.path
 
-# Настройка путей для импорта
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-sys.path.insert(0, os.path.abspath("src/admin/server/vectors"))
-
 # Обязательные переменные окружения для тестов
 os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
 
@@ -34,17 +29,17 @@ for mod in ["litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chro
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 
-from security import (
+from src.admin.servers.app.security import (
     MAGIC_ENCRYPTION_V1,
     Settings,
-    resolve_encryption_key,
-    encrypt_data_at_rest,
     decrypt_data_at_rest,
-    encrypt_text_at_rest,
     decrypt_text_at_rest,
+    encrypt_data_at_rest,
+    encrypt_text_at_rest,
     get_minio_sse,
+    resolve_encryption_key,
 )
-from db.custom_types import EncryptedText
+from src.admin.servers.app.db.custom_types import EncryptedText
 
 
 # --- ТЕСТЫ КРИПТОГРАФИЧЕСКИХ ПРИМИТИВОВ (AES-256-GCM) ---
@@ -248,7 +243,7 @@ def test_minio_sse_configuration_modes():
 
 def test_vector_worker_ssec_helper():
     """Проверяет вспомогательную функцию get_minio_ssec в модуле vector_worker."""
-    from vectors import vector_worker
+    from src.admin.servers.rag.workers.vectors import worker as vector_worker
 
     # При отсутствии ключа возвращается None
     with patch.dict(os.environ, {"MINIO_SSE_C_KEY": ""}, clear=False):
@@ -331,18 +326,13 @@ def test_upload_document_passes_minio_sse(pki_test_dir: Path) -> None:
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa, padding
     from fastapi.testclient import TestClient
-    from server import app, minio_client
-    from security import compute_rag_canonical_digest, set_trusted_root_ca
+    from src.admin.servers.app.app import app, minio_client
+    from src.admin.servers.app.security import compute_rag_canonical_digest, set_trusted_root_ca
 
     ca_pem = (pki_test_dir / "ca.crt").read_text(encoding="utf-8")
     ca_key = serialization.load_pem_private_key((pki_test_dir / "ca.key").read_bytes(), password=None)
     ca_cert = x509.load_pem_x509_certificate(ca_pem.encode("utf-8"))
     set_trusted_root_ca(ca_pem)
-    try:
-        from src.admin.server.fastapi import security as sec_pkg
-        sec_pkg.set_trusted_root_ca(ca_pem)
-    except Exception:
-        pass
 
     # Выпускаем валидный сертификат с ролью admin_operator, подписанный Root CA
     client_key = rsa.generate_private_key(65537, 2048, default_backend())
@@ -394,10 +384,7 @@ def test_upload_document_passes_minio_sse(pki_test_dir: Path) -> None:
         "X-Client-Cert-Subject": "CN=superadmin-workstation,OU=admin_operator"
     }
 
-    try:
-        from db.database import get_db
-    except ImportError:
-        from src.admin.server.fastapi.db.database import get_db
+    from src.admin.servers.app.db.database import get_db
 
     class MockUploadDbSession:
         def __init__(self):
@@ -426,7 +413,7 @@ def test_upload_document_passes_minio_sse(pki_test_dir: Path) -> None:
     app.dependency_overrides[get_db] = lambda: MockUploadDbSession()
 
     try:
-        rag_mod = sys.modules.get("routers.rag_documents") or sys.modules.get("src.admin.server.fastapi.routers.rag_documents")
+        rag_mod = sys.modules["src.admin.servers.app.routers.rag_documents"]
         with patch.object(rag_mod, "get_minio_sse", return_value=mock_sse_obj):
             client = TestClient(app)
             response = client.post("/api/v1/rag/documents", content=body_bytes, headers=headers)

@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from scripts.monitoring import collect_metrics as collector
-from src.admin.server.fastapi.routers import snapshot
+from src.admin.servers.app.services.monitoring import snapshot
 
 
 def test_compose_observation_boundary() -> None:

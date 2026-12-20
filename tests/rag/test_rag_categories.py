@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from src.admin.server.core.categories import Profile, classify, is_reference
-from src.admin.server.core.legal_extract import Legal, extract
+from src.admin.servers.rag.engine.categories import Profile, classify, is_reference
+from src.admin.servers.shared.legal.extract import Legal, extract
 from tests.document_processing.test_document_registry import registry_sessions  # noqa: F401
 
 

@@ -14,21 +14,21 @@ from unittest.mock import MagicMock
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-from src.admin.server.fastapi.rbac import Permission, Role, get_permissions_for_role
-from src.admin.server.fastapi.security import (
+from src.admin.servers.app.rbac import Permission, Role, get_permissions_for_role
+from src.admin.servers.app.security import (
     create_access_token,
     decode_access_token,
     generate_totp_secret,
     verify_totp_code,
     validate_x509_certificate_chain,
 )
-from src.admin.server.fastapi.db.audit import (
+from src.admin.servers.app.db.audit import (
     GENESIS_HASH,
     compute_audit_hash,
     format_audit_timestamp,
     verify_audit_chain,
 )
-from src.admin.server.vectors.chroma_envelope import (
+from src.admin.servers.rag.workers.vectors.chroma_envelope import (
     decrypt_chroma_chunk,
     encrypt_chroma_chunk,
     is_encrypted_chunk,

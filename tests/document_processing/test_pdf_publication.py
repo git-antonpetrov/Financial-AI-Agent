@@ -8,7 +8,7 @@ from uuid import uuid4
 import pymupdf
 import pytest
 
-from src.admin.server.core.document_store import DocumentStore
+from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.document_processing import Block, Document, Page, Result, Stage, extract_file, read_artifact, write_artifact
 from src.admin.document_processing.layout import BoundingBox
 from src.admin.document_processing.ocr import Reading, Retry

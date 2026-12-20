@@ -10,9 +10,9 @@ REQUIREMENT_FILES = (
     ROOT / "scripts" / "requirements.txt",
     ROOT / "src" / "pki" / "requirements.txt",
     ROOT / "src" / "admin" / "client" / "backend" / "requirements.txt",
-    ROOT / "src" / "admin" / "server" / "fastapi" / "requirements.txt",
-    ROOT / "src" / "admin" / "server" / "vectors" / "requirements.txt",
-    ROOT / "src" / "admin" / "server" / "documents" / "requirements.txt",
+    ROOT / "src" / "admin" / "servers" / "app" / "requirements.txt",
+    ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "vectors" / "requirements.txt",
+    ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "documents" / "requirements.txt",
     ROOT / "src" / "agent_runtime" / "requirements.txt",
     ROOT / "src" / "connectors" / "requirements.txt",
     ROOT / "src" / "admin" / "document_processing" / "requirements.txt",
@@ -68,8 +68,10 @@ def test_requirements_share_one_exact_version() -> None:
 def test_service_requirements_cover_direct_imports() -> None:
     """Проверяет пакеты, без которых процесс сервиса падает на импорте."""
     connector = requirement_specs(ROOT / "src" / "connectors" / "requirements.txt")
-    admin_api = requirement_specs(ROOT / "src" / "admin" / "server" / "fastapi" / "requirements.txt")
-    vectors = requirement_specs(ROOT / "src" / "admin" / "server" / "vectors" / "requirements.txt")
+    admin_api = requirement_specs(ROOT / "src" / "admin" / "servers" / "app" / "requirements.txt")
+    vectors = requirement_specs(
+        ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "vectors" / "requirements.txt"
+    )
 
     assert {"fastapi", "httpx", "cryptography", "pydantic", "uvicorn"} <= connector.keys()
     assert "google-auth" in admin_api
@@ -100,14 +102,24 @@ def test_services_using_zoneinfo_require_tzdata() -> None:
             ROOT / "src" / "admin" / "client" / "backend",
             ROOT / "src" / "common",
         ),
-        ROOT / "src" / "admin" / "server" / "fastapi" / "requirements.txt": (
-            ROOT / "src" / "admin" / "server" / "fastapi",
-            ROOT / "src" / "admin" / "server" / "core",
+        ROOT / "src" / "admin" / "servers" / "app" / "requirements.txt": (
+            ROOT / "src" / "admin" / "servers" / "app",
+            ROOT / "src" / "admin" / "servers" / "shared",
+            ROOT / "src" / "admin" / "servers" / "rag" / "engine",
+            ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "shared",
             ROOT / "src" / "common",
         ),
-        ROOT / "src" / "admin" / "server" / "vectors" / "requirements.txt": (
-            ROOT / "src" / "admin" / "server" / "vectors",
-            ROOT / "src" / "admin" / "server" / "core",
+        ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "documents" / "requirements.txt": (
+            ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "documents",
+            ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "shared",
+            ROOT / "src" / "admin" / "servers" / "shared" / "documents",
+            ROOT / "src" / "common",
+        ),
+        ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "vectors" / "requirements.txt": (
+            ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "vectors",
+            ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "shared",
+            ROOT / "src" / "admin" / "servers" / "rag" / "engine",
+            ROOT / "src" / "admin" / "servers" / "shared",
             ROOT / "src" / "common",
         ),
         ROOT / "src" / "agent_runtime" / "requirements.txt": (

@@ -25,20 +25,15 @@ for mod in ["redis", "psycopg2", "psycopg2.pool"]:
         except ImportError:
             sys.modules[mod] = MagicMock()
 
-# Настройка путей
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-
-import security
-from security import (
-    settings,
-    generate_totp_secret,
-    verify_totp_code,
+from src.admin.servers.app import app as server, security
+from src.admin.servers.app.app import app
+from src.admin.servers.app.security import (
     create_access_token,
+    generate_totp_secret,
     get_password_hash,
+    settings,
+    verify_totp_code,
 )
-import server
-from server import app
 
 
 class InMemoryRedisMock:
@@ -123,18 +118,9 @@ def setup_mock_db():
     if hasattr(server, "get_db"):
         app.dependency_overrides[server.get_db] = lambda: mock_session
         overridden_keys.append(server.get_db)
-    try:
-        from db.database import get_db as db_get_db
-        app.dependency_overrides[db_get_db] = lambda: mock_session
-        overridden_keys.append(db_get_db)
-    except Exception:
-        pass
-    try:
-        from src.admin.server.fastapi.db.database import get_db as src_get_db
-        app.dependency_overrides[src_get_db] = lambda: mock_session
-        overridden_keys.append(src_get_db)
-    except Exception:
-        pass
+    from src.admin.servers.app.db.database import get_db as db_get_db
+    app.dependency_overrides[db_get_db] = lambda: mock_session
+    overridden_keys.append(db_get_db)
     yield mock_session
     for key in overridden_keys:
         app.dependency_overrides.pop(key, None)
@@ -209,7 +195,7 @@ def test_pure_python_fallback_verification(monkeypatch):
 
 def test_login_enforces_2fa_and_rejects_missing_or_bad_code(monkeypatch):
     """Интеграционный тест: требование 2FA при входе администратора."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     test_password = "SecurePassword123!"
@@ -248,7 +234,7 @@ def test_login_enforces_2fa_and_rejects_missing_or_bad_code(monkeypatch):
 
 def test_login_totp_replay_attack_blocked(monkeypatch):
     """Проверяет защиту от Replay Attack: один и тот же код нельзя применить дважды."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     test_password = "SecurePassword123!"
@@ -278,7 +264,7 @@ def test_login_totp_replay_attack_blocked(monkeypatch):
 
 def test_2fa_status_and_setup_endpoints(monkeypatch):
     """Проверяет эндпоинты /api/auth/2fa/status и /api/auth/2fa/setup."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     # 1. Проверяем статус при отключенном 2FA
@@ -324,7 +310,7 @@ def test_2fa_status_and_setup_endpoints(monkeypatch):
 
 def test_2fa_verify_test_endpoint():
     """Проверяет эндпоинт проверки кода при начальной привязке аутентификатора."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
     admin_token = create_access_token({"sub": "admin"}, role="superadmin")
 
@@ -361,7 +347,7 @@ def test_2fa_pair_endpoint_flow(monkeypatch):
     5. Повторная попытка привязки только по паролю без токена восстановления -> 403 Forbidden
     6. Повторная попытка с токеном восстановления -> 200 OK
     """
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     # Устанавливаем хэш мастер-пароля
@@ -443,7 +429,7 @@ def test_2fa_dynamic_onboarding_clean_instance_flow(monkeypatch):
     5. Повторный логин с кодом проходит штатно.
     6. Повторный вызов /pair без токена восстановления отклоняется (403 2FA already enrolled).
     """
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     test_password = "SecureAdminPassword456!"
@@ -504,7 +490,7 @@ def test_operator_and_auditor_2fa_recovery_with_setup_token_and_rate_limit(
     username: str,
 ) -> None:
     """Проверяет восстановление 2FA для operator/auditor и синхронный in-memory rate limit."""
-    from server import app, crud
+    from src.admin.servers.app.app import app, crud
 
     client = TestClient(app)
     test_password = f"SecPass_{username}_123!"

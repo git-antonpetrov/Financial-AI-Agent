@@ -23,7 +23,7 @@ from tests.admin_server.test_admin_mtls_and_rag import (  # noqa: F401
 @pytest.fixture
 def signed_upload(client_keypair, client_x509_cert, root_ca_fixture, monkeypatch):  # noqa: F811
     """Использует тестовую цепочку сертификатов и запрещает побочные эффекты отклонённых запросов."""
-    from routers import document_upload
+    from src.admin.servers.app.routers import document_upload
 
     signer = ZeroTrustClientSigner(
         mode="software", key_pem=client_keypair[1], cert_pem=client_x509_cert[1], ca_cert_pem=root_ca_fixture[2]

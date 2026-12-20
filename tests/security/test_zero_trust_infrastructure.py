@@ -27,8 +27,6 @@ for mod in ["minio", "litellm", "asyncpg", "chromadb", "psycopg2"]:
 
 # Пути
 sys.path.insert(0, os.path.abspath("src/pki"))
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
 sys.path.insert(0, os.path.abspath("src/admin/client/backend"))
 
 from src.pki.bootstrap_pki import bootstrap_pki
@@ -36,7 +34,7 @@ from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
 from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
 from src.admin.client.backend.core.crypto.canonical import compute_rag_canonical_digest
-from security import (
+from src.admin.servers.app.security import (
     settings,
     verify_mtls_client_identity,
     record_admin_nonce_if_new,

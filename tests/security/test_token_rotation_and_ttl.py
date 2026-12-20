@@ -22,11 +22,8 @@ for mod in ["redis", "minio", "litellm", "asyncpg"]:
         sys.modules[mod] = MagicMock()
 
 # Настройка путей импорта admin_server
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-
-import security
-from security import (
+from src.admin.servers.app import security
+from src.admin.servers.app.security import (
     settings,
     create_access_token,
     create_refresh_token,
@@ -101,8 +98,8 @@ class MockAuditSession:
 
 @pytest.fixture(autouse=True)
 def setup_mock_db():
-    from server import app
-    from db.database import get_db
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.db.database import get_db
     mock_session = MockAuditSession()
     app.dependency_overrides[get_db] = lambda: mock_session
     yield mock_session
@@ -115,7 +112,7 @@ def setup_mock_redis(monkeypatch):
     mock_redis = InMemoryRedisMock()
     monkeypatch.setattr(security, "redis_blacklist", mock_redis)
     try:
-        import server
+        from src.admin.servers.app import app as server
         monkeypatch.setattr(server, "redis_client", mock_redis)
     except Exception:
         pass
@@ -197,7 +194,7 @@ def test_refresh_token_reuse_detection_blocked(setup_mock_redis):
 
 def test_api_auth_refresh_endpoint(setup_mock_redis, monkeypatch):
     """Интеграционный тест FastAPI эндпоинта /api/auth/refresh."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     # 1. Создаем начальный refresh токен
@@ -219,7 +216,7 @@ def test_api_auth_refresh_endpoint(setup_mock_redis, monkeypatch):
 
 def test_api_auth_logout_revokes_both_tokens(setup_mock_redis):
     """Интеграционный тест /api/auth/logout с отзывом access и refresh токенов."""
-    from server import app
+    from src.admin.servers.app.app import app
     client = TestClient(app)
 
     access_token = create_access_token({"sub": "admin"}, role="superadmin")

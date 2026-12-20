@@ -21,10 +21,7 @@ for mod in ["redis", "psycopg2", "psycopg2.pool"]:
         except ImportError:
             sys.modules[mod] = MagicMock()
 
-sys.path.insert(0, os.path.abspath("src/admin/server"))
-sys.path.insert(0, os.path.abspath("src/admin/server/fastapi"))
-
-from server import extract_json_from_llm
+from src.admin.servers.app.app import extract_json_from_llm
 
 
 def test_extract_json_markdown():
@@ -64,7 +61,7 @@ def test_extract_json_empty_list():
 
 def test_get_client_ip_anti_spoofing():
     """Проверяет защиту от спуфинга IP-адреса клиента в заголовке X-Forwarded-For."""
-    from server import get_client_ip
+    from src.admin.servers.app.app import get_client_ip
 
     # 1. Заголовок со спуфингом: проверяет извлечение последнего надежного адреса
     req = MagicMock()
@@ -87,7 +84,7 @@ def test_get_client_ip_anti_spoofing():
 
 def test_create_access_token_jti_and_iat():
     """Проверяет генерацию токена с уникальным идентификатором jti и метками времени iat/exp."""
-    from security import create_access_token, settings
+    from src.admin.servers.app.security import create_access_token, settings
     import jwt
 
     token = create_access_token({"sub": "admin"}, role="superadmin")

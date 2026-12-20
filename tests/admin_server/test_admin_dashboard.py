@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 def _headers(role: str) -> dict[str, str]:
     """Подписывает тестовый токен штатным конструктором RBAC."""
-    from security import create_access_token
+    from src.admin.servers.app.security import create_access_token
 
     username = "admin" if role == "superadmin" else role
     return {"Authorization": "Bearer " + create_access_token({"sub": username}, role=role)}
@@ -61,8 +61,9 @@ def _sample() -> dict:
 
 def test_monitoring_permissions_and_snapshot(monkeypatch, tmp_path: Path) -> None:
     """Проверяет отказ до чтения данных и обработку устаревших, чужих и повреждённых полей."""
-    from routers import dashboard, snapshot
-    from server import app, settings
+    from src.admin.servers.app.app import app, settings
+    from src.admin.servers.app.routers import dashboard
+    from src.admin.servers.app.services.monitoring import snapshot
 
     client = TestClient(app)
     path = tmp_path / "snapshot.json"
@@ -123,8 +124,9 @@ def test_monitoring_permissions_and_snapshot(monkeypatch, tmp_path: Path) -> Non
 
 def test_network_catalog_is_read_only_and_reloaded(monkeypatch, tmp_path: Path) -> None:
     """Перечитывает правку оператора без рестарта и сохраняет TCP при сбое справочника."""
-    from routers import dashboard, network_catalog, snapshot
-    from server import app
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.routers import dashboard
+    from src.admin.servers.app.services.monitoring import network_catalog, snapshot
 
     live = tmp_path / "network-links.json"
     seed = tmp_path / "seed.json"
@@ -163,7 +165,7 @@ def test_network_catalog_is_read_only_and_reloaded(monkeypatch, tmp_path: Path) 
 ])
 def test_history_memory_requires_matching_capacity(fields: dict, expected: int | None) -> None:
     """Сохраняет график CPU и трафика при отсутствии сопоставимого объёма памяти в старом снимке."""
-    from routers.snapshot import Snapshot
+    from src.admin.servers.app.services.monitoring.snapshot import Snapshot
 
     data = _sample()
     data["history"][0].update(fields)
@@ -189,7 +191,7 @@ def test_history_memory_requires_matching_capacity(fields: dict, expected: int |
 ])
 def test_inconsistent_snapshot_rejected(monkeypatch, tmp_path: Path, field: str, value: object) -> None:
     """Отбрасывает старые, противоречивые снимки и заявленную без доказательств защиту."""
-    from routers import snapshot
+    from src.admin.servers.app.services.monitoring import snapshot
 
     path = tmp_path / "snapshot.json"
     monkeypatch.setattr(snapshot, "_SNAPSHOT_PATH", path)
@@ -206,7 +208,7 @@ def test_inconsistent_snapshot_rejected(monkeypatch, tmp_path: Path, field: str,
 @pytest.mark.parametrize("visibility", ["ok", "unavailable"])
 def test_no_tcp_links(monkeypatch, tmp_path: Path, visibility: str) -> None:
     """Различает пустой список установленных соединений и недоступный источник."""
-    from routers import snapshot
+    from src.admin.servers.app.services.monitoring import snapshot
 
     path = tmp_path / "snapshot.json"
     monkeypatch.setattr(snapshot, "_SNAPSHOT_PATH", path)
@@ -228,7 +230,7 @@ def test_no_tcp_links(monkeypatch, tmp_path: Path, visibility: str) -> None:
 @pytest.mark.anyio
 async def test_tls_probe_requires_matching_name(monkeypatch, pki_test_dir: Path) -> None:
     """Проверяет доверие к тестовому CA и отказ при несовпадении имени TLS-сервера."""
-    from routers import diagnostics
+    from src.admin.servers.app.services.monitoring import diagnostics
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(pki_test_dir / "admin_server.crt", pki_test_dir / "admin_server.key")
@@ -254,7 +256,7 @@ async def test_tls_probe_requires_matching_name(monkeypatch, pki_test_dir: Path)
 @pytest.mark.parametrize("ssl_flag,status", [(True, "ok"), (False, "violation"), (None, "unavailable")])
 async def test_postgres_checks_current_session(monkeypatch, ssl_flag: bool | None, status: str) -> None:
     """Требует TLS на текущей сессии и отличает отсутствие доказательств от открытого канала."""
-    from routers import diagnostics
+    from src.admin.servers.app.services.monitoring import diagnostics
 
     engine = MagicMock()
     connection = engine.connect.return_value.__aenter__.return_value
@@ -270,7 +272,7 @@ async def test_postgres_checks_current_session(monkeypatch, ssl_flag: bool | Non
 @pytest.mark.anyio
 async def test_probe_failure_and_cache(monkeypatch, tmp_path: Path) -> None:
     """Проверяет изоляцию отказов TLS и ограничение частоты проверок."""
-    from routers import diagnostics
+    from src.admin.servers.app.services.monitoring import diagnostics
 
     peer = AsyncMock(side_effect=OSError("hidden-host"))
     database = AsyncMock(return_value=None)
@@ -291,9 +293,9 @@ async def test_probe_failure_and_cache(monkeypatch, tmp_path: Path) -> None:
 @pytest.fixture
 def catalog(monkeypatch):
     """Выполняет запросы каталога в общей для теста SQLite без обращения к PostgreSQL."""
-    from db.database import Base, get_db
-    from db.models import AuditLog, Document
-    from server import app
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.db.database import Base, get_db
+    from src.admin.servers.app.db.models import AuditLog, Document
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
 
@@ -361,8 +363,8 @@ def test_catalog_and_history(catalog) -> None:
 @pytest.mark.parametrize("failed", ["scalar", "execute"])
 def test_database_errors_hide_dashboard_parameters(monkeypatch, failed: str) -> None:
     """Проверяет нейтральный ответ при отказе подсчёта или чтения страницы."""
-    from db.database import engine, get_db
-    from server import app
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.db.database import engine, get_db
     from sqlalchemy.exc import SQLAlchemyError
 
     assert engine.sync_engine.hide_parameters
@@ -386,7 +388,7 @@ def test_database_errors_hide_dashboard_parameters(monkeypatch, failed: str) -> 
 @pytest.mark.anyio
 async def test_audit_error_hides_reason(monkeypatch) -> None:
     """Проверяет, что ошибка фиксации не раскрывает причину в журнале и исключении."""
-    from db import audit
+    from src.admin.servers.app.db import audit
     from sqlalchemy.exc import SQLAlchemyError
 
     logger = MagicMock()

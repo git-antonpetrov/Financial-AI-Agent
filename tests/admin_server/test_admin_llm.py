@@ -38,7 +38,7 @@ def test_rag_handlers_request_structured_response(
     model: str,
 ) -> None:
     """Передаёт нативные параметры Gemini 4 и сохраняет контракт прежних моделей."""
-    server = import_module("server")
+    server = import_module("src.admin.servers.app.app")
     monkeypatch.setattr(server, "RAG_DATA_MODEL_NAME", model)
     monkeypatch.setattr(server, "RAG_DATA_REASONING_EFFORT", "low")
     request_schema = getattr(server.schemas, f"{schema_name}Request")
@@ -74,7 +74,7 @@ def test_rag_hydrogen_sends_native_vertex_generation_config(monkeypatch: pytest.
 
     from src.common.llm import LLMClient
 
-    server = import_module("server")
+    server = import_module("src.admin.servers.app.app")
     project = "rag-chat-contract-test"
     credentials = MagicMock(token="test-adc-token", expired=False)
     monkeypatch.setattr(google.auth, "default", lambda scopes: (credentials, project))
