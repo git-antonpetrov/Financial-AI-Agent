@@ -20,7 +20,9 @@ from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from src.common.security.crl import parse_serial_number
-from src.common.wire.rag import REPORT_PATH, REQUEST_PATH, SUBGRAPHS, TOPICS, request_payload, response_receipt
+from src.common.wire.rag import (
+    REPORT_PATH, REQUEST_PATH, SOURCE_PATTERN, SOURCE_PREFIX, SUBGRAPHS, TOPICS, request_payload, response_receipt,
+)
 
 from pathlib import Path as FilePath
 
@@ -41,11 +43,7 @@ from src.admin.servers.shared.security.x509 import validate_x509_certificate_cha
 
 
 SEARCH_PATH = "/api/v1/rag/search"
-SOURCE_PATH = "/api/v1/rag/sources/{document_id}/{version}"
-_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-_REGISTRY_SOURCE = re.compile(
-    rf"/api/v1/rag/sources/{_UUID}/{_UUID}\.(?:[0-9]{{1,12}}\.(?:[1-9][0-9]{{0,8}}\.)?)?(?:current|[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})"
-)
+SOURCE_PATH = SOURCE_PREFIX + "{document_id}/{version}"
 _MOSCOW = timezone(timedelta(hours=3))
 _CORPUS = "main"
 _MAX_HITS = 5
@@ -113,7 +111,7 @@ class SearchResponse(BaseModel):
 def is_rag_read(method: str, path: str) -> bool:
     """Определяет точные методы и пути выделенного клиента поиска."""
     return (method == "POST" and path in (SEARCH_PATH, REPORT_PATH, REQUEST_PATH)) or (
-        method == "GET" and _REGISTRY_SOURCE.fullmatch(path) is not None
+        method == "GET" and SOURCE_PATTERN.fullmatch(path) is not None
     )
 
 
@@ -225,7 +223,7 @@ def _lookup(
         conn.set_session(readonly=True, isolation_level="REPEATABLE READ")
         if query is not None:
             return hybrid.search(conn, resolve_encryption_key(), query, day, category, principal)
-        if revision is None or generation is None:
+        if revision is None or generation is None or position is None:
             raise ValueError("Не указаны координаты источника.")
         if operation:
             return legal.related(conn, resolve_encryption_key(), revision, generation, day, position, operation)
@@ -265,7 +263,7 @@ async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depe
     except ValidationError:
         try:
             related = RelatedRequest.model_validate_json(body)
-            if not _REGISTRY_SOURCE.fullmatch(related.source):
+            if not SOURCE_PATTERN.fullmatch(related.source):
                 raise ValueError
             revision, version = related.source.rsplit("/", 2)[1:]
             generation, pos, when = version.split(".")
@@ -324,10 +322,10 @@ async def read_rag_source(
     """Возвращает точную редакцию источника после повторной проверки её актуальности."""
     body = await _request_body(request, 0)
     nonce, canonical = await _verified_request(request, body)
-    if not _REGISTRY_SOURCE.fullmatch(request.url.path):
+    if not SOURCE_PATTERN.fullmatch(request.url.path):
         raise HTTPException(422, "Некорректная ссылка", headers=_NO_STORE)
     day = datetime.now(_MOSCOW).date()
-    generation, *anchor, when = version.split(".")
+    generation, position, *offset, when = version.split(".")
     try:
         if when != "current":
             day = date.fromisoformat(when)
@@ -338,8 +336,8 @@ async def read_rag_source(
         day,
         revision=document_id,
         generation=generation,
-        position=int(anchor[0]) if anchor else None,
-        **({"offset": int(anchor[1])} if len(anchor) == 2 else {}),
+        position=int(position),
+        **({"offset": int(offset[0])} if offset else {}),
     )
     if not source:
         raise HTTPException(404, "Источник недоступен", headers=_NO_STORE)

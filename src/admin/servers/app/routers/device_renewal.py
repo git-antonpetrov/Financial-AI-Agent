@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.admin.servers.app import security
+from src.admin.servers.shared.security.mtls import verify_client_certificate_revocation
 
 
 router = APIRouter()
@@ -151,7 +152,7 @@ def _caddy_certificate(request: Request, identity: dict[str, Any]) -> x509.Certi
 
 def _verify_revocation(cert: x509.Certificate) -> None:
     """Проверяет подписанный CRL и Redis по идентификаторам, вычисленным из самого DER."""
-    security._verify_client_certificate_revocation({
+    verify_client_certificate_revocation({
         "verified": True,
         "serial": str(cert.serial_number),
         "fingerprint": cert.fingerprint(hashes.SHA256()).hex(),

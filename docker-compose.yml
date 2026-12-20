@@ -257,7 +257,6 @@ services:
         condition: service_completed_successfully
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
-      - REDIS_VECTOR_PASSWORD=${REDIS_VECTOR_PASSWORD:?REDIS_VECTOR_PASSWORD is required}
       - REDIS_DOCUMENT_PASSWORD=${REDIS_DOCUMENT_PASSWORD:?REDIS_DOCUMENT_PASSWORD is required}
       - REDIS_RAG_PASSWORD=${REDIS_RAG_PASSWORD:?REDIS_RAG_PASSWORD is required}
     command:
@@ -266,25 +265,17 @@ services:
       - >-
         umask 077;
         test "$$REDIS_RAG_PASSWORD" != "$$REDIS_PASSWORD";
-        test "$$REDIS_RAG_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
         test "$$REDIS_RAG_PASSWORD" != "$$REDIS_DOCUMENT_PASSWORD";
         case "$$REDIS_RAG_PASSWORD" in change_this_*) exit 1;; esac;
         rag_digest="$$(printf '%s' "$$REDIS_RAG_PASSWORD" | sha256sum | cut -d' ' -f1)";
         test "$${#rag_digest}" -eq 64;
-        test "$$REDIS_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
         test "$$REDIS_DOCUMENT_PASSWORD" != "$$REDIS_PASSWORD";
-        test "$$REDIS_DOCUMENT_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
         case "$$REDIS_DOCUMENT_PASSWORD" in change_this_*) exit 1;; esac;
         document_digest="$$(printf '%s' "$$REDIS_DOCUMENT_PASSWORD" | sha256sum | cut -d' ' -f1)";
         case "$$REDIS_PASSWORD" in change_this_*) exit 1;; esac;
-        case "$$REDIS_VECTOR_PASSWORD" in change_this_*) exit 1;; esac;
         digest="$$(printf '%s' "$$REDIS_PASSWORD" | sha256sum | cut -d' ' -f1)";
-        vector_digest="$$(printf '%s' "$$REDIS_VECTOR_PASSWORD" | sha256sum | cut -d' ' -f1)";
         test "$${#digest}" -eq 64;
-        test "$${#vector_digest}" -eq 64;
         printf 'user default on #%s ~* &* +@all\n' "$$digest" >/run/redis-private/auth.conf;
-        printf 'user vector_app reset on #%s ~document_tasks ~document_tasks_processing -@all +ping +rpoplpush +blmove +brpoplpush +lrem\n'
-        "$$vector_digest" >>/run/redis-private/auth.conf;
         printf 'user document_app reset on #%s ~document_jobs -@all +ping +lpush +rpop +llen\n'
         "$$document_digest" >>/run/redis-private/auth.conf;
         unset REDIS_DOCUMENT_PASSWORD document_digest;
@@ -292,7 +283,7 @@ services:
         "$$rag_digest" >>/run/redis-private/auth.conf;
         unset REDIS_RAG_PASSWORD rag_digest;
         chown redis:redis /run/redis-private /run/redis-private/auth.conf;
-        unset REDIS_PASSWORD REDIS_VECTOR_PASSWORD digest vector_digest;
+        unset REDIS_PASSWORD digest;
         exec docker-entrypoint.sh redis-server /run/redis-private/auth.conf
         --tls-port 6379
         --port 0
@@ -352,7 +343,6 @@ services:
       - JWT_PRIVATE_KEY_PATH=${JWT_PRIVATE_KEY_PATH:-/certs/admin_server.key}
       - JWT_PUBLIC_KEY_PATH=${JWT_PUBLIC_KEY_PATH:-/certs/admin_server.crt}
       - MINIO_SSE_ENABLED=true
-      - CHROMA_ENVELOPE_ENCRYPTION_ENABLED=true
       - REQUIRE_MTLS=${REQUIRE_MTLS:-true}
       - ALLOWED_MTLS_SUBJECTS=${ALLOWED_MTLS_SUBJECTS:-}
       - ALLOWED_MTLS_ISSUERS=${ALLOWED_MTLS_ISSUERS:-}
@@ -375,8 +365,6 @@ services:
       - CHROMA_PORT=8000
       - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
       - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}
-      - RAG_DATA_MODEL_NAME=${RAG_DATA_MODEL_NAME:-vertex_ai/gemini-4-neon}
-      - RAG_DATA_REASONING_EFFORT=${RAG_DATA_REASONING_EFFORT:-}
       - KEY_DERIVATION_METHOD=${KEY_DERIVATION_METHOD:-sha256}
       - ADMIN_TOTP_SECRET=${ADMIN_TOTP_SECRET:-}
       - ADMIN_SETUP_TOKEN=${ADMIN_SETUP_TOKEN:-}
@@ -388,7 +376,6 @@ services:
       - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-}
       - MINIO_SSE_C_KEY=${MINIO_SSE_C_KEY:-}
       - CHROMA_AUTH_TOKEN=${CHROMA_AUTH_TOKEN:-}
-      - CHROMA_ENVELOPE_KEY=${CHROMA_ENVELOPE_KEY:-}
       - RAG_CLIENT_CERT_SHA256=${RAG_CLIENT_CERT_SHA256:-}
       - VERTEX_PROJECT=${VERTEX_PROJECT:-}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
@@ -460,8 +447,6 @@ services:
       - CHROMA_HOST=chromadb
       - CHROMA_PORT=8000
       - CHROMA_AUTH_TOKEN=${CHROMA_AUTH_TOKEN:-}
-      - CHROMA_ENVELOPE_ENCRYPTION_ENABLED=true
-      - CHROMA_ENVELOPE_KEY=${CHROMA_ENVELOPE_KEY:-}
       - RAG_API_KEY_PATH=/certs/rag_api.key
       - PROXY_RAG_SECRET=${PROXY_RAG_SECRET:?PROXY_RAG_SECRET is required}
       - RAG_CLIENT_CERT_SHA256=${RAG_CLIENT_CERT_SHA256:-}
@@ -615,8 +600,6 @@ services:
         condition: service_healthy
       root-ca:
         condition: service_completed_successfully
-      redis:
-        condition: service_healthy
       minio:
         condition: service_healthy
       chromadb:
@@ -625,8 +608,6 @@ services:
         condition: service_healthy
     environment:
       - STRICT_SECURITY=true
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
       - MINIO_URL=minio:9000
       - CHROMA_HOST=chromadb
       - CHROMA_PORT=8000
@@ -636,18 +617,13 @@ services:
       - DOCUMENT_TIMEOUT_SECONDS=${DOCUMENT_TIMEOUT_SECONDS:-1800}
       - DOCUMENT_MAX_ATTEMPTS=${DOCUMENT_MAX_ATTEMPTS:-3}
       - POSTGRES_PASSWORD=${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}
-      - CHROMA_ENVELOPE_KEY=${CHROMA_ENVELOPE_KEY:-}
       - MINIO_SSE_ENABLED=true
       - POSTGRES_DB=admin_db
       - GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json
       - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY}
       - MINIO_SSE_C_KEY=${MINIO_SSE_C_KEY:-}
-      - CHROMA_ENVELOPE_ENCRYPTION_ENABLED=true
       - MINIO_SECURE=true
-      - REDIS_SSL=true
       - POSTGRES_SSLMODE=verify-full
-      - REDIS_SSL_CA_CERTS=/certs/ca.crt
-      - REDIS_PASSWORD=${REDIS_VECTOR_PASSWORD:?REDIS_VECTOR_PASSWORD is required}
       - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
       - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
       - MINIO_SSE_TYPE=${MINIO_SSE_TYPE:-s3}
@@ -655,8 +631,6 @@ services:
       - VERTEX_PROJECT=${VERTEX_PROJECT:-}
       - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
       - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}
-      - CHUNK_BATCH_SIZE=${CHUNK_BATCH_SIZE:-10}
-      - CHUNK_SLEEP_SECONDS=${CHUNK_SLEEP_SECONDS:-10}
     tmpfs:
       - /run/vector-health:size=64k,mode=1777,noexec,nosuid,nodev
     healthcheck:

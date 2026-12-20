@@ -7,7 +7,7 @@ from uuid import uuid4
 import psycopg2
 import pytest
 
-from src.admin.servers.rag.workers.shared.document_slots import candidate, claim, finish, legacy_slot
+from src.admin.servers.rag.workers.shared.document_slots import candidate, claim, finish
 from src.admin.servers.shared.documents.registry import Registry
 from tests.document_processing.test_document_registry import registry_sessions, _register, _save  # noqa: F401
 
@@ -47,15 +47,15 @@ def test_handoff(registry_sessions, monkeypatch):  # noqa: F811
             cur.execute("UPDATE document_registry.uploads SET lease_until=now() WHERE upload_id=%s", (first,))
         assert not claim(sessions[3], first)
         assert not claim(sessions[3], second)
-        with legacy_slot(vector) as acquired:
-            assert not acquired
         with root, root.cursor() as cur:
             cur.execute("UPDATE document_registry.worker_settings SET file_limit=2")
-        with legacy_slot(vector) as acquired:
-            assert acquired
+        with closing(_db(database, roles["document_app"])) as other:
+            extra = claim(other, third)
+            assert extra
             with root, root.cursor() as cur:
                 cur.execute("UPDATE document_registry.worker_settings SET file_limit=1")
-            assert not claim(sessions[3], third)
+            assert not claim(sessions[3], second)
+            finish(other, extra, "wait")
     with closing(_db(database, roles["document_app"])) as worker:
         retry = claim(worker, first)
         assert retry and retry.generation == task.generation

@@ -25,7 +25,7 @@ for mod in ["redis", "minio", "litellm", "asyncpg"]:
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
 
-from src.admin.servers.app import app as server, security
+from src.admin.servers.app.security import config
 from src.admin.servers.app.app import app
 from src.admin.servers.shared.db import models
 from src.admin.servers.shared.db.audit import (
@@ -78,8 +78,8 @@ class InMemoryRedisMock:
 def setup_mock_redis(monkeypatch):
     """Изолирует хранилище Redis для каждого теста."""
     mock_redis = InMemoryRedisMock()
-    monkeypatch.setattr(security, "redis_blacklist", mock_redis)
-    monkeypatch.setattr(server, "redis_client", mock_redis)
+    monkeypatch.setattr(config, "redis_blacklist", mock_redis)
+    monkeypatch.setattr(config, "redis_client", mock_redis)
     return mock_redis
 
 
@@ -483,7 +483,7 @@ def test_login_auditing_integration(monkeypatch):
     # Мок redis_client
     mock_redis = MagicMock()
     mock_redis.get.return_value = None
-    monkeypatch.setattr(server, "redis_client", mock_redis)
+    monkeypatch.setattr(config, "redis_client", mock_redis)
 
     try:
         client = TestClient(app)

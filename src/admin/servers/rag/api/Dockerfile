@@ -27,7 +27,6 @@ COPY --chown=appuser:appuser src/admin/servers/rag/api /app/src/admin/servers/ra
 COPY --chown=appuser:appuser src/admin/servers/rag/workers/__init__.py /app/src/admin/servers/rag/workers/__init__.py
 COPY --chown=appuser:appuser src/admin/servers/rag/workers/shared /app/src/admin/servers/rag/workers/shared
 COPY --chown=appuser:appuser src/admin/servers/rag/workers/vectors/__init__.py /app/src/admin/servers/rag/workers/vectors/__init__.py
-COPY --chown=appuser:appuser src/admin/servers/rag/workers/vectors/chroma_envelope.py /app/src/admin/servers/rag/workers/vectors/chroma_envelope.py
 
 ENV PYTHONPATH=/app
 

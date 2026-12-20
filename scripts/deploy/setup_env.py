@@ -479,7 +479,6 @@ def setup_vps(
         "DOCUMENT_MINIO_PASSWORD": ("change_this_document_minio_password", lambda: secrets.token_hex(24)),
         "REDIS_PASSWORD": ("change_this_redis_password", lambda: secrets.token_urlsafe(24)),
         "REDIS_RAG_PASSWORD": ("change_this_redis_rag_password", lambda: secrets.token_urlsafe(24)),
-        "REDIS_VECTOR_PASSWORD": ("change_this_redis_vector_password", lambda: secrets.token_urlsafe(24)),
         "PGADMIN_DEFAULT_PASSWORD": ("change_this_pgadmin_password", lambda: secrets.token_urlsafe(24)),
         "MINIO_ACCESS_KEY": ("minio_access_key_placeholder", lambda: secrets.token_hex(12)),
         "MINIO_SECRET_KEY": ("minio_secret_key_placeholder", lambda: secrets.token_urlsafe(32)),
@@ -513,7 +512,7 @@ def setup_vps(
 
     redis_passwords = [
         env_dict[key] for key in (
-            "REDIS_PASSWORD", "REDIS_RAG_PASSWORD", "REDIS_VECTOR_PASSWORD", "REDIS_DOCUMENT_PASSWORD",
+            "REDIS_PASSWORD", "REDIS_RAG_PASSWORD", "REDIS_DOCUMENT_PASSWORD",
         )
     ]
     if any(value.startswith("change_this_") for value in redis_passwords):
@@ -566,7 +565,6 @@ def setup_vps(
     env_dict["MINIO_SECURE"] = "true"
     env_dict["MINIO_SSE_ENABLED"] = "true"
     env_dict["MINIO_SSE_TYPE"] = env_dict.get("MINIO_SSE_TYPE", "s3")
-    env_dict["CHROMA_ENVELOPE_ENCRYPTION_ENABLED"] = "true"
     env_dict["CADDY_CLIENT_AUTH_MODE"] = "require_and_verify"
     env_dict["REQUIRE_MTLS"] = env_dict.get("REQUIRE_MTLS", "true")
     env_dict["REQUIRE_2FA"] = env_dict.get("REQUIRE_2FA", "true")

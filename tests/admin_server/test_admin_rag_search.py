@@ -83,7 +83,7 @@ def rag_system(monkeypatch, tmp_path):
     """Подключает самостоятельный сервис rag-api к учебной базе и тестовым сертификатам."""
     rag_server = import_module("src.admin.servers.rag.api.app")
     shared_db = import_module("src.admin.servers.shared.db.database")
-    security = import_module("src.admin.servers.app.security")
+    security = import_module("src.admin.servers.app.security.config")
     models = import_module("src.admin.servers.shared.db.models")
     ca_pem, client_pem, client_key = create_test_ca_and_client_cert(cn="rag-runtime")
     certificate = x509.load_pem_x509_certificate(client_pem.encode())
@@ -91,7 +91,9 @@ def rag_system(monkeypatch, tmp_path):
     signer_pem = signer.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     ).decode()
-    monkeypatch.setattr(security, "_trusted_root_ca_cache", x509.load_pem_x509_certificate(ca_pem.encode()))
+    monkeypatch.setattr(
+        "src.admin.servers.shared.security.x509._trusted_root_ca_cache", x509.load_pem_x509_certificate(ca_pem.encode())
+    )
     monkeypatch.setattr(security, "redis_blacklist", MemoryRedis())
     monkeypatch.setitem(rag_server.app.state._state, "redis", security.redis_blacklist)
     key_path = tmp_path / "rag_api.key"
@@ -107,8 +109,8 @@ def rag_system(monkeypatch, tmp_path):
     monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", "1" * 64)
     monkeypatch.setattr("src.common.security.crl.client_serial_is_revoked", lambda serial: False)
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    models.AgentRequest.__table__.create(engine)
     models.Document.__table__.create(engine)
+    models.AgentRequest.__table__.create(engine)
     models.AuditLog.__table__.create(engine)
     monkeypatch.setitem(rag_server.app.dependency_overrides, shared_db.get_db, lambda: _Database(engine))
     yield TestClient(rag_server.app), engine, models, certificate, client_key, signer.public_key(), security
@@ -145,7 +147,9 @@ def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkey
     reports = ([], [])
     monkeypatch.setattr(dashboard, "diagnostics", AsyncMock(return_value=reports))
     monkeypatch.setattr(dashboard, "read_snapshot", lambda: ("unavailable", None))
-    token = security.create_access_token({"sub": "auditor"}, role="auditor")
+    from src.admin.servers.app.security import create_access_token
+
+    token = create_access_token({"sub": "auditor"}, role="auditor")
 
     def observe() -> dict:
         """Читает единственный независимый от активных проб индикатор."""

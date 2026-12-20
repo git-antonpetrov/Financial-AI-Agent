@@ -14,13 +14,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from minio import Minio
 
-from src.admin.servers.app.db import crud as crud
-from src.admin.servers.app.db import schemas as schemas
+from src.admin.servers.app.db import crud
 from src.admin.servers.app.db.database import (
     Base,
     async_session,
     engine,
-    get_db as get_db,
     grant_rag_api_access,
     grant_vector_access,
     validate_database_env,
@@ -28,46 +26,24 @@ from src.admin.servers.app.db.database import (
 from src.admin.servers.app.routers.device_renewal import router as admin_device_renewal_router
 from src.admin.servers.app.routers.agent_requests import router as agent_requests_router
 from src.admin.servers.app.routers.audit import router as audit_router
-from src.admin.servers.app.routers.auth import (
-    USER_ROLE_MAPPING as USER_ROLE_MAPPING,
-    _in_memory_login_failures as _in_memory_login_failures,
-    _in_memory_rate_limits as _in_memory_rate_limits,
-    get_client_ip as get_client_ip,
-    router as auth_router,
-)
+from src.admin.servers.app.routers.auth import router as auth_router
 from src.admin.servers.app.routers.dashboard import router as dashboard_router
 from src.admin.servers.app.routers.document_registry import router as registry_router
 from src.admin.servers.app.routers.document_upload import UPLOAD_BUCKET, router as upload_router
-from src.admin.servers.app.routers.documents_tools import (
-    extract_json_from_llm as extract_json_from_llm,
-    llm_analyze as llm_analyze,
-    llm_find_repealed as llm_find_repealed,
-    router as documents_tools_router,
-)
-from src.admin.servers.app.routers.rag_documents import router as rag_router
-from src.admin.servers.app.routers.two_factor import (
-    check_totp_enrolled as check_totp_enrolled,
-    router as two_factor_router,
-)
+from src.admin.servers.app.routers.two_factor import router as two_factor_router
+from src.admin.servers.app.security import config
 from src.admin.servers.app.security import (
-    VALID_ADMIN_USERS as VALID_ADMIN_USERS,
     parse_mtls_client_certificate,
     rag_client_fingerprint,
     run_revocation_listener,
     settings,
     verify_mtls_client_certificate,
 )
-from src.common.llm import default_llm_client as default_llm_client
 from src.common.logging import log_info, log_warning
-from src.common.security.domain_validation import (
-    DEFAULT_ADMIN_DOMAIN as DEFAULT_ADMIN_DOMAIN,
-    DEFAULT_ADMIN_LOCAL_DOMAIN as DEFAULT_ADMIN_LOCAL_DOMAIN,
-    build_service_cors_origins,
-)
+from src.common.security.domain_validation import build_service_cors_origins
 from src.common.storage.redis_factory import redis_connection_kwargs
 
 VALID_AGENTS = {"main", "bank", "invest", "digital"}
-VALID_ACTIONS = {"upsert", "delete"}
 
 # --- НАСТРОЙКА MINIO ---
 MINIO_URL = os.getenv("MINIO_URL", "minio:9000")
@@ -106,6 +82,7 @@ redis_kwargs = redis_connection_kwargs(
     ca_file=REDIS_SSL_CA,
 )
 redis_client = redis.Redis(**redis_kwargs)
+config.redis_client = redis_client
 
 
 
@@ -185,33 +162,12 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Financial MAS - Admin Server", version="1.0.0", lifespan=lifespan)
 
-ADMIN_WEBVIEW_ORIGINS: tuple[str, ...] = (
-    "http://localhost:8001",
-    "http://localhost:5173",
-    "tauri://localhost",
-    "https://tauri.localhost",
-    "http://tauri.localhost",
-    "asset://localhost",
-)
-
 
 def build_cors_allowed_origins() -> list[str]:
-    """Формирует список разрешённых CORS origin административного сервера.
-
-    Сохраняет локальные WebView-ориджины, добавляет ``https://``-ориджины из
-    ``ADMIN_DOMAIN`` и ``ADMIN_LOCAL_DOMAIN`` (с дефолтами при пустых значениях)
-    и при наличии дополняет список валидированными origin из ``CORS_ALLOWED_ORIGINS``.
-
-    Возвращает:
-        Уникальный список разрешённых origin с сохранением порядка.
-
-    Вызывает:
-        ValueError: Обнаружен невалидный домен или небезопасный origin.
-    """
-    return build_service_cors_origins(webview_origins=ADMIN_WEBVIEW_ORIGINS)
+    """Разрешает административные домены и явно настроенные дополнительные источники."""
+    return build_service_cors_origins()
 
 
-# Ограничивает CORS списком origin, потому что клиент работает из WebView.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=build_cors_allowed_origins(),
@@ -273,7 +229,6 @@ async def mtls_enforcement_middleware(request: Request, call_next):
     public_paths = {
         "/health",
         "/api/auth/public-key",
-        "/api/v1/auth/public-key",
     }
     strict_security = os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes")
     if not strict_security:
@@ -296,7 +251,6 @@ async def mtls_enforcement_middleware(request: Request, call_next):
 
 
 # Подключение роутера защищенного приема документов RAG (Zero-Trust PKI)
-app.include_router(rag_router)
 app.include_router(upload_router)
 app.include_router(registry_router)
 app.include_router(dashboard_router)
@@ -305,10 +259,6 @@ app.include_router(auth_router)
 app.include_router(two_factor_router)
 app.include_router(audit_router)
 app.include_router(agent_requests_router)
-app.include_router(documents_tools_router)
-for r in rag_router.routes:
-    if r not in app.routes:
-        app.routes.append(r)
 
 
 @app.get("/health")

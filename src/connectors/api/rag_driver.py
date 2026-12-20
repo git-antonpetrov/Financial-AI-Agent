@@ -15,23 +15,18 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 import httpx
 
 from src.common.wire.connector import canonical_json, decode_json, knowledge_schemas, validate_payload
-from src.common.wire.rag import receipt_payload, request_payload, response_receipt
+from src.common.wire.rag import SOURCE_PATTERN, SOURCE_PREFIX, receipt_payload, request_payload, response_receipt
 
 _SEARCH = "/api/v1/rag/search"
-_PREFIX = "/api/v1/rag/sources/"
-_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-_REFERENCE = re.compile(
-    rf"(?:{_UUID}/{_UUID}\.(?:[0-9]{{1,12}}\.)?(?:current|[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})"
-    r"|[1-9][0-9]{0,9}/[0-9a-f]{64})"
-)
 _PSS = padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH)
 
 
 def _source_path(document_id: str, version: str) -> str:
     """Не допускает подмену адреса или произвольный путь при дочитывании."""
-    if not _REFERENCE.fullmatch(f"{document_id}/{version}") or "/" in document_id or "/" in version:
+    path = f"{SOURCE_PREFIX}{document_id}/{version}"
+    if not SOURCE_PATTERN.fullmatch(path) or "/" in document_id or "/" in version:
         raise ValueError("Недопустимая ссылка на источник.")
-    return f"{_PREFIX}{document_id}/{version}"
+    return path
 
 
 def limited_body(response: httpx.Response, limit: int, media_type: str) -> bytes:
@@ -129,19 +124,23 @@ class RagDriver:
         else:
             if "source_url" in arguments:
                 url = arguments["source_url"]
-                if not url.startswith(self.origin + _PREFIX) or {"document_id", "version"} & arguments.keys():
+                if not url.startswith(self.origin + SOURCE_PREFIX) or {"document_id", "version"} & arguments.keys():
                     raise ValueError("Неверная ссылка на источник.")
-                document, version = url.removeprefix(self.origin + _PREFIX).split("/")
+                document, version = url.removeprefix(self.origin + SOURCE_PREFIX).split("/")
             elif "document_id" in arguments and "version" in arguments:
                 document, version = arguments["document_id"], arguments["version"]
             else:
                 raise ValueError("Не указан источник.")
             path = _source_path(document, version)
+            generation, position, *page, day = version.split(".")
+            if page:
+                if action != "rag_read" or "source_url" not in arguments:
+                    raise ValueError("Смещение фрагмента допустимо только в ссылке для чтения.")
+                version = f"{generation}.{position}.{day}"
             if action == "rag_read":
                 offset = arguments.get("offset", 0)
                 if offset and "document_id" in arguments:
-                    generation, position, day = version.split(".")
-                    path = f"{_PREFIX}{document}/{generation}.{position}.{offset}.{day}"
+                    path = f"{SOURCE_PREFIX}{document}/{generation}.{position}.{offset}.{day}"
                     offset = 0
                 source = self._request(path).decode()
                 result = {"status": "empty", "hits": []}
@@ -163,9 +162,9 @@ class RagDriver:
             raise ValueError("Неизвестный формат выдачи.")
         hits = data["hits"]
         for hit in hits:
-            if hit["source_url"] != _source_path(hit["document_id"], hit["version"]):
+            if hit["version"].count(".") != 2 or hit["source_url"] != _source_path(hit["document_id"], hit["version"]):
                 raise ValueError("Несогласованная ссылка.")
-            if "query" in arguments and ("as_of" in arguments or "." in hit["version"]):
+            if "query" in arguments:
                 if not hit["version"].endswith("." + arguments.get("as_of", "current")):
                     raise ValueError("Выдана редакция на другую дату.")
             hit["source_url"] = self.origin + hit["source_url"]

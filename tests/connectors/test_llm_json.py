@@ -1,67 +1,11 @@
-"""
-Модуль тестирования извлечения JSON из ответов LLM, защиты IP от спуфинга и структуры JWT токенов.
-"""
+"""Проверяет защиту IP от подмены и структуру JWT административного API."""
 
-import os
-import sys
 from unittest.mock import MagicMock
 
-# Инициализирует обязательные переменные окружения для тестового прогона
-os.environ["ADMIN_PASSWORD"] = "test"
-os.environ["JWT_SECRET_KEY"] = "test_jwt_secret_key_minimum_32_bytes_long_12345"
-os.environ["POSTGRES_PASSWORD"] = "test"
 
-# Предварительно импортирует модуль fastapi
-
-# Замещает внешние сервисы моками только если они не установлены
-for mod in ["redis", "psycopg2", "psycopg2.pool"]:
-    if mod not in sys.modules:
-        try:
-            __import__(mod)
-        except ImportError:
-            sys.modules[mod] = MagicMock()
-
-from src.admin.servers.app.app import extract_json_from_llm
-
-
-def test_extract_json_markdown():
-    """Проверяет извлечение словаря JSON из markdown-блока с кодом."""
-    text = "```json\n{\"system_name\": \"fz_115_01012024\", \"short_name\": \"fz_115\"}\n```"
-    res = extract_json_from_llm(text)
-    assert res == {"system_name": "fz_115_01012024", "short_name": "fz_115"}
-
-
-def test_extract_json_with_think_and_text():
-    """Проверяет извлечение JSON из текста с тегами рассуждений reasoning."""
-    text = "<think>Let me evaluate this act.</think>Here is the json:\n```\n{\"system_name\": \"fz_1\", \"short_name\": \"fz_1\"}\n```\nHope it helps!"
-    res = extract_json_from_llm(text)
-    assert res == {"system_name": "fz_1", "short_name": "fz_1"}
-
-
-def test_extract_json_plain():
-    """Проверяет извлечение JSON без markdown-разметки из обычного текста."""
-    text = "Based on analysis: {\"system_name\": \"fz_1\", \"short_name\": \"fz_1\"}"
-    res = extract_json_from_llm(text)
-    assert res == {"system_name": "fz_1", "short_name": "fz_1"}
-
-
-def test_extract_json_list():
-    """Проверяет извлечение списка JSON из текстового ответа модели."""
-    text = "Repealed documents: [\"doc_1\", \"doc_2\"]"
-    res = extract_json_from_llm(text)
-    assert res == ["doc_1", "doc_2"]
-
-
-def test_extract_json_empty_list():
-    """Проверяет извлечение пустого списка JSON."""
-    text = "No repealed documents: []"
-    res = extract_json_from_llm(text)
-    assert res == []
-
-
-def test_get_client_ip_anti_spoofing():
+def test_get_client_ip_anti_spoofing() -> None:
     """Проверяет защиту от спуфинга IP-адреса клиента в заголовке X-Forwarded-For."""
-    from src.admin.servers.app.app import get_client_ip
+    from src.admin.servers.app.routers.auth import get_client_ip
 
     # 1. Заголовок со спуфингом: проверяет извлечение последнего надежного адреса
     req = MagicMock()
@@ -82,13 +26,13 @@ def test_get_client_ip_anti_spoofing():
     assert get_client_ip(req_invalid) == "192.168.1.50"
 
 
-def test_create_access_token_jti_and_iat():
+def test_create_access_token_jti_and_iat() -> None:
     """Проверяет генерацию токена с уникальным идентификатором jti и метками времени iat/exp."""
     from src.admin.servers.app.security import create_access_token, settings
     import jwt
 
     token = create_access_token({"sub": "admin"}, role="superadmin")
-    payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+    payload = jwt.decode(token, settings.PUBLIC_KEY, algorithms=[settings.ALGORITHM])
 
     assert payload.get("sub") == "admin"
     assert "jti" in payload

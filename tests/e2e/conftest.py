@@ -314,7 +314,6 @@ def configure_e2e_environment(pki_ca_authority, cert_factory, monkeypatch, tmp_p
         "JWT_PRIVATE_KEY": server_leaf["key_pem"],
         "JWT_PUBLIC_KEY": server_leaf["cert_pem"],
         "DATA_ENCRYPTION_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        "CHROMA_ENVELOPE_KEY": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "PROXY_APP_SECRET": "test-e2e-proxy-secret-token-32b!",
         "ADMIN_PASSWORD": "TestAdminPassword123!",
         "ADMIN_TOTP_SECRET": "JBSWY3DPEHPK3PXP",
@@ -322,17 +321,9 @@ def configure_e2e_environment(pki_ca_authority, cert_factory, monkeypatch, tmp_p
     for k, v in env_overrides.items():
         monkeypatch.setenv(k, v)
 
-    # Reset security caches
-    try:
-        from src.admin.servers.app.security import (
-            set_trusted_root_ca,
-            clear_admin_nonces_cache,
-            _revoked_certs_memory,
-        )
-        set_trusted_root_ca(ca_pem)
-        clear_admin_nonces_cache()
-        _revoked_certs_memory.clear()
-    except Exception:
-        pass
+    from src.admin.servers.shared.security import mtls, signatures, x509 as chain
 
+    monkeypatch.setattr(chain, "_trusted_root_ca_cache", chain.parse_x509_certificate(ca_pem))
+    monkeypatch.setattr(signatures, "_admin_nonces_memory", {})
+    monkeypatch.setattr(mtls, "_revoked_certs_memory", set())
     yield certs_dir

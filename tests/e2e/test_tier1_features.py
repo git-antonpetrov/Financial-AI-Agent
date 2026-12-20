@@ -25,15 +25,8 @@ from src.admin.servers.shared.db.audit import (
     format_audit_timestamp,
     verify_audit_chain,
 )
-from src.admin.servers.rag.workers.vectors.chroma_envelope import (
-    decrypt_chroma_chunk,
-    encrypt_chroma_chunk,
-    is_encrypted_chunk,
-)
 from src.agent_runtime.agents.digital_ruble.smart_contracts.context import ContractContext
 from src.agent_runtime.agents.digital_ruble.smart_contracts.sandbox import SmartContractSandbox
-
-
 
 
 # -----------------------------------------------------------------------------
@@ -188,8 +181,6 @@ def test_caddyfile_ingress_invariants(gateway: str) -> None:
     assert "Strict-Transport-Security" in content
 
 
-
-
 # -----------------------------------------------------------------------------
 # 7. Smart Contract Sandbox
 # -----------------------------------------------------------------------------
@@ -220,22 +211,3 @@ def execute(ctx):
     assert error is None
     assert len(transfers) == 1
     assert transfers[0] == {"from": "wallet_alice", "to": "wallet_bob", "amount": 500.0}
-
-
-# -----------------------------------------------------------------------------
-# 8. ChromaDB Envelope Encryption
-# -----------------------------------------------------------------------------
-def test_chromadb_envelope_encryption_roundtrip():
-    """
-    Tier 1 Feature: Vector Store Envelope Encryption (AES-256-GCM).
-    Verifies that document vector chunks are encrypted at rest and decrypted accurately.
-    """
-    raw_text = "Sensitive financial report: Revenue grew by 25% in Q3."
-    key = b"0123456789abcdef0123456789abcdef"  # 32 bytes
-
-    encrypted_text = encrypt_chroma_chunk(raw_text, key=key)
-    assert encrypted_text != raw_text
-    assert is_encrypted_chunk(encrypted_text)
-
-    decrypted_text = decrypt_chroma_chunk(encrypted_text, key=key)
-    assert decrypted_text == raw_text

@@ -38,8 +38,10 @@ _EXPECTED_TCP = {
     ("pgadmin", "postgres-db", 5432),
     ("agent-runtime", "vertex-egress", 443),
     *((client, peer, port) for client in ("app-server", "rag-api", "vector-worker") for peer, port in (
-        ("postgres-db", 5432), ("redis", 6379), ("chromadb", 8000),
+        ("postgres-db", 5432), ("chromadb", 8000),
     )),
+    ("app-server", "redis", 6379),
+    ("rag-api", "redis", 6379),
     ("app-server", "minio", 9000),
     ("vector-worker", "minio", 9000),
 }

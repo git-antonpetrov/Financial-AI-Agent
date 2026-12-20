@@ -2,7 +2,6 @@
 
 import os
 import secrets
-import sys
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
@@ -11,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.admin.servers.app.db import crud, schemas
 from src.admin.servers.shared.db import audit
 from src.admin.servers.app.db.database import get_db
+from src.admin.servers.app.security import config
 from src.admin.servers.app.security import (
     VALID_ADMIN_USERS,
     CurrentUser,
@@ -30,15 +30,8 @@ router = APIRouter(tags=["TwoFactor"])
 
 
 def _get_redis_client() -> Any | None:
-    """Возвращает активный клиент Redis из модуля приложения."""
-    app_mod = sys.modules.get("src.admin.servers.app.app")
-    return getattr(app_mod, "redis_client", None) if app_mod is not None else None
-
-
-def _get_crud():
-    """Возвращает модуль CRUD с учётом возможных тестовых подмен на app."""
-    app_mod = sys.modules.get("src.admin.servers.app.app")
-    return getattr(app_mod, "crud", crud) if app_mod is not None else crud
+    """Возвращает клиент Redis административного API."""
+    return config.redis_client
 
 
 def _get_auth_helpers():
@@ -46,12 +39,6 @@ def _get_auth_helpers():
     from src.admin.servers.app.routers import auth as auth_router
 
     return auth_router
-
-
-def _get_check_totp_enrolled():
-    """Возвращает check_totp_enrolled с учётом возможных тестовых подмен на app."""
-    app_mod = sys.modules.get("src.admin.servers.app.app")
-    return getattr(app_mod, "check_totp_enrolled", check_totp_enrolled) if app_mod is not None else check_totp_enrolled
 
 
 def _totp_setting_key(username: str) -> str:
@@ -72,7 +59,7 @@ async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool
             pass
     setting_key = _totp_setting_key(normalized_user)
     try:
-        db_secret = await _get_crud().get_system_setting(db, setting_key)
+        db_secret = await crud.get_system_setting(db, setting_key)
         if db_secret:
             if _get_redis_client():
                 try:
@@ -111,7 +98,7 @@ async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool
 async def get_2fa_status(db: AsyncSession = Depends(get_db), username: str = "admin"):
     """Возвращает статус активности обязательной двухфакторной аутентификации 2FA."""
     target_user = username if isinstance(username, str) and username.strip() else "admin"
-    enrolled = await _get_check_totp_enrolled()(db, username=target_user)
+    enrolled = await check_totp_enrolled(db, username=target_user)
     return {
         "enabled": settings.is_2fa_enabled(),
         "enrolled": enrolled,
@@ -199,7 +186,7 @@ async def pair_2fa(
         )
         raise HTTPException(status_code=400, detail="Incorrect username or password")
 
-    is_enrolled = await _get_check_totp_enrolled()(db, username=normalized_user)
+    is_enrolled = await check_totp_enrolled(db, username=normalized_user)
 
     # Проверка recovery / bootstrap токена администратора
     expected_setup_token = os.getenv("ADMIN_SETUP_TOKEN", "").strip()

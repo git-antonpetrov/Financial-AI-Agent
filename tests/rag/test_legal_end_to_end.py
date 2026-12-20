@@ -35,7 +35,7 @@ from tests.document_processing.test_upload_queue import _chunk, _manifest, queue
 @pytest.fixture
 def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_cert, root_ca_fixture, monkeypatch):  # noqa: F811
     """Разделяет ключи загрузки и чтения, подменяет MinIO и внешнюю модель векторов."""
-    client, _, _, cert, reader, public, security = rag_system
+    client, _, _, cert, reader, public, _ = rag_system
     admin_client = TestClient(import_module("src.admin.servers.app.app").app)
     sessions, key, roles, database = registry_sessions
     api = import_module("src.admin.servers.rag.api.routers.rag_search")
@@ -80,7 +80,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
             }
         )
         with monkeypatch.context() as patch:
-            patch.setattr(security, "_trusted_root_ca_cache", root_ca_fixture[1])
+            patch.setattr("src.admin.servers.shared.security.x509._trusted_root_ca_cache", root_ca_fixture[1])
             response = admin_client.post(UPLOAD_PATH, content=body, headers=headers)
         assert response.status_code == 200, response.text
 
@@ -266,6 +266,9 @@ def test_structural_source(legal_api):
     )
     hit = fetch("Идентификация", "2025-01-01")[0]
     source = fetch(hit["source_url"])
+    path, _, day = hit["source_url"].rsplit(".", 2)
+    fetch(f"{path}.{day}", status=422)
+    fetch(f"{path}.{day}", operation="rag_relations", status=422)
     links = fetch(hit["source_url"], operation="rag_relations")
     assert links and all(link["snippet"] in fetch(link["source_url"]) for link in links)
     assert hit["source_url"] in source

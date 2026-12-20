@@ -3,8 +3,6 @@
 Обеспечивают прозрачное шифрование конфиденциальных полей базы данных с помощью AES-256-GCM.
 """
 
-import base64
-import os
 from typing import Any
 
 from sqlalchemy.types import Text, TypeDecorator
@@ -15,10 +13,7 @@ class EncryptedText(TypeDecorator):
     SQLAlchemy тип для прозрачного шифрования текстовых данных при записи в БД (Data at Rest)
     и расшифровки при чтении с использованием алгоритма AES-256-GCM.
 
-    Обеспечивает обратную совместимость: если значение в БД сохранено в открытом виде (до внедрения шифрования),
-    оно возвращается без изменений (safe fallback / seamless migration).
-    Для зашифрованных значений (префикс ENC1 или Base64 с сигнатурой ENC1) при ошибке расшифровки
-    выбрасывается исключение ValueError во избежание утечки шифротекста или молчаливого повреждения данных.
+    Принимает только корректные зашифрованные пакеты ENC1 или ENC2.
     """
 
     impl = Text
@@ -31,27 +26,8 @@ class EncryptedText(TypeDecorator):
         return encrypt_text_at_rest(str(value))
 
     def process_result_value(self, value: Any, dialect: Any) -> str | None:
+        """Отклоняет открытый текст и повреждённые шифротексты во всех режимах."""
         if value is None:
             return None
-        val_str = str(value)
-        is_enc = False
-        if val_str.startswith("ENC1") or val_str.startswith("ENC2"):
-            is_enc = True
-        else:
-            try:
-                padded = val_str + "=" * (-len(val_str) % 4)
-                decoded_prefix = base64.urlsafe_b64decode(padded[:8].encode("ascii"))
-                if decoded_prefix.startswith(b"ENC1") or decoded_prefix.startswith(b"ENC2"):
-                    is_enc = True
-            except Exception:
-                pass
-
         from src.admin.servers.shared.security.encryption import decrypt_text_at_rest
-        try:
-            return decrypt_text_at_rest(val_str)
-        except Exception as e:
-            if is_enc:
-                raise ValueError(f"Decryption failed for ENC1 encrypted payload: {e}") from e
-            if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
-                raise ValueError("В строгом режиме открытый текст в зашифрованной колонке запрещён") from e
-            return val_str
+        return decrypt_text_at_rest(str(value))

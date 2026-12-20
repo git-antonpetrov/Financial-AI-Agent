@@ -53,8 +53,8 @@ def test_new_edition_failure(registries):  # noqa: F811
     edition = f"{LAW} (ред. от 01.05.2025). Редакция вступает в силу с 01.06.2025.\nСтатья 1. Новый текст."
     _index(registries, edition, False)
     assert len(search(*lookup, "Старый", before)) == 1
-    assert read(*lookup, *first, before)
-    assert not read(*lookup, *first, after)
+    assert read(*lookup, *first, before, 0)
+    assert not read(*lookup, *first, after, 0)
     assert not search(*lookup, "Новый", after)
     _index(registries, edition)
     assert len(search(*lookup, "Новый", after)) == 1
@@ -76,13 +76,13 @@ def test_partial_repeal(registries):  # noqa: F811
     _index(registries, original.replace("07.08.2001", "25.07.2002").replace("01.01.2002", "01.01.2003"))
     assert len(search(*lookup, "Кредитование", before)) == 2
     assert len(search(*lookup, "Кредитование", after)) == 1
-    assert "Залог" in read(*lookup, *first, after)
-    assert "Кредитование" not in read(*lookup, *first, after)
+    assert "Залог" in read(*lookup, *first, after, 0)
+    assert "Кредитование" not in read(*lookup, *first, after, 0)
     _index(
         registries,
         "Федеральный закон от 01.04.2025 № 47-ФЗ (ред. от 01.08.2025). Редакция вступает в силу с 01.09.2025.",
     )
-    assert "Кредитование" not in read(*lookup, *first, date(2026, 1, 1))
+    assert "Кредитование" not in read(*lookup, *first, date(2026, 1, 1), 0)
 
 
 def test_failed_generation_preserves_facts(registries):  # noqa: F811
@@ -96,7 +96,7 @@ def test_failed_generation_preserves_facts(registries):  # noqa: F811
         [Block(block_id="x", source_address="/x", reading_order=0, raw_text=f"{LAW}. Вступает в силу с 01.01.2030.")],
     )
     vector.finish_index(generation, False)
-    assert "Переводы" in read(admin.db, admin.search_key, *first, date(2026, 1, 1))
+    assert "Переводы" in read(admin.db, admin.search_key, *first, date(2026, 1, 1), 0)
 
 
 def test_article_period(registries):  # noqa: F811
@@ -113,8 +113,8 @@ def test_article_period(registries):  # noqa: F811
         "Федеральный закон от 01.04.2025 № 21-ФЗ. Вступает в силу с 01.05.2025.\n"
         "Приостановить действие статьи 7.7 Федерального закона от 07.08.2001 № 115-ФЗ с 01.05.2025 до 01.06.2025.",
     )
-    assert "Налог" not in read(*lookup, *original, date(2025, 1, 31))
-    assert "Налог" in read(*lookup, *original, date(2025, 2, 1))
-    assert "Кредит" not in read(*lookup, *original, date(2025, 5, 1))
-    assert "Кредит" in read(*lookup, *original, date(2025, 6, 1))
-    assert "Налог" not in read(*lookup, *original, date(2025, 6, 1))
+    assert "Налог" not in read(*lookup, *original, date(2025, 1, 31), 0)
+    assert "Налог" in read(*lookup, *original, date(2025, 2, 1), 0)
+    assert "Кредит" not in read(*lookup, *original, date(2025, 5, 1), 0)
+    assert "Кредит" in read(*lookup, *original, date(2025, 6, 1), 0)
+    assert "Налог" not in read(*lookup, *original, date(2025, 6, 1), 0)

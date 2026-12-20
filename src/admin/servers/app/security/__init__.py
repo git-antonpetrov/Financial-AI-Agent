@@ -28,14 +28,12 @@ from src.admin.servers.app.security.config import (
     REDIS_SSL_CA,
     VALID_ADMIN_USERS,
     Settings,
-    _strict_security_enabled as _strict_security_enabled,
     calculate_key_fingerprint,
     oauth2_scheme,
     redis_blacklist,
     settings,
 )
 from src.admin.servers.app.security.totp import (
-    _pending_totp_cache as _pending_totp_cache,
     clear_pending_totp_secret,
     generate_qr_svg,
     generate_totp_secret,
@@ -44,7 +42,6 @@ from src.admin.servers.app.security.totp import (
     set_pending_totp_secret,
     verify_totp_code,
 )
-from src.admin.servers.shared.security._state import _redis_unavailable as _redis_unavailable
 from src.admin.servers.shared.security.encryption import (
     DEFAULT_KEY_ID,
     MAGIC_ENCRYPTION_V1,
@@ -58,10 +55,6 @@ from src.admin.servers.shared.security.encryption import (
     resolve_encryption_key,
 )
 from src.admin.servers.shared.security.mtls import (
-    _certificate_revocation_key_exists as _certificate_revocation_key_exists,
-    _reject_revoked_client_certificate as _reject_revoked_client_certificate,
-    _revoked_certs_memory as _revoked_certs_memory,
-    _verify_client_certificate_revocation as _verify_client_certificate_revocation,
     extract_cn_from_subject,
     is_certificate_revoked_in_redis,
     parse_mtls_client_certificate,
@@ -74,9 +67,6 @@ from src.admin.servers.shared.security.mtls import (
 )
 from src.admin.servers.shared.security.signatures import (
     ReplayStoreUnavailable,
-    _admin_nonces_lock as _admin_nonces_lock,
-    _admin_nonces_memory as _admin_nonces_memory,
-    clear_admin_nonces_cache,
     compute_rag_canonical_digest,
     discard_admin_nonce,
     record_admin_nonce_if_new,
@@ -84,12 +74,8 @@ from src.admin.servers.shared.security.signatures import (
     verify_digital_signature,
 )
 from src.admin.servers.shared.security.x509 import (
-    _test_trust_override_allowed as _test_trust_override_allowed,
-    _trusted_root_ca_cache as _trusted_root_ca_cache,
     get_trusted_root_ca,
     parse_x509_certificate,
-    reset_trusted_root_ca,
-    set_trusted_root_ca,
     validate_x509_certificate_chain,
     verify_certificate_signature,
 )
@@ -111,7 +97,6 @@ __all__ = [
     "Role",
     "Settings",
     "calculate_key_fingerprint",
-    "clear_admin_nonces_cache",
     "clear_pending_totp_secret",
     "compute_rag_canonical_digest",
     "create_access_token",
@@ -143,13 +128,11 @@ __all__ = [
     "redis_blacklist",
     "require_permission",
     "require_role",
-    "reset_trusted_root_ca",
     "resolve_declared_role",
     "resolve_encryption_key",
     "revoke_certificate_in_redis",
     "run_revocation_listener",
     "set_pending_totp_secret",
-    "set_trusted_root_ca",
     "settings",
     "sign_server_receipt",
     "validate_x509_certificate_chain",

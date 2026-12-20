@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import os
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,51 +17,6 @@ from src.common.logging import log_warning
 
 
 _trusted_root_ca_cache: Any | None = None
-_FACADE_MODULE = "src.admin.servers.app.security"
-
-
-def _get_cached_root_ca() -> Any | None:
-    """Возвращает кешированный Root CA с учётом возможной подмены на фасаде app.security."""
-    facade = sys.modules.get(_FACADE_MODULE)
-    if facade is not None and hasattr(facade, "_trusted_root_ca_cache"):
-        return facade._trusted_root_ca_cache
-    return _trusted_root_ca_cache
-
-
-def _set_cached_root_ca(cert: Any | None) -> None:
-    """Синхронно обновляет кеш Root CA в модуле x509 и на фасаде app.security."""
-    global _trusted_root_ca_cache
-    _trusted_root_ca_cache = cert
-    facade = sys.modules.get(_FACADE_MODULE)
-    if facade is not None and hasattr(facade, "_trusted_root_ca_cache"):
-        facade._trusted_root_ca_cache = cert
-
-
-def _test_trust_override_allowed() -> bool:
-    """Сообщает, разрешена ли явная тестовая подмена доверия."""
-    return os.getenv("FINANCIAL_AI_ALLOW_TEST_BRIDGES", "").lower() in ("1", "true", "yes")
-
-
-def set_trusted_root_ca(ca_input: Any) -> None:
-    """Устанавливает доверенный Root CA только при явном тестовом флаге.
-
-    Вызывает:
-        RuntimeError: Вызов сделан без FINANCIAL_AI_ALLOW_TEST_BRIDGES.
-    """
-    if not _test_trust_override_allowed():
-        raise RuntimeError("Подмена доверенного CA запрещена без FINANCIAL_AI_ALLOW_TEST_BRIDGES")
-    _set_cached_root_ca(parse_x509_certificate(ca_input))
-
-
-def reset_trusted_root_ca() -> None:
-    """Сбрасывает закешированный Root CA только в тестовом режиме.
-
-    Вызывает:
-        RuntimeError: Вызов сделан без FINANCIAL_AI_ALLOW_TEST_BRIDGES.
-    """
-    if not _test_trust_override_allowed():
-        raise RuntimeError("Сброс доверенного CA запрещён без FINANCIAL_AI_ALLOW_TEST_BRIDGES")
-    _set_cached_root_ca(None)
 
 
 def parse_x509_certificate(cert_input: Any) -> Any | None:
@@ -135,14 +89,14 @@ def get_trusted_root_ca(custom_ca: Any | None = None) -> Any | None:
     3. Переменные окружения ROOT_CA_CERT_PATH, SSL_CERT_FILE, CA_CERT_PATH, REDIS_SSL_CA_CERTS;
     4. Стандартные пути файловой системы (/certs/ca.crt, /etc/caddy/certs/ca.crt, certs/ca.crt, и др.).
     """
+    global _trusted_root_ca_cache
     if custom_ca is not None:
         parsed = parse_x509_certificate(custom_ca)
         if parsed:
             return parsed
 
-    cached = _get_cached_root_ca()
-    if cached is not None:
-        return cached
+    if _trusted_root_ca_cache is not None:
+        return _trusted_root_ca_cache
 
     env_vars = [
         "ROOT_CA_CERT_PATH",
@@ -155,7 +109,7 @@ def get_trusted_root_ca(custom_ca: Any | None = None) -> Any | None:
         if val and os.path.exists(val):
             parsed = parse_x509_certificate(val)
             if parsed:
-                _set_cached_root_ca(parsed)
+                _trusted_root_ca_cache = parsed
                 return parsed
 
     default_paths = [
@@ -174,7 +128,7 @@ def get_trusted_root_ca(custom_ca: Any | None = None) -> Any | None:
         if p and os.path.exists(p):
             parsed = parse_x509_certificate(p)
             if parsed:
-                _set_cached_root_ca(parsed)
+                _trusted_root_ca_cache = parsed
                 return parsed
 
     return None

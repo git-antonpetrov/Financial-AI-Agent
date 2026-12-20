@@ -7,21 +7,12 @@
 - Эндпоинты /api/auth/refresh и /api/auth/logout с отзывом обоих токенов.
 """
 
-import sys
 import pytest
-from unittest.mock import MagicMock
 
-# Предварительный импорт fastapi до манипуляций с sys.path
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-# Моки внешних сервисов
-for mod in ["redis", "minio", "litellm", "asyncpg"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-# Настройка путей импорта admin_server
-from src.admin.servers.app import security
+from src.admin.servers.app.security import config
 from src.admin.servers.app.security import (
     settings,
     create_access_token,
@@ -106,15 +97,11 @@ def setup_mock_db():
 
 
 @pytest.fixture(autouse=True)
-def setup_mock_redis(monkeypatch):
+def setup_mock_redis(monkeypatch: pytest.MonkeyPatch) -> InMemoryRedisMock:
     """Изолирует хранилище Redis для каждого теста."""
     mock_redis = InMemoryRedisMock()
-    monkeypatch.setattr(security, "redis_blacklist", mock_redis)
-    try:
-        from src.admin.servers.app import app as server
-        monkeypatch.setattr(server, "redis_client", mock_redis)
-    except Exception:
-        pass
+    monkeypatch.setattr(config, "redis_blacklist", mock_redis)
+    monkeypatch.setattr(config, "redis_client", mock_redis)
     return mock_redis
 
 

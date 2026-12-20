@@ -23,7 +23,6 @@ _EXACT_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
         "change_this_invest_db_password",
         "change_this_digital_db_password",
         "change_this_redis_password",
-        "change_this_redis_vector_password",
         "change_this_pgadmin_password",
         "minio_access_key_placeholder",
         "minio_secret_key_placeholder",

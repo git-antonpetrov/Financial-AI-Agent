@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -14,7 +13,7 @@ except ImportError:
     from core.crypto.windows_enrollment import get_active_windows_identity
     from core.crypto.windows_mtls import WindowsMtlsSession
 
-from src.common.logging import log_info, log_warning
+from src.common.logging import log_warning
 
 try:
     from src.admin.client.backend.core.crypto import (
@@ -72,7 +71,7 @@ class DocumentPipeline:
             client_cert_path: Путь к клиентскому сертификату mTLS admin_client.crt.
             client_key_path: Путь к приватному ключу клиента admin_client.key.
             signer: Экземпляр клиента цифровой подписи.
-            use_zero_trust (bool): Использовать защищенный эндпоинт /api/v1/rag/documents с цифровой подписью
+            use_zero_trust (bool): Использовать защищенный эндпоинт /api/v2/rag/uploads с цифровой подписью
         """
         self.server_url = server_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {admin_token}"}
@@ -180,150 +179,3 @@ class DocumentPipeline:
         client = UploadClient(self.server_url, self.session, self.headers, self.signer)
         client.pending_dir = Path.home() / ".financial-ai-agent" / "pending-receipts"
         return client.upload(original, upload_id, actual_format, artifact, pipeline_version, document_id)
-
-    def submit_zero_trust_document(
-        self,
-        document_title: str,
-        content: str,
-        collection_name: str = "financial_kb",
-        metadata: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """
-        Отправляет документ в защищенный эндпоинт RAG (POST /api/v1/rag/documents)
-        с цифровой подписью X-Signature, Nonce, Timestamp и валидацией серверной квитанции AckReceipt.
-        """
-        if not self.signer:
-            raise RuntimeError("ZeroTrustClientSigner не инициализирован")
-
-        payload = {
-            "document_title": document_title,
-            "collection_name": collection_name,
-            "content": content,
-            "metadata": metadata or {},
-        }
-        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-
-        # Получает защитные заголовки Zero-Trust
-        zt_headers = self.signer.create_rag_request_headers(body_bytes)
-        combined_headers = {
-            **self.headers,
-            **zt_headers,
-            "Content-Type": "application/json",
-        }
-
-        url = f"{self.server_url}/api/v1/rag/documents"
-        resp = self.session.post(url, data=body_bytes, headers=combined_headers, timeout=(5, 120))
-        resp.raise_for_status()
-
-        resp_data = resp.json()
-
-        # Валидация подписи сервера в квитанции (Zero-Trust AckReceipt)
-        server_sig = resp_data.get("signature") or resp.headers.get("X-Admin-Signature", "")
-        receipt_verified = False
-        if server_sig:
-            server_cert = resp_data.get("server_cert") or resp.headers.get("X-Server-Cert")
-            receipt_verified = self.signer.verify_server_receipt(
-                resp_data, server_sig, trusted_server_cert_or_pubkey=server_cert
-            )
-            # Если сертификат не был передан в ответе, пытается запросить открытый ключ сервера через API
-            if not receipt_verified and not server_cert:
-                try:
-                    pk_resp = self.session.get(f"{self.server_url}/api/auth/public-key", timeout=5.0)
-                    if pk_resp.ok:
-                        pk_data = pk_resp.json()
-                        server_key_or_cert = pk_data.get("certificate") or pk_data.get("public_key")
-                        if server_key_or_cert:
-                            receipt_verified = self.signer.verify_server_receipt(
-                                resp_data,
-                                server_sig,
-                                trusted_server_cert_or_pubkey=server_key_or_cert,
-                            )
-                except Exception:
-                    pass
-
-            if not receipt_verified:
-                log_warning(
-                    "Pipeline",
-                    f"Предупреждение: подпись квитанции сервера {resp_data.get('receipt_id')} не подтверждена",
-                )
-            else:
-                log_info(
-                    "Pipeline",
-                    "Квитанция сервера AckReceipt подтверждена криптографически: "
-                    f"receipt_id={resp_data.get('receipt_id')}",
-                )
-
-        resp_data["receipt_verified"] = receipt_verified
-        return resp_data
-
-    def submit_zero_trust_document_delete(
-        self,
-        repealed_short_names: list[str],
-        collection_name: str = "financial_kb",
-        metadata: dict[str, Any] | None = None,
-        reason: str = "Repealed by newer regulatory act",
-    ) -> dict[str, Any]:
-        """
-        Отправляет список отмененных актов в защищенный эндпоинт отмены (POST /api/v1/rag/documents/delete)
-        с цифровой подписью X-Signature, Nonce, Timestamp и валидацией серверной квитанции AckReceipt.
-        """
-        if not self.signer:
-            raise RuntimeError("ZeroTrustClientSigner не инициализирован")
-
-        payload = {
-            "short_names": repealed_short_names,
-            "collection_name": collection_name,
-            "reason": reason,
-            "metadata": metadata or {},
-        }
-        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-
-        zt_headers = self.signer.create_rag_request_headers(body_bytes)
-        combined_headers = {
-            **self.headers,
-            **zt_headers,
-            "Content-Type": "application/json",
-        }
-
-        url = f"{self.server_url}/api/v1/rag/documents/delete"
-        resp = self.session.post(url, data=body_bytes, headers=combined_headers, timeout=(5, 120))
-        resp.raise_for_status()
-
-        resp_data = resp.json()
-
-        server_sig = resp_data.get("signature") or resp.headers.get("X-Admin-Signature", "")
-        receipt_verified = False
-        if server_sig:
-            server_cert = resp_data.get("server_cert") or resp.headers.get("X-Server-Cert")
-            receipt_verified = self.signer.verify_server_receipt(
-                resp_data, server_sig, trusted_server_cert_or_pubkey=server_cert
-            )
-            if not receipt_verified and not server_cert:
-                try:
-                    pk_resp = self.session.get(f"{self.server_url}/api/auth/public-key", timeout=5.0)
-                    if pk_resp.ok:
-                        pk_data = pk_resp.json()
-                        server_key_or_cert = pk_data.get("certificate") or pk_data.get("public_key")
-                        if server_key_or_cert:
-                            receipt_verified = self.signer.verify_server_receipt(
-                                resp_data,
-                                server_sig,
-                                trusted_server_cert_or_pubkey=server_key_or_cert,
-                            )
-                except Exception:
-                    pass
-
-            if not receipt_verified:
-                log_warning(
-                    "Pipeline",
-                    f"Предупреждение: подпись квитанции сервера {resp_data.get('receipt_id')} не подтверждена",
-                )
-            else:
-                log_info(
-                    "Pipeline",
-                    "Квитанция сервера AckReceipt подтверждена криптографически: "
-                    f"receipt_id={resp_data.get('receipt_id')}",
-                )
-
-        resp_data["receipt_verified"] = receipt_verified
-        return resp_data

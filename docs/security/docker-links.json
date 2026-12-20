@@ -11,7 +11,6 @@
   {"from":"pgadmin","to":"postgres-db","network":"data_net","port":5432,"protocol":"PostgreSQL / TLS","ru":"Проверка CA и имени сервера","en":"CA and hostname verification"},
   {"from":"app-server","to":"redis","network":"data_net","port":6379,"protocol":"Redis / TLS","ru":"TLS и аутентификация Redis","en":"TLS and Redis authentication"},
   {"from":"rag-api","to":"redis","network":"data_net","port":6379,"protocol":"Redis / TLS","ru":"TLS и аутентификация Redis","en":"TLS and Redis authentication"},
-  {"from":"vector-worker","to":"redis","network":"data_net","port":6379,"protocol":"Redis / TLS","ru":"TLS и аутентификация Redis","en":"TLS and Redis authentication"},
   {"from":"app-server","to":"minio","network":"data_net","port":9000,"protocol":"S3 / HTTPS","ru":"HTTPS и подпись запроса S3","en":"HTTPS and signed S3 request"},
   {"from":"vector-worker","to":"minio","network":"data_net","port":9000,"protocol":"S3 / HTTPS","ru":"HTTPS и подпись запроса S3","en":"HTTPS and signed S3 request"},
   {"from":"app-server","to":"chromadb","network":"data_net","port":8000,"protocol":"HTTP","ru":"Внутренний HTTP, токен и прикладное шифрование чанков","en":"Internal HTTP, token, application-encrypted chunks"},

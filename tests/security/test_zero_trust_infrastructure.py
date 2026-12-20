@@ -34,30 +34,27 @@ from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
 from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
 from src.admin.client.backend.core.crypto.canonical import compute_rag_canonical_digest
+from src.admin.servers.shared.security.mtls import _revoked_certs_memory
 from src.admin.servers.app.security import (
     settings,
     verify_mtls_client_identity,
     record_admin_nonce_if_new,
-    clear_admin_nonces_cache,
     encrypt_data_at_rest,
     decrypt_data_at_rest,
     verify_digital_signature,
     sign_server_receipt,
     revoke_certificate_in_redis,
-    _revoked_certs_memory,
 )
 
 
 @pytest.fixture(autouse=True)
 def reset_security_state():
     """Сбрасывает состояние списков отзыва и кэша одноразовых nonce перед каждым тестом."""
-    clear_admin_nonces_cache()
     _revoked_certs_memory.clear()
     orig_require_mtls = settings.REQUIRE_MTLS
     orig_allowed_subjects = list(settings.ALLOWED_MTLS_SUBJECTS)
     orig_allowed_issuers = list(settings.ALLOWED_MTLS_ISSUERS)
     yield
-    clear_admin_nonces_cache()
     _revoked_certs_memory.clear()
     settings.REQUIRE_MTLS = orig_require_mtls
     settings.ALLOWED_MTLS_SUBJECTS = orig_allowed_subjects
@@ -176,7 +173,7 @@ def test_ingress_mtls_verification_matrix():
     valid_req = Request({
         "type": "http",
         "method": "POST",
-        "url": "http://testserver/api/v1/rag/documents",
+        "url": "http://testserver/api/v2/rag/uploads",
         "headers": [
             (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
@@ -195,7 +192,7 @@ def test_ingress_mtls_verification_matrix():
     failed_verify_req = Request({
         "type": "http",
         "method": "POST",
-        "url": "http://testserver/api/v1/rag/documents",
+        "url": "http://testserver/api/v2/rag/uploads",
         "headers": [
             (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"FAILED: self-signed certificate in chain"),
@@ -210,7 +207,7 @@ def test_ingress_mtls_verification_matrix():
     missing_cert_req = Request({
         "type": "http",
         "method": "POST",
-        "url": "http://testserver/api/v1/rag/documents",
+        "url": "http://testserver/api/v2/rag/uploads",
         "headers": []
     })
     with pytest.raises(HTTPException) as exc_info:
@@ -221,7 +218,7 @@ def test_ingress_mtls_verification_matrix():
     unauthorized_subject_req = Request({
         "type": "http",
         "method": "POST",
-        "url": "http://testserver/api/v1/rag/documents",
+        "url": "http://testserver/api/v2/rag/uploads",
         "headers": [
             (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
@@ -244,7 +241,6 @@ def test_ingress_mtls_verification_matrix():
 
 def test_anti_replay_protection_matrix():
     """Тестирует защиту от атак повторного воспроизведения (Anti-Replay) через одноразовые Nonce."""
-    clear_admin_nonces_cache()
 
     nonce1 = f"nonce_{uuid.uuid4().hex}"
     nonce2 = f"nonce_{uuid.uuid4().hex}"

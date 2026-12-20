@@ -30,10 +30,6 @@ from src.admin.servers.shared.db.audit import (
     format_audit_timestamp,
     verify_audit_chain,
 )
-from src.admin.servers.rag.workers.vectors.chroma_envelope import (
-    decrypt_chroma_chunk,
-    encrypt_chroma_chunk,
-)
 from src.agent_runtime.agents.digital_ruble.smart_contracts.context import ContractContext
 from src.agent_runtime.agents.digital_ruble.smart_contracts.sandbox import SmartContractSandbox
 
@@ -193,21 +189,3 @@ def test_smart_contract_sandbox_forbidden_ast():
     success, is_comp, transfers, err = SmartContractSandbox.execute_contract(code_dunder, ctx)
     assert success is False
     assert err is not None
-
-
-# -----------------------------------------------------------------------------
-# 6. ChromaDB Vector Envelope Encryption Boundaries
-# -----------------------------------------------------------------------------
-def test_chroma_envelope_corrupted_ciphertext_rejection():
-    """
-    Tier 2 Boundary: Envelope Encryption Authentication Tag Verification.
-    Verifies that tampered or corrupted ciphertext fails authentication and raises ValueError.
-    """
-    raw_text = "Highly classified risk report"
-    key = b"0123456789abcdef0123456789abcdef"
-
-    encrypted_text = encrypt_chroma_chunk(raw_text, key=key)
-    corrupted_text = encrypted_text[:-4] + "dead"
-
-    with pytest.raises(ValueError):
-        decrypt_chroma_chunk(corrupted_text, key=key)

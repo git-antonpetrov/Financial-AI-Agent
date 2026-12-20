@@ -4,25 +4,15 @@
 """
 
 import os
-import sys
 import tempfile
 import pytest
 import jwt
-from unittest.mock import MagicMock
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import serialization
 
-# Предварительно импортируем настоящий пакет fastapi до добавления локальных путей в sys.path
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-# Моки внешних сервисов для изоляции тестов
-for mod in ["redis", "minio", "litellm", "asyncpg"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-# Настройка путей для импорта модулей admin_server
-from src.admin.servers.app import security
 from src.admin.servers.app.security import (
     Settings,
     create_access_token,
@@ -93,9 +83,6 @@ def test_tampered_payload_rejected():
 @pytest.mark.anyio
 async def test_get_current_admin_valid_and_invalid():
     """Проверяет dependency get_current_admin на валидном и невалидном токене."""
-
-    if isinstance(getattr(security.redis_blacklist, "exists", None), MagicMock):
-        security.redis_blacklist.exists.return_value = False
 
     valid_token = create_access_token({"sub": "admin"}, role="superadmin")
     admin_user = await get_current_admin(valid_token)

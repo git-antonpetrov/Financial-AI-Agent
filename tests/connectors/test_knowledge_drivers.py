@@ -8,7 +8,7 @@ from pathlib import Path
 import ssl
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 from cryptography.exceptions import InvalidSignature
@@ -20,7 +20,7 @@ import pytest
 from scripts.security.build_knowledge_catalog import declarations
 from src.common.wire.connector import canonical_json
 from src.connectors.api import knowledge, rag_driver, web_driver
-from tests.admin_server.test_admin_rag_search import _authorized_headers, _document, rag_system  # noqa: F401
+from tests.admin_server.test_admin_rag_search import _authorized_headers, rag_system  # noqa: F401
 
 
 def _transport(monkeypatch, module, handle):
@@ -62,9 +62,11 @@ def test_driver_revalidates_catalog(tmp_path: Path) -> None:
 
 def test_driver_signed_exchange(rag_system, monkeypatch):  # noqa: F811
     """Связывает поиск, чтение и квитанцию с реальным API и повторно проверяет источник."""
-    client, engine, models, cert, reader, public, _ = rag_system
-    with engine.begin() as db:
-        db.execute(models.Document.__table__.insert(), _document(1, "01012025", "completed", "deposit"))
+    client, _, _, cert, reader, public, _ = rag_system
+    revision, generation = str(uuid4()), str(uuid4())
+    item = SimpleNamespace(revision_id=revision, generation_id=generation, position=3, alias="law", text="deposit")
+    registry = AsyncMock(side_effect=[[item], "deposit", "deposit"])
+    monkeypatch.setattr("src.admin.servers.rag.api.routers.rag_search._registry", registry)
     now = datetime.now(UTC)
     signer = SimpleNamespace(
         public_key=lambda: public,
@@ -88,6 +90,7 @@ def test_driver_signed_exchange(rag_system, monkeypatch):  # noqa: F811
     _transport(monkeypatch, rag_driver, proxy)
     hit, = driver.execute("rag_search", {"query": "deposit"})["hits"]
     source = hit["source_url"]
+    assert source.endswith(f"/{revision}/{generation}.3.current")
     assert driver.execute("rag_read", {"source_url": source})["hits"][0]["snippet"] == "deposit"
     with pytest.raises(ValueError):
         driver.execute("rag_read", {"source_url": source.replace(origin, "https://other.test")})
@@ -109,7 +112,7 @@ def test_hybrid_and_pagination(monkeypatch):
     def exchange(url, body=None):
         if body is not None:
             return json.dumps({"hits": [hit], "status": "partial", "unavailable": ["semantic"]}).encode()
-        assert url == path
+        assert url in {path, path.replace(".2.", ".2.33.")}
         return ("а" * 8192 + "б").encode()
 
     monkeypatch.setattr(driver, "_request", exchange)
@@ -118,6 +121,12 @@ def test_hybrid_and_pagination(monkeypatch):
     with pytest.raises(ValueError):
         driver.execute("rag_search", dict(args, as_of="2025-01-01"))
     read = {"source_url": origin + path}
+    for invalid in (f"{doc}/{gen}.current", "1/" + "a" * 64):
+        with pytest.raises(ValueError):
+            driver.execute("rag_read", {"source_url": origin + "/api/v1/rag/sources/" + invalid})
+    shifted = driver.execute("rag_read", {"document_id": doc, "version": version, "offset": 33})["hits"][0]
+    assert shifted["source_url"].endswith(f"/{gen}.2.33.2026-01-01")
+    assert driver.execute("rag_read", {"source_url": shifted["source_url"]})["hits"][0] == shifted
     page = driver.execute("rag_read", read)
     assert page["next_offset"] == 8192
     assert driver.execute("rag_read", dict(read, offset=page["next_offset"]))["hits"][0]["snippet"] == "б"

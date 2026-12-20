@@ -32,6 +32,6 @@ def test_admin_server_response_models():
 
     assert routes[("/login", "POST")].response_model.__name__ == "TokenResponse"
 
-    assert routes[("/api/v1/rag/documents", "POST")].response_model.__name__ == "RAGDocumentResponse"
+    assert routes[("/api/v2/rag/uploads", "POST")].response_model.__name__ == "Envelope"
     assert routes[("/api/agent-requests/approve", "POST")].response_model.__name__ == "BatchActionResponse"
     assert routes[("/api/agent-requests/reject", "POST")].response_model.__name__ == "BatchActionResponse"

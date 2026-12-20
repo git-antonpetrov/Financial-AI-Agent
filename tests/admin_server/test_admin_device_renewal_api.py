@@ -25,7 +25,7 @@ renewal = import_module("src.admin.servers.app.routers.device_renewal")
 security = import_module("src.admin.servers.app.security")
 server = import_module("src.admin.servers.app.app")
 _authorize_rag_write_certificate = import_module(
-    "src.admin.servers.app.routers.rag_documents"
+    "src.admin.servers.app.routers.document_upload"
 )._authorize_rag_write_certificate
 
 
@@ -144,13 +144,15 @@ def flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RenewalFixture:
     monkeypatch.setenv("ROOT_CA_CERT_PATH", str(ca_file))
     monkeypatch.setenv("CRL_PATH", str(crl_file))
     monkeypatch.setenv("ADMIN_DEVICE_RENEWAL_CA_PATH", str(issuer_file))
-    monkeypatch.setattr(security, "_trusted_root_ca_cache", root.cert)
-    monkeypatch.setattr(security, "_revoked_certs_memory", set())
+    from src.admin.servers.shared.security import mtls, x509 as chain
+
+    monkeypatch.setattr(chain, "_trusted_root_ca_cache", root.cert)
+    monkeypatch.setattr(mtls, "_revoked_certs_memory", set())
     monkeypatch.setattr(security.settings, "REQUIRE_MTLS", True)
     monkeypatch.setattr(security.settings, "ALLOWED_MTLS_SUBJECTS", ["superadmin-workstation"])
     monkeypatch.setattr(security.settings, "ALLOWED_MTLS_ISSUERS", [])
     db = MemoryRedis()
-    monkeypatch.setattr(security, "redis_blacklist", db)
+    monkeypatch.setattr(security.config, "redis_blacklist", db)
     csr = x509.CertificateSigningRequestBuilder().subject_name(old.subject).sign(new_key, hashes.SHA256())
     candidate = {"csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode("ascii"), "proof": "dGVzdA=="}
     result = renewal.DeviceRenewalResponse(certificate_pem=_pem(new), issuer_pem=_pem(issuer.cert))

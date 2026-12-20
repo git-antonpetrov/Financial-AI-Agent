@@ -2,7 +2,6 @@
 
 import base64
 import hashlib
-import os
 import threading
 import time
 
@@ -72,18 +71,6 @@ def record_admin_nonce_if_new(
             return False
         _admin_nonces_memory[nonce] = now + ttl_seconds
         return True
-
-
-def clear_admin_nonces_cache() -> None:
-    """Очищает локальный кэш nonces в тестовом режиме.
-
-    Вызывает:
-        RuntimeError: Вызов сделан без FINANCIAL_AI_ALLOW_TEST_BRIDGES.
-    """
-    if os.getenv("FINANCIAL_AI_ALLOW_TEST_BRIDGES", "").lower() not in ("1", "true", "yes"):
-        raise RuntimeError("Очистка nonce-кэша запрещена без FINANCIAL_AI_ALLOW_TEST_BRIDGES")
-    with _admin_nonces_lock:
-        _admin_nonces_memory.clear()
 
 
 def discard_admin_nonce(nonce: str, redis_conn=None) -> None:

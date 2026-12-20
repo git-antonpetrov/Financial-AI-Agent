@@ -212,7 +212,7 @@ def pki_test_dir() -> Path:
 
 
 @pytest.fixture(autouse=True)
-def setup_test_crypto_environment():
+def setup_test_crypto_environment(monkeypatch):
     """Автоматическая фикстура для поддержания базовых переменных окружения и изоляции тестов."""
     try:
         (_certs_dir / "ca.crt").write_text(_ca_cert_pem, encoding="utf-8")
@@ -221,13 +221,10 @@ def setup_test_crypto_environment():
         (_certs_dir / "admin_server.key").write_text(_server_key_pem, encoding="utf-8")
     except Exception:
         pass
-    try:
-        from src.admin.servers.app.security import clear_admin_nonces_cache, set_trusted_root_ca
+    from src.admin.servers.shared.security import signatures, x509
 
-        set_trusted_root_ca(_ca_cert_pem)
-        clear_admin_nonces_cache()
-    except Exception:
-        pass
+    monkeypatch.setattr(x509, "_trusted_root_ca_cache", x509.parse_x509_certificate(_ca_cert_pem))
+    monkeypatch.setattr(signatures, "_admin_nonces_memory", {})
     yield
 
 
@@ -268,7 +265,6 @@ def setup_test_fastapi_db():
             "src.admin.servers.shared.db.database",
             "src.admin.servers.app.db.database",
             "src.admin.servers.app.app",
-            "src.admin.servers.app.routers.rag_documents",
             "src.admin.servers.rag.api.routers.rag_search",
         ]:
             try:

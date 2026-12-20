@@ -32,11 +32,6 @@ from src.admin.servers.app.security import (
     derive_key,
     MAGIC_ENCRYPTION_V1,
 )
-from src.admin.servers.rag.workers.vectors.chroma_envelope import (
-    encrypt_chroma_chunk,
-    decrypt_chroma_chunk,
-    is_encrypted_chunk,
-)
 
 
 # --- SEC-07: Запрет дефолтной роли SUPERADMIN ---
@@ -123,7 +118,6 @@ def test_sec10_strict_security_forbids_default_passwords():
         ("INVEST_DB_PASSWORD", "change_this_invest_db_password"),
         ("DIGITAL_DB_PASSWORD", "change_this_digital_db_password"),
         ("REDIS_PASSWORD", "change_this_redis_password"),
-        ("REDIS_VECTOR_PASSWORD", "change_this_redis_vector_password"),
         ("PGADMIN_DEFAULT_PASSWORD", "change_this_pgadmin_password"),
         ("MINIO_ACCESS_KEY", "minio_access_key_placeholder"),
         ("MINIO_SECRET_KEY", "minio_secret_key_placeholder"),
@@ -202,22 +196,6 @@ def test_sec11_legacy_enc1_backward_compatibility():
     assert legacy_enc.startswith(MAGIC_ENCRYPTION_V1)
     decrypted = decrypt_data_at_rest(legacy_enc, key=key)
     assert decrypted == plaintext
-
-
-def test_sec11_chroma_envelope_enc2_and_enc1():
-    """Chroma envelope поддерживает как ENC2 с kid, так и legacy ENC1."""
-    key = b"C" * 32
-    chunk = "Конфиденциальный нормативный акт Центробанка"
-
-    # ENC2 с kid
-    enc2 = encrypt_chroma_chunk(chunk, key=key, kid="rag-key-v2")
-    assert is_encrypted_chunk(enc2) is True
-    assert decrypt_chroma_chunk(enc2, key=key) == chunk
-
-    # Legacy ENC1
-    enc1 = encrypt_chroma_chunk(chunk, key=key)
-    assert is_encrypted_chunk(enc1) is True
-    assert decrypt_chroma_chunk(enc1, key=key) == chunk
 
 
 # --- SEC-16: Обязательная проверка exp в JWT ---

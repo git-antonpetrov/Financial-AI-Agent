@@ -5,7 +5,6 @@
 import base64
 import datetime
 import hashlib
-import json
 import os
 import re
 import time
@@ -169,7 +168,7 @@ class ZeroTrustClientSigner:
         timestamp: int | None = None,
     ) -> dict[str, str]:
         """
-        Формирует защитные заголовки Zero-Trust для отправки в POST /api/v1/rag/documents:
+        Формирует защитные заголовки Zero-Trust для отправки в POST /api/v2/rag/uploads:
         - X-Timestamp (Unix Epoch);
         - X-Nonce (одноразовый случайный идентификатор);
         - X-Signature (подпись канонического дайджеста);
@@ -466,55 +465,3 @@ class ZeroTrustClientSigner:
             return False
         except Exception:
             return False
-
-    def submit_zero_trust_document(
-        self,
-        url: str,
-        jwt_token: str,
-        content: str,
-        collection_name: str = "financial_kb",
-        metadata: dict[str, Any] | None = None,
-        document_title: str | None = None,
-        session: Any | None = None,
-    ) -> dict[str, Any]:
-        """
-        Отправляет документ в защищенный эндпоинт RAG (POST /api/v1/rag/documents) с цифровой подписью.
-        """
-        import requests
-
-        http_client = session or requests.Session()
-
-        meta = metadata or {}
-        doc_title = (
-            document_title
-            or meta.get("system_name")
-            or meta.get("short_name")
-            or meta.get("filename")
-            or "Regulatory Document"
-        )
-        payload = {
-            "document_title": str(doc_title),
-            "collection_name": collection_name,
-            "content": content,
-            "metadata": meta,
-        }
-        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        zt_headers = self.create_rag_request_headers(body_bytes)
-        headers = {
-            "Authorization": f"Bearer {jwt_token.replace('Bearer ', '').strip()}",
-            "Content-Type": "application/json",
-            **zt_headers,
-        }
-        resp = http_client.post(url, data=body_bytes, headers=headers, timeout=(5, 120))
-        resp.raise_for_status()
-        resp_data = resp.json()
-
-        server_sig = resp_data.get("signature") or resp.headers.get("X-Admin-Signature", "")
-        receipt_verified = False
-        if server_sig:
-            server_cert = resp_data.get("server_cert") or resp.headers.get("X-Server-Cert")
-            receipt_verified = self.verify_server_receipt(
-                resp_data, server_sig, trusted_server_cert_or_pubkey=server_cert
-            )
-        resp_data["receipt_verified"] = receipt_verified
-        return resp_data

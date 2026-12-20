@@ -22,8 +22,6 @@
 | `VERTEX_LOCATION` | Регион моделей. В примере `global` |
 | `MAIN_MODEL_NAME` | Модель Supervisor в Vertex AI. По умолчанию `vertex_ai/gemini-4-neon` |
 | `MAIN_REASONING_EFFORT` | Усилие рассуждения основной модели |
-| `RAG_DATA_MODEL_NAME` | Модель разбора документов RAG. В примере `vertex_ai/gemini-4-hydrogen` |
-| `RAG_DATA_REASONING_EFFORT` | Уровень рассуждения модели RAG. Для Gemini 4 Hydrogen доступны `low`, `medium`, `high` и `xhigh` |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP. Compose задаёт его как `/app/data/gcp-service-account.json` для `agent-runtime`, `app-server`, `rag-api` и `vector-worker` |
 
 Клиенты используют LiteLLM и Google Application Default Credentials (ADC). Для ядра Compose направляет TLS к Google через [vertex-egress](../architecture/gramine.md). При изменении VERTEX_LOCATION пересоздай шлюз и agent-runtime вместе.
@@ -123,14 +121,9 @@
 | `MINIO_SSE_C_KEY` | Необязательный ключ клиента, если тип `ssec` |
 | `REDIS_PASSWORD` | Пароль административного подключения Redis |
 | `REDIS_RAG_PASSWORD` | Отдельный пароль пользователя Redis `rag_api_app`. Скрипт `setup_env.py` создаёт его при первом запуске и обновлении существующей установки |
-| `REDIS_VECTOR_PASSWORD` | Пароль пользователя Redis `vector_app` только для очередей индексации |
-| `CHROMA_ENVELOPE_KEY` | Отдельный ключ шифрования чанков при его наличии. Иначе применяется `DATA_ENCRYPTION_KEY`. Используй согласованные значения у API и индексатора |
 | `REDIS_SSL` | Ходить в Redis по TLS |
 | `EMBEDDING_MODEL_NAME` | Модель эмбеддингов Vertex AI. В примере `vertex_ai/gemini-embedding-2` |
-| `CHUNK_BATCH_SIZE` | Размер пакета нарезки |
-| `CHUNK_SLEEP_SECONDS` | Пауза между пакетами |
 | `CHROMA_AUTH_TOKEN` | Токен ChromaDB |
-| `CHROMA_ENVELOPE_ENCRYPTION_ENABLED` | Шифровать чанки до записи в ChromaDB |
 
 ---
 

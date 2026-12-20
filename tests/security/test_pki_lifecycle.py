@@ -33,11 +33,11 @@ from src.pki.bootstrap_pki import (
 )
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
+from src.admin.servers.shared.security.mtls import _revoked_certs_memory
 from src.admin.servers.app.security import (
     verify_mtls_client_identity,
     revoke_certificate_in_redis,
     is_certificate_revoked_in_redis,
-    _revoked_certs_memory,
 )
 
 
@@ -336,7 +336,7 @@ def test_pki_crl_revocation_blocks_access(pki_test_env):
     req = Request({
         "type": "http",
         "method": "POST",
-        "url": "http://testserver/api/v1/rag/documents",
+        "url": "http://testserver/api/v2/rag/uploads",
         "headers": [
             (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
@@ -462,7 +462,7 @@ def test_certificate_revoke_fails_closed_without_redis(monkeypatch):
             return 1
 
     monkeypatch.setenv("STRICT_SECURITY", "true")
-    monkeypatch.setattr("src.admin.servers.app.security.redis_blacklist", None)
+    monkeypatch.setattr("src.admin.servers.app.security.config.redis_blacklist", None)
     with pytest.raises(HTTPException) as missing:
         revoke_certificate_in_redis(serial="5150")
     assert missing.value.status_code == 503

@@ -409,8 +409,8 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
     from src.common.logging import log_details
 
     assert log_details.validate_detail("POST /api/monitoring · HTTP 401 Unauthorized")
-    assert log_details.validate_detail("POST /api/v1/rag/documents · HTTP 413 Request Entity Too Large")
-    assert log_details.validate_detail("POST /api/v1/rag/documents · HTTP 413 Content Too Large")
+    assert log_details.validate_detail("POST /api/v2/rag/uploads · HTTP 413 Request Entity Too Large")
+    assert log_details.validate_detail("POST /api/v2/rag/uploads · HTTP 413 Content Too Large")
     assert log_details.validate_detail("POST /api/documents/search · HTTP 422 Unprocessable Entity")
     assert log_details.validate_detail("POST /api/documents/search · HTTP 422 Unprocessable Content")
     assert log_details.validate_detail("File snapshot.py, line 258")
@@ -458,8 +458,8 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
     ) == "File snapshot.py, line 42"
     assert log_details.log_detail(
         "app-server",
-        b'  File "/app/src/admin/server/fastapi/routers/rag_documents.py", line 512, in submit',
-    ) == "File rag_documents.py, line 512"
+        b'  File "/app/src/admin/servers/app/routers/document_upload.py", line 512, in submit',
+    ) == "File document_upload.py, line 512"
     assert log_details.log_detail(
         "app-server",
         b'  File "/tmp/postgres-db:5432/unknown_secret.py", line 17, in raise_syntax_error',

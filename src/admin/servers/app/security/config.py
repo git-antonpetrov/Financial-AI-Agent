@@ -12,7 +12,7 @@ try:
 except ImportError:
     redis = None
 
-from src.admin.servers.shared.security._state import _strict_security_enabled
+from src.admin.servers.shared.security._state import _strict_security_enabled, configure_security
 from src.admin.servers.shared.security.encryption import resolve_encryption_key
 from src.admin.servers.shared.security.signatures import calculate_key_fingerprint
 from src.common.logging import log_error, log_info
@@ -278,11 +278,6 @@ class Settings:
         self.PRIVATE_KEY = priv_pem
         self.PUBLIC_KEY = pub_pem
 
-    @property
-    def SECRET_KEY(self) -> str:
-        """Свойство обратной совместимости с функциями декодирования: возвращает публичный ключ."""
-        return self.PUBLIC_KEY
-
     def is_2fa_enabled(self) -> bool:
         """Проверяет, включена ли обязательная двухфакторная аутентификация 2FA."""
         return bool(self.ADMIN_TOTP_SECRET or self.REQUIRE_2FA)
@@ -411,6 +406,9 @@ except Exception as e:
         f"Не удалось инициализировать клиент Redis для черного списка: {e}",
     )
     redis_blacklist = None
+
+redis_client: "redis.Redis | None" = None
+configure_security(settings, lambda: redis_blacklist)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 

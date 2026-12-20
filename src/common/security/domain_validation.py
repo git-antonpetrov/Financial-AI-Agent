@@ -5,22 +5,12 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-from collections.abc import Sequence
-from collections.abc import Set as AbstractSet
 from urllib.parse import urlsplit
 
 DEFAULT_ADMIN_DOMAIN = "admin.fin-ai-agent.ru"
 DEFAULT_ADMIN_LOCAL_DOMAIN = "admin.fin-ai-agent.local"
 MAX_CN_LENGTH = 64
 MAX_DNS_LENGTH = 253
-TRUSTED_WEBVIEW_ORIGINS: frozenset[str] = frozenset(
-    {
-        "tauri://localhost",
-        "https://tauri.localhost",
-        "http://tauri.localhost",
-        "asset://localhost",
-    }
-)
 
 _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _PORT_RE = re.compile(r"^[1-9][0-9]{0,4}$")
@@ -136,14 +126,11 @@ def _parse_origin_port(port_str: str, scheme: str, raw_origin: str) -> str:
 
 def validate_cors_origin(
     raw_origin: str,
-    *,
-    trusted_webview_origins: AbstractSet[str] = TRUSTED_WEBVIEW_ORIGINS,
 ) -> str:
     """Проверяет и нормализует один origin для политики CORS.
 
     Аргументы:
         raw_origin: Исходная строка origin.
-        trusted_webview_origins: Множество доверенных точных WebView-ориджинов.
 
     Возвращает:
         Канонизированный безопасный origin без пути, параметров и wildcard.
@@ -213,8 +200,6 @@ def validate_cors_origin(
 
     host_lower = host.lower()
     canonical = f"{scheme}://{host_lower}{port_suffix}"
-    if canonical in trusted_webview_origins:
-        return canonical
 
     if scheme == "http":
         if host_lower not in {"localhost", "127.0.0.1"}:
@@ -240,14 +225,11 @@ def validate_cors_origin(
 
 def parse_cors_allowed_origins_env(
     raw_cors: str,
-    *,
-    trusted_webview_origins: AbstractSet[str] = TRUSTED_WEBVIEW_ORIGINS,
 ) -> list[str]:
     """Разбирает и валидирует список origin из переменной ``CORS_ALLOWED_ORIGINS``.
 
     Аргументы:
         raw_cors: Сырая строка со списком origin через запятую.
-        trusted_webview_origins: Множество доверенных точных WebView-ориджинов.
 
     Возвращает:
         Уникальный список канонизированных origin с сохранением порядка.
@@ -263,31 +245,20 @@ def parse_cors_allowed_origins_env(
     origins: list[str] = []
     seen: set[str] = set()
     for item in items:
-        canonical = validate_cors_origin(
-            item,
-            trusted_webview_origins=trusted_webview_origins,
-        )
+        canonical = validate_cors_origin(item)
         if canonical not in seen:
             seen.add(canonical)
             origins.append(canonical)
     return origins
 
 
-def build_service_cors_origins(
-    *,
-    webview_origins: Sequence[str],
-    trusted_webview_origins: AbstractSet[str] = TRUSTED_WEBVIEW_ORIGINS,
-) -> list[str]:
+def build_service_cors_origins() -> list[str]:
     """Формирует итоговый список разрешённых CORS origin сервиса.
 
     Всегда валидирует ``ADMIN_DOMAIN`` (до 64 символов) и ``ADMIN_LOCAL_DOMAIN``
-    (до 253 символов), затем объединяет WebView-ориджины, ``https://``-ориджины
+    (до 253 символов), затем объединяет ``https://``-ориджины
     доменов администратора и дополнительные записи из ``CORS_ALLOWED_ORIGINS`` с
     удалением дубликатов и сохранением порядка.
-
-    Аргументы:
-        webview_origins: Базовые разрешённые origin клиентского WebView.
-        trusted_webview_origins: Множество доверенных точных WebView-ориджинов.
 
     Возвращает:
         Уникальный список разрешённых origin с сохранением порядка.
@@ -305,15 +276,11 @@ def build_service_cors_origins(
         DEFAULT_ADMIN_LOCAL_DOMAIN,
         max_length=MAX_DNS_LENGTH,
     )
-    extra_origins = parse_cors_allowed_origins_env(
-        os.getenv("CORS_ALLOWED_ORIGINS", ""),
-        trusted_webview_origins=trusted_webview_origins,
-    )
+    extra_origins = parse_cors_allowed_origins_env(os.getenv("CORS_ALLOWED_ORIGINS", ""))
 
     origins: list[str] = []
     seen: set[str] = set()
     for origin in (
-        *webview_origins,
         f"https://{public_admin_domain}",
         f"https://{local_admin_domain}",
         *extra_origins,

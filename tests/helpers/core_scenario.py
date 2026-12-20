@@ -38,8 +38,8 @@ if os.environ["POSTGRES_USER"] == "admin_app":
     ]
     registry.save_result(revision, rid, artifacts, [block], Result(stages=(Stage(name="extract", status="completed"),)))
 else:
-    from src.admin.servers.rag.workers.vectors.chroma_envelope import resolve_encryption_key
-    registry = Registry(db, resolve_encryption_key(os.environ["DATA_ENCRYPTION_KEY"]))
+    from src.admin.servers.rag.workers.shared.worker_store import _key
+    registry = Registry(db, _key(os.environ["DATA_ENCRYPTION_KEY"]))
     generation, _ = registry.start_index(revision)
     stage(registry, generation, [block])
     registry.finish_index(generation, True)

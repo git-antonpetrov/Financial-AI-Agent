@@ -7,24 +7,13 @@
 - Эндпоинты /api/auth/2fa/status и /api/auth/2fa/setup.
 """
 
-import sys
 import time
 import pytest
 import pyotp
-from unittest.mock import MagicMock
 
-# Предварительный импорт fastapi до модификаций sys.path
 from fastapi.testclient import TestClient
 
-# Моки внешних сервисов (только те, которые не установлены в окружении)
-for mod in ["redis", "psycopg2", "psycopg2.pool"]:
-    if mod not in sys.modules:
-        try:
-            __import__(mod)
-        except ImportError:
-            sys.modules[mod] = MagicMock()
-
-from src.admin.servers.app import app as server, security
+from src.admin.servers.app.security import config
 from src.admin.servers.app.app import app
 from src.admin.servers.app.security import (
     create_access_token,
@@ -111,26 +100,20 @@ class MockAuditSession:
 
 
 @pytest.fixture(autouse=True)
-def setup_mock_db():
+def setup_mock_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Изолирует запросы к БД через штатную зависимость FastAPI."""
+    from src.admin.servers.app.db.database import get_db
+
     mock_session = MockAuditSession()
-    overridden_keys = []
-    if hasattr(server, "get_db"):
-        app.dependency_overrides[server.get_db] = lambda: mock_session
-        overridden_keys.append(server.get_db)
-    from src.admin.servers.app.db.database import get_db as db_get_db
-    app.dependency_overrides[db_get_db] = lambda: mock_session
-    overridden_keys.append(db_get_db)
-    yield mock_session
-    for key in overridden_keys:
-        app.dependency_overrides.pop(key, None)
+    monkeypatch.setitem(app.dependency_overrides, get_db, lambda: mock_session)
 
 
 @pytest.fixture(autouse=True)
-def setup_mock_redis(monkeypatch):
+def setup_mock_redis(monkeypatch: pytest.MonkeyPatch) -> InMemoryRedisMock:
     """Изолирует хранилище Redis для каждого теста."""
     mock_redis = InMemoryRedisMock()
-    monkeypatch.setattr(security, "redis_blacklist", mock_redis)
-    monkeypatch.setattr(server, "redis_client", mock_redis)
+    monkeypatch.setattr(config, "redis_blacklist", mock_redis)
+    monkeypatch.setattr(config, "redis_client", mock_redis)
     return mock_redis
 
 
@@ -489,7 +472,7 @@ def test_operator_and_auditor_2fa_recovery_with_setup_token_and_rate_limit(
     username: str,
 ) -> None:
     """Проверяет восстановление 2FA для operator/auditor и синхронный in-memory rate limit."""
-    from src.admin.servers.app.app import app, crud
+    from src.admin.servers.app.db import crud
 
     client = TestClient(app)
     test_password = f"SecPass_{username}_123!"
@@ -567,7 +550,7 @@ def test_operator_and_auditor_2fa_recovery_with_setup_token_and_rate_limit(
     assert old_login.status_code == 401
 
     # 6. При недоступном Redis 5 ошибочных попыток в /pair блокируют и /pair, и /login (in-memory fallback)
-    monkeypatch.setattr(server, "redis_client", None)
+    monkeypatch.setattr(config, "redis_client", None)
     for _ in range(5):
         bad = client.post(
             "/api/auth/2fa/pair",

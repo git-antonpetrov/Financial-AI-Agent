@@ -5,7 +5,7 @@ from io import BytesIO
 
 import pytest
 
-from src.admin.servers.rag.engine.structure import Chunk, build, markdown
+from src.admin.servers.rag.engine.structure import Chunk, build
 from src.admin.document_processing import Block
 from src.admin.document_processing.contracts import Cell, Table
 
@@ -77,14 +77,6 @@ def test_explicit_target() -> None:
     assert {5, 6} <= set(chunks[3].links)
     assert 1 not in chunks[3].links
     assert {7, 8} <= set(chunks[6].links)
-
-
-def test_legacy_markdown() -> None:
-    """Учитывает длинный заголовок в бюджете последующих фрагментов."""
-    parts = markdown("# " + "Тариф " * 800 + "\n" + "сумма " * 500)
-    assert all(len(part.split()) <= 256 for part in parts)
-    assert sum(part.count("сумма") for part in parts) == 500
-    assert parts[-1].startswith("Тариф")
 
 
 def test_numbered_part_and_appendix() -> None:

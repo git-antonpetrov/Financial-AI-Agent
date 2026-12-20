@@ -8,7 +8,6 @@ from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from cryptography import x509
@@ -131,16 +130,16 @@ def _issue_self_signed_cert(
     return cert, key
 
 
-def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_worker(
+def test_admin_server_ecdsa_receipt_cert_scope_totp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Проверяет ECDSA sign_server_receipt, лимит байтов UTF-8 RAG, запрет reader-cert, TOTP и suspended."""
+    """Проверяет подпись ECDSA, запрет записи сертификатом чтения и настройку TOTP."""
     security = import_module("src.admin.servers.app.security")
     crud = import_module("src.admin.servers.app.db.crud")
     import_module("src.admin.servers.shared.db.models")
     database = import_module("src.admin.servers.app.db.database")
-    server = import_module("src.admin.servers.app.app")
-    rag_documents_mod = import_module("src.admin.servers.app.routers.rag_documents")
+    two_factor = import_module("src.admin.servers.app.routers.two_factor")
+    document_upload_mod = import_module("src.admin.servers.app.routers.document_upload")
 
     # 1. ECDSA P-256 подпись квитанции и проверка подписи.
     ec_key = ec.generate_private_key(ec.SECP256R1())
@@ -170,7 +169,7 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(ca_key, hashes.SHA256())
     )
-    security.set_trusted_root_ca(ca_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8"))
+    monkeypatch.setattr("src.admin.servers.shared.security.x509._trusted_root_ca_cache", ca_cert)
     reader_cert, _ = _issue_self_signed_cert(ca_key, ca_cert, cn="rag-runtime", ou="Financial AI RAG Reader")
     reader_fp = reader_cert.fingerprint(hashes.SHA256()).hex()
     fp_file = tmp_path / "rag_runtime.sha256"
@@ -181,7 +180,7 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
 
     reader_b64 = reader_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
     with pytest.raises(HTTPException) as exc_reader:
-        rag_documents_mod._authorize_rag_write_certificate(
+        document_upload_mod._authorize_rag_write_certificate(
             raw_cert=reader_b64,
             x_enclave_cert=None,
             cert_identity={"verified": True, "fingerprint": reader_fp, "serial": str(reader_cert.serial_number)},
@@ -193,7 +192,7 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
     admin_cert, _ = _issue_self_signed_cert(ca_key, ca_cert, cn="admin-server", ou="Security Operations")
     admin_pem = admin_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
     with pytest.raises(HTTPException) as exc_fp_mismatch:
-        rag_documents_mod._authorize_rag_write_certificate(
+        document_upload_mod._authorize_rag_write_certificate(
             raw_cert=admin_pem,
             x_enclave_cert=None,
             cert_identity={"verified": True, "fingerprint": "0" * 64, "serial": str(admin_cert.serial_number)},
@@ -202,13 +201,12 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
         )
     assert exc_fp_mismatch.value.status_code == 403
 
-    # 4. check_totp_enrolled для не-admin и сохранение suspended статуса при регистрации/ротации.
+    # 3. Проверяет настройку TOTP для разных пользователей.
     adm_eng, adm_factory = _sqlite_session_factory(database.Base)
     try:
-        monkeypatch.setattr(server, "redis_client", None)
 
         async def _check_crud_and_totp() -> None:
-            """Проверяет 2FA статус не-admin пользователя и сохранение suspended агента."""
+            """Проверяет статус 2FA аудитора и оператора."""
             async with _AsyncSessionWrapper(adm_factory) as db:
                 await crud.set_system_setting(
                     db,
@@ -216,145 +214,9 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
                     value="JBSWY3DPEHPK3PXP",
                     description="Test auditor 2FA",
                 )
-                assert await server.check_totp_enrolled(db, username="auditor") is True
-                assert await server.check_totp_enrolled(db, username="operator") is False
-
+                assert await two_factor.check_totp_enrolled(db, username="auditor") is True
+                assert await two_factor.check_totp_enrolled(db, username="operator") is False
 
         asyncio.run(_check_crud_and_totp())
     finally:
         adm_eng.dispose()
-
-    # 5. vector_worker блокирует плейсхолдеры и plaintext Chroma при STRICT_SECURITY=true.
-    from src.admin.servers.rag.workers.vectors import worker as vector_worker
-
-    monkeypatch.setenv("STRICT_SECURITY", "true")
-    monkeypatch.setenv("CHROMA_ENVELOPE_ENCRYPTION_ENABLED", "false")
-    with pytest.raises(RuntimeError, match="STRICT_SECURITY"):
-        vector_worker._validate_worker_security()
-    monkeypatch.setattr(vector_worker, "reject_known_placeholder_secrets", lambda: None)
-    with pytest.raises(RuntimeError, match="CHROMA_ENVELOPE_ENCRYPTION_ENABLED"):
-        vector_worker._validate_worker_security()
-
-
-def test_vector_worker_handles_idle_queue_and_redis_failures(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверяет запас времени ответа и атомарный опрос очереди через API redis-py."""
-    from unittest.mock import Mock, create_autospec
-
-    from redis import Redis
-    from redis.exceptions import ResponseError, TimeoutError as RedisTimeoutError
-
-    from src.admin.servers.rag.workers.vectors import worker as vector_worker
-
-    monkeypatch.setenv("REDIS_CONNECT_TIMEOUT", "0.3")
-    redis_client = create_autospec(Redis, instance=True)
-    open_redis = Mock(return_value=redis_client)
-    monkeypatch.setattr(vector_worker, "REDIS_PASSWORD", "test-vector-only")
-    monkeypatch.setattr(vector_worker, "open_redis_or_none", open_redis)
-    monkeypatch.setattr(vector_worker, "redis_client", vector_worker._open_queue_client())
-    assert open_redis.call_args.kwargs["username"] == "vector_app"
-    assert open_redis.call_args.kwargs["password"] == "test-vector-only"
-
-    redis_client.blmove.return_value = None
-    assert vector_worker.fetch_task_reliable() is None
-    redis_client.blmove.assert_called_once_with(
-        vector_worker.QUEUE_NAME,
-        vector_worker.PROCESSING_QUEUE_NAME,
-        timeout=5,
-        src="RIGHT",
-        dest="LEFT",
-    )
-    assert open_redis.call_args.kwargs["socket_connect_timeout"] == 0.3
-    assert open_redis.call_args.kwargs["socket_timeout"] > redis_client.blmove.call_args.kwargs["timeout"]
-    assert open_redis.call_args.kwargs["retry_on_timeout"] is False
-
-    redis_client.blmove.side_effect = RedisTimeoutError("Timeout reading from socket")
-    with pytest.raises(RedisTimeoutError):
-        vector_worker.fetch_task_reliable()
-    redis_client.brpoplpush.assert_not_called()
-
-    redis_client.blmove.side_effect = ResponseError("unknown command 'BLMOVE', with args beginning with:")
-    redis_client.brpoplpush.return_value = "task"
-    assert vector_worker.fetch_task_reliable() == "task"
-    redis_client.brpoplpush.assert_called_once_with(
-        vector_worker.QUEUE_NAME,
-        vector_worker.PROCESSING_QUEUE_NAME,
-        timeout=5,
-    )
-
-
-def test_admin_llm_endpoints_and_vector_worker_sanitize_secrets_on_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Скрывает секреты шлюза и Bearer-токены в ответах admin API и статусах vector_worker."""
-    server = import_module("src.admin.servers.app.app")
-    schemas = server.schemas
-    from src.admin.servers.rag.workers.vectors import worker as vector_worker
-
-    secret_token = "ya29.leak-test-bearer-xyz"
-    gw_secret = "gw-leak-secret-123"
-    monkeypatch.setenv("GATEWAY_SECRET", gw_secret)
-
-    async def _boom(*args, **kwargs):
-        raise RuntimeError(f"upstream failed with Authorization: Bearer {secret_token} X-Gateway-Secret={gw_secret}")
-
-    monkeypatch.setattr(server.default_llm_client, "acompletion", _boom)
-
-    with pytest.raises(HTTPException) as exc_analyze:
-        asyncio.run(server.llm_analyze(schemas.LLMAnalyzeRequest(text="Текст"), current_admin=None))
-    assert exc_analyze.value.status_code == 500
-    assert exc_analyze.value.detail == "LLM Error"
-    assert secret_token not in str(exc_analyze.value.detail)
-    assert gw_secret not in str(exc_analyze.value.detail)
-
-    with pytest.raises(HTTPException) as exc_repealed:
-        asyncio.run(server.llm_find_repealed(schemas.LLMRepealedRequest(snippets=["Текст"]), current_admin=None))
-    assert exc_repealed.value.status_code == 500
-    assert exc_repealed.value.detail == "LLM Error"
-
-    logged_worker_errors: list[str] = []
-    saved_statuses: list[tuple[str | None, str | None, str, str]] = []
-    monkeypatch.setattr(vector_worker, "log_error", lambda src, msg: logged_worker_errors.append(f"{src}:{msg}"))
-    monkeypatch.setattr(
-        vector_worker,
-        "update_document_status",
-        lambda fh, ag, st, msg: saved_statuses.append((fh, ag, st, msg)),
-    )
-    mock_minio = MagicMock()
-    mock_minio.get_object.return_value = MagicMock(
-        read=lambda: b"Valid paragraph content for chunking.",
-        close=lambda: None,
-        release_conn=lambda: None,
-    )
-    monkeypatch.setattr(vector_worker, "minio_client", mock_minio)
-    mock_collection = MagicMock()
-    mock_chroma = MagicMock()
-    mock_chroma.get_or_create_collection.return_value = mock_collection
-    monkeypatch.setattr(vector_worker, "chroma_client", mock_chroma)
-    monkeypatch.setattr(
-        vector_worker.default_llm_client,
-        "get_embeddings_batch",
-        MagicMock(
-            side_effect=RuntimeError(
-                f"embed error Authorization: Bearer {secret_token} X-Gateway-Secret: {gw_secret}"
-            )
-        ),
-    )
-
-    vector_worker.process_task(
-        {
-            "action": "upsert",
-            "agent": "main",
-            "bucket": "knowledge-main",
-            "file_path": "rag/doc.md",
-            "file_hash": "a" * 64,
-            "system_name": "law_01012026",
-            "short_name": "law",
-            "filename": "law.md",
-            "metadata": {},
-        }
-    )
-
-    assert saved_statuses and saved_statuses[-1][2] == "error"
-    assert secret_token not in saved_statuses[-1][3]
-    assert gw_secret not in saved_statuses[-1][3]
-    assert all(secret_token not in entry and gw_secret not in entry for entry in logged_worker_errors)

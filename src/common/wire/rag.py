@@ -2,7 +2,14 @@
 
 import hashlib
 import json
+import re
 
+SOURCE_PREFIX = "/api/v1/rag/sources/"
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+SOURCE_PATTERN = re.compile(
+    rf"{SOURCE_PREFIX}{_UUID}/{_UUID}\.[0-9]{{1,12}}\.(?:[1-9][0-9]{{0,8}}\.)?"
+    r"(?:current|[0-9]{4}-[0-9]{2}-[0-9]{2})"
+)
 REPORT_PATH = "/api/v1/rag/runtime-report"
 REQUEST_PATH = "/api/v1/rag/requests"
 TOPICS = ("115-ФЗ", "152-ФЗ", "161-ФЗ", "353-ФЗ", "395-1", "39-ФЗ", "177-ФЗ", "259-ФЗ")

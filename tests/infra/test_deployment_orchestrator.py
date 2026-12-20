@@ -43,7 +43,6 @@ def test_setup_vps_security_env_creates_and_hardens_env(tmp_path):
     assert "REDIS_SSL=true" in env_content
     assert "MINIO_SECURE=true" in env_content
     assert "MINIO_SSE_ENABLED=true" in env_content
-    assert "CHROMA_ENVELOPE_ENCRYPTION_ENABLED=true" in env_content
 
     # Проверяем замену плейсхолдеров
     assert "change_this_strong_password_in_production" not in env_content
@@ -635,7 +634,7 @@ def test_setup_vps_populates_runtime_defaults_and_rag_sha_without_worker_secrets
 
     # Имитирует обновление существующего окружения без выделенных паролей приложений.
     added = (
-        "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "REDIS_VECTOR_PASSWORD", "RUNTIME_DB_PASSWORD",
+        "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "RUNTIME_DB_PASSWORD",
         "RAG_API_DB_PASSWORD", "REDIS_RAG_PASSWORD", "PROXY_APP_SECRET", "PROXY_RAG_SECRET",
     )
     env_file = tmp_path / ".env"
@@ -944,7 +943,7 @@ def test_setup_vps_rejects_unsafe_rag_database_settings(tmp_path: Path, settings
     assert env_path.read_text(encoding="utf-8") == settings
 
 
-@pytest.mark.parametrize("other", ["REDIS_PASSWORD", "REDIS_VECTOR_PASSWORD", "REDIS_DOCUMENT_PASSWORD"])
+@pytest.mark.parametrize("other", ["REDIS_PASSWORD", "REDIS_DOCUMENT_PASSWORD"])
 def test_setup_vps_rejects_shared_rag_redis_password(tmp_path: Path, other: str) -> None:
     """Отклоняет повтор пароля Redis до перезаписи конфигурации."""
     path = tmp_path / ".env"

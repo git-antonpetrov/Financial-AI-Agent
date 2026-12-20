@@ -3,8 +3,6 @@
 import base64
 import hashlib
 import os
-import sys
-from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -13,19 +11,9 @@ try:
 except ImportError:
     minio_sse = None
 
+from src.admin.servers.shared.security._state import get_settings
 from src.common.logging import log_warning
 from src.common.security.zeroize import secure_zero_memory
-
-
-def _get_settings() -> Any | None:
-    """Возвращает объект настроек приложения, если пакет app.security загружен."""
-    facade = sys.modules.get("src.admin.servers.app.security")
-    if facade is not None and hasattr(facade, "settings"):
-        return facade.settings
-    config = sys.modules.get("src.admin.servers.app.security.config")
-    if config is not None and hasattr(config, "settings"):
-        return config.settings
-    return None
 
 
 MAGIC_ENCRYPTION_V1 = b"ENC1"
@@ -87,7 +75,7 @@ def resolve_encryption_key(key: bytes | str | None = None) -> bytes:
       - None (берется из settings.DATA_ENCRYPTION_KEY или DATA_ENCRYPTION_KEY в окружении)
     """
     if key is None:
-        _cfg = _get_settings()
+        _cfg = get_settings()
         raw_key = (_cfg.DATA_ENCRYPTION_KEY if _cfg is not None else "") or os.getenv("DATA_ENCRYPTION_KEY", "")
         if not raw_key:
             raise RuntimeError(
@@ -245,7 +233,7 @@ def get_minio_sse(sse_type: str | None = None, customer_key: bytes | str | None 
     Возвращает объект ServerSideEncryption (SSE-S3 или SSE-C) для MinIO client.
     Обеспечивает шифрование объектов в объектном хранилище MinIO при хранении (Data at Rest).
     """
-    _cfg = _get_settings()
+    _cfg = get_settings()
     _sse_enabled = (
         _cfg.is_minio_sse_enabled()
         if _cfg is not None

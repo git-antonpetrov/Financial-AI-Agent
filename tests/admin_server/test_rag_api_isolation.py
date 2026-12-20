@@ -279,8 +279,7 @@ def test_rag_signed_request_strict_security_with_acl_redis(tmp_path: Path, monke
     monkeypatch.setenv("CRL_PATH", str(crl_path))
     monkeypatch.setattr(mtls, "get_redis_blacklist", lambda: None)
     monkeypatch.setattr(signatures, "get_redis_blacklist", lambda: None)
-    monkeypatch.setattr(x509_mod, "_get_cached_root_ca", lambda: None)
-    monkeypatch.setattr(x509_mod, "_set_cached_root_ca", lambda _cert: None)
+    monkeypatch.setattr(x509_mod, "_trusted_root_ca_cache", None)
 
     def _build_signed_request(body: bytes) -> tuple[Request, str]:
         """Собирает ASGI-запрос с валидной mTLS-шапкой и подписью тела."""

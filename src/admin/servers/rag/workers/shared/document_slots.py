@@ -23,7 +23,7 @@ class Job:
 
 
 @contextmanager
-def supervise(db: connection, job: Job | None, progress=None):
+def supervise(db: connection, job: Job, progress=None):
     """Останавливает однозадачный контейнер при отмене, потере сеанса или превышении времени."""
     stop = Event()
     deadline = monotonic() + int(os.getenv("DOCUMENT_TIMEOUT_SECONDS", "1800"))
@@ -34,16 +34,13 @@ def supervise(db: connection, job: Job | None, progress=None):
                 if monotonic() >= deadline:
                     break
                 with db, db.cursor() as cur:
-                    if job is None:
-                        cur.execute("SELECT 1")
-                    else:
-                        cur.execute(
-                            """UPDATE document_registry.uploads SET lease_until=now()+interval '30 seconds'
-                                    WHERE upload_id=%s AND status='running' AND lease_token=%s""",
-                            (job.upload, job.token),
-                        )
-                        if cur.rowcount != 1:
-                            break
+                    cur.execute(
+                        """UPDATE document_registry.uploads SET lease_until=now()+interval '30 seconds'
+                                WHERE upload_id=%s AND status='running' AND lease_token=%s""",
+                        (job.upload, job.token),
+                    )
+                    if cur.rowcount != 1:
+                        break
                 if progress:
                     progress()
             else:
@@ -82,25 +79,6 @@ def _admit(cur) -> int | None:
 def _take(cur, slot: int) -> bool:
     cur.execute("SELECT pg_try_advisory_lock(%s,%s)", (_NAMESPACE, slot))
     return cur.fetchone()[0]
-
-
-@contextmanager
-def legacy_slot(db: connection):
-    """Использует отдельный сеанс, который вызывающий код закрывает даже при аварии."""
-    with db, db.cursor() as cur:
-        cur.execute("SELECT pg_advisory_xact_lock(%s,0)", (_NAMESPACE,))
-        place = _admit(cur)
-        acquired = place is not None and _take(cur, place)
-    try:
-        if acquired:
-            with supervise(db, None):
-                yield True
-        else:
-            yield False
-    finally:
-        if acquired:
-            with db, db.cursor() as cur:
-                cur.execute("SELECT pg_advisory_unlock(%s,%s)", (_NAMESPACE, place))
 
 
 def candidate(db: connection) -> str | None:

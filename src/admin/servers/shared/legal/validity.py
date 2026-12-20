@@ -366,7 +366,7 @@ def read(
     revision_id: str,
     generation_id: str,
     as_of: date,
-    position: int | None = None,
+    position: int,
     *,
     offset: int = 0,
 ) -> str | None:
@@ -374,11 +374,8 @@ def read(
     marker = "[Выдержка из источника]\n"
     remaining = 1024 * 1024 - len(marker.encode())
     lines: dict[int, str] = {}
-    anchor = position or 0
     with db, db.cursor() as cur:
-        if position is None:
-            return _whole_source(db, key, revision_id, generation_id, as_of)
-        frontier = [anchor]
+        frontier = [position]
         for depth in range(2 if offset else 3):
             # Два перехода позволяют прочитать сноску таблицы, указанной в найденном пункте.
             cur.execute(
@@ -406,40 +403,15 @@ def read(
                 remaining -= size
                 lines[pos] = text
             if depth == 0:
-                if anchor not in lines:
+                if position not in lines:
                     return None
                 if offset:
                     lines.clear()
                     remaining = 1024 * 1024 - len(marker.encode())
-                    frontier = list(range(anchor + offset, anchor + offset + 32))
+                    frontier = list(range(position + offset, position + offset + 32))
                     continue
-                linked.update(dict.fromkeys(range(max(0, anchor - 2), anchor + 3)))
+                linked.update(dict.fromkeys(range(max(0, position - 2), position + 3)))
             frontier = [i for i in linked if i not in lines][:256]
             if not frontier:
                 break
     return marker + "\n".join(lines[i] for i in sorted(lines)) if lines else None
-
-
-def _whole_source(db: connection, key: bytes, revision: str, generation: str, day: date) -> str | None:
-    """Сохраняет чтение прежних ссылок без позиции в пределах одного МиБ."""
-    marker = "[Выдержка из источника]\n"
-    remaining = 1024 * 1024 - len(marker.encode())
-    lines = []
-    with db.cursor(name="legal_source") as cur:
-        cur.itersize = 16
-        cur.execute(
-            _APPLICABLE + " AND p.revision_id=%(rev)s AND p.ready_id=%(gen)s ORDER BY f.position",
-            dict(day=day, rev=revision, gen=generation),
-        )
-        for _, _, gen, _, pos, data, _, _ in cur:
-            text = _decrypt(key, str(gen), pos, data)
-            encoded = text.encode()
-            if len(encoded) > remaining:
-                if not lines:
-                    return marker + encoded[:remaining].decode(errors="ignore")
-                break
-            lines.append(text)
-            remaining -= len(encoded) + 1
-        else:
-            marker = ""
-    return marker + "\n".join(lines) if lines else None

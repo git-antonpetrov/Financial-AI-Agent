@@ -212,17 +212,13 @@ def test_token_constructors_reject_empty_and_unknown_role():
 
 def test_login_mapping_keeps_admin_as_superadmin():
     """Логин по-прежнему явно сопоставляет учётную запись admin с SUPERADMIN."""
-    from src.admin.servers.app.app import USER_ROLE_MAPPING
+    from src.admin.servers.app.routers.auth import USER_ROLE_MAPPING
 
     assert USER_ROLE_MAPPING["admin"] is Role.SUPERADMIN
 
 
 def test_refresh_token_rotation_preserves_role():
     """Проверяет сохранение роли пользователя при ротации refresh-токена (RTR)."""
-    if isinstance(getattr(security.redis_blacklist, "exists", None), MagicMock):
-        security.redis_blacklist.exists.return_value = False
-        security.redis_blacklist.setex.return_value = True
-
     op_refresh = create_refresh_token({"sub": "operator"}, role=Role.OPERATOR)
     new_acc, new_ref = verify_and_rotate_refresh_token(op_refresh)
 
@@ -353,7 +349,7 @@ def test_auditor_access_restrictions():
     headers = {"Authorization": f"Bearer {aud_token}"}
 
     # 1. Запрет на операцию с документами (documents:write) -> 403
-    resp_upload = client.post("/api/llm/analyze", json={"text": "Confidential content"}, headers=headers)
+    resp_upload = client.put("/api/documents/processing-limit", json={"limit": 2}, headers=headers)
     assert resp_upload.status_code == 403
     assert "documents:write" in resp_upload.json()["detail"]
 

@@ -4,7 +4,6 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from hashlib import sha256
-from io import BytesIO
 import re
 from typing import BinaryIO
 
@@ -202,9 +201,3 @@ def build(blocks: BinaryIO, provisions: dict[str, str]) -> list[Chunk]:
         unique = dict.fromkeys(p for p in links if 0 <= p < len(chunks) and p != i)
         chunks[i] = replace(chunk, links=tuple(unique))
     return chunks
-
-
-def markdown(text: str) -> list[str]:
-    """Использует тот же бюджет и заголовки для прежней загрузки Markdown."""
-    block = Block(block_id="markdown", reading_order=0, raw_text=text, source_address="markdown")
-    return [chunk.search for chunk in build(BytesIO(block.model_dump_json().encode() + b"\n"), {})]

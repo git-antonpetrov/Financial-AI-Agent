@@ -91,19 +91,17 @@ def test_storage_services_and_application_roles() -> None:
         assert {"MINIO_KMS_SECRET_KEY", "ROOT_CA_PASSPHRASE", "POSTGRES_SUPERUSER"}.isdisjoint(env)
         assert "env_file" not in services[name]
         assert env["POSTGRES_SSLMODE"] == "verify-full"
-        for flag in ("REDIS_SSL", "CHROMA_ENVELOPE_ENCRYPTION_ENABLED"):
-            assert env[flag] == "true"
+        if name == "vector-worker":
+            assert not any(key.startswith("REDIS_") for key in env)
+            assert "redis" not in services[name]["depends_on"]
+        else:
+            assert env["REDIS_SSL"] == "true"
         if name == "rag-api":
             assert not any(key.startswith("MINIO_") for key in env)
             assert "minio" not in services[name]["depends_on"]
             assert env["REDIS_PASSWORD"] == "${REDIS_RAG_PASSWORD:?REDIS_RAG_PASSWORD is required}"
         else:
             assert env["MINIO_SECURE"] == env["MINIO_SSE_ENABLED"] == "true"
-        assert env["CHROMA_ENVELOPE_KEY"] == "${CHROMA_ENVELOPE_KEY:-}"
-        if name == "vector-worker":
-            assert env["REDIS_PASSWORD"] == "${REDIS_VECTOR_PASSWORD:?REDIS_VECTOR_PASSWORD is required}"
-        else:
-            assert "REDIS_VECTOR_PASSWORD" not in env["REDIS_PASSWORD"]
     assert services["rag-api"]["depends_on"]["app-server"]["condition"] == "service_healthy"
     assert services["rag-api"]["depends_on"]["redis"]["condition"] == "service_healthy"
     assert services["rag-api"]["restart"] == "unless-stopped"
@@ -159,8 +157,7 @@ def test_docker_compose_zero_trust_in_transit_encryption():
     assert "--tls-port 6379" in redis_cmd
     assert "--tls-protocols TLSv1.3" in redis_cmd
     assert "--port 0" in redis_cmd
-    assert "user vector_app reset on" in redis_cmd
-    assert "~document_tasks ~document_tasks_processing -@all +ping +rpoplpush +blmove +brpoplpush +lrem" in redis_cmd
+    assert "user vector_app reset on" not in redis_cmd
     assert "--requirepass" not in redis_cmd
     assert "--tls-cert-file /certs/redis.crt" in redis_cmd
     assert any("redis_certs:/certs:ro" in v or "certs_data:/certs:ro" in v for v in redis_svc.get("volumes", []))
@@ -447,7 +444,6 @@ def test_vector_worker_does_not_receive_proxy_secret():
     for forbidden in ("PROXY_INTERNAL_SECRET", "PROXY_APP_SECRET", "PROXY_RAG_SECRET"):
         assert not any(forbidden in item for item in worker_env)
     for required in (
-        "REDIS_PASSWORD=",
         "MINIO_ACCESS_KEY=",
         "MINIO_SECRET_KEY=",
         "DATA_ENCRYPTION_KEY=",

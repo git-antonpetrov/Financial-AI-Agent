@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi import HTTPException
 
-from src.admin.servers.app.security import _reject_revoked_client_certificate
+from src.admin.servers.shared.security.mtls import _reject_revoked_client_certificate
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa

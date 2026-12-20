@@ -1,22 +1,10 @@
-"""
-Тесты проверки полного соответствия Zero-Trust спецификации (Remediation & Compliance).
-Проверяет:
-1. Загрузку сертификата X.509 сервера (SERVER_CERT) и эндпоинты /api/auth/public-key.
-2. Мгновенный отзыв (Instant Revocation) и реактивацию ключей агентов с синхронизацией памяти и pub/sub.
-3. Валидацию квитанции сервера (AckReceipt) через сертификат сервера и цепочку доверия Root CA.
-4. Устойчивость RAG vector-worker к документам без YAML frontmatter (fallback на task payload).
-5. Новые BFF эндпоинты клиента администратора: audit logs, audit verify, agent keys, key rotation, mTLS status.
-"""
+"""Проверяет сертификаты, квитанции, защиту данных и локальный API администратора."""
 
 import os
 import sys
 import json
 import uuid
-import base64
-import hashlib
 import time
-import tempfile
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
 
@@ -39,7 +27,7 @@ for p in [
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from cryptography.hazmat.primitives.asymmetric import rsa, padding
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography import x509
 from cryptography.x509.oid import NameOID
@@ -53,7 +41,6 @@ from src.admin.servers.app.security import (
     sign_server_receipt,
 )
 from src.admin.client.backend import main
-import contextlib
 
 IPC_SECRET = "unit-ipc-secret"
 
@@ -62,57 +49,6 @@ IPC_SECRET = "unit-ipc-secret"
 def bind_ipc_secret(monkeypatch):
     """Подставляет IPC-секрет, потому что sidecar без секрета отклоняет запросы."""
     monkeypatch.setattr(main, "SIDECAR_IPC_SECRET", IPC_SECRET)
-
-
-@contextlib.contextmanager
-def patch_rag_external_services():
-    """Мокирует _get_external_services для модуля rag_documents."""
-    patches = []
-    for mod_name in ["src.admin.servers.app.routers.rag_documents"]:
-        try:
-            from tests.helpers.memory_redis import MemoryRedis
-
-            p = patch(f"{mod_name}._get_external_services", return_value=(None, MemoryRedis()))
-            p.start()
-            patches.append(p)
-        except Exception:
-            pass
-    from unittest.mock import MagicMock
-    from src.admin.servers.app.db.database import get_db
-
-    class MockRemediationDbSession:
-        def __init__(self):
-            self.documents = []
-
-        def add(self, obj):
-            if not getattr(obj, "id", None):
-                obj.id = 1
-            self.documents.append(obj)
-
-        async def commit(self):
-            pass
-
-        async def refresh(self, obj):
-            pass
-
-        async def rollback(self):
-            pass
-
-        async def execute(self, *args, **kwargs):
-            m = MagicMock()
-            m.scalars.return_value.first.return_value = None
-            m.scalar_one_or_none.return_value = None
-            return m
-
-    from src.admin.servers.app.app import app
-    app.dependency_overrides[get_db] = lambda: MockRemediationDbSession()
-
-    try:
-        yield
-    finally:
-        app.dependency_overrides.pop(get_db, None)
-        for p in patches:
-            p.stop()
 
 
 @pytest.fixture
@@ -257,54 +193,6 @@ def test_receipt_verification_with_server_cert_and_root_ca(pki_setup):
 
     # Валидация цепочки должна отклонить подпись с фальшивым сертификатом
     assert signer.verify_server_receipt(receipt_data, rogue_sig, rogue_cert_pem) is False
-
-
-def test_vector_worker_short_name_and_metadata_fallback():
-    """Проверяет, что vector_worker корректно использует short_name и metadata из задачи при отсутствии frontmatter."""
-    # Тестируем логику извлечения метаданных
-    task = {
-        "agent": "bank",
-        "action": "upsert",
-        "file_hash": "a1b2c3d4e5f678901234567890123456",
-        "system_name": "Банковские регламенты ЦБ",
-        "short_name": "bank_rules_2026",
-        "filename": "bank_rules.md",
-        "metadata": {
-            "version": "1.0",
-            "regulatory_body": "CBR",
-            "author": "Superadmin"
-        }
-    }
-
-    markdown_without_frontmatter = "# Заголовок документа\nТекст нормативного документа без YAML frontmatter."
-
-    # Устанавливаем POSTGRES_PASSWORD для импорта воркера
-    with patch.dict(os.environ, {"POSTGRES_PASSWORD": "test_secure_postgres_pass"}):
-        from src.admin.servers.rag.workers.vectors.worker import (
-            extract_metadata_from_markdown,
-            sanitize_chroma_metadata
-        )
-
-    raw_metadata = extract_metadata_from_markdown(markdown_without_frontmatter)
-    assert "short_name" not in raw_metadata
-
-    # Эмулируем обновленную логику обработки задачи в vector_worker
-    if task.get("metadata") and isinstance(task.get("metadata"), dict):
-        for k, v in task["metadata"].items():
-            if k not in raw_metadata or not raw_metadata[k]:
-                raw_metadata[k] = v
-
-    short_name = raw_metadata.get("short_name") or task.get("short_name")
-    assert short_name == "bank_rules_2026"
-
-    metadata = sanitize_chroma_metadata(raw_metadata)
-    metadata["short_name"] = short_name
-    if "system_name" not in metadata and task.get("system_name"):
-        metadata["system_name"] = str(task["system_name"])
-
-    assert metadata["short_name"] == "bank_rules_2026"
-    assert metadata["system_name"] == "Банковские регламенты ЦБ"
-    assert metadata["regulatory_body"] == "CBR"
 
 
 def test_admin_client_bff_new_endpoints():
@@ -461,239 +349,6 @@ def test_receipt_verification_intermediate_ca_and_expiration(pki_setup, tmp_path
     assert signer.verify_server_receipt(receipt_data, server_sig, expired_pem) is False
 
 
-def test_rag_documents_endpoint_returns_server_cert_header_and_body(pki_setup):
-    """Проверяет эндпоинт POST /api/v1/rag/documents с активным SERVER_CERT."""
-    from src.admin.servers.app.app import app
-    from src.admin.servers.app.security import set_trusted_root_ca, compute_rag_canonical_digest
-    client = TestClient(app)
-
-    # Устанавливаем Root CA и SERVER_CERT
-    set_trusted_root_ca(pki_setup["ca_pem"])
-    old_cert = settings.SERVER_CERT
-    settings.SERVER_CERT = pki_setup["server_cert_pem"]
-
-    try:
-        now_ts = int(time.time())
-        nonce = f"test_nonce_cert_{uuid.uuid4().hex[:8]}"
-        payload = {
-            "document_title": "Финансовый Отчет 2026",
-            "collection_name": "knowledge-main",
-            "content": "# Содержание регламента\nФинансовый норматив...",
-            "metadata": {"author": "Operator"}
-        }
-        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-
-        # Клиент подписывает запрос
-        canonical = compute_rag_canonical_digest(now_ts, nonce, body_bytes)
-        cli_priv = serialization.load_pem_private_key(pki_setup["client_key_pem"].encode("utf-8"), password=None)
-        sig = cli_priv.sign(canonical, padding.PKCS1v15(), hashes.SHA256())
-        sig_b64 = base64.b64encode(sig).decode("ascii")
-
-        headers = {
-            "X-Timestamp": str(now_ts),
-            "X-Nonce": nonce,
-            "X-Signature": sig_b64,
-            "X-Cert": pki_setup["client_cert_pem"],
-            "Content-Type": "application/json",
-            "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
-        "X-Client-Cert-Verify": "SUCCESS",
-            "X-Client-Cert-Subject": "CN=superadmin-workstation,OU=admin_operator"
-        }
-
-        with patch_rag_external_services():
-            res = client.post("/api/v1/rag/documents", content=body_bytes, headers=headers)
-
-        assert res.status_code == 201
-        data = res.json()
-        assert data["status"] == "QUEUED_FOR_INDEXING"
-        assert data["server_cert"] == settings.SERVER_CERT
-        assert "X-Server-Cert" in res.headers
-
-        # Проверяем, что заголовок X-Server-Cert корректно декодируется в валидный PEM
-        decoded_header_cert = base64.b64decode(res.headers["X-Server-Cert"]).decode("utf-8")
-        assert "BEGIN CERTIFICATE" in decoded_header_cert
-    finally:
-        settings.SERVER_CERT = old_cert
-
-
-def test_vector_worker_process_task_content_fallback():
-    """Проверяет выполнение process_task с fallback на task['content'] при сбое MinIO."""
-    from src.admin.servers.rag.workers.vectors import worker as vector_worker
-
-    task = {
-        "agent": "bank",
-        "action": "upsert",
-        "file_path": "rag/test_doc.md",
-        "bucket": "knowledge-bank",
-        "file_hash": "hash_fallback_12345",
-        "system_name": "Резервный документ",
-        "short_name": "backup_doc",
-        "content": "# Заголовок\nТекст документа для fallback индексации.",
-        "metadata": {"version": "2.0"}
-    }
-
-    mock_minio = MagicMock()
-    mock_minio.get_object.side_effect = RuntimeError("MinIO network timeout")
-
-    mock_collection = MagicMock()
-    mock_chroma = MagicMock()
-    mock_chroma.get_or_create_collection.return_value = mock_collection
-
-    mock_update_status = MagicMock()
-
-    with patch.object(vector_worker, "minio_client", mock_minio), \
-         patch.object(vector_worker, "get_chroma_client", return_value=mock_chroma), \
-         patch.object(vector_worker, "chroma_client", mock_chroma), \
-         patch.object(vector_worker, "get_embeddings_google", return_value=[[0.1] * 768]), \
-         patch.object(vector_worker, "update_document_status", mock_update_status):
-
-        vector_worker.process_task(task)
-
-        # Проверяем, что векторная коллекция была вызвана для добавления эмбеддингов
-        assert mock_collection.add.called
-        # Статус документа обновлен в completed
-        mock_update_status.assert_called_with("hash_fallback_12345", "bank", "completed", "Успешно обработано воркером")
-
-
-def test_rag_documents_and_delete_unauthorized_role_rejected(pki_setup):
-    """
-    Проверяет жесткое отклонение (HTTP 403 Forbidden) при предъявлении валидного
-    сертификата, выданного Root CA, но с неавторизованной ролью / CN (например, guest_viewer).
-    """
-    from src.pki.core.ca_engine import RootCAEngine
-    from src.admin.servers.app.app import app
-    from src.admin.servers.app.security import set_trusted_root_ca, compute_rag_canonical_digest
-    client = TestClient(app)
-
-    set_trusted_root_ca(pki_setup["ca_pem"])
-
-    # Выпускаем легитимно подписанный Root CA сертификат, но с неавторизованной ролью
-    now = datetime.datetime.now(datetime.timezone.utc)
-    x509.load_pem_x509_certificate(pki_setup["ca_pem"].encode("utf-8"))
-    serialization.load_pem_private_key(
-        pki_setup.get("ca_key_pem", "").encode("utf-8") if pki_setup.get("ca_key_pem") else
-        # Создаем временный эмитент через кастомный ключ если ca_key_pem не экспортирован
-        rsa.generate_private_key(65537, 2048).private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption()
-        ),
-        password=None
-    ) if pki_setup.get("ca_key_pem") else None
-
-    unauth_key = rsa.generate_private_key(65537, 2048)
-    unauth_name = x509.Name([
-        x509.NameAttribute(NameOID.COUNTRY_NAME, "RU"),
-        x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, "guest_viewer"),
-        x509.NameAttribute(NameOID.COMMON_NAME, "guest-operator-station"),
-    ])
-
-    # Подписываем Root CA ключом если есть, либо создаем тестовый CA
-    ca_engine = RootCAEngine(data_dir=Path(tempfile.mkdtemp()), passphrase="test_passphrase_12345", validity_years=1)
-    root_cert_obj, root_key_obj = ca_engine.ensure_initialized()
-    set_trusted_root_ca(root_cert_obj.public_bytes(serialization.Encoding.PEM).decode("utf-8"))
-
-    unauth_cert = (
-        x509.CertificateBuilder()
-        .subject_name(unauth_name)
-        .issuer_name(root_cert_obj.subject)
-        .public_key(unauth_key.public_key())
-        .serial_number(991122)
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=10))
-        .sign(root_key_obj, hashes.SHA256())
-    )
-    unauth_cert_pem = unauth_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
-
-    now_ts = int(time.time())
-    nonce = f"test_nonce_unauth_{uuid.uuid4().hex[:8]}"
-    doc_payload = {
-        "document_title": "Несанкционированный документ",
-        "collection_name": "knowledge-main",
-        "content": "Попытка несанкционированной загрузки",
-        "metadata": {}
-    }
-    body_bytes = json.dumps(doc_payload, ensure_ascii=False).encode("utf-8")
-    canonical = compute_rag_canonical_digest(now_ts, nonce, body_bytes)
-    sig = unauth_key.sign(canonical, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH), hashes.SHA256())
-    sig_b64 = base64.b64encode(sig).decode("ascii")
-
-    headers = {
-        "X-Timestamp": str(now_ts),
-        "X-Nonce": nonce,
-        "X-Signature": sig_b64,
-        "X-Cert": unauth_cert_pem,
-        "Content-Type": "application/json",
-    }
-
-    with patch_rag_external_services():
-        # 1. Загрузка должна вернуть HTTP 403 Forbidden
-        res_upload = client.post("/api/v1/rag/documents", content=body_bytes, headers=headers)
-        assert res_upload.status_code == 403
-        assert "не авторизован" in res_upload.json()["detail"].lower()
-
-        # 2. Удаление также должно вернуть HTTP 403 Forbidden
-        del_payload = {
-            "short_names": ["act_to_delete"],
-            "collection_name": "knowledge-main",
-            "reason": "Test delete"
-        }
-        del_bytes = json.dumps(del_payload, ensure_ascii=False).encode("utf-8")
-        del_nonce = f"del_nonce_unauth_{uuid.uuid4().hex[:8]}"
-        del_canonical = compute_rag_canonical_digest(now_ts, del_nonce, del_bytes)
-        del_sig = unauth_key.sign(del_canonical, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH), hashes.SHA256())
-
-        del_headers = {
-            "X-Timestamp": str(now_ts),
-            "X-Nonce": del_nonce,
-            "X-Signature": base64.b64encode(del_sig).decode("ascii"),
-            "X-Cert": unauth_cert_pem,
-            "Content-Type": "application/json",
-        }
-        res_del = client.post("/api/v1/rag/documents/delete", content=del_bytes, headers=del_headers)
-        assert res_del.status_code == 403
-        assert "не авторизован" in res_del.json()["detail"].lower()
-
-
-def test_vector_worker_sha256_mismatch_aborts():
-    """Проверяет отклонение задачи и пометку ошибки при несовпадении 64-символьного SHA-256."""
-    from src.admin.servers.rag.workers.vectors import worker as vector_worker
-
-    content = "# Важный регламент\nНормативный текст."
-    hashlib.sha256(content.encode("utf-8")).hexdigest()
-    mismatched_sha256 = "f" * 64
-
-    task = {
-        "agent": "bank",
-        "action": "upsert",
-        "file_path": "rag/test_doc.md",
-        "bucket": "knowledge-bank",
-        "file_hash": mismatched_sha256,
-        "content": content,
-    }
-
-    mock_minio = MagicMock()
-    mock_resp = MagicMock()
-    mock_resp.read.return_value = content.encode("utf-8")
-    mock_minio.get_object.return_value = mock_resp
-
-    mock_update_status = MagicMock()
-    mock_chroma = MagicMock()
-
-    with patch.object(vector_worker, "minio_client", mock_minio), \
-         patch.object(vector_worker, "chroma_client", mock_chroma), \
-         patch.object(vector_worker, "update_document_status", mock_update_status):
-
-        vector_worker.process_task(task)
-
-        # ChromaDB не должен вызываться
-        mock_chroma.get_or_create_collection.assert_not_called()
-        # Статус документа переведен в error из-за нарушения целостности
-        mock_update_status.assert_called_once()
-        assert mock_update_status.call_args[0][2] == "error"
-        assert "Нарушение целостности" in mock_update_status.call_args[0][3]
-
-
 def test_encrypted_text_corrupted_payload_raises_value_error():
     """Проверяет, что EncryptedText при поврежденном шифротексте ENC1 выбрасывает ValueError."""
     from src.admin.servers.shared.db.custom_types import EncryptedText
@@ -702,46 +357,16 @@ def test_encrypted_text_corrupted_payload_raises_value_error():
 
     # 1. Поврежденная Base64 строка, начинающаяся с ENC1 сигнатуры
     corrupted_enc1_b64 = "RU5DMQ_corrupted_base64_payload_tag_error_9999"
-    with pytest.raises(ValueError, match="Decryption failed for ENC1"):
+    with pytest.raises(ValueError):
         enc_type.process_result_value(corrupted_enc1_b64, None)
 
     # 2. Поврежденная строка с явным префиксом ENC1
     corrupted_raw_enc1 = "ENC1_invalid_ciphertext_stream_here"
-    with pytest.raises(ValueError, match="Decryption failed for ENC1"):
+    with pytest.raises(ValueError):
         enc_type.process_result_value(corrupted_raw_enc1, None)
 
-    # 3. Открытый текст возвращается без исключений (обратная совместимость)
-    assert enc_type.process_result_value("Обычный незашифрованный текст", None) == "Обычный незашифрованный текст"
-
-
-def test_pipeline_zero_trust_fail_fast_without_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверяет отказ без подписи независимо от профиля Windows, хранилища и TPM."""
-    import pipeline as module
-
-    monkeypatch.setattr(module, "get_active_windows_identity", lambda: None)
-    monkeypatch.setattr(module, "find_root_ca_in_windows_store", None)
-    monkeypatch.setattr(module, "find_client_cert_in_windows_store", None)
-    monkeypatch.setattr(module, "HardwareSigningBridge", None)
-    monkeypatch.setattr(module, "ZeroTrustClientSigner", None)
-    pipeline = module.DocumentPipeline(
-        server_url="https://admin.fin-ai-agent.local",
-        admin_token="token123",
-        signer=None,
-        use_zero_trust=True
-    )
-
-    assert pipeline.signer is None
-
-    with pytest.raises(RuntimeError, match="ZeroTrustClientSigner не инициализирован"):
-        pipeline.submit_zero_trust_document(
-            document_title="Test Doc",
-            content="# Text"
-        )
-
-    with pytest.raises(RuntimeError, match="ZeroTrustClientSigner не инициализирован"):
-        pipeline.submit_zero_trust_document_delete(
-            repealed_short_names=["act_1"]
-        )
+    with pytest.raises(ValueError):
+        enc_type.process_result_value("Обычный незашифрованный текст", None)
 
 
 def test_canonical_receipt_excludes_service_fields():
@@ -773,78 +398,6 @@ def test_canonical_receipt_excludes_service_fields():
     assert parsed["receipt_id"] == "rec-12345"
     assert parsed["status"] == "QUEUED_FOR_INDEXING"
     assert parsed["document_id"] == "doc-hash-67890"
-
-
-def test_rag_documents_delete_endpoint_and_x_agent_cert(pki_setup):
-    """
-    Проверяет:
-    1. Прием заголовка X-Agent-Cert в /api/v1/rag/documents/delete;
-    2. Наличие поля document_id и deleted_targets в ответе RAGDocumentDeleteResponse;
-    3. Корректную валидацию квитанции сервера клиентом (AckReceipt).
-    """
-    from src.admin.servers.app.app import app
-    from src.admin.servers.app.security import set_trusted_root_ca, compute_rag_canonical_digest
-    client = TestClient(app)
-
-    set_trusted_root_ca(pki_setup["ca_pem"])
-    old_cert = settings.SERVER_CERT
-    old_priv = settings.PRIVATE_KEY
-    settings.SERVER_CERT = pki_setup["server_cert_pem"]
-    settings.PRIVATE_KEY = pki_setup["server_key_pem"]
-
-    try:
-        now_ts = int(time.time())
-        nonce = f"test_nonce_del_{uuid.uuid4().hex[:8]}"
-        del_payload = {
-            "short_names": ["act_2026_01", "act_2026_02"],
-            "collection_name": "knowledge-bank",
-            "reason": "Repealed by order 99"
-        }
-        body_bytes = json.dumps(del_payload, ensure_ascii=False).encode("utf-8")
-
-        canonical = compute_rag_canonical_digest(now_ts, nonce, body_bytes)
-        cli_priv = serialization.load_pem_private_key(pki_setup["client_key_pem"].encode("utf-8"), password=None)
-        sig = cli_priv.sign(canonical, padding.PKCS1v15(), hashes.SHA256())
-        sig_b64 = base64.b64encode(sig).decode("ascii")
-
-        # Передаем сертификат через заголовок X-Agent-Cert
-        headers = {
-            "X-Timestamp": str(now_ts),
-            "X-Nonce": nonce,
-            "X-Signature": sig_b64,
-            "X-Agent-Cert": pki_setup["client_cert_pem"],
-            "Content-Type": "application/json",
-            "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
-        "X-Client-Cert-Verify": "SUCCESS",
-            "X-Client-Cert-Subject": "CN=superadmin-workstation,OU=admin_operator"
-        }
-
-        with patch_rag_external_services():
-            res = client.post("/api/v1/rag/documents/delete", content=body_bytes, headers=headers)
-
-        assert res.status_code == 200, res.text
-        data = res.json()
-        assert "document_id" in data
-        assert data["deleted_targets"] == ["act_2026_01", "act_2026_02"]
-        assert data["status"] == "QUEUED_FOR_DELETION"
-        assert "signature" in data
-        assert "server_key_fingerprint" in data
-
-        # Проверяем квитанцию на стороне клиента
-        signer = ZeroTrustClientSigner(
-            mode="software",
-            cert_pem=pki_setup["client_cert_pem"],
-            key_pem=pki_setup["client_key_pem"],
-            ca_cert_pem=pki_setup["ca_pem"],
-        )
-        assert signer.verify_server_receipt(
-            receipt_data=data,
-            server_signature_b64=data["signature"],
-            trusted_server_cert_or_pubkey=pki_setup["server_cert_pem"]
-        ) is True
-    finally:
-        settings.SERVER_CERT = old_cert
-        settings.PRIVATE_KEY = old_priv
 
 
 def test_validate_production_env_disk_file_checks(tmp_path):
@@ -889,5 +442,3 @@ def test_cors_middleware_allows_agent_and_enclave_headers():
     allowed = [h.lower() for h in cors_middleware.kwargs.get("allow_headers", [])]
     assert "x-agent-cert" in allowed
     assert "x-enclave-cert" in allowed
-
-

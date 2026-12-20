@@ -5,30 +5,22 @@
 конфигурацию MinIO SSE (SSE-S3, SSE-C) и настройки docker-compose.
 """
 
-import os
-import sys
 import base64
-import yaml
-import pytest
+from hashlib import sha256
+from io import BytesIO
+import os
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import Mock
+from uuid import uuid4
 
-# Предварительный импорт fastapi до модификаций sys.path
+from minio import Minio
+from minio.error import S3Error
+from minio.sse import SseCustomerKey, SseS3
+import pytest
+import yaml
 
-# Обязательные переменные окружения для тестов
-os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
-
-# Восстанавливаем реальный пакет minio, если он был замокан предыдущими тестами
-for k in list(sys.modules.keys()):
-    if k == "minio" or k.startswith("minio."):
-        if isinstance(sys.modules[k], MagicMock):
-            del sys.modules[k]
-
-# Клиент Redis подменяется в фикстуре. Модуль redis.exceptions нужен индексатору при импорте.
-for mod in ["litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chromadb.config", "langchain_text_splitters"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
+from src.admin.document_processing import Document
+from src.admin.servers.rag.workers.shared.worker_store import open_store
 from src.admin.servers.app.security import (
     MAGIC_ENCRYPTION_V1,
     Settings,
@@ -187,7 +179,7 @@ def test_resolve_encryption_key_formats():
 # --- ТЕСТЫ SQLALCHEMY ENCRYPTEDTEXT ТИПА ---
 
 def test_sqlalchemy_encrypted_text_type_decorator():
-    """Проверяет работу SQLAlchemy TypeDecorator EncryptedText: шифрование, чтение и обратную совместимость."""
+    """Проверяет работу SQLAlchemy TypeDecorator EncryptedText: шифрование и отклонение открытого текста."""
     enc_type = EncryptedText()
 
     # 1. Шифрование при записи (bind_param)
@@ -203,10 +195,9 @@ def test_sqlalchemy_encrypted_text_type_decorator():
     read_val = enc_type.process_result_value(bound_val, None)
     assert read_val == plain_val
 
-    # 3. Обратная совместимость с ранее не зашифрованными данными
-    legacy_val = "Устаревшая запись в открытом виде"
-    read_legacy = enc_type.process_result_value(legacy_val, None)
-    assert read_legacy == legacy_val
+    # 3. Отклоняет открытый текст.
+    with pytest.raises(ValueError):
+        enc_type.process_result_value("Устаревшая запись в открытом виде", None)
 
     # 4. Обработка None
     assert enc_type.process_bind_param(None, None) is None
@@ -217,12 +208,6 @@ def test_sqlalchemy_encrypted_text_type_decorator():
 
 def test_minio_sse_configuration_modes():
     """Проверяет генерацию параметров ServerSideEncryption для MinIO client."""
-    for k in list(sys.modules.keys()):
-        if k == "minio" or k.startswith("minio."):
-            if isinstance(sys.modules[k], MagicMock):
-                del sys.modules[k]
-    from minio.sse import SseS3, SseCustomerKey
-
     # 1. Принудительный режим SSE-S3
     sse_s3 = get_minio_sse(sse_type="s3")
     assert isinstance(sse_s3, SseS3) or sse_s3.headers() == {"X-Amz-Server-Side-Encryption": "AES256"}
@@ -241,19 +226,33 @@ def test_minio_sse_configuration_modes():
     assert get_minio_sse(sse_type="disabled") is None
 
 
-def test_vector_worker_ssec_helper():
-    """Проверяет вспомогательную функцию get_minio_ssec в модуле vector_worker."""
-    from src.admin.servers.rag.workers.vectors import worker as vector_worker
-
-    # При отсутствии ключа возвращается None
-    with patch.dict(os.environ, {"MINIO_SSE_C_KEY": ""}, clear=False):
-        assert vector_worker.get_minio_ssec() is None
-
-    # При заданном ключе возвращается объект SseCustomerKey
-    with patch.dict(os.environ, {"MINIO_SSE_C_KEY": "a" * 64}, clear=False):
-        ssec = vector_worker.get_minio_ssec()
-        assert ssec is not None
-        assert "X-Amz-Server-Side-Encryption-Customer-Key" in ssec.headers()
+@pytest.mark.parametrize("mode", ["s3", "ssec"])
+def test_registry_upload_sse(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """Проверяет шифрование при записи оригинала v2 и контрольном чтении из MinIO."""
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", "ab" * 32)
+    monkeypatch.setenv("MINIO_SSE_TYPE", mode)
+    monkeypatch.setenv("MINIO_SSE_C_KEY", "cd" * 32)
+    client = Minio("localhost")
+    data = b"example"
+    response = Mock()
+    response.read.side_effect = [data, b""]
+    missing = S3Error(None, "NoSuchKey", "missing", "file", "request", "host")
+    client.get_object = Mock(side_effect=[missing, response])
+    client.put_object = Mock()
+    store = open_store(Mock(), client)
+    monkeypatch.setattr(store.registry, "create_revision", lambda *args, **kwargs: kwargs["ensure_original"]())
+    document = Document(
+        document_id=str(uuid4()), filename="file.txt", actual_format="txt", original_sha256=sha256(data).hexdigest()
+    )
+    store.register(document, str(uuid4()), BytesIO(data))
+    client.put_object.assert_called_once()
+    encryption = client.put_object.call_args.kwargs["sse"]
+    if mode == "ssec":
+        assert encryption.headers() == SseCustomerKey(bytes.fromhex("cd" * 32)).headers()
+        assert client.get_object.call_args.kwargs["ssec"] is encryption
+    else:
+        assert isinstance(encryption, SseS3)
+        assert client.get_object.call_args.kwargs["ssec"] is None
 
 
 # --- ТЕСТЫ DOCKER-COMPOSE И ПЕРЕМЕННЫХ ОКРУЖЕНИЯ ---
@@ -309,118 +308,3 @@ def test_validate_production_env_requires_data_encryption_key():
                 os.environ[k] = v
             else:
                 os.environ.pop(k, None)
-
-
-def test_upload_document_passes_minio_sse(pki_test_dir: Path) -> None:
-    """Проверяет передачу параметра sse в minio_client.put_object при выгрузке документа в /api/v1/rag/documents."""
-    import sys
-    import time
-    import uuid
-    import json
-    import base64
-    import datetime
-    from unittest.mock import MagicMock, patch
-    from cryptography import x509
-    from cryptography.x509.oid import NameOID
-    from cryptography.hazmat.backends import default_backend
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa, padding
-    from fastapi.testclient import TestClient
-    from src.admin.servers.app.app import app, minio_client
-    from src.admin.servers.app.security import compute_rag_canonical_digest, set_trusted_root_ca
-
-    ca_pem = (pki_test_dir / "ca.crt").read_text(encoding="utf-8")
-    ca_key = serialization.load_pem_private_key((pki_test_dir / "ca.key").read_bytes(), password=None)
-    ca_cert = x509.load_pem_x509_certificate(ca_pem.encode("utf-8"))
-    set_trusted_root_ca(ca_pem)
-
-    # Выпускаем валидный сертификат с ролью admin_operator, подписанный Root CA
-    client_key = rsa.generate_private_key(65537, 2048, default_backend())
-    now_dt = datetime.datetime.now(datetime.timezone.utc)
-    client_subject = x509.Name([
-        x509.NameAttribute(NameOID.COUNTRY_NAME, "RU"),
-        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Financial AI Test"),
-        x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, "admin_operator"),
-        x509.NameAttribute(NameOID.COMMON_NAME, "superadmin-workstation"),
-    ])
-    client_cert = (
-        x509.CertificateBuilder()
-        .subject_name(client_subject)
-        .issuer_name(ca_cert.subject)
-        .public_key(client_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now_dt - datetime.timedelta(days=1))
-        .not_valid_after(now_dt + datetime.timedelta(days=365))
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .sign(ca_key, hashes.SHA256(), default_backend())
-    )
-    client_cert_pem = client_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
-
-    minio_client.put_object = MagicMock()
-    minio_client.bucket_exists = MagicMock(return_value=True)
-
-    mock_sse_obj = MagicMock()
-    now_ts = int(time.time())
-    nonce = f"test_nonce_sse_{uuid.uuid4().hex[:8]}"
-    doc_data = {
-        "document_title": "Test SSE Policy",
-        "collection_name": "knowledge-main",
-        "content": "# Test content for SSE verification\nSome text here.",
-        "metadata": {"short_name": "sse_test"}
-    }
-    body_bytes = json.dumps(doc_data, ensure_ascii=False).encode("utf-8")
-    canonical = compute_rag_canonical_digest(now_ts, nonce, body_bytes)
-    sig = client_key.sign(canonical, padding.PKCS1v15(), hashes.SHA256())
-    sig_b64 = base64.b64encode(sig).decode("ascii")
-
-    headers = {
-        "X-Timestamp": str(now_ts),
-        "X-Nonce": nonce,
-        "X-Signature": sig_b64,
-        "X-Cert": client_cert_pem,
-        "Content-Type": "application/json",
-        "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
-        "X-Client-Cert-Verify": "SUCCESS",
-        "X-Client-Cert-Subject": "CN=superadmin-workstation,OU=admin_operator"
-    }
-
-    from src.admin.servers.app.db.database import get_db
-
-    class MockUploadDbSession:
-        def __init__(self):
-            self.documents = []
-
-        def add(self, obj):
-            if not getattr(obj, "id", None):
-                obj.id = 1
-            self.documents.append(obj)
-
-        async def commit(self):
-            pass
-
-        async def refresh(self, obj):
-            pass
-
-        async def rollback(self):
-            pass
-
-        async def execute(self, *args, **kwargs):
-            m = MagicMock()
-            m.scalars.return_value.first.return_value = None
-            m.scalar_one_or_none.return_value = None
-            return m
-
-    app.dependency_overrides[get_db] = lambda: MockUploadDbSession()
-
-    try:
-        rag_mod = sys.modules["src.admin.servers.app.routers.rag_documents"]
-        with patch.object(rag_mod, "get_minio_sse", return_value=mock_sse_obj):
-            client = TestClient(app)
-            response = client.post("/api/v1/rag/documents", content=body_bytes, headers=headers)
-            assert response.status_code == 201, f"Failed with {response.status_code}: {response.text}"
-            minio_client.put_object.assert_called_once()
-            _, kwargs = minio_client.put_object.call_args
-            assert kwargs.get("sse") == mock_sse_obj
-    finally:
-        app.dependency_overrides.pop(get_db, None)
-

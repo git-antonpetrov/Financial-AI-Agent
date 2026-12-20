@@ -9,7 +9,7 @@ import json
 import time
 import uuid
 import base64
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 import pytest
 
 import datetime
@@ -428,66 +428,6 @@ def test_document_pipeline_mtls_session_setup(tmp_path, test_pki_pair):
     assert pipeline.signer is not None
 
 
-def test_document_pipeline_zero_trust_rag_submission_and_fallback(sample_server_keypair, test_pki_pair):
-    """Проверяет вызов submit_zero_trust_document и корректную обработку ответа с валидацией квитанции."""
-    server_priv, _, server_pub_pem = sample_server_keypair
-
-    signer = ZeroTrustClientSigner(
-        mode="simulated_tpm",
-        key_pem=test_pki_pair["key_pem"],
-        cert_pem=test_pki_pair["cert_pem"],
-        ca_cert_pem=test_pki_pair["ca_pem"]
-    )
-    pipeline = DocumentPipeline(
-        server_url="https://admin.financial.local",
-        admin_token="header.payload.signature",
-        signer=signer,
-        use_zero_trust=True
-    )
-
-    fake_receipt_id = str(uuid.uuid4())
-    receipt_data = {
-        "receipt_id": fake_receipt_id,
-        "status": "QUEUED_FOR_INDEXING",
-        "document_id": "sha256-doc-999",
-        "document_title": "Finances",
-        "collection_name": "knowledge-main",
-        "timestamp": int(time.time()),
-        "nonce": "nonce-12345"
-    }
-    canonical_receipt = compute_receipt_canonical_bytes(receipt_data)
-    sig_raw = server_priv.sign(
-        canonical_receipt,
-        padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
-        hashes.SHA256()
-    )
-    receipt_data["signature"] = base64.b64encode(sig_raw).decode("ascii")
-
-    # Мокируем ответ POST /api/v1/rag/documents
-    mock_resp = MagicMock()
-    mock_resp.status_code = 201
-    mock_resp.json.return_value = receipt_data
-    mock_resp.headers = {"X-Admin-Signature": receipt_data["signature"]}
-    mock_resp.raise_for_status.return_value = None
-
-    with patch.object(pipeline.session, "post", return_value=mock_resp) as mock_post:
-        with patch.object(signer, "verify_server_receipt", return_value=True):
-            res = pipeline.submit_zero_trust_document(
-                document_title="Finances",
-                content="# Heading\nBody content",
-                collection_name="knowledge-main"
-            )
-            assert res["receipt_id"] == fake_receipt_id
-            assert res["receipt_verified"] is True
-            assert mock_post.called
-
-            call_args, call_kwargs = mock_post.call_args
-            assert call_args[0] == "https://admin.financial.local/api/v1/rag/documents"
-            assert "X-Signature" in call_kwargs["headers"]
-            assert "X-Nonce" in call_kwargs["headers"]
-            assert "X-Timestamp" in call_kwargs["headers"]
-
-
 def test_admin_client_main_security_status_endpoint():
     """Проверяет эндпоинт GET /api/local/security/status в main.py."""
     from fastapi.testclient import TestClient
@@ -614,4 +554,3 @@ def test_process_document_blocks_when_zero_trust_certs_missing():
                         data = resp.json()
                         assert data["detail"]["error"] == "WINDOWS_CERT_STORE_CERTIFICATE_MISSING"
                         assert "certmgr.msc" in data["detail"]["message"]
-

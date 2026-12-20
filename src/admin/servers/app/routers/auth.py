@@ -3,7 +3,6 @@
 import ipaddress
 import os
 import secrets
-import sys
 import threading
 import time
 from datetime import UTC, datetime
@@ -16,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.admin.servers.app.db import crud, schemas
 from src.admin.servers.shared.db import audit
 from src.admin.servers.app.db.database import get_db
-from src.admin.servers.app.routers.two_factor import _totp_setting_key, check_totp_enrolled
+from src.admin.servers.app.routers.two_factor import _totp_setting_key
+from src.admin.servers.app.security import config
 from src.admin.servers.app.security import (
     ROLE_DESCRIPTIONS,
     ROLE_PERMISSIONS,
@@ -54,25 +54,11 @@ USER_ROLE_MAPPING: dict[str, Role] = {
 
 
 def _get_redis_client() -> Any | None:
-    """Возвращает активный клиент Redis из модуля приложения."""
-    app_mod = sys.modules.get("src.admin.servers.app.app")
-    return getattr(app_mod, "redis_client", None) if app_mod is not None else None
-
-
-def _get_crud():
-    """Возвращает модуль CRUD с учётом возможных тестовых подмен на app."""
-    app_mod = sys.modules.get("src.admin.servers.app.app")
-    return getattr(app_mod, "crud", crud) if app_mod is not None else crud
-
-
-def _get_check_totp_enrolled():
-    """Возвращает check_totp_enrolled с учётом возможных тестовых подмен на app."""
-    app_mod = sys.modules.get("src.admin.servers.app.app")
-    return getattr(app_mod, "check_totp_enrolled", check_totp_enrolled) if app_mod is not None else check_totp_enrolled
+    """Возвращает клиент Redis административного API."""
+    return config.redis_client
 
 
 @router.get("/api/auth/public-key")
-@router.get("/api/v1/auth/public-key")
 async def get_server_public_key():
     """Возвращает публичный ключ и сертификат сервера для проверки подписей квитанций."""
     return {
@@ -373,7 +359,7 @@ async def login(
 
         totp_setting_key = _totp_setting_key(normalized_user)
         try:
-            stored_secret = await _get_crud().get_system_setting(db, totp_setting_key)
+            stored_secret = await crud.get_system_setting(db, totp_setting_key)
         except Exception:
             stored_secret = None
         if normalized_user == "admin":
@@ -436,7 +422,7 @@ async def login(
         if used_pending_secret and pending_secret:
             # Персистентное сохранение в зашифрованное хранилище БД (AES-256-GCM)
             try:
-                await _get_crud().set_system_setting(
+                await crud.set_system_setting(
                     db,
                     key=totp_setting_key,
                     value=pending_secret,
@@ -577,7 +563,7 @@ async def logout(
     db: AsyncSession = Depends(get_db),
 ):
     """Отзывает токены и добавляет jti и токен доступа в чёрный список Redis."""
-    from src.admin.servers.app.security import redis_blacklist
+    redis_blacklist = config.redis_blacklist
 
     if redis_blacklist is None:
         raise HTTPException(

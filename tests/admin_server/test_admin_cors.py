@@ -55,19 +55,13 @@ def _reimported_admin_server() -> Iterator[Any]:
 
 def test_build_cors_allowed_origins_defaults_when_unset_and_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет сборку CORS-ориджинов по умолчанию при отсутствующих и пустых переменных."""
-    from src.admin.servers.app.app import (
-        ADMIN_WEBVIEW_ORIGINS,
-        DEFAULT_ADMIN_DOMAIN,
-        DEFAULT_ADMIN_LOCAL_DOMAIN,
-        build_cors_allowed_origins,
-    )
+    from src.admin.servers.app.app import build_cors_allowed_origins
+    from src.common.security.domain_validation import DEFAULT_ADMIN_DOMAIN, DEFAULT_ADMIN_LOCAL_DOMAIN
 
     expected = [
-        *ADMIN_WEBVIEW_ORIGINS,
         f"https://{DEFAULT_ADMIN_DOMAIN}",
         f"https://{DEFAULT_ADMIN_LOCAL_DOMAIN}",
     ]
-    assert len(ADMIN_WEBVIEW_ORIGINS) == 6
 
     monkeypatch.delenv("ADMIN_DOMAIN", raising=False)
     monkeypatch.delenv("ADMIN_LOCAL_DOMAIN", raising=False)
@@ -84,28 +78,26 @@ def test_build_cors_allowed_origins_custom_domains_and_deduplication(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Проверяет подстановку кастомных доменов и дедупликацию при их совпадении."""
-    from src.admin.servers.app.app import ADMIN_WEBVIEW_ORIGINS, build_cors_allowed_origins
+    from src.admin.servers.app.app import build_cors_allowed_origins
 
     monkeypatch.setenv("ADMIN_DOMAIN", " Admin.Finance-AI.Site ")
     monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "local.finance-ai.site")
     monkeypatch.delenv("CORS_ALLOWED_ORIGINS", raising=False)
 
     assert build_cors_allowed_origins() == [
-        *ADMIN_WEBVIEW_ORIGINS,
         "https://admin.finance-ai.site",
         "https://local.finance-ai.site",
     ]
 
     monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "admin.finance-ai.site")
     assert build_cors_allowed_origins() == [
-        *ADMIN_WEBVIEW_ORIGINS,
         "https://admin.finance-ai.site",
     ]
 
 
 def test_build_cors_allowed_origins_merges_valid_extra_origins(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверяет добавление валидных CORS_ALLOWED_ORIGINS без потери WebView и доменов админки."""
-    from src.admin.servers.app.app import ADMIN_WEBVIEW_ORIGINS, build_cors_allowed_origins
+    """Проверяет добавление валидных CORS_ALLOWED_ORIGINS без потери доменов админки."""
+    from src.admin.servers.app.app import build_cors_allowed_origins
 
     monkeypatch.setenv("ADMIN_DOMAIN", "admin.finance-ai.site")
     monkeypatch.setenv("ADMIN_LOCAL_DOMAIN", "local.finance-ai.site")
@@ -117,23 +109,22 @@ def test_build_cors_allowed_origins_merges_valid_extra_origins(monkeypatch: pyte
             "https://admin.finance-ai.site, "
             "http://localhost:5173, "
             "http://127.0.0.1:8080, "
-            "http://[::1]:5173, "
-            "tauri://localhost "
+            "http://[::1]:5173"
         ),
     )
 
     result = build_cors_allowed_origins()
     assert result == [
-        *ADMIN_WEBVIEW_ORIGINS,
         "https://admin.finance-ai.site",
         "https://local.finance-ai.site",
         "https://console.finance-ai.site:8443",
         "https://localhost:8443",
+        "http://localhost:5173",
         "http://127.0.0.1:8080",
         "http://[::1]:5173",
     ]
     assert "http://localhost:5173" in result
-    assert "tauri://localhost" in result
+
 
 
 def test_cors_default_ports_match_serialized_browser_origins(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,6 +232,8 @@ def test_build_cors_allowed_origins_rejects_invalid_local_admin_domain(
         "https://admin.site?a=1",
         "https://admin.site#hash",
         "https://user@admin.site",
+        "tauri://localhost",
+        "asset://localhost",
         "http://tauri.localhost:8080",
         "https://admin.site:",
         ",",
@@ -273,7 +266,6 @@ def test_admin_server_cors_preflight_with_custom_domains(monkeypatch: pytest.Mon
         for allowed_origin in (
             "https://admin.finance-ai.site",
             "https://local.finance-ai.site",
-            "http://localhost:5173",
         ):
             response = client.options(
                 "/health",

@@ -332,7 +332,7 @@ def _reject_revoked_client_certificate(cert_info: dict[str, Any], *, require_crl
             ) from exc
 
 
-def _verify_client_certificate_revocation(
+def verify_client_certificate_revocation(
     cert_info: dict[str, Any], *, strict: bool = False, redis_conn: Any = None
 ) -> None:
     """Проверяет отзыв сертификата в подписанном CRL и в Redis."""
@@ -391,14 +391,14 @@ def verify_rag_client_certificate(request: Request, *, redis_conn: Any) -> dict[
         raise HTTPException(status_code=403, detail="Сертификат клиента поиска не авторизован")
     if not redis_conn:
         raise HTTPException(status_code=503, detail="Проверка отзыва сертификата недоступна")
-    _verify_client_certificate_revocation(cert_info, strict=True, redis_conn=redis_conn)
+    verify_client_certificate_revocation(cert_info, strict=True, redis_conn=redis_conn)
     return cert_info
 
 
 def verify_mtls_client_certificate(request: Request, *, proxy_secret_env: str = "PROXY_APP_SECRET") -> dict[str, Any]:
     """Проверяет отзыв, валидацию и белые списки сертификатов администратора."""
     cert_info = parse_mtls_client_certificate(request, proxy_secret_env=proxy_secret_env)
-    _verify_client_certificate_revocation(cert_info)
+    verify_client_certificate_revocation(cert_info)
 
     cfg = get_settings()
     require_mtls = (

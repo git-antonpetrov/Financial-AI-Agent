@@ -30,10 +30,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from src.admin.servers.app.app import VALID_ADMIN_USERS
+from src.admin.servers.app.security.config import VALID_ADMIN_USERS
 from src.admin.servers.app.security.rbac import Role
 from src.admin.servers.app.security import (
-    set_trusted_root_ca,
     validate_x509_certificate_chain,
 )
 from src.agent_runtime.agents.digital_ruble.smart_contracts.sandbox import (
@@ -79,7 +78,7 @@ def test_smart_contract_sandbox_blocks_comprehensions():
 # -----------------------------------------------------------------------------
 
 
-def test_x509_chain_validator_extension_constraints():
+def test_x509_chain_validator_extension_constraints(monkeypatch):
     """Проверяет отклонение промежуточных CA без CA=True и конечных сертификатов с CA=True."""
     # 1. Генерация тестового Root CA
     ca_key = rsa.generate_private_key(65537, 2048, default_backend())
@@ -98,7 +97,9 @@ def test_x509_chain_validator_extension_constraints():
         .add_extension(x509.BasicConstraints(ca=True, path_length=1), critical=True)
         .sign(ca_key, hashes.SHA256(), default_backend())
     )
-    set_trusted_root_ca(root_ca)
+    from src.admin.servers.shared.security import x509 as certificates
+
+    monkeypatch.setattr(certificates, "_trusted_root_ca_cache", root_ca)
 
     # 2. Невалидный Enclave CA (ca=False)
     enc_key = rsa.generate_private_key(65537, 2048, default_backend())
@@ -172,7 +173,7 @@ def test_x509_chain_validator_extension_constraints():
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .sign(ca_key, hashes.SHA256(), default_backend())
     )
-    set_trusted_root_ca(root_ca_path0)
+    monkeypatch.setattr(certificates, "_trusted_root_ca_cache", root_ca_path0)
     valid_ca_bc_enc = (
         x509.CertificateBuilder()
         .subject_name(enc_subject)
@@ -205,7 +206,7 @@ def test_x509_chain_validator_extension_constraints():
     assert "исчерпал лимит вложенности" in str(exc_path.value.detail)
 
     # 5. Проверка обязательности KeyUsage у промежуточного CA
-    set_trusted_root_ca(root_ca)
+    monkeypatch.setattr(certificates, "_trusted_root_ca_cache", root_ca)
     enc_no_ku = (
         x509.CertificateBuilder()
         .subject_name(enc_subject)
