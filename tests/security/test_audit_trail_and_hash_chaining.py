@@ -13,7 +13,6 @@
 11. Фиксация событий входа и попыток подбора в эндпоинте /login.
 """
 
-import os
 import sys
 from unittest.mock import MagicMock
 import pytest

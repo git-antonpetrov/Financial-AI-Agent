@@ -338,7 +338,7 @@ def test_pki_crl_revocation_blocks_access(pki_test_env):
         "method": "POST",
         "url": "http://testserver/api/v1/rag/documents",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=superadmin-workstation"),
             (b"x-client-cert-serial", serial.encode("utf-8")),
@@ -439,7 +439,7 @@ def test_replaced_client_certificate_is_rejected_by_crl(pki_test_env, monkeypatc
             "method": "GET",
             "url": "http://testserver/api/health",
             "headers": [
-                (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+                (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
                 (b"x-client-cert-verify", b"SUCCESS"),
                 (b"x-client-cert-subject", b"CN=superadmin-workstation"),
                 (b"x-client-cert-serial", str(old_cert.serial_number).encode("utf-8")),
@@ -512,7 +512,7 @@ def test_pki_caddy_internal_and_agent_runtime_cert_isolation(pki_test_env):
     assert ExtendedKeyUsageOID.SERVER_AUTH in caddy_eku
     caddy_san = caddy_internal.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     dns_names = set(caddy_san.get_values_for_type(x509.DNSName))
-    assert dns_names == {"admin-server.internal"}
+    assert dns_names == {"admin-server.internal", "rag-api.internal"}
 
     caddy_internal_dir = export_dir / "caddy_internal_certs"
     assert sorted(p.name for p in caddy_internal_dir.iterdir()) == [
@@ -560,6 +560,7 @@ def test_bootstrap_pki_isolated_private_keys_idempotent_second_run(tmp_path, mon
         "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
         "EDGE_CERTS_DIR": tmp_path / "edge_certs",
         "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "RAG_API_CERTS_DIR": tmp_path / "rag_api_certs",
         "RAG_DRIVER_CERTS_DIR": tmp_path / "rag_driver_certs",
         "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
         "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
@@ -619,6 +620,7 @@ def test_bootstrap_pki_isolated_private_keys_idempotent_second_run(tmp_path, mon
         "ADMIN_CERTS_DIR": [
             "admin_server.crt", "admin_server.key", "ca.crl", "ca.crt", "rag_driver.sha256", "rag_runtime.sha256",
         ],
+        "RAG_API_CERTS_DIR": ["ca.crl", "ca.crt", "rag_api.crt", "rag_api.key", "rag_driver.sha256", "rag_runtime.sha256"],
         "RAG_DRIVER_CERTS_DIR": ["admin_server.crt", "ca.crt", "rag_driver.crt", "rag_driver.key"],
         "EDGE_CERTS_DIR": ["ca.crt", "caddy.crt", "caddy.key"],
         "CADDY_INTERNAL_CERTS_DIR": ["ca.crt", "caddy_internal.crt", "caddy_internal.key"],
@@ -678,6 +680,7 @@ def test_bootstrap_pki_isolated_reissues_only_missing_key_and_revoked_serial(tmp
         "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
         "EDGE_CERTS_DIR": tmp_path / "edge_certs",
         "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "RAG_API_CERTS_DIR": tmp_path / "rag_api_certs",
         "RAG_DRIVER_CERTS_DIR": tmp_path / "rag_driver_certs",
         "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
         "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
@@ -773,6 +776,7 @@ def test_force_bootstrap_pki_resets_revoked_registry_and_clears_old_crl(tmp_path
         "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
         "EDGE_CERTS_DIR": tmp_path / "edge_certs",
         "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "RAG_API_CERTS_DIR": tmp_path / "rag_api_certs",
         "RAG_DRIVER_CERTS_DIR": tmp_path / "rag_driver_certs",
         "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
         "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
@@ -843,6 +847,7 @@ def _isolated_pki_dirs(tmp_path):
         "ADMIN_CERTS_DIR": tmp_path / "admin_certs",
         "EDGE_CERTS_DIR": tmp_path / "edge_certs",
         "CADDY_INTERNAL_CERTS_DIR": tmp_path / "caddy_internal_certs",
+        "RAG_API_CERTS_DIR": tmp_path / "rag_api_certs",
         "RAG_DRIVER_CERTS_DIR": tmp_path / "rag_driver_certs",
         "AGENT_RUNTIME_CERTS_DIR": tmp_path / "agent_runtime_certs",
         "ADMIN_CLIENT_CERTS_DIR": tmp_path / "admin_client_certs",
@@ -891,7 +896,7 @@ def test_bootstrap_pki_custom_admin_domains_and_empty_fallback(tmp_path, monkeyp
         "localhost",
     ]
     assert (dirs["AGENT_RUNTIME_CERTS_DIR"] / "admin_server.crt").read_bytes() == (
-        dirs["ADMIN_CERTS_DIR"] / "admin_server.crt"
+        dirs["RAG_API_CERTS_DIR"] / "rag_api.crt"
     ).read_bytes()
 
     monkeypatch.setenv("ADMIN_DOMAIN", "   ")
@@ -1074,7 +1079,7 @@ def test_bootstrap_pki_reissues_and_revokes_on_domain_change_isolated(tmp_path, 
         "localhost",
     ]
     assert (dirs["AGENT_RUNTIME_CERTS_DIR"] / "admin_server.crt").read_bytes() == (
-        dirs["ADMIN_CERTS_DIR"] / "admin_server.crt"
+        dirs["RAG_API_CERTS_DIR"] / "rag_api.crt"
     ).read_bytes()
 
     # Новые ключи соответствуют новым сертификатам в выделенных томах.
@@ -1122,7 +1127,7 @@ def test_bootstrap_pki_reissues_and_revokes_on_domain_change_isolated(tmp_path, 
     _c_cn, c_san = _cert_cn_and_san_dns(dirs["EDGE_CERTS_DIR"] / "caddy.crt")
     assert c_san == ["admin.finance-ai.site", "admin.finance-ai.local", "localhost"]
     assert (dirs["AGENT_RUNTIME_CERTS_DIR"] / "admin_server.crt").read_bytes() == (
-        dirs["ADMIN_CERTS_DIR"] / "admin_server.crt"
+        dirs["RAG_API_CERTS_DIR"] / "rag_api.crt"
     ).read_bytes()
 
     # Повторный запуск с теми же доменами оставляет все сертификаты в статусе VALID.

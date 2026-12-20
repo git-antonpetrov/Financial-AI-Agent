@@ -2,24 +2,25 @@
 
 import asyncio
 import json
-import time
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from asyncpg import PostgresError
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
+from redis.exceptions import RedisError
 from sqlalchemy import Result, Select, case, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.admin.servers.app.db.database import get_db
 from src.admin.servers.app.db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
-from src.admin.servers.app.routers.rag_search import Core
 from src.admin.servers.app.security import CurrentUser, Permission, Role, require_permission
 from src.admin.servers.app.services.monitoring.diagnostics import Certificate, Check, diagnostics
 from src.admin.servers.app.services.monitoring.network_catalog import NetworkReference, read_network_catalog
 from src.admin.servers.app.services.monitoring.snapshot import Snapshot, read_snapshot
+from src.admin.servers.shared.db.rag_schemas import REPORT_KEY, REPORT_TTL, Core
+from src.admin.servers.shared.security._state import get_redis_blacklist
 
 _UPLOAD = "RAG_DOCUMENT_SUBMITTED"
 _DELETE = "RAG_DOCUMENTS_DELETE_SUBMITTED"
@@ -88,7 +89,7 @@ class HistoryPage(BaseModel):
 
 @router.get("/monitoring")
 async def monitoring(
-    request: Request, user: CurrentUser = Depends(require_permission(Permission.MONITORING_READ)),
+    user: CurrentUser = Depends(require_permission(Permission.MONITORING_READ)),
 ) -> Monitoring:
     """Загружает ограниченный снимок и проверяет связи из административного API."""
     certificates, checks = await diagnostics()
@@ -106,12 +107,17 @@ async def monitoring(
         events = [event.model_copy(update={"message": event.detail or event.message}) for event in snapshot.events]
         snapshot = snapshot.model_copy(update={"events": events})
     core = None
-    report = getattr(request.app.state, "runtime_report", None)
-    if report is not None:
-        candidate, tick = report
-        age = datetime.now(UTC) - candidate.checked_at
-        if 0 <= time.monotonic() - tick <= 90 and timedelta() <= age <= timedelta(seconds=90):
-            core = candidate
+    client = get_redis_blacklist()
+    if client is not None:
+        try:
+            raw = await asyncio.to_thread(client.get, REPORT_KEY)
+            if raw:
+                candidate = Core.model_validate_json(raw)
+                age = datetime.now(UTC) - candidate.checked_at
+                if timedelta() <= age <= timedelta(seconds=REPORT_TTL):
+                    core = candidate
+        except (RedisError, OSError, ValueError, TypeError):
+            core = None
     rag = Check(name="RAG", checked_at=core.checked_at, status="ok") if core else Check(name="RAG", checked_at=None)
     return Monitoring(
         status=state, snapshot=snapshot, certificates=certificates, checks=[*checks, rag],

@@ -8,7 +8,7 @@
 - Настройка параметров сквозного Zero-Trust шифрования (POSTGRES_SSLMODE=require, REDIS_SSL=true, MINIO_SECURE=true);
 - Настройка параметров Caddy и mTLS.
 
-Не изменяет исходники admin-server и security.py: список субъектов mTLS
+Не изменяет исходники app-server и security.py: список субъектов mTLS
 записывает только в файл окружения.
 """
 
@@ -36,9 +36,6 @@ _REPEATED_HEX_BLOCK = "0123456789abcdef"
 _WEAK_TOTP_BLOCK = "JBSWY3DPEHPK3PXP"
 _SUPERADMIN_CLIENT_CN = "superadmin-workstation"
 _KNOWN_KMS_PLACEHOLDER = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
-_EXTRA_WEAK_SECRETS = {
-    "PROXY_INTERNAL_SECRET": "financial-core-proxy-token-2026",
-}
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _BCRYPT_HASH_KEYS = frozenset({"ADMIN_PASSWORD_HASH", "OPERATOR_PASSWORD_HASH", "AUDITOR_PASSWORD_HASH"})
 _BCRYPT_HASH_RE = re.compile(r"\$2[abxy]?\$[0-9]{2}\$[./A-Za-z0-9]{53}")
@@ -52,6 +49,7 @@ _AGENT_RUNTIME_DEFAULTS: dict[str, str] = {
     "AGENT_RUNTIME_PRIVACY_KEY_FILE": "/app/jobs-key/privacy.key",
 }
 _DEPRECATED_ENV_KEYS: frozenset[str] = frozenset({
+    "PROXY_INTERNAL_SECRET",
     "AGENT_BANK_BOOTSTRAP_TOKEN",
     "AGENT_DIGITAL_BOOTSTRAP_TOKEN",
     "AGENT_INVEST_BOOTSTRAP_TOKEN",
@@ -476,23 +474,55 @@ def setup_vps(
         "RUNTIME_DB_PASSWORD": ("change_this_runtime_db_password", lambda: secrets.token_hex(24)),
         "VECTOR_DB_PASSWORD": ("change_this_vector_db_password", lambda: secrets.token_hex(24)),
         "DOCUMENT_DB_PASSWORD": ("change_this_document_db_password", lambda: secrets.token_hex(24)),
+        "RAG_API_DB_PASSWORD": ("change_this_rag_api_db_password", lambda: secrets.token_hex(24)),
         "REDIS_DOCUMENT_PASSWORD": ("change_this_redis_document_password", lambda: secrets.token_urlsafe(24)),
         "DOCUMENT_MINIO_PASSWORD": ("change_this_document_minio_password", lambda: secrets.token_hex(24)),
         "REDIS_PASSWORD": ("change_this_redis_password", lambda: secrets.token_urlsafe(24)),
+        "REDIS_RAG_PASSWORD": ("change_this_redis_rag_password", lambda: secrets.token_urlsafe(24)),
         "REDIS_VECTOR_PASSWORD": ("change_this_redis_vector_password", lambda: secrets.token_urlsafe(24)),
         "PGADMIN_DEFAULT_PASSWORD": ("change_this_pgadmin_password", lambda: secrets.token_urlsafe(24)),
         "MINIO_ACCESS_KEY": ("minio_access_key_placeholder", lambda: secrets.token_hex(12)),
         "MINIO_SECRET_KEY": ("minio_secret_key_placeholder", lambda: secrets.token_urlsafe(32)),
         "CHROMA_AUTH_TOKEN": ("chroma_token_secret_placeholder", lambda: secrets.token_urlsafe(24)),
-        "PROXY_INTERNAL_SECRET": ("change_this_proxy_internal_secret", lambda: secrets.token_urlsafe(32)),
+        "PROXY_APP_SECRET": ("change_this_proxy_app_secret", lambda: secrets.token_urlsafe(32)),
+        "PROXY_RAG_SECRET": ("change_this_proxy_rag_secret", lambda: secrets.token_urlsafe(32)),
     }
 
     for key, (placeholder_val, gen_fn) in placeholders.items():
         cur_val = env_dict.get(key, "")
-        if not cur_val or cur_val == placeholder_val or cur_val == _EXTRA_WEAK_SECRETS.get(key):
+        if not cur_val or cur_val == placeholder_val:
             new_val = gen_fn()
             env_dict[key] = new_val
             generated_info[key] = "Сгенерирован надежный случайный пароль/токен"
+
+    if env_dict.get("POSTGRES_USER") in {
+        "admin_app", "vector_app", "document_app", "rag_api_app", "runtime_app",
+        "bank_app", "invest_app", "digital_app",
+    }:
+        raise ValueError("Требуется отдельная роль владельца кластера PostgreSQL")
+    database_passwords = [
+        env_dict[key] for key in (
+            "POSTGRES_PASSWORD", "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD",
+            "RUNTIME_DB_PASSWORD", "DOCUMENT_DB_PASSWORD", "RAG_API_DB_PASSWORD",
+        )
+    ]
+    if any(value.startswith("change_this_") for value in database_passwords):
+        raise ValueError("Замени шаблонные пароли PostgreSQL")
+    if len(set(database_passwords)) != len(database_passwords):
+        raise ValueError("Каждой роли PostgreSQL необходим отдельный пароль")
+
+    redis_passwords = [
+        env_dict[key] for key in (
+            "REDIS_PASSWORD", "REDIS_RAG_PASSWORD", "REDIS_VECTOR_PASSWORD", "REDIS_DOCUMENT_PASSWORD",
+        )
+    ]
+    if any(value.startswith("change_this_") for value in redis_passwords):
+        raise ValueError("Замени шаблонные пароли Redis")
+    if len(set(redis_passwords)) != len(redis_passwords):
+        raise ValueError("Каждой учётной записи Redis необходим отдельный пароль")
+
+    if env_dict["PROXY_APP_SECRET"] == env_dict["PROXY_RAG_SECRET"]:
+        raise ValueError("PROXY_APP_SECRET и PROXY_RAG_SECRET должны различаться")
 
     # 5. MinIO KMS ключ (32 байта в кодировке Base64)
     cur_kms = env_dict.get("MINIO_KMS_SECRET_KEY", "")
@@ -537,7 +567,7 @@ def setup_vps(
     env_dict["MINIO_SSE_ENABLED"] = "true"
     env_dict["MINIO_SSE_TYPE"] = env_dict.get("MINIO_SSE_TYPE", "s3")
     env_dict["CHROMA_ENVELOPE_ENCRYPTION_ENABLED"] = "true"
-    env_dict["CADDY_CLIENT_AUTH_MODE"] = env_dict.get("CADDY_CLIENT_AUTH_MODE", "require_and_verify")
+    env_dict["CADDY_CLIENT_AUTH_MODE"] = "require_and_verify"
     env_dict["REQUIRE_MTLS"] = env_dict.get("REQUIRE_MTLS", "true")
     env_dict["REQUIRE_2FA"] = env_dict.get("REQUIRE_2FA", "true")
     env_dict["STRICT_SECURITY"] = env_dict.get("STRICT_SECURITY", "true")

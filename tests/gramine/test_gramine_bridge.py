@@ -68,7 +68,7 @@ def test_knowledge_driver_isolation() -> None:
     assert "connector_api_socket:/app/connectors/api:ro" in runtime["volumes"]
     assert "agent_runtime_rag_certs:/app/certs:ro" in runtime["volumes"]
     assert "TAVILY_API_KEY" not in {item.split("=")[0] for item in runtime["environment"]}
-    for name in ("rag-driver", "tavily-driver"):
+    for name in ("rag-connector", "tavily-driver"):
         driver = services[name]
         assert volumes.isdisjoint(mount.split(":")[0] for mount in driver["volumes"])
         assert set(runtime["networks"]).isdisjoint(driver["networks"])

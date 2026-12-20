@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -95,12 +96,12 @@ def _authorized_headers(certificate: x509.Certificate, key: rsa.RSAPrivateKey, m
 
 
 @pytest.fixture
-def rag_system(monkeypatch):
-    """Подключает реальное приложение к учебной базе и тестовым сертификатам."""
-    server = import_module("src.admin.servers.app.app")
-    monkeypatch.setattr(server.app.state, "runtime_report", None, raising=False)
+def rag_system(monkeypatch, tmp_path):
+    """Подключает самостоятельный сервис rag-api к учебной базе и тестовым сертификатам."""
+    rag_server = import_module("src.admin.servers.rag.api.app")
+    shared_db = import_module("src.admin.servers.shared.db.database")
     security = import_module("src.admin.servers.app.security")
-    models = import_module("src.admin.servers.app.db.models")
+    models = import_module("src.admin.servers.shared.db.models")
     ca_pem, client_pem, client_key = create_test_ca_and_client_cert(cn="rag-runtime")
     certificate = x509.load_pem_x509_certificate(client_pem.encode())
     signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -109,12 +110,16 @@ def rag_system(monkeypatch):
     ).decode()
     monkeypatch.setattr(security, "_trusted_root_ca_cache", x509.load_pem_x509_certificate(ca_pem.encode()))
     monkeypatch.setattr(security, "redis_blacklist", MemoryRedis())
+    monkeypatch.setitem(rag_server.app.state._state, "redis", security.redis_blacklist)
+    key_path = tmp_path / "rag_api.key"
+    key_path.write_text(signer_pem, encoding="utf-8")
+    monkeypatch.setenv("RAG_API_KEY_PATH", str(key_path))
     monkeypatch.setattr(security.settings, "PRIVATE_KEY", signer_pem)
     public_pem = signer.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     ).decode()
     monkeypatch.setattr(security.settings, "PUBLIC_KEY", public_pem)
-    monkeypatch.setenv("PROXY_INTERNAL_SECRET", "synthetic-test-proxy")
+    monkeypatch.setenv("PROXY_RAG_SECRET", "synthetic-test-proxy")
     monkeypatch.setenv("RAG_DRIVER_CERT_SHA256", certificate.fingerprint(hashes.SHA256()).hex())
     monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", "1" * 64)
     monkeypatch.setattr("src.common.security.crl.client_serial_is_revoked", lambda serial: False)
@@ -122,8 +127,8 @@ def rag_system(monkeypatch):
     models.AgentRequest.__table__.create(engine)
     models.Document.__table__.create(engine)
     models.AuditLog.__table__.create(engine)
-    monkeypatch.setitem(server.app.dependency_overrides, server.get_db, lambda: _Database(engine))
-    yield TestClient(server.app), engine, models, certificate, client_key, signer.public_key(), security
+    monkeypatch.setitem(rag_server.app.dependency_overrides, shared_db.get_db, lambda: _Database(engine))
+    yield TestClient(rag_server.app), engine, models, certificate, client_key, signer.public_key(), security
     engine.dispose()
 
 
@@ -186,9 +191,12 @@ def test_signed_search_and_source_select_latest_approved_version(rag_system):
 
 def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkeypatch) -> None:
     """Проверяет время входящего запроса на реальном маршруте и исключает утечку данных."""
+    from src.admin.servers.app import app as admin_server
     from src.admin.servers.app.routers import dashboard
 
     client, _, _, cert, key, signer, security = rag_system
+    admin_client = TestClient(admin_server.app)
+    from src.admin.servers.shared.db.rag_schemas import REPORT_KEY, Core
     reports = ([], [])
     monkeypatch.setattr(dashboard, "diagnostics", AsyncMock(return_value=reports))
     monkeypatch.setattr(dashboard, "read_snapshot", lambda: ("unavailable", None))
@@ -196,7 +204,7 @@ def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkey
 
     def observe() -> dict:
         """Читает единственный независимый от активных проб индикатор."""
-        response = client.get("/api/monitoring", headers={"Authorization": "Bearer " + token})
+        response = admin_client.get("/api/monitoring", headers={"Authorization": "Bearer " + token})
         assert response.status_code == 200
         check, = response.json()["checks"]
         return check
@@ -230,11 +238,13 @@ def test_rag_observation_is_only_updated_by_verified_requests(rag_system, monkey
     assert client.post(REPORT_PATH, content=body, headers=headers).status_code == 409
     assert observe() == accepted
     assert reports == ([], [])
-    core, tick = client.app.state.runtime_report
+    cache = security.redis_blacklist
+    core = Core.model_validate_json(cache.get(REPORT_KEY))
     assert core.authorized_api is False
-    client.app.state.runtime_report = (core, tick - 91)
+    cache.set(REPORT_KEY, "invalid")
     assert observe() == absent
-    client.app.state.runtime_report = (core.model_copy(update={"checked_at": stamp - timedelta(seconds=91)}), tick)
+    stale = core.model_copy(update={"checked_at": stamp - timedelta(seconds=91)})
+    cache.set(REPORT_KEY, stale.model_dump_json())
     assert observe() == absent
 
 
@@ -265,7 +275,9 @@ def test_search_checks_signature_before_consuming_nonce_and_scopes_certificate(r
     assert client.post(_SEARCH, content=b'{"query":"changed"}', headers=headers).status_code == 403
     assert client.post(_SEARCH, content=_BODY, headers=headers).status_code == 200
     assert client.post(_SEARCH, content=_BODY, headers=headers).status_code == 409
-    assert client.get("/health", headers=headers).status_code == 403
+    admin_server = import_module("src.admin.servers.app.app")
+    forwarded = headers | {"X-Proxy-Secret": os.environ["PROXY_APP_SECRET"]}
+    assert TestClient(admin_server.app).get("/health", headers=forwarded).status_code == 403
     forged = headers | {"X-Proxy-Secret": "wrong"}
     assert client.post(_SEARCH, content=_BODY, headers=forged).status_code == 403
 

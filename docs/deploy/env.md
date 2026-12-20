@@ -24,7 +24,7 @@
 | `MAIN_REASONING_EFFORT` | Усилие рассуждения основной модели |
 | `RAG_DATA_MODEL_NAME` | Модель разбора документов RAG. В примере `vertex_ai/gemini-4-hydrogen` |
 | `RAG_DATA_REASONING_EFFORT` | Уровень рассуждения модели RAG. Для Gemini 4 Hydrogen доступны `low`, `medium`, `high` и `xhigh` |
-| `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP. Compose задаёт его как `/app/data/gcp-service-account.json` для `agent-runtime`, `admin-server` и `vector-worker` |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP. Compose задаёт его как `/app/data/gcp-service-account.json` для `agent-runtime`, `app-server`, `rag-api` и `vector-worker` |
 
 Клиенты используют LiteLLM и Google Application Default Credentials (ADC). Для ядра Compose направляет TLS к Google через [vertex-egress](../architecture/gramine.md). При изменении VERTEX_LOCATION пересоздай шлюз и agent-runtime вместе.
 
@@ -32,7 +32,7 @@
 
 | Переменная | Где задаётся и для чего |
 | --- | --- |
-| `RAG_CLIENT_CERT_SHA256` | На админ-сервере. SHA-256-отпечаток DER клиентского сертификата `rag_runtime.crt` (64 hex). При пустом значении `admin-server` читает `/certs/rag_runtime.sha256`, а `setup_env.py` и `deploy_prod.py` синхронизируют значение автоматически |
+| `RAG_CLIENT_CERT_SHA256` | В `rag-api`. SHA-256-отпечаток DER клиентского сертификата `rag_runtime.crt` (64 hex). При пустом значении `rag-api` читает `/certs/rag_runtime.sha256`, а `setup_env.py` и `deploy_prod.py` синхронизируют значение автоматически |
 | `AGENT_RUNTIME_RAG_PROVIDER` | Управляет служебным каналом отчётов и заявок. `disabled` или `none` отключает канал, `http`, `http_mtls` или `admin` требуют все пять параметров ниже. Пустое значение сохраняет автовыбор по комплекту |
 | `TAVILY_API_KEY` | Передай отдельно через окружение Compose для `tavily-driver` при включении профиля `web` вместе с `connectors`. Шаблон и автоматическая подготовка окружения этот ключ не задают |
 | `AGENT_RUNTIME_RAG_URL` | В окружении CLI/контейнера. HTTPS-адрес Caddy без пути, по умолчанию в Compose и примере `https://admin-server.internal` |
@@ -98,8 +98,10 @@
 | `REQUIRE_MTLS` | Требовать клиентский сертификат |
 | `ALLOWED_MTLS_SUBJECTS` | Допустимые субъекты через запятую. Пустое значение скрипт заполняет CN выпущенного клиента или `superadmin-workstation` |
 | `ALLOWED_MTLS_ISSUERS` | Допустимые издатели через запятую. Если список задан, для продления Windows включи `Financial AI Agent Admin Device Renewal Authority` вместе с корневым издателем платформы. Пустое значение оставляет проверку доверенных CA в Caddy. |
-| `CADDY_CLIENT_AUTH_MODE` | Режим клиента Caddy. Боевое значение `require_and_verify` |
-| `PROXY_INTERNAL_SECRET` | Внутренний секрет Caddy и административного API для проверки проксированных запросов |
+| `CADDY_CLIENT_AUTH_MODE` | Скрипт настройки фиксирует `require_and_verify`. Оба шлюза Compose используют этот режим независимо от значения в `.env` |
+| `PROXY_APP_SECRET` | Внутренний секрет между `caddy-app` и `app-server` |
+| `PROXY_RAG_SECRET` | Внутренний секрет между `caddy-rag` и `rag-api` |
+| `RAG_API_DB_PASSWORD` | Пароль минимальной роли PostgreSQL `rag_api_app` для сервиса `rag-api` |
 | `ADMIN_DOMAIN` | Публичное DNS-имя входа. Шаблон для нового VPS задаёт `admin.finance-ai.site`. При пустом значении применяется совместимый резервный адрес `admin.fin-ai-agent.ru`. До 64 символов для `CN`. Управляет сайтом Caddy, `CN` и `SAN` его сертификата, `SAN` сертификата административного API и CORS обоих API |
 | `ADMIN_LOCAL_DOMAIN` | Локальное DNS-имя входа. По умолчанию `admin.fin-ai-agent.local`. Входит в конфигурацию Caddy, SAN сертификатов Caddy и административного API, а также в CORS обоих API |
 | `CORS_ALLOWED_ORIGINS` | Дополнительные точные origin административного API. Пути, credentials и wildcard отклоняются |
@@ -120,6 +122,7 @@
 | `MINIO_KMS_SECRET_KEY` | Ключ SSE-S3 в виде `имя:32 байта Base64` |
 | `MINIO_SSE_C_KEY` | Необязательный ключ клиента, если тип `ssec` |
 | `REDIS_PASSWORD` | Пароль административного подключения Redis |
+| `REDIS_RAG_PASSWORD` | Отдельный пароль пользователя Redis `rag_api_app`. Скрипт `setup_env.py` создаёт его при первом запуске и обновлении существующей установки |
 | `REDIS_VECTOR_PASSWORD` | Пароль пользователя Redis `vector_app` только для очередей индексации |
 | `CHROMA_ENVELOPE_KEY` | Отдельный ключ шифрования чанков при его наличии. Иначе применяется `DATA_ENCRYPTION_KEY`. Используй согласованные значения у API и индексатора |
 | `REDIS_SSL` | Ходить в Redis по TLS |

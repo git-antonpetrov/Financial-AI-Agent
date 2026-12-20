@@ -27,7 +27,7 @@ python scripts/deploy/setup_env.py
 
 Для вызовов моделей укажи проект в `VERTEX_PROJECT` и положи ключ учётной записи GCP в `data/gcp-service-account.json`. Для [Gramine Direct](../architecture/gramine.md) нужен Docker на Linux x86-64 с seccomp. Ядро обращается к Google через TLS-шлюз vertex-egress. Индексатор и административный сервер используют отдельный исходящий HTTPS-доступ. Если ключ отсутствует, контейнеры могут запуститься, но вызовы моделей завершатся ошибкой. Каталог `data/` в git не входит.
 
-`docker compose` не стартует, если в `.env` пустой `PROXY_INTERNAL_SECRET`. Скрипт выше заполняет его сам.
+Скрипт настройки создаёт отдельные `PROXY_APP_SECRET` и `PROXY_RAG_SECRET` и отклоняет одинаковые значения. Если остались сети `admin_backend_net` и `rag_driver_net`, до обновления останови старый проект командой `docker compose --profile connectors down --remove-orphans` без удаления томов.
 
 ---
 
@@ -47,7 +47,7 @@ Compose запускает `root-ca` для выпуска сертификат�
 
 ```bash
 docker compose ps
-docker compose logs -f admin-server caddy
+docker compose logs -f app-server rag-api caddy-app caddy-rag
 docker compose down
 ```
 

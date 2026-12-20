@@ -23,7 +23,7 @@ def test_compose_observation_boundary() -> None:
     assert not any("docker.sock" in str(service) for service in compose["services"].values())
     mounts = [(name, mount) for name, service in compose["services"].items()
               for mount in service.get("volumes", []) if ".monitoring" in mount]
-    assert mounts == [("admin-server", "./.monitoring:/monitoring:ro")]
+    assert mounts == [("app-server", "./.monitoring:/monitoring:ro")]
     assert ".monitoring/" in (collector.ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
 
 
@@ -36,14 +36,16 @@ def test_documented_map_channels_match_compose() -> None:
     for edge in links:
         assert edge["ru"] and edge["en"] and edge["protocol"]
         if edge.get("boundary") == "ingress":
-            assert edge["from"] == "outside" and edge["to"] == "caddy"
+            assert edge["from"] == "outside" and edge["to"] == "caddy-app"
             assert edge["network"] == "edge_net" and edge["port"] == 443
-            assert any(port.endswith(":443") for port in compose["services"]["caddy"]["ports"])
-            assert "bind 10.90.10.10" in (root / "src/infra/caddy/Caddyfile").read_text(encoding="utf-8")
+            assert any(port.endswith(":443") for port in compose["services"]["caddy-app"]["ports"])
+            assert "bind 10.90.10.10" in (root / "src/infra/caddy/Caddyfile.app").read_text(encoding="utf-8")
+            assert "bind 10.90.40.10 10.90.60.10" in (root / "src/infra/caddy/Caddyfile.rag").read_text(encoding="utf-8")
             continue
         if edge.get("boundary") == "egress":
-            assert edge["from"] == "vertex-egress" and edge["network"] == "vertex_net"
-            assert edge["port"] == 443 and "vertex_net" in compose["services"]["vertex-egress"]["networks"]
+            assert edge["from"] in {"app-server", "rag-api", "vector-worker", "vertex-egress"}
+            assert edge["network"] == "vertex_net"
+            assert edge["port"] == 443 and "vertex_net" in compose["services"][edge["from"]]["networks"]
             host = {"google-oauth": "oauth2.googleapis.com", "google-vertex": "aiplatform.googleapis.com"}[edge["to"]]
             assert f"{host}:443" in (root / "src/infra/vertex_egress/haproxy.cfg").read_text(encoding="utf-8")
             continue
@@ -101,7 +103,7 @@ def _docker(*args: str, logs: bool = False) -> bytes:
         "networks": [["example_net", "", "", "live-endpoint"], None],
         "read_only": True, "privileged": False, "bridge": True,
         "drops": ["ALL"], "security": ["no-new-privileges:true", "seccomp={private-test}"],
-    }).encode() for name, letter in (("agent-runtime", "e"), ("caddy", "f")))
+    }).encode() for name, letter in (("agent-runtime", "e"), ("caddy-app", "f")))
 
 
 def test_host_to_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -169,7 +171,7 @@ def test_observed_tcp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, version: 
     first, second, other = ("10.1.0.1", "10.1.0.2", "192.0.2.1") if version == 4 else ("fd00::1", "fd00::2", "2001:db8::1")
     rows = [
         dict(service="agent-runtime", id="a", container="/core", pid=10, state="running", networks=[["x", first, "", "id-1"]]),
-        dict(service="caddy", id="b", container="/edge", pid=20, state="running", networks=[["x", second, "", "id-2"]]),
+        dict(service="caddy-rag", id="b", container="/edge", pid=20, state="running", networks=[["x", second, "", "id-2"]]),
     ]
     protocol = "tcp" if version == 4 else "tcp6"
     a = _endpoint(first, 51920)
@@ -185,7 +187,7 @@ def test_observed_tcp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, version: 
     own = _endpoint(f"::ffff:{second}", 443) if version == 4 else b
     _table(tmp_path, 20, [listen, f"1: {own} {peer} 01"], "tcp6")
     expected = dict(
-        source="agent-runtime", target="caddy", port=443, connections=1, expected=True,
+        source="agent-runtime", target="caddy-rag", port=443, connections=1, expected=True,
         source_container="core", target_container="edge", source_network="x", target_network="x",
     )
     assert collector._tcp(rows) == ("ok", [expected], 1)
@@ -307,7 +309,7 @@ def test_caddy_json_events(monkeypatch: pytest.MonkeyPatch) -> None:
             "msg": "handled request",
             "request": {"method": "GET", "uri": "/api/monitoring?token=private-secret"},
             "status": 502,
-            "upstream": "admin-server:8000",
+            "upstream": "app-server:8000",
         }).encode(),
         prefix + json.dumps({
             "level": "error",
@@ -315,7 +317,7 @@ def test_caddy_json_events(monkeypatch: pytest.MonkeyPatch) -> None:
             "request": {"method": "POST", "uri": "/api/v1/rag/sources/123/deadbeef?secret=private-secret"},
             "status": 502,
             "error": "dial tcp 10.90.40.10:8000: connection refused",
-            "upstream": "admin-server:8000",
+            "upstream": "app-server:8000",
         }).encode(),
         prefix + json.dumps({
             "level": "info",
@@ -327,15 +329,15 @@ def test_caddy_json_events(monkeypatch: pytest.MonkeyPatch) -> None:
                  b'"uri":"/api/v1/rag/sources/123/deadbeef?q=private-secret"},"status": 401}',
     ])
     monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
-    events = collector._events("caddy", "a" * 64)
+    events = collector._events("caddy-app", "a" * 64)
     assert len(events) == 4
     assert (events[0]["level"], events[0]["category"], events[0]["message"]) == ("error", "failure", None)
-    assert events[0]["detail"] == "GET /api/monitoring · HTTP 502 Bad Gateway · admin-server:8000"
+    assert events[0]["detail"] == "GET /api/monitoring · HTTP 502 Bad Gateway · app-server:8000"
     assert (events[1]["level"], events[1]["category"], events[1]["message"]) == (
         "error", "connection", "Connection refused",
     )
     assert events[1]["detail"] == (
-        "POST [path omitted] · HTTP 502 Bad Gateway · admin-server:8000 · connection refused · dial tcp"
+        "POST [path omitted] · HTTP 502 Bad Gateway · app-server:8000 · connection refused · dial tcp"
     )
     assert (events[2]["level"], events[2]["category"], events[2]["message"]) == ("warning", "auth", None)
     assert events[2]["detail"] == "POST /api/auth/login · HTTP 401 Unauthorized"
@@ -358,7 +360,7 @@ def test_uvicorn_access_events_and_port_boundaries(monkeypatch: pytest.MonkeyPat
         prefix + b'INFO:     Serving on http://127.0.0.1:5000 (port 4010, client 10.0.0.2:401, ref 5020, "remote_port": 502, "local_port":403)',
     ])
     monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
-    events = collector._events("admin-server", "a" * 64)
+    events = collector._events("app-server", "a" * 64)
     assert len(events) == 4
     assert (events[0]["level"], events[0]["category"]) == ("warning", "auth")
     assert events[0]["detail"] == "POST /api/auth/login · HTTP 401 Unauthorized"
@@ -380,15 +382,15 @@ def test_severity_uses_http_status_not_incidental_payload(monkeypatch: pytest.Mo
     """Отделяет фактические коды HTTP от чисел и слов в остальных полях журнала."""
     prefix = b"2026-12-14T08:00:00.111111111Z "
     entries = [
-        ("admin-server", b"duration 503 ms"),
-        ("admin-server", b'INFO: "GET /health?filter=error HTTP/1.1" 200 OK'),
-        ("admin-server", b'INFO: "GET /health HTTP/1.1" 499'),
-        ("caddy", json.dumps({
+        ("app-server", b"duration 503 ms"),
+        ("app-server", b'INFO: "GET /health?filter=error HTTP/1.1" 200 OK'),
+        ("app-server", b'INFO: "GET /health HTTP/1.1" 499'),
+        ("caddy-app", json.dumps({
             "level": "info",
             "status": 200,
             "request": {"method": "GET", "uri": "/health?filter=error", "status": 502},
         }).encode()),
-        ("caddy", b'{"level":"warn","msg":"server running"}'),
+        ("caddy-app", b'{"level":"warn","msg":"server running"}'),
     ]
     expected = [
         ("info", "activity", None),
@@ -469,7 +471,7 @@ def test_snapshot_accepts_known_traceback_modules(module: str, monkeypatch: pyte
     """Проверяет чтение кадров с прежними и текущими именами модулей в снимке."""
     line = f'2026-12-14T08:00:00.111111111Z   File "/app/{module}", line 95, in handler'
     monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: line.encode())
-    (event,) = collector._events("admin-server", "a" * 64)
+    (event,) = collector._events("app-server", "a" * 64)
     saved = snapshot._Event.model_validate_json(json.dumps(event))
     assert saved.detail == f"File {module}, line 95"
 
@@ -486,7 +488,7 @@ def test_python_traceback_and_exception_events(monkeypatch: pytest.MonkeyPatch) 
         prefix + b"CustomSecretError: token=private-secret",
     ])
     monkeypatch.setattr(collector, "_docker", lambda *args, **kwargs: logs)
-    events = collector._events("admin-server", "a" * 64)
+    events = collector._events("app-server", "a" * 64)
     assert len(events) == 6
     assert events[0]["detail"] == "File dashboard.py, line 95"
     assert events[1]["detail"] == "File server.py, line 42"
@@ -507,8 +509,8 @@ def test_collect_validates_details_and_blocks_leaks(monkeypatch: pytest.MonkeyPa
     """Проверяет сквозной путь collect -> snapshot.read_snapshot с валидацией detail и без утечек секретов."""
     target = tmp_path / "private" / "snapshot.json"
     containers = (
-        ("caddy", "c"),
-        ("admin-server", "d"),
+        ("caddy-app", "c"),
+        ("app-server", "d"),
         ("postgres-db", "e"),
         ("vertex-egress", "f"),
     )
@@ -517,7 +519,7 @@ def test_collect_validates_details_and_blocks_leaks(monkeypatch: pytest.MonkeyPa
     container_logs = {
         "c" * 64: prefix + b'{"level":"info","msg":"handled request","request":{"method":"GET",'
                            b'"uri":"/api/v1/rag/sources/123/deadbeef?token=private-test"},"status":502,'
-                           b'"upstream":"admin-server:8000"}',
+                           b'"upstream":"app-server:8000"}',
         "d" * 64: (
             prefix + b'INFO:     10.90.40.5:54321 - "POST /api/auth/login?secret=private-test HTTP/1.1" 401\n'
             + older_prefix + b"arbitrary output with private-test"
@@ -555,12 +557,12 @@ def test_collect_validates_details_and_blocks_leaks(monkeypatch: pytest.MonkeyPa
         assert forbidden not in raw_text
     status, result = snapshot.read_snapshot()
     assert status == "ok" and result is not None
-    admin_events = [event for event in result.events if event.service == "admin-server"]
+    admin_events = [event for event in result.events if event.service == "app-server"]
     assert len(admin_events) == 2
     assert admin_events[0].detail == "POST /api/auth/login · HTTP 401 Unauthorized"
     assert admin_events[1].detail is None and admin_events[1].message is None
-    by_service = {event.service: event for event in result.events if event.service != "admin-server"}
-    assert by_service["caddy"].detail == "GET [path omitted] · HTTP 502 Bad Gateway · admin-server:8000"
+    by_service = {event.service: event for event in result.events if event.service != "app-server"}
+    assert by_service["caddy-app"].detail == "GET [path omitted] · HTTP 502 Bad Gateway · app-server:8000"
     assert by_service["postgres-db"].detail == "PostgreSQL FATAL · password authentication failed"
     assert by_service["postgres-db"].message == "Authentication failed"
     assert by_service["vertex-egress"].detail == "vertex/global · IP changed by docker/dns"
@@ -587,7 +589,7 @@ def test_isolated_python_import_and_cli(tmp_path: Path) -> None:
         "spec = importlib.util.spec_from_file_location('collect_monitoring', sys.argv[1]);"
         "mod = importlib.util.module_from_spec(spec);"
         "spec.loader.exec_module(mod);"
-        "print(json.dumps(mod.parse_log('admin-server', b'\"GET /api/monitoring HTTP/1.1\" 500').detail))"
+        "print(json.dumps(mod.parse_log('app-server', b'\"GET /api/monitoring HTTP/1.1\" 500').detail))"
     )
     imported = subprocess.run(
         [sys.executable, "-I", "-S", "-B", "-c", snippet, str(script)],
@@ -605,7 +607,11 @@ def test_manifest_evidence() -> None:
     """Отклоняет устаревшую пробу, вывод другого запуска и неизвестный канал."""
     now = datetime.now(UTC)
     assert collector._docker_time("2026-12-14T12:30:00.123456001Z").microsecond == 123456
-    report = {"verified": True, "sha256": "a" * 64, "connections": ["postgres-db:5432"]}
+    report = {
+        "verified": True,
+        "sha256": "a" * 64,
+        "connections": ["postgres-db:5432", "admin-server.internal:443", "rag-api.internal:443"],
+    }
     row = {"started": (now - timedelta(minutes=2)).isoformat()}
 
     def inspect(stamp: datetime, payload: dict) -> dict:
@@ -613,7 +619,12 @@ def test_manifest_evidence() -> None:
         row["probes"] = [[stamp.isoformat(), json.dumps(payload)], None]
         return collector._manifest(row)
 
-    assert inspect(now, report)["allowed_connections"] == report["connections"]
+    evidence = inspect(now, report)
+    enclave = snapshot._Enclave(
+        mode="gramine-direct", read_only=True, privileged=False, no_new_privileges=True,
+        cap_drop_all=True, seccomp=True, **evidence,
+    )
+    assert enclave.allowed_connections == report["connections"]
     assert inspect(now, {"verified": False}) == {"manifest_verified": False}
     assert not inspect(now, dict(report, connections=["private-test:443"]))
     assert not inspect(now - timedelta(seconds=50), report)

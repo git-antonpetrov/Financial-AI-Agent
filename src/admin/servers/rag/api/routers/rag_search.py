@@ -27,18 +27,22 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from src.common.security.crl import parse_serial_number
 from src.common.wire.rag import REPORT_PATH, REQUEST_PATH, SUBGRAPHS, TOPICS, request_payload, response_receipt
 
-from src.admin.servers.app.db import database
-from src.admin.servers.app.db.database import get_db
-from src.admin.servers.app.db.models import MAX_RAG_EVENT_CHARS, AgentRequest, AuditLog, Document
-from src.admin.servers.app.security import (
+from pathlib import Path as FilePath
+
+from src.admin.servers.shared.db import database
+from src.admin.servers.shared.db.database import get_db
+from src.admin.servers.shared.db.models import MAX_RAG_EVENT_CHARS, AgentRequest, AuditLog, Document
+from src.admin.servers.shared.db.rag_schemas import REPORT_KEY, REPORT_TTL, Core, RuntimeReport, Subgraph, Totals
+from redis.exceptions import RedisError
+from src.admin.servers.shared.security.encryption import resolve_encryption_key
+from src.admin.servers.shared.security.mtls import verify_rag_client_certificate
+from src.admin.servers.shared.security.signatures import (
     ReplayStoreUnavailable,
     record_admin_nonce_if_new,
-    resolve_encryption_key,
     sign_server_receipt,
-    validate_x509_certificate_chain,
     verify_digital_signature,
-    verify_rag_client_certificate,
 )
+from src.admin.servers.shared.security.x509 import validate_x509_certificate_chain
 
 
 SEARCH_PATH = "/api/v1/rag/search"
@@ -69,6 +73,18 @@ _NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _UNAVAILABLE = "Актуальное состояние базы знаний недоступно"
 
 router = APIRouter(tags=["RAG Search"])
+
+
+def _resolve_receipt_signing_key() -> str:
+    """Загружает выделенный ключ квитанций RAG без доступа к ключам администратора."""
+    path = FilePath(os.getenv("RAG_API_KEY_PATH", "/certs/rag_api.key"))
+    try:
+        key = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        key = ""
+    if not key:
+        raise HTTPException(status_code=503, detail="Подпись ответа недоступна", headers=_NO_STORE)
+    return key
 
 
 class SearchRequest(BaseModel):
@@ -129,7 +145,7 @@ def is_rag_read(method: str, path: str) -> bool:
 
 def _signed_request(request: Request, body: bytes) -> tuple[str, bytes]:
     """Проверяет сертификат, привязку подписи к запросу и одноразовость nonce."""
-    cert_info = verify_rag_client_certificate(request)
+    cert_info = verify_rag_client_certificate(request, redis_conn=request.app.state.redis)
     timestamp = request.headers.get("x-timestamp", "")
     nonce = request.headers.get("x-nonce", "")
     signature = request.headers.get("x-signature", "")
@@ -164,7 +180,8 @@ def _signed_request(request: Request, body: bytes) -> tuple[str, bytes]:
         raise HTTPException(status_code=403, detail="Подпись запроса недействительна", headers=_NO_STORE)
     try:
         accepted = record_admin_nonce_if_new(
-            f"rag:{fingerprint}:{nonce}", 2 * _CLOCK_SKEW_SECONDS + 1, require_redis=True
+            f"rag:{fingerprint}:{nonce}", 2 * _CLOCK_SKEW_SECONDS + 1,
+            redis_conn=request.app.state.redis, require_redis=True,
         )
     except ReplayStoreUnavailable:
         raise HTTPException(
@@ -193,7 +210,10 @@ async def _request_body(request: Request, limit: int) -> bytes:
 
 def _sign_response(response: Response, nonce: str, canonical: bytes) -> Response:
     """Подписывает код и точные байты ответа квитанцией, привязанной к запросу."""
-    signature, _ = sign_server_receipt(response_receipt(nonce, canonical, response.status_code, response.body))
+    signature, _ = sign_server_receipt(
+        response_receipt(nonce, canonical, response.status_code, response.body),
+        private_key_pem=_resolve_receipt_signing_key(),
+    )
     if not signature:
         raise HTTPException(status_code=503, detail="Подпись ответа недоступна", headers=_NO_STORE)
     response.headers.update(_NO_STORE)
@@ -558,40 +578,7 @@ async def read_rag_source(
     return _sign_response(PlainTextResponse(docs[0].body), nonce, canonical)
 
 
-_Count = Annotated[int, Field(ge=0, le=2**63 - 1)]
-
-
-class Totals(BaseModel):
-    """Показывает завершённые задания с момента запуска."""
-
-    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-    processed: _Count
-    errors: _Count
-    average_ms: float | None = Field(ge=0)
-
-
-class Subgraph(Totals):
-    """Принимает показатели одного маршрута ядра."""
-
-    name: str
-
-
-class RuntimeReport(Totals):
-    """Принимает только агрегаты текущего процесса без идентификаторов и пользовательских полей."""
-
-    started_at: datetime
-    healthy: bool
-    authorized_api: bool
-    active_dialogs: _Count
-    running: _Count
-    queued: _Count
-    subgraphs: list[Subgraph] = Field(max_length=len(SUBGRAPHS))
-
-
-class Core(RuntimeReport):
-    """Добавляет к отчёту серверное время проверки связи."""
-
-    checked_at: datetime
+__all__ = ["Core", "RuntimeReport", "Subgraph", "Totals", "is_rag_read", "router"]
 
 
 @router.post(REPORT_PATH)
@@ -615,7 +602,12 @@ async def runtime_report(request: Request, db: Annotated[AsyncSession, Depends(g
     await db.execute(select(Document.id).where(Document.agent_name == _CORPUS).limit(1))
     response = _sign_response(JSONResponse({"ok": True}), nonce, canonical)
     core = Core(checked_at=now, **report.model_dump())
-    request.app.state.runtime_report = (core, time.monotonic())
+    try:
+        saved = await run_in_threadpool(request.app.state.redis.setex, REPORT_KEY, REPORT_TTL, core.model_dump_json())
+    except (OSError, RedisError):
+        saved = False
+    if not saved:
+        raise HTTPException(status_code=503, detail="Запись отчёта недоступна", headers=_NO_STORE)
     return response
 
 

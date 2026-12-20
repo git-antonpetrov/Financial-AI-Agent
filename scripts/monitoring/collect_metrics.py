@@ -30,14 +30,18 @@ _PROC = Path("/proc")
 _NAME = re.compile("[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}")
 # Эталон применяется только после обнаружения соединения. Порт не доказывает протокол защиты.
 _EXPECTED_TCP = {
-    ("caddy", "admin-server", 8000),
-    ("agent-runtime", "caddy", 443),
+    ("caddy-app", "app-server", 8000),
+    ("caddy-rag", "rag-api", 8000),
+    ("agent-runtime", "caddy-rag", 443),
+    ("rag-connector", "caddy-rag", 443),
     ("agent-runtime", "postgres-db", 5432),
     ("pgadmin", "postgres-db", 5432),
     ("agent-runtime", "vertex-egress", 443),
-    *((client, peer, port) for client in ("admin-server", "vector-worker") for peer, port in (
-        ("postgres-db", 5432), ("redis", 6379), ("minio", 9000), ("chromadb", 8000),
+    *((client, peer, port) for client in ("app-server", "rag-api", "vector-worker") for peer, port in (
+        ("postgres-db", 5432), ("redis", 6379), ("chromadb", 8000),
     )),
+    ("app-server", "minio", 9000),
+    ("vector-worker", "minio", 9000),
 }
 
 # Docker форматирует только нужные поля. Вывод проб нужен только для моста Gramine.
@@ -362,7 +366,7 @@ def _direct_loader(row: dict) -> bool:
 
 
 _CHANNEL = re.compile(
-    r"(?:postgres-db:5432|admin-server\.internal:443|oauth2\.googleapis\.com:443|"
+    r"(?:postgres-db:5432|admin-server\.internal:443|rag-api\.internal:443|oauth2\.googleapis\.com:443|"
     r"(?:[a-z0-9-]{1,32}-)?aiplatform\.googleapis\.com:443|127\.0\.0\.1:1700[0-3])"
 )
 

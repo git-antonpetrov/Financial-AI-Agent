@@ -273,9 +273,9 @@ def test_docker_compose_encryption_configuration():
     assert any("MINIO_KMS_SECRET_KEY" in env for env in minio_env), "MinIO должен содержать MINIO_KMS_SECRET_KEY"
 
     # 2. Проверка Admin Server
-    admin_env = services["admin-server"]["environment"]
-    assert any("DATA_ENCRYPTION_KEY" in env for env in admin_env), "admin-server должен содержать DATA_ENCRYPTION_KEY"
-    assert any("MINIO_SSE_ENABLED" in env for env in admin_env), "admin-server должен содержать MINIO_SSE_ENABLED"
+    admin_env = services["app-server"]["environment"]
+    assert any("DATA_ENCRYPTION_KEY" in env for env in admin_env), "app-server должен содержать DATA_ENCRYPTION_KEY"
+    assert any("MINIO_SSE_ENABLED" in env for env in admin_env), "app-server должен содержать MINIO_SSE_ENABLED"
 
     # 3. Проверка Vector Worker
     worker_env = services["vector-worker"]["environment"]
@@ -379,7 +379,7 @@ def test_upload_document_passes_minio_sse(pki_test_dir: Path) -> None:
         "X-Signature": sig_b64,
         "X-Cert": client_cert_pem,
         "Content-Type": "application/json",
-        "X-Proxy-Secret": os.environ["PROXY_INTERNAL_SECRET"],
+        "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
         "X-Client-Cert-Verify": "SUCCESS",
         "X-Client-Cert-Subject": "CN=superadmin-workstation,OU=admin_operator"
     }

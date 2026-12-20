@@ -17,7 +17,7 @@ def test_signed_edition(rag_system, monkeypatch):  # noqa: F811
     revision, generation = str(uuid4()), str(uuid4())
     item = SimpleNamespace(revision_id=revision, generation_id=generation, position=17, alias="law", text="deposit")
     registry = AsyncMock(side_effect=[[item], "deposit", None])
-    monkeypatch.setattr(import_module("src.admin.servers.app.routers.rag_search"), "_registry", registry)
+    monkeypatch.setattr(import_module("src.admin.servers.rag.api.routers.rag_search"), "_registry", registry)
     day = date(2026, 1, 1)
     body = json.dumps({"query": "deposit", "as_of": day.isoformat()}).encode()
     headers, canonical = _authorized_headers(cert, key, "POST", _SEARCH, body)

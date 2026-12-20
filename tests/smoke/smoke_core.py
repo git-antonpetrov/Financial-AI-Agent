@@ -111,11 +111,12 @@ class CoreStack:
         worker[worker.index("${DOCUMENT_MODELS_DIR:-./data/document-models}:/models:ro")] = (
             "./data/document-models:/models:ro"
         )
-        # Административный поиск проверяется без доступа к модели эмбеддингов.
-        admin = config["services"]["admin-server"]
-        admin["environment"] = [
-            entry for entry in admin["environment"] if not entry.startswith("VERTEX_PROJECT=")
-        ]
+        # Поиск в обоих API проверяется без доступа к модели эмбеддингов.
+        for name in ("app-server", "rag-api"):
+            api = config["services"][name]
+            api["environment"] = [
+                entry for entry in api["environment"] if not entry.startswith("VERTEX_PROJECT=")
+            ]
         for network in config["networks"].values():
             network["internal"] = True
         for resource in (*config["networks"].values(), *config["volumes"].values()):

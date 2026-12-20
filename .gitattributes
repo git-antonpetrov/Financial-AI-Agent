@@ -1,0 +1,2 @@
+*.sh text eol=lf
+src/infra/storage/postgres/*.sql text eol=lf

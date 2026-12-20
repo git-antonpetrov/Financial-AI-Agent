@@ -13,10 +13,10 @@ from unittest.mock import MagicMock
 
 import jwt
 import pytest
+from fastapi import HTTPException
 
 from src.admin.servers.app.rbac import Role
 from src.admin.servers.app.security import (
-    HTTPException,
     create_access_token,
     decode_access_token,
     generate_totp_secret,

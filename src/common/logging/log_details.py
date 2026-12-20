@@ -56,8 +56,10 @@ _ROUTES = frozenset((
 _SERVERS = ("vertex/global", "oauth/token", "regional/location")
 _PEERS = (
     "postgres-db:5432",
-    "admin-server:8000",
+    "app-server:8000",
     "admin-server.internal:443",
+    "rag-api:8000",
+    "rag-api.internal:443",
     "redis:6379",
     "minio:9000",
     "chromadb:8000",
@@ -441,7 +443,7 @@ def parse_log(service: str, raw: bytes) -> ParsedLog:
     parts: list[str] = []
     status = None
     level = None
-    if service == "caddy" and line.startswith("{"):
+    if service in {"caddy", "caddy-app", "caddy-rag"} and line.startswith("{"):
         line, status, level = _caddy(line, parts)
     else:
         access = _ACCESS_RE.search(line)

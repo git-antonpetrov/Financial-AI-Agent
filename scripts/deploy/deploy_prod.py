@@ -497,9 +497,11 @@ CRITICAL_SERVICES = (
     "minio-server",
     "chromadb-server",
     "admin-device-renewal",
-    "admin-server",
+    "app-server",
+    "rag-api",
     "vector-worker",
-    "caddy-server",
+    "caddy-app",
+    "caddy-rag",
     "vertex-egress",
     "agent-runtime",
 )
@@ -509,10 +511,12 @@ SERVICE_ALIASES = {
     "minio-server": "minio",
     "chromadb-server": "chromadb",
     "admin-device-renewal": "admin-device-renewal",
-    "admin-server": "admin-server",
+    "app-server": "app-server",
+    "rag-api": "rag-api",
     "vector-worker": "vector-worker",
-    "caddy-server": "caddy",
-    "caddy-ingress": "caddy",
+    "caddy-app": "caddy-app",
+    "caddy-rag": "caddy-rag",
+    "caddy-ingress": "caddy-app",
     "vertex-egress": "vertex-egress",
     "agent-runtime": "agent-runtime",
 }
@@ -549,7 +553,7 @@ def edge_health_ok(docker_bin: str) -> bool:
         True, если процесс внутри контейнера ответил OK.
     """
     completed = subprocess.run(
-        [docker_bin, "exec", "caddy-server", "wget", "-qO-", "http://127.0.0.1/health"],
+        [docker_bin, "exec", "caddy-app", "wget", "-qO-", "http://127.0.0.1/health"],
         capture_output=True,
         text=True,
         check=False,
@@ -589,8 +593,10 @@ def read_rag_client_cert_sha256(docker_bin: str, compose_cmd: list[str], project
         Строку из 64 строчных hex-символов или пустую строку, если файл не найден.
     """
     candidates = (
-        [docker_bin, "exec", "admin-server", "cat", "/certs/rag_runtime.sha256"],
-        compose_cmd + ["exec", "-T", "admin-server", "cat", "/certs/rag_runtime.sha256"],
+        [docker_bin, "exec", "rag-api", "cat", "/certs/rag_runtime.sha256"],
+        compose_cmd + ["exec", "-T", "rag-api", "cat", "/certs/rag_runtime.sha256"],
+        [docker_bin, "exec", "app-server", "cat", "/certs/rag_runtime.sha256"],
+        compose_cmd + ["exec", "-T", "app-server", "cat", "/certs/rag_runtime.sha256"],
         compose_cmd
         + [
             "run",
@@ -625,7 +631,7 @@ def sync_rag_client_cert_sha256(
 ) -> tuple[str, bool]:
     """Сверяет и синхронизирует RAG_CLIENT_CERT_SHA256 в .env с отпечатком от root-ca.
 
-    Если в .env уже было записано другое непустое значение, пересоздаёт admin-server,
+    Если в .env уже было записано другое непустое значение, пересоздаёт app-server,
     чтобы переменная окружения в процессе обновилась без ручного вмешательства.
 
     Аргументы:
@@ -634,7 +640,7 @@ def sync_rag_client_cert_sha256(
         compose_cmd: Команда Docker Compose.
 
     Возвращает:
-        Пару ``(sha256, restarted)``, где ``restarted`` показывает перезапуск admin-server.
+        Пару ``(sha256, restarted)``, где ``restarted`` показывает перезапуск app-server.
 
     Вызывает:
         SystemExit: Отпечаток ``rag_runtime.sha256`` отсутствует или пересоздание не удалось.
@@ -653,14 +659,14 @@ def sync_rag_client_cert_sha256(
     upsert_env_value(env_path, "RAG_CLIENT_CERT_SHA256", actual_sha)
     print("[+] RAG_CLIENT_CERT_SHA256 синхронизирован с /certs/rag_runtime.sha256 в .env.")
     if previous_sha:
-        print("    Обнаружено изменение отпечатка; пересоздаётся admin-server для обновления окружения...")
+        print("    Обнаружено изменение отпечатка; пересоздаются rag-api и app-server для обновления окружения...")
         recreated = subprocess.run(
-            compose_cmd + ["up", "-d", "--no-deps", "admin-server"],
+            compose_cmd + ["up", "-d", "--no-deps", "rag-api", "app-server"],
             cwd=str(project),
             check=False,
         )
         if recreated.returncode != 0:
-            print("[-] Не удалось пересоздать admin-server после обновления RAG_CLIENT_CERT_SHA256.")
+            print("[-] Не удалось пересоздать rag-api и app-server после обновления RAG_CLIENT_CERT_SHA256.")
             sys.exit(1)
         return actual_sha, True
     return actual_sha, False
@@ -804,7 +810,7 @@ def run_deployment(skip_build: bool = False, no_docker: bool = False, timeout: i
     print("  • Сертификаты PKI:              тома Docker certs_data и root_ca_data")
     print("  • Секреты:                      .env и data/ на открытом LUKS-томе, в git не входят")
     print("  • Двухфакторная аутентификация: .venv/bin/python scripts/setup_2fa.py")
-    print(f"  • Журнал:                       {' '.join(compose_cmd)} logs -f admin-server caddy")
+    print(f"  • Журнал:                       {' '.join(compose_cmd)} logs -f app-server caddy-app caddy-rag")
     print("  • После перезагрузки сервера:   sudo bash scripts/unlock_volumes.sh")
     print("=" * 78)
 

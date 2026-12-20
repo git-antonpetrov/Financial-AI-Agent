@@ -164,7 +164,7 @@ def test_mtls_blocks_revoked_certificate():
     scope = {
         "type": "http",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=superadmin-workstation,O=FinancialAI"),
             (b"x-client-cert-serial", revoked_serial.encode("utf-8")),
@@ -362,7 +362,7 @@ def test_submit_rag_document_success(client_keypair, client_x509_cert, mock_db_s
             "X-Nonce": nonce,
             "X-Timestamp": str(now_ts),
             "X-Cert": cert_pem,
-            "X-Proxy-Secret": os.environ["PROXY_INTERNAL_SECRET"],
+            "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
         "X-Client-Cert-Verify": "SUCCESS",
             "X-Client-Cert-Subject": "CN=superadmin-workstation,O=FinancialAI",
             "X-Client-Cert-Serial": "100500",
@@ -861,7 +861,7 @@ def test_rag_documents_size_limit_unavailable_stores_and_serial_matching(
             "X-Nonce": nonce,
             "X-Timestamp": str(now_ts),
             "X-Cert": cert_pem,
-            "X-Proxy-Secret": os.environ["PROXY_INTERNAL_SECRET"],
+            "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
             "X-Client-Cert-Verify": "SUCCESS",
             "X-Client-Cert-Subject": "CN=superadmin-workstation,O=FinancialAI",
             "X-Client-Cert-Serial": "100500",

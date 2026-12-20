@@ -1,0 +1,66 @@
+# Внутренний mTLS-шлюз RAG слушает только адреса внутренних сетей рантайма и коннекторов.
+# Публичные порты и edge_net сюда не подключены.
+admin-server.internal, rag-api.internal {
+    bind 10.90.40.10 10.90.60.10
+
+    tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key {
+        protocols tls1.3
+        client_auth {
+            mode {$CADDY_CLIENT_AUTH_MODE:require_and_verify}
+            trust_pool file {
+                pem_file /etc/caddy/certs/ca.crt
+            }
+        }
+    }
+
+    @docker_proxy remote_ip 10.90.40.1 10.90.60.1
+    @outside not remote_ip 10.90.40.0/24 10.90.60.0/24
+
+    route {
+        header {
+            Strict-Transport-Security "max-age=31536000; includeSubDomains"
+            X-Content-Type-Options "nosniff"
+            X-Frame-Options "DENY"
+            -Server
+        }
+
+        abort @docker_proxy
+        abort @outside
+
+        request_header -X-Client-Cert-*
+        request_header -X-Proxy-Secret
+
+        reverse_proxy rag-api:8000 {
+            header_up Host {host}
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto https
+            header_up X-Proxy-Secret "{$PROXY_RAG_SECRET}"
+            # Плейсхолдера статуса проверки нет: непроверенный сертификат
+            # обрывается на рукопожатии require_and_verify и сюда не доходит.
+            header_up X-Client-Cert-Verify SUCCESS
+            header_up X-Client-Cert-Subject {tls_client_subject}
+            header_up X-Client-Cert-Issuer {tls_client_issuer}
+            header_up X-Client-Cert-Serial {tls_client_serial}
+            header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}
+            header_up X-Client-Cert-Pem {tls_client_escaped_cert}
+            header_up X-Client-Cert-Der {tls_client_certificate_der_base64}
+
+            transport http {
+                response_header_timeout 180s
+                read_timeout 180s
+                write_timeout 180s
+            }
+        }
+    }
+}
+
+# Локальный healthcheck отвечает внутри контейнера.
+http://127.0.0.1:80, http://localhost:80 {
+    handle /health {
+        respond "OK" 200
+    }
+    handle {
+        respond "Not Found" 404
+    }
+}

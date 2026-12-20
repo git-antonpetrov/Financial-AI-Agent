@@ -134,6 +134,7 @@ def _certificate_subject_matches(
 # Совпадают с useradd в образах сервисов и с пользователями официальных образов.
 KEY_OWNER_BY_DIRECTORY = {
     "ADMIN_CERTS_DIR": (10001, 10001),
+    "RAG_API_CERTS_DIR": (10001, 10001),
     "RAG_DRIVER_CERTS_DIR": (10001, 10001),
     "AGENT_RUNTIME_CERTS_DIR": (10001, 10001),
     "EDGE_CERTS_DIR": (0, 0),
@@ -181,6 +182,7 @@ _SPEC_ISOLATED_TARGETS: dict[str, tuple[str, str, str, str | None]] = {
         "caddy_internal.crt",
         "caddy_internal.key",
     ),
+    "rag-api": ("RAG_API_CERTS_DIR", "rag_api_certs", "rag_api.crt", "rag_api.key"),
     "rag-driver": ("RAG_DRIVER_CERTS_DIR", "rag_driver_certs", "rag_driver.crt", "rag_driver.key"),
     "rag-runtime": ("AGENT_RUNTIME_CERTS_DIR", "agent_runtime_certs", "rag_runtime.crt", "rag_runtime.key"),
 }
@@ -571,8 +573,20 @@ def bootstrap_pki(
             "role": "internal_proxy",
             "san_dns": [
                 "admin-server.internal",
+                "rag-api.internal",
             ],
             "san_ip": [],
+            "is_server": True,
+            "is_client": False,
+            "validity_days": 365,
+        },
+        {
+            "name": "rag-api",
+            "cert_filename": "rag_api.crt",
+            "key_filename": "rag_api.key",
+            "cn": "rag-api",
+            "role": "Financial AI RAG Receipt Signer",
+            "san_dns": ["rag-api"],
             "is_server": True,
             "is_client": False,
             "validity_days": 365,
@@ -746,12 +760,23 @@ def bootstrap_pki(
     _copy_file_if_different(export_path / "caddy_internal.crt", caddy_internal_dir / "caddy_internal.crt")
     _copy_file_if_different(caddy_internal_key_src, caddy_internal_dir / "caddy_internal.key")
 
+    rag_dir = export_path / "rag_api_certs"
+    rag_dir.mkdir(parents=True, exist_ok=True)
+    rag_key = resolved_keys["rag-api"]
+    assert rag_key is not None
+    rag_public = ["ca.crt", "ca.crl", "rag_driver.sha256", "rag_runtime.sha256", "rag_api.crt"]
+    for name in rag_public:
+        _copy_file_if_different(export_path / name, rag_dir / name)
+    _copy_file_if_different(rag_key, rag_dir / "rag_api.key")
+
     # У каждого клиента своя пара и открытые сертификаты CA и сервера.
     driver_dir = export_path / "rag_driver_certs"
     driver_dir.mkdir(parents=True, exist_ok=True)
     driver_key = resolved_keys["rag-driver"]
     assert driver_key is not None
-    for name in ("ca.crt", "admin_server.crt", "rag_driver.crt"):
+    # Сохраняет путь проверки квитанций у клиентов при смене ключа подписанта.
+    _copy_file_if_different(export_path / "rag_api.crt", driver_dir / "admin_server.crt")
+    for name in ("ca.crt", "rag_driver.crt"):
         _copy_file_if_different(export_path / name, driver_dir / name)
     _copy_file_if_different(driver_key, driver_dir / "rag_driver.key")
 
@@ -760,7 +785,7 @@ def bootstrap_pki(
     rag_runtime_key_src = resolved_keys["rag-runtime"]
     assert rag_runtime_key_src is not None
     _copy_file_if_different(export_path / "ca.crt", agent_runtime_dir / "ca.crt")
-    _copy_file_if_different(export_path / "admin_server.crt", agent_runtime_dir / "admin_server.crt")
+    _copy_file_if_different(export_path / "rag_api.crt", agent_runtime_dir / "admin_server.crt")
     _copy_file_if_different(export_path / "rag_runtime.crt", agent_runtime_dir / "rag_runtime.crt")
     _copy_file_if_different(rag_runtime_key_src, agent_runtime_dir / "rag_runtime.key")
 
@@ -824,6 +849,7 @@ def bootstrap_pki(
             caddy_internal_dir,
             ["ca.crt", "caddy_internal.crt", "caddy_internal.key"],
         ),
+        "RAG_API_CERTS_DIR": (rag_dir, [*rag_public, "rag_api.key"]),
         "RAG_DRIVER_CERTS_DIR": (driver_dir, ["ca.crt", "admin_server.crt", "rag_driver.crt", "rag_driver.key"]),
         "AGENT_RUNTIME_CERTS_DIR": (
             agent_runtime_dir,

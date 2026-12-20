@@ -38,7 +38,11 @@ public sealed partial class MainWindow
     /// <summary>Объединяет состояние Docker и каталог связей без предположений на основе общих подсетей.</summary>
     private static MapTopology BuildMap(Snapshot snapshot, DocumentedLink[]? catalog)
     {
-        string[] priority = ["edge_net", "admin_backend_net", "agent_runtime_net", "runtime_pg_net", "data_net", "vertex_net", "pki_net"];
+        string[] priority =
+        [
+            "edge_net", "admin_net", "agent_runtime_net", "connectors_net",
+            "rag_api_net", "runtime_pg_net", "data_net", "vertex_net", "pki_net"
+        ];
         var known = snapshot.Networks.Select(network => network.Name).ToHashSet(StringComparer.Ordinal);
         var zones = snapshot.Networks.OrderBy(network =>
             Array.IndexOf(priority, network.Name) is var index && index >= 0 ? index : priority.Length)
@@ -124,7 +128,7 @@ public sealed partial class MainWindow
     private static bool IsSocketEndpoint(MapNode node) => node.Info.Service switch
     {
         "agent-runtime" => node.Network is "agent_runtime_net",
-        "admin-server" => node.Network is "admin_backend_net",
+        "app-server" => node.Network is "admin_net",
         _ => node.Network is null
     };
 }

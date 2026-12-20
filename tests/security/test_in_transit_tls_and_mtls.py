@@ -1,20 +1,11 @@
 import os
-import sys
 from pathlib import Path
-from unittest.mock import MagicMock
 import pytest
 import yaml
 
-# Предварительный импорт fastapi до модификаций sys.path
 from fastapi import Request, HTTPException
 from fastapi.testclient import TestClient
 
-# Моки внешних сервисов
-for mod in ["redis", "minio", "litellm", "asyncpg"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-# Настройка путей
 from src.admin.servers.app.security import (
     settings,
     extract_cn_from_subject,
@@ -41,45 +32,48 @@ def test_docker_compose_network_microsegmentation():
 
     assert "pki_net" in networks, "Сеть pki_net отсутствует"
     assert "edge_net" in networks, "Сеть edge_net отсутствует"
-    assert "admin_backend_net" in networks, "Сеть admin_backend_net отсутствует"
+    assert "admin_net" in networks, "Сеть admin_net отсутствует"
+    assert "connectors_net" in networks, "Сеть connectors_net отсутствует"
+    assert "rag_api_net" in networks, "Сеть rag_api_net отсутствует"
     assert "data_net" in networks, "Сеть data_net отсутствует"
 
-    # 2. Сети pki_net и data_net должны иметь internal: true для изоляции от внешнего интернета
+    # 2. Внутренние сети должны иметь internal: true для изоляции от внешнего интернета
     assert networks["pki_net"].get("internal") is True, "Сеть pki_net должна быть помечена как 'internal: true'"
+    assert networks["admin_net"].get("internal") is True, "Сеть admin_net должна быть помечена как 'internal: true'"
+    assert networks["connectors_net"].get("internal") is True, "Сеть connectors_net должна быть помечена как 'internal: true'"
+    assert networks["rag_api_net"].get("internal") is True, "Сеть rag_api_net должна быть помечена как 'internal: true'"
     assert networks["data_net"].get("internal") is True, "Сеть data_net должна быть помечена как 'internal: true'"
 
     services = compose["services"]
 
-    assert "caddy" in services
-    caddy_nets = services["caddy"].get("networks", [])
-    if isinstance(caddy_nets, dict):
-        caddy_nets = list(caddy_nets.keys())
-    assert "edge_net" in caddy_nets, "Caddy должен быть подключен к edge_net"
-    assert "admin_backend_net" in caddy_nets, "Caddy должен маршрутизировать admin_backend_net"
-    assert "data_net" not in caddy_nets, "Caddy не должен иметь доступа к data_net"
-    assert "pki_net" not in caddy_nets, "Caddy не должен иметь доступа к pki_net"
+    assert "caddy-app" in services
+    assert "caddy-rag" in services
+    caddy_app_nets = list(services["caddy-app"].get("networks", {}).keys())
+    assert set(caddy_app_nets) == {"edge_net", "admin_net"}
+    caddy_rag_nets = list(services["caddy-rag"].get("networks", {}).keys())
+    assert set(caddy_rag_nets) == {"agent_runtime_net", "connectors_net", "rag_api_net"}
 
     # Проверяем, что в edge_net больше нет ни одного другого сервиса
     for s_name, s_conf in services.items():
         s_nets = s_conf.get("networks", [])
         if isinstance(s_nets, dict):
             s_nets = list(s_nets.keys())
-        if s_name != "caddy":
+        if s_name != "caddy-app":
             assert "edge_net" not in s_nets, f"Сервис {s_name} не должен иметь доступа к публичной edge_net"
 
     assert services["minio"].get("networks") == ["data_net"]
     assert services["chromadb"].get("networks") == ["data_net"]
-
-
     assert services["redis"].get("networks") == ["data_net"]
 
     # 7. PostgreSQL подключен к изолированным data_net и runtime_pg_net
     assert services["postgres-db"].get("networks") == ["data_net", "runtime_pg_net"]
     assert networks["runtime_pg_net"]["internal"] is True
 
-    # 8. Admin Server подключен к admin_backend_net и data_net, изолирован от публичного контура edge_net
-    admin_nets = set(services["admin-server"].get("networks", []))
-    assert admin_nets == {"admin_backend_net", "data_net"}, "Admin Server не должен иметь прямого подключения к edge_net"
+    # 8. Admin Server и RAG API изолированы от edge_net и друг от друга
+    admin_nets = set(services["app-server"].get("networks", []))
+    assert admin_nets == {"admin_net", "data_net", "vertex_net"}, "Admin Server не должен иметь прямого подключения к edge_net"
+    rag_nets = set(services["rag-api"].get("networks", []))
+    assert rag_nets == {"rag_api_net", "data_net", "vertex_net"}, "RAG API не должен иметь прямого подключения к edge_net или admin_net"
 
 
 # ------------------------------------------------------------------------------
@@ -88,32 +82,35 @@ def test_docker_compose_network_microsegmentation():
 
 def test_caddyfile_tls_and_mtls_configuration():
     """
-    Проверяет настройки безопасности в src/infra/caddy/Caddyfile:
-    протоколы TLS 1.3/1.2, стойкие шифры, client_auth и проксирование mTLS-заголовков.
+    Проверяет настройки безопасности в src/infra/caddy/Caddyfile.app и Caddyfile.rag:
+    протоколы TLS 1.3, client_auth и проксирование mTLS-заголовков.
     """
-    caddyfile_path = Path(__file__).resolve().parents[2] / "src" / "infra" / "caddy" / "Caddyfile"
-    assert caddyfile_path.exists(), "src/infra/caddy/Caddyfile не найден"
+    caddy_dir = Path(__file__).resolve().parents[2] / "src" / "infra" / "caddy"
+    assert not (caddy_dir / "Caddyfile").exists(), "Устаревший общий src/infra/caddy/Caddyfile должен быть удалён"
 
-    content = caddyfile_path.read_text(encoding="utf-8")
+    app_content = (caddy_dir / "Caddyfile.app").read_text(encoding="utf-8")
+    rag_content = (caddy_dir / "Caddyfile.rag").read_text(encoding="utf-8")
 
-    # Проверка строгих версий TLS
-    assert ("protocols tls1.3" in content), "Caddyfile должен требовать TLS 1.3"
-    assert "protocols tls1.2 tls1.3" not in content
+    for name, content in (("Caddyfile.app", app_content), ("Caddyfile.rag", rag_content)):
+        assert "protocols tls1.3" in content, f"{name} должен требовать TLS 1.3"
+        assert "protocols tls1.2 tls1.3" not in content
+        assert "client_auth" in content, f"{name} должен содержать блок client_auth"
+        for h in (
+            "X-Client-Cert-Verify",
+            "X-Client-Cert-Subject",
+            "X-Client-Cert-Issuer",
+            "X-Client-Cert-Serial",
+            "X-Client-Cert-Fingerprint",
+        ):
+            assert h in content, f"{name} должен передавать заголовок {h}"
 
-    # Проверка client_auth
-    assert "client_auth" in content, "Caddyfile должен содержать блок client_auth"
-    assert "trusted_ca_cert_file" in content, "Caddyfile должен определять доверенный trusted_ca_cert_file"
-
-    # Проверка проброса mTLS-заголовков
-    expected_headers = [
-        "X-Client-Cert-Verify",
-        "X-Client-Cert-Subject",
-        "X-Client-Cert-Issuer",
-        "X-Client-Cert-Serial",
-        "X-Client-Cert-Fingerprint",
-    ]
-    for h in expected_headers:
-        assert h in content, f"Caddyfile должен передавать заголовок {h}"
+    assert "trust_pool file" in app_content
+    assert "reverse_proxy app-server:8000" in app_content
+    assert "PROXY_APP_SECRET" in app_content
+    assert "@runtime_internal" not in app_content
+    assert "pem_file /etc/caddy/certs/ca.crt" in rag_content
+    assert "reverse_proxy rag-api:8000" in rag_content
+    assert "PROXY_RAG_SECRET" in rag_content
 
 
 # ------------------------------------------------------------------------------
@@ -134,7 +131,7 @@ def test_parse_mtls_client_certificate():
     scope = {
         "type": "http",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=admin-client,O=FinancialAI,C=RU"),
             (b"x-client-cert-issuer", b"CN=FinancialAI Internal Root CA,O=FinancialAI"),
@@ -159,7 +156,7 @@ def test_parse_mtls_client_certificate_unverified_or_missing():
     scope = {
         "type": "http",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"FAILED:certificate expired"),
         ]
     }
@@ -209,7 +206,7 @@ def test_verify_mtls_strict_mode_allowed_subjects(monkeypatch):
     auth_scope = {
         "type": "http",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=admin-client,O=FinancialAI"),
         ]
@@ -222,7 +219,7 @@ def test_verify_mtls_strict_mode_allowed_subjects(monkeypatch):
     unauth_scope = {
         "type": "http",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=untrusted-client,O=FinancialAI"),
         ]
@@ -235,7 +232,7 @@ def test_verify_mtls_strict_mode_allowed_subjects(monkeypatch):
     embedded = {
         "type": "http",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=not-admin-client,O=FinancialAI"),
         ],
@@ -257,7 +254,7 @@ def test_verify_mtls_strict_mode_allowed_issuers(monkeypatch):
     auth_scope = {
         "type": "http",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=admin-client"),
             (b"x-client-cert-issuer", b"CN=FinancialAI Internal Root CA,O=FinancialAI"),
@@ -270,7 +267,7 @@ def test_verify_mtls_strict_mode_allowed_issuers(monkeypatch):
     unauth_scope = {
         "type": "http",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=admin-client"),
             (b"x-client-cert-issuer", b"CN=Attacker Rogue CA"),
@@ -284,7 +281,7 @@ def test_verify_mtls_strict_mode_allowed_issuers(monkeypatch):
     embedded_issuer = {
         "type": "http",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=admin-client"),
             (b"x-client-cert-issuer", b"CN=Not FinancialAI Internal Root CA,O=Other"),
@@ -316,7 +313,7 @@ def test_api_auth_mtls_status_endpoint(monkeypatch):
 
     # 2. Запрос с mTLS-заголовками от Caddy
     headers = {
-        "X-Proxy-Secret": os.environ["PROXY_INTERNAL_SECRET"],
+        "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
         "X-Client-Cert-Verify": "SUCCESS",
         "X-Client-Cert-Subject": "CN=admin-client,O=FinancialAI",
         "X-Client-Cert-Issuer": "CN=FinancialAI Internal Root CA",

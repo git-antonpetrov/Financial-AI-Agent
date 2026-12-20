@@ -29,10 +29,12 @@ public sealed partial class MainWindow
         var regions = new List<(MapZone Zone, Rect Box)>();
 
         AddLane("edge_net", 0);
-        AddLane("admin_backend_net", 0);
+        AddLane("admin_net", 0);
         AddLane("agent_runtime_net", 1);
+        AddLane("connectors_net", 1);
         AddLane("runtime_pg_net", 1);
         AddLane("vertex_net", 2);
+        AddLane("rag_api_net", 3);
         AddLane("pki_net", 3);
         AddLane("_isolated", 0);
 
@@ -120,8 +122,8 @@ public sealed partial class MainWindow
     /// <summary>Соединяет интерфейсы без стрелок в порядке от границы к внутренним сервисам.</summary>
     private static int AliasOrder(string? network) => network switch
     {
-        "edge_net" => 0, "admin_backend_net" => 1, "agent_runtime_net" => 2, "runtime_pg_net" => 3,
-        "vertex_net" => 3, "data_net" => 4, _ => 5
+        "edge_net" => 0, "admin_net" => 1, "agent_runtime_net" => 2, "connectors_net" => 3,
+        "rag_api_net" => 4, "runtime_pg_net" => 4, "vertex_net" => 5, "data_net" => 6, _ => 7
     };
 
     /// <summary>Выносит название и статус над рамкой сетевой зоны.</summary>

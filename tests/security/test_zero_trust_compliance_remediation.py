@@ -495,7 +495,7 @@ def test_rag_documents_endpoint_returns_server_cert_header_and_body(pki_setup):
             "X-Signature": sig_b64,
             "X-Cert": pki_setup["client_cert_pem"],
             "Content-Type": "application/json",
-            "X-Proxy-Secret": os.environ["PROXY_INTERNAL_SECRET"],
+            "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
         "X-Client-Cert-Verify": "SUCCESS",
             "X-Client-Cert-Subject": "CN=superadmin-workstation,OU=admin_operator"
         }
@@ -814,7 +814,7 @@ def test_rag_documents_delete_endpoint_and_x_agent_cert(pki_setup):
             "X-Signature": sig_b64,
             "X-Agent-Cert": pki_setup["client_cert_pem"],
             "Content-Type": "application/json",
-            "X-Proxy-Secret": os.environ["PROXY_INTERNAL_SECRET"],
+            "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
         "X-Client-Cert-Verify": "SUCCESS",
             "X-Client-Cert-Subject": "CN=superadmin-workstation,OU=admin_operator"
         }

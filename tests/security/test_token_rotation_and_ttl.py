@@ -7,7 +7,6 @@
 - Эндпоинты /api/auth/refresh и /api/auth/logout с отзывом обоих токенов.
 """
 
-import os
 import sys
 import pytest
 from unittest.mock import MagicMock

@@ -1,8 +1,4 @@
-"""
-tests/e2e/test_tier1_features.py
-Tier 1: Feature Coverage in Isolation (Happy Path).
-Validates primary behavior for all platform components under nominal conditions.
-"""
+"""Проверяет штатное поведение компонентов платформы по отдельности."""
 
 import asyncio
 import json
@@ -11,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
@@ -173,19 +170,18 @@ def test_audit_hash_chaining_integrity():
 # -----------------------------------------------------------------------------
 # 5. Ingress Invariant Validation
 # -----------------------------------------------------------------------------
-def test_caddyfile_ingress_invariants():
-    """
-    Tier 1 Feature: Caddy Ingress Security Invariants.
-    Verifies that Caddyfile enforces TLS 1.2/1.3, mTLS client_auth, and header sanitation.
-    """
-    caddy_path = Path("src/infra/caddy/Caddyfile")
-    assert caddy_path.exists(), "Caddyfile does not exist"
+@pytest.mark.parametrize("gateway", ["app", "rag"])
+def test_caddyfile_ingress_invariants(gateway: str) -> None:
+    """Проверяет TLS 1.3, проверку клиентского сертификата и очистку заголовков каждого шлюза."""
+    caddy_path = Path(f"src/infra/caddy/Caddyfile.{gateway}")
     content = caddy_path.read_text(encoding="utf-8")
 
     assert "protocols tls1.3" in content
     assert "protocols tls1.2 tls1.3" not in content
     assert "client_auth" in content
-    assert "trusted_ca_cert_file /etc/caddy/certs/ca.crt" in content
+    assert "mode {$CADDY_CLIENT_AUTH_MODE:require_and_verify}" in content
+    assert "trust_pool file" in content
+    assert "pem_file /etc/caddy/certs/ca.crt" in content
     assert "request_header -X-Client-Cert-*" in content
     assert "header_up -X-Client-Cert-*" not in content
     assert "header_up X-Client-Cert-Verify SUCCESS" in content

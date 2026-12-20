@@ -5,6 +5,7 @@ export PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
 : "${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}"
 : "${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}"
 : "${DOCUMENT_DB_PASSWORD:?DOCUMENT_DB_PASSWORD is required}"
+: "${RAG_API_DB_PASSWORD:?RAG_API_DB_PASSWORD is required}"
 : "${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}"
 psql -X -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
 \getenv previous_db POSTGRES_PREVIOUS_DB
@@ -32,9 +33,13 @@ ALTER ROLE runtime_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT 
 \getenv admin_password ADMIN_DB_PASSWORD
 \getenv vector_password VECTOR_DB_PASSWORD
 \getenv document_password DOCUMENT_DB_PASSWORD
+\getenv rag_api_password RAG_API_DB_PASSWORD
 SELECT 'CREATE ROLE document_app' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='document_app') \gexec
 ALTER ROLE document_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
     PASSWORD :'document_password';
+SELECT 'CREATE ROLE rag_api_app' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='rag_api_app') \gexec
+ALTER ROLE rag_api_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
+    PASSWORD :'rag_api_password';
 SELECT 'CREATE ROLE admin_app' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='admin_app') \gexec
 SELECT 'CREATE ROLE vector_app' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='vector_app') \gexec
 ALTER ROLE admin_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
@@ -46,33 +51,47 @@ SELECT format('ALTER ROLE %I NOLOGIN', rolname)
 FROM pg_roles WHERE rolname IN ('bank_app','invest_app','digital_app') \gexec
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM pg_auth_members WHERE member IN ('admin_app'::regrole, 'vector_app'::regrole, 'document_app'::regrole, 'runtime_app'::regrole)) THEN
+    IF EXISTS (SELECT FROM pg_auth_members WHERE member IN ('admin_app'::regrole, 'vector_app'::regrole, 'document_app'::regrole, 'rag_api_app'::regrole, 'runtime_app'::regrole)) THEN
         RAISE EXCEPTION 'Прикладные роли должны быть независимы';
     END IF;
     IF EXISTS (SELECT FROM pg_database WHERE datname = current_database()
-               AND datdba IN ('admin_app'::regrole, 'vector_app'::regrole, 'document_app'::regrole, 'runtime_app'::regrole)) THEN
+               AND datdba IN ('admin_app'::regrole, 'vector_app'::regrole, 'document_app'::regrole, 'rag_api_app'::regrole, 'runtime_app'::regrole)) THEN
         RAISE EXCEPTION 'Прикладная роль не может владеть базой';
     END IF;
 END
 $$;
-REVOKE ALL ON DATABASE :"DBNAME" FROM PUBLIC, admin_app, vector_app, runtime_app;
-GRANT CONNECT ON DATABASE :"DBNAME" TO admin_app, vector_app;
+REVOKE ALL ON DATABASE :"DBNAME" FROM PUBLIC, admin_app, vector_app, runtime_app, rag_api_app;
+GRANT CONNECT ON DATABASE :"DBNAME" TO admin_app, vector_app, rag_api_app;
 REVOKE ALL ON DATABASE :"DBNAME" FROM document_app;
 GRANT CONNECT ON DATABASE :"DBNAME" TO document_app;
 REVOKE ALL ON SCHEMA public FROM document_app;
-REVOKE ALL ON SCHEMA public FROM PUBLIC, admin_app, vector_app, runtime_app;
+REVOKE ALL ON SCHEMA public FROM PUBLIC, admin_app, vector_app, runtime_app, rag_api_app;
 GRANT USAGE, CREATE ON SCHEMA public TO admin_app;
-GRANT USAGE ON SCHEMA public TO vector_app;
+GRANT USAGE ON SCHEMA public TO vector_app, rag_api_app;
 -- ALTER TABLE переносит и привязанные к столбцам последовательности SERIAL.
 SELECT format('ALTER TABLE public.%I OWNER TO admin_app', relname)
 FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p')
     AND relname IN ('documents','agent_requests','audit_logs','system_settings')
     AND relowner <> 'admin_app'::regrole \gexec
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, vector_app;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, vector_app;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, vector_app, rag_api_app;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, vector_app, rag_api_app;
 -- При первом старте admin-server применяет эти же права сразу после создания таблицы.
 SELECT 'GRANT SELECT (file_hash, agent_name, status, short_name), UPDATE (status, message)
         ON public.documents TO vector_app' WHERE to_regclass('public.documents') IS NOT NULL \gexec
+SELECT 'GRANT SELECT (id, agent_name) ON public.documents TO rag_api_app'
+WHERE to_regclass('public.documents') IS NOT NULL \gexec
+SELECT 'GRANT SELECT, INSERT ON public.agent_requests TO rag_api_app'
+WHERE to_regclass('public.agent_requests') IS NOT NULL \gexec
+SELECT 'GRANT INSERT ON public.audit_logs TO rag_api_app'
+WHERE to_regclass('public.audit_logs') IS NOT NULL \gexec
+SELECT format('GRANT USAGE, SELECT ON SEQUENCE %s TO rag_api_app', seq)
+FROM (
+    SELECT pg_get_serial_sequence('public.agent_requests', 'id') AS seq
+    WHERE to_regclass('public.agent_requests') IS NOT NULL
+    UNION ALL
+    SELECT pg_get_serial_sequence('public.audit_logs', 'id') AS seq
+    WHERE to_regclass('public.audit_logs') IS NOT NULL
+) AS seqs WHERE seq IS NOT NULL \gexec
 \i /docker-entrypoint-initdb.d/document_registry.sql.inc
 COMMIT;
 
@@ -90,9 +109,9 @@ BEGIN
     END IF;
 END
 $$;
-REVOKE ALL ON DATABASE runtime_db FROM PUBLIC, admin_app, vector_app, document_app, runtime_app;
+REVOKE ALL ON DATABASE runtime_db FROM PUBLIC, admin_app, vector_app, document_app, rag_api_app, runtime_app;
 GRANT CONNECT ON DATABASE runtime_db TO runtime_app;
-REVOKE ALL ON SCHEMA public FROM PUBLIC, admin_app, vector_app, runtime_app;
+REVOKE ALL ON SCHEMA public FROM PUBLIC, admin_app, vector_app, rag_api_app, runtime_app;
 CREATE SCHEMA IF NOT EXISTS conversations;
 CREATE SCHEMA IF NOT EXISTS checkpoints;
 CREATE SCHEMA IF NOT EXISTS jobs;
@@ -126,7 +145,7 @@ INSERT INTO security.schema_migrations(version) VALUES (2);
 
 REVOKE ALL ON SCHEMA
     conversations, checkpoints, jobs, privacy, operations, confirmations, connectors, analytics, security
-    FROM PUBLIC, admin_app, vector_app, runtime_app;
+    FROM PUBLIC, admin_app, vector_app, rag_api_app, runtime_app;
 GRANT USAGE ON SCHEMA
     conversations, checkpoints, jobs, privacy, operations, confirmations, connectors, analytics, security
     TO runtime_app;

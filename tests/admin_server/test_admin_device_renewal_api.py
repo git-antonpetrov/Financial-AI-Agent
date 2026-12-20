@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import json
 import os
-import sys
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -165,7 +164,7 @@ def _headers(cert: x509.Certificate, *, amr: bool = True, role: security.Role = 
     claims = {"sub": "admin", "amr": ["pwd", "otp"] if amr else ["pwd"]}
     return {
         "Authorization": f"Bearer {security.create_access_token(claims, role=role)}",
-        "X-Proxy-Secret": os.environ["PROXY_INTERNAL_SECRET"],
+        "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
         "X-Client-Cert-Verify": "SUCCESS",
         "X-Client-Cert-Subject": cert.subject.rfc4514_string(),
         "X-Client-Cert-Issuer": cert.issuer.rfc4514_string(),

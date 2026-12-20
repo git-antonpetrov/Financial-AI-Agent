@@ -18,8 +18,8 @@ def test_hba_only_accepts_application_roles_over_tls() -> None:
         ["hostssl", "runtime_db", "runtime_app", "127.0.0.1/32", "scram-sha-256"],
         ["hostssl", "runtime_db", "runtime_app", "10.90.50.0/24", "scram-sha-256"],
         ["host", "all", "all", "10.90.50.0/24", "reject"],
-        ["hostssl", "admin_db", "admin_app,vector_app,document_app", "0.0.0.0/0", "scram-sha-256"],
-        ["hostssl", "admin_db", "admin_app,vector_app,document_app", "::/0", "scram-sha-256"],
+        ["hostssl", "admin_db", "admin_app,vector_app,document_app,rag_api_app", "0.0.0.0/0", "scram-sha-256"],
+        ["hostssl", "admin_db", "admin_app,vector_app,document_app,rag_api_app", "::/0", "scram-sha-256"],
         ["host", "all", "all", "0.0.0.0/0", "reject"],
         ["host", "all", "all", "::/0", "reject"],
     ]
@@ -29,12 +29,19 @@ def test_migration_privileges_and_password_handling() -> None:
     """Проверяет границы транзакции, передачу секретов и сохранность данных."""
     sql = (STORAGE / "init_app_roles.sh").read_text(encoding="utf-8")
     assert "<<'SQL'" in sql and "ON_ERROR_STOP=1" in sql
-    for service in ("admin", "vector", "runtime"):
+    for service in ("admin", "vector", "rag_api", "runtime"):
         role = service + "_app"
         assert f"\\getenv {service}_password {service.upper()}_DB_PASSWORD" in sql
         assert f"PASSWORD :'{service}_password'" in sql
         assert f"ALTER ROLE {role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT" in sql
         assert f"WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{role}')" in sql
+    assert "GRANT SELECT (id, agent_name) ON public.documents TO rag_api_app" in sql
+    assert "GRANT SELECT, INSERT ON public.agent_requests TO rag_api_app" in sql
+    assert "GRANT INSERT ON public.audit_logs TO rag_api_app" in sql
+    registry_sql = (STORAGE / "document_registry.sql").read_text(encoding="utf-8")
+    assert "GRANT USAGE ON SCHEMA document_registry TO admin_app, vector_app, document_app, rag_api_app;" in registry_sql
+    assert "GRANT SELECT ON ALL TABLES IN SCHEMA document_registry TO rag_api_app;" not in registry_sql
+    assert "document_registry.source_categories TO rag_api_app;" in registry_sql
     assert "ALTER DATABASE %I RENAME TO admin_db" in sql
     assert "GRANT CONNECT ON DATABASE runtime_db TO runtime_app" in sql
     assert "REVOKE INSERT, UPDATE, DELETE ON security.schema_migrations FROM runtime_app" in sql
@@ -50,7 +57,13 @@ def test_migration_privileges_and_password_handling() -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Исполняет POSIX-оболочку контейнера")
-@pytest.mark.parametrize("case", ["upgrade", "failed", "same_secret", "placeholder", "bad_name", "runtime_same", "runtime_missing"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "upgrade", "failed", "same_secret", "placeholder", "bad_name", "runtime_same", "runtime_missing",
+        "rag_owner", "rag_missing", "rag_placeholder", "rag_same_admin", "rag_same_document",
+    ],
+)
 def test_upgrade_keeps_tcp_closed_until_permissions_commit(tmp_path: Path, case: str) -> None:
     """Запускает обёртку с тестовым pg_ctl и проверяет остановку при отказе миграции."""
     pgdata = tmp_path / "db"
@@ -89,13 +102,19 @@ def test_upgrade_keeps_tcp_closed_until_permissions_commit(tmp_path: Path, case:
     env = {
         "PATH": str(tmp_path) + os.pathsep + os.defpath,
         "PGDATA": str(pgdata),
-        "POSTGRES_USER": "owner",
+        "POSTGRES_USER": "rag_api_app" if case == "rag_owner" else "owner",
         "POSTGRES_DB": "admin_db",
         "POSTGRES_PREVIOUS_DB": "all" if case == "bad_name" else "financial_agent",
         "RUNTIME_DB_PASSWORD": {"runtime_missing": "", "runtime_same": "test-admin"}.get(case, "test-runtime"),
         "POSTGRES_PASSWORD": "test-owner",
         "ADMIN_DB_PASSWORD": "test-admin",
         "DOCUMENT_DB_PASSWORD": "test-document",
+        "RAG_API_DB_PASSWORD": {
+            "rag_missing": "",
+            "rag_placeholder": "change_this_test",
+            "rag_same_admin": "test-admin",
+            "rag_same_document": "test-document",
+        }.get(case, "test-rag-api"),
         "VECTOR_DB_PASSWORD": {"same_secret": "test-admin", "placeholder": "change_this_test"}.get(case, "test-vector"),
         "CASE": case,
         "EVENTS": str(log),

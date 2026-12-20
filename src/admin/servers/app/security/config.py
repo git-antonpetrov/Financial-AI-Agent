@@ -80,7 +80,6 @@ class Settings:
     REDIS_SSL: bool = os.getenv("REDIS_SSL", "true").lower() in ("true", "1", "yes")
     STRICT_SECURITY: bool = os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes")
     POSTGRES_SSLMODE: str = os.getenv("POSTGRES_SSLMODE", "verify-full").strip()
-    PROXY_INTERNAL_SECRET: str = os.getenv("PROXY_INTERNAL_SECRET", "").strip()
 
     PRIVATE_KEY: str = ""
     PUBLIC_KEY: str = ""
@@ -368,9 +367,9 @@ class Settings:
                 }
             )
 
-            proxy_secret = os.getenv("PROXY_INTERNAL_SECRET", "").strip()
+            proxy_secret = os.getenv("PROXY_APP_SECRET", "").strip()
             if not proxy_secret:
-                raise RuntimeError("STRICT_SECURITY: PROXY_INTERNAL_SECRET must be set")
+                raise RuntimeError("STRICT_SECURITY: PROXY_APP_SECRET must be set")
 
         if not self.ADMIN_TOTP_SECRET:
             log_info(

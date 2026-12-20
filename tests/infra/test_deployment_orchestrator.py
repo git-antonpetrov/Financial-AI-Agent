@@ -626,20 +626,31 @@ def test_setup_vps_populates_runtime_defaults_and_rag_sha_without_worker_secrets
     assert "AGENT_RUNTIME_BANK_URL=" not in content
     assert "AGENT_RUNTIME_INVEST_CLIENT_CERT=" not in content
     assert "AGENT_RUNTIME_DIGITAL_CLIENT_KEY=" not in content
-    db_keys = ("ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "RUNTIME_DB_PASSWORD", "POSTGRES_PASSWORD")
+    db_keys = (
+        "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "RAG_API_DB_PASSWORD",
+        "RUNTIME_DB_PASSWORD", "POSTGRES_PASSWORD", "PROXY_APP_SECRET", "PROXY_RAG_SECRET",
+    )
     passwords = [_env_value(content, key) for key in db_keys]
     assert all(passwords) and len(set(passwords)) == len(db_keys)
 
     # Имитирует обновление существующего окружения без выделенных паролей приложений.
-    added = ("ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "REDIS_VECTOR_PASSWORD", "RUNTIME_DB_PASSWORD")
+    added = (
+        "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "REDIS_VECTOR_PASSWORD", "RUNTIME_DB_PASSWORD",
+        "RAG_API_DB_PASSWORD", "REDIS_RAG_PASSWORD", "PROXY_APP_SECRET", "PROXY_RAG_SECRET",
+    )
     env_file = tmp_path / ".env"
     old = [line for line in content.splitlines() if line.partition("=")[0] not in (*added, "POSTGRES_DB")]
+    old = [line for line in old if not line.startswith("CADDY_CLIENT_AUTH_MODE=")]
+    old.append("CADDY_CLIENT_AUTH_MODE=request")
+    old.append("PROXY_INTERNAL_SECRET=legacy-test-value")
     old.extend(("POSTGRES_DB=custom_admin", "AGENT_RUNTIME_STATE_DB=/app/var/agent_runtime.db"))
     env_file.write_text("\n".join(old) + "\n", encoding="utf-8")
     setup_vps(str(tmp_path), rag_client_cert_sha256=sha_value)
     migrated = env_file.read_text(encoding="utf-8")
     for key in ("POSTGRES_PASSWORD", "REDIS_PASSWORD"):
         assert _env_value(migrated, key) == _env_value(content, key)
+    assert "PROXY_INTERNAL_SECRET=" not in migrated
+    assert _env_value(migrated, "CADDY_CLIENT_AUTH_MODE") == "require_and_verify"
     keys = (*added, "POSTGRES_PASSWORD", "REDIS_PASSWORD")
     values = [_env_value(migrated, key) for key in keys]
     assert all(values) and len(set(values)) == len(keys)
@@ -735,6 +746,9 @@ def test_critical_services_and_sync_rag_client_cert_sha256(tmp_path, monkeypatch
 
     assert "agent-runtime" in deploy_mod.CRITICAL_SERVICES
     assert deploy_mod.SERVICE_ALIASES["agent-runtime"] == "agent-runtime"
+    assert "caddy-app" in deploy_mod.CRITICAL_SERVICES
+    assert "caddy-rag" in deploy_mod.CRITICAL_SERVICES
+    assert "rag-api" in deploy_mod.CRITICAL_SERVICES
     assert "vertex-egress" in deploy_mod.CRITICAL_SERVICES
     assert deploy_mod.SERVICE_ALIASES["vertex-egress"] == "vertex-egress"
     assert not deploy_mod.deployment_succeeded(
@@ -761,7 +775,7 @@ def test_critical_services_and_sync_rag_client_cert_sha256(tmp_path, monkeypatch
 
     assert resolved == new_sha
     assert restarted is True
-    assert commands == [["docker", "compose", "up", "-d", "--no-deps", "admin-server"]]
+    assert commands == [["docker", "compose", "up", "-d", "--no-deps", "rag-api", "app-server"]]
     assert f"RAG_CLIENT_CERT_SHA256={new_sha}" in env_path.read_text(encoding="utf-8")
 
     resolved_again, restarted_again = deploy_mod.sync_rag_client_cert_sha256(
@@ -769,7 +783,7 @@ def test_critical_services_and_sync_rag_client_cert_sha256(tmp_path, monkeypatch
     )
     assert resolved_again == new_sha
     assert restarted_again is False
-    assert commands == [["docker", "compose", "up", "-d", "--no-deps", "admin-server"]]
+    assert commands == [["docker", "compose", "up", "-d", "--no-deps", "rag-api", "app-server"]]
 
 
 def test_query_cryptsetup_status_tries_sbin_after_sudo_name_fails(monkeypatch):
@@ -914,6 +928,31 @@ def test_setup_vps_rejects_invalid_admin_origins_before_writing(tmp_path: Path, 
         setup_vps(str(tmp_path))
     assert env_path.read_text(encoding="utf-8") == f"{setting}\n"
     assert not (tmp_path / ".secrets").exists()
+
+
+@pytest.mark.parametrize("settings", [
+    "POSTGRES_USER=rag_api_app",
+    "RAG_API_DB_PASSWORD=change_this_unknown",
+    "RAG_API_DB_PASSWORD=test-same\nDOCUMENT_DB_PASSWORD=test-same",
+])
+def test_setup_vps_rejects_unsafe_rag_database_settings(tmp_path: Path, settings: str) -> None:
+    """Проверяет отказ до перезаписи ошибочной конфигурации роли поиска."""
+    env_path = tmp_path / ".env"
+    env_path.write_text(settings, encoding="utf-8")
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        setup_vps(str(tmp_path))
+    assert env_path.read_text(encoding="utf-8") == settings
+
+
+@pytest.mark.parametrize("other", ["REDIS_PASSWORD", "REDIS_VECTOR_PASSWORD", "REDIS_DOCUMENT_PASSWORD"])
+def test_setup_vps_rejects_shared_rag_redis_password(tmp_path: Path, other: str) -> None:
+    """Отклоняет повтор пароля Redis до перезаписи конфигурации."""
+    path = tmp_path / ".env"
+    settings = f"REDIS_RAG_PASSWORD=test-same\n{other}=test-same"
+    path.write_text(settings, encoding="utf-8")
+    with pytest.raises(ValueError, match="Redis"):
+        setup_vps(str(tmp_path))
+    assert path.read_text(encoding="utf-8") == settings
 
 
 def test_setup_vps_migrates_legacy_env_and_prunes_deprecated_keys(tmp_path: Path) -> None:

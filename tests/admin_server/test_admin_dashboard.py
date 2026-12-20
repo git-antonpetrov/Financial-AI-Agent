@@ -68,7 +68,6 @@ def test_monitoring_permissions_and_snapshot(monkeypatch, tmp_path: Path) -> Non
     client = TestClient(app)
     path = tmp_path / "snapshot.json"
     monkeypatch.setattr(snapshot, "_SNAPSHOT_PATH", path)
-    monkeypatch.setattr(app.state, "runtime_report", None, raising=False)
     probe = AsyncMock(return_value=([], []))
     monkeypatch.setattr(dashboard, "diagnostics", probe)
     url = "/api/monitoring"
@@ -388,7 +387,7 @@ def test_database_errors_hide_dashboard_parameters(monkeypatch, failed: str) -> 
 @pytest.mark.anyio
 async def test_audit_error_hides_reason(monkeypatch) -> None:
     """Проверяет, что ошибка фиксации не раскрывает причину в журнале и исключении."""
-    from src.admin.servers.app.db import audit
+    from src.admin.servers.shared.db import audit
     from sqlalchemy.exc import SQLAlchemyError
 
     logger = MagicMock()
@@ -431,7 +430,7 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
         "msg": "upstream roundtrip",
         "error": "tls: certificate required",
     }).encode("utf-8")
-    caddy_detail = log_details.log_detail("caddy", caddy_json)
+    caddy_detail = log_details.log_detail("caddy-app", caddy_json)
     assert caddy_detail == (
         f"POST /api/documents/search · {log_details._STATUS[422]}"
         " · certificate required · upstream roundtrip"
@@ -442,7 +441,7 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
         "request": {"method": "GET", "uri": "/api/v1/rag/sources/12/deadbeef?token=abc"},
         "status": 404,
     }).encode("utf-8")
-    assert log_details.log_detail("caddy", param_json) == "GET [path omitted] · HTTP 404 Not Found"
+    assert log_details.log_detail("caddy-rag", param_json) == "GET [path omitted] · HTTP 404 Not Found"
 
     assert log_details.log_detail(
         "caddy",
@@ -454,20 +453,20 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
     ) == "TLS handshake error · certificate required"
 
     assert log_details.log_detail(
-        "admin-server",
+        "app-server",
         rb'  File "C:\Users\dev\app\routers\snapshot.py", line 42, in handle_syntax_error',
     ) == "File snapshot.py, line 42"
     assert log_details.log_detail(
-        "admin-server",
+        "app-server",
         b'  File "/app/src/admin/server/fastapi/routers/rag_documents.py", line 512, in submit',
     ) == "File rag_documents.py, line 512"
     assert log_details.log_detail(
-        "admin-server",
+        "app-server",
         b'  File "/tmp/postgres-db:5432/unknown_secret.py", line 17, in raise_syntax_error',
     ) is None
 
     assert log_details.log_detail(
-        "admin-server", b"sqlalchemy.exc.OperationalError: secret detail"
+        "app-server", b"sqlalchemy.exc.OperationalError: secret detail"
     ) == "OperationalError"
     assert log_details.log_detail("agent-runtime", b"httpx.ReadTimeout") == "ReadTimeout"
     assert log_details.log_detail("agent-runtime", b"TimeoutError") == "TimeoutError"
@@ -490,7 +489,7 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
     long_reasons = ("a" * 70, "b" * 70, "c" * 70, "d" * 70, "e" * 70, "f" * 70, "g" * 70, "h" * 70)
     monkeypatch.setattr(log_details, "_REASONS", long_reasons)
     monkeypatch.setattr(log_details, "_FIXED", frozenset((*log_details._FIXED, *long_reasons)))
-    packed = log_details.log_detail("admin-server", (" ".join((long_reasons[0], long_reasons[0], *long_reasons[1:]))).encode("ascii"))
+    packed = log_details.log_detail("app-server", (" ".join((long_reasons[0], long_reasons[0], *long_reasons[1:]))).encode("ascii"))
     assert packed is not None
     assert len(packed) <= 512
     assert packed.split(log_details._SEPARATOR) == list(long_reasons[:7])

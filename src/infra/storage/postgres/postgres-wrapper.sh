@@ -6,6 +6,7 @@ set -eu
 : "${POSTGRES_DB:?POSTGRES_DB is required}"
 : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
 : "${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}"
+: "${RAG_API_DB_PASSWORD:?RAG_API_DB_PASSWORD is required}"
 : "${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}"
 : "${DOCUMENT_DB_PASSWORD:?DOCUMENT_DB_PASSWORD is required}"
 : "${RUNTIME_DB_PASSWORD:?RUNTIME_DB_PASSWORD is required}"
@@ -21,26 +22,28 @@ case "$POSTGRES_PREVIOUS_DB" in
         exit 1 ;;
 esac
 case "$POSTGRES_USER" in
-    admin_app|vector_app|document_app|runtime_app|bank_app|invest_app|digital_app)
+    admin_app|rag_api_app|vector_app|document_app|runtime_app|bank_app|invest_app|digital_app)
         echo "Требуется отдельная роль владельца кластера PostgreSQL" >&2
         exit 1 ;;
 esac
-for password in "$POSTGRES_PASSWORD" "$ADMIN_DB_PASSWORD" "$VECTOR_DB_PASSWORD" "$RUNTIME_DB_PASSWORD"; do
-    [ "$password" != "$DOCUMENT_DB_PASSWORD" ] || { echo "Одинаковые пароли PostgreSQL" >&2; exit 1; }
-    case "$password" in
-        change_this_*) echo "Замени шаблонные пароли PostgreSQL" >&2; exit 1 ;;
-    esac
-done
-case "$DOCUMENT_DB_PASSWORD" in change_this_*) exit 1 ;; esac
-if [ "$RUNTIME_DB_PASSWORD" = "$POSTGRES_PASSWORD" ] ||
-   [ "$RUNTIME_DB_PASSWORD" = "$ADMIN_DB_PASSWORD" ] ||
-   [ "$RUNTIME_DB_PASSWORD" = "$VECTOR_DB_PASSWORD" ] ||
-   [ "$ADMIN_DB_PASSWORD" = "$VECTOR_DB_PASSWORD" ] ||
-   [ "$ADMIN_DB_PASSWORD" = "$POSTGRES_PASSWORD" ] ||
-   [ "$VECTOR_DB_PASSWORD" = "$POSTGRES_PASSWORD" ]; then
-    echo "Каждой роли PostgreSQL необходим отдельный пароль" >&2
-    exit 1
-fi
+# Проверяет пароли внутри оболочки, не передавая их внешним программам.
+validate_database_passwords() {
+    while [ "$#" -gt 0 ]; do
+        password=$1
+        shift
+        case "$password" in
+            change_this_*) echo "Замени шаблонные пароли PostgreSQL" >&2; exit 1 ;;
+        esac
+        for other in "$@"; do
+            if [ "$password" = "$other" ]; then
+                echo "Каждой роли PostgreSQL необходим отдельный пароль" >&2
+                exit 1
+            fi
+        done
+    done
+}
+validate_database_passwords "$POSTGRES_PASSWORD" "$ADMIN_DB_PASSWORD" "$VECTOR_DB_PASSWORD" \
+    "$RUNTIME_DB_PASSWORD" "$DOCUMENT_DB_PASSWORD" "$RAG_API_DB_PASSWORD"
 
 PGDATA="${PGDATA:-/var/lib/postgresql/data}"
 mkdir -p /var/run/postgresql /tmp/pg_certs

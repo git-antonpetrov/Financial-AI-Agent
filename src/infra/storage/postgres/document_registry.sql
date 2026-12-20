@@ -1,7 +1,7 @@
 -- Реестр не использует идентификаторы, статусы и журнал отмен старого корпуса.
 CREATE SCHEMA IF NOT EXISTS document_registry;
-REVOKE ALL ON SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app, document_app;
-GRANT USAGE ON SCHEMA document_registry TO admin_app, vector_app, document_app;
+REVOKE ALL ON SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app, document_app, rag_api_app;
+GRANT USAGE ON SCHEMA document_registry TO admin_app, vector_app, document_app, rag_api_app;
 
 CREATE TABLE IF NOT EXISTS document_registry.documents (
     document_id uuid PRIMARY KEY,
@@ -249,8 +249,12 @@ ALTER TABLE document_registry.uploads
 CREATE UNIQUE INDEX IF NOT EXISTS reserved_document_slot ON document_registry.uploads(slot)
     WHERE slot IS NOT NULL AND status='running';
 
-REVOKE ALL ON ALL TABLES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app, document_app;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app;
+REVOKE ALL ON ALL TABLES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app, document_app, rag_api_app;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app, rag_api_app;
+GRANT SELECT ON document_registry.search_epoch, document_registry.revisions, document_registry.artifacts,
+    document_registry.index_generations, document_registry.publications, document_registry.acts,
+    document_registry.legal_records, document_registry.legal_effects, document_registry.legal_fragments,
+    document_registry.categories, document_registry.source_profiles, document_registry.source_categories TO rag_api_app;
 GRANT SELECT ON document_registry.revisions, document_registry.artifacts,
     document_registry.index_generations, document_registry.publications TO admin_app, vector_app;
 GRANT SELECT (revision_id, result_id, ordinal, successful) ON document_registry.processing_results TO vector_app;

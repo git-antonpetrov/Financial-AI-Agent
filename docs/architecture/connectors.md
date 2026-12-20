@@ -12,7 +12,7 @@ Supervisor получает доступные пользователю инст
 
 ```sh
 docker compose up -d --build agent-runtime
-docker compose --profile connectors up -d --build connector-api connector-browser connector-mcp rag-driver
+docker compose --profile connectors up -d --build connector-api connector-browser connector-mcp rag-connector
 ```
 
 Каждый коннектор работает без IP-сети. Его сокет `/app/run/connector.sock` виден ядру как `/app/connectors/<kind>/connector.sock`. Драйвер публикует `/app/drivers/<provider_id>.sock` в томе Compose `connector_<kind>_drivers` соответствующего канала. Монтируй его на запись только доверенным исполнителям. Изоляция опирается на хост, права Unix и разделение томов. Подпись каталога не удостоверяет достоверность ответа провайдера. Драйвер обязан проверять привязку клиента к подключению, разрешённое действие и идемпотентность у поставщика.

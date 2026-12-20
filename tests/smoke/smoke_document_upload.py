@@ -137,7 +137,7 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
                 content=data,
                 headers={
                     **headers,
-                    "X-Proxy-Secret": os.environ["PROXY_INTERNAL_SECRET"],
+                    "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
                     "X-Client-Cert-Verify": "SUCCESS",
                     "X-Client-Cert-Subject": "CN=superadmin-workstation,O=FinancialAI",
                     "X-Client-Cert-Serial": "100500",

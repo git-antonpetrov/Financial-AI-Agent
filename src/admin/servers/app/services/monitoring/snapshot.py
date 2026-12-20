@@ -179,7 +179,7 @@ class _Enclave(_Record):
     manifest_verified: bool | None = None
     manifest_sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")] | None = None
     allowed_connections: list[Annotated[str, Field(pattern=(
-        r"^(?:postgres-db:5432|admin-server\.internal:443|oauth2\.googleapis\.com:443|"
+        r"^(?:postgres-db:5432|admin-server\.internal:443|rag-api\.internal:443|oauth2\.googleapis\.com:443|"
         r"(?:[a-z0-9-]{1,32}-)?aiplatform\.googleapis\.com:443|127\.0\.0\.1:1700[0-3])$"
     ))]] = Field(default_factory=list, max_length=12)
 

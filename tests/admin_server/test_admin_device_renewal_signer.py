@@ -192,9 +192,9 @@ def test_compose_exposes_only_public_ca_and_backend_socket() -> None:
         name: [volume for volume in service.get("volumes", []) if str(volume).startswith("admin_device_renewal_")]
         for name, service in services.items()
     }
-    assert {name for name, mounts in users.items() if mounts} == {"admin-device-renewal", "admin-server", "caddy"}
-    assert users["caddy"] == ["admin_device_renewal_ca:/etc/caddy/admin-device-renewal:ro"]
-    assert set(users["admin-server"]) == {
+    assert {name for name, mounts in users.items() if mounts} == {"admin-device-renewal", "app-server", "caddy-app"}
+    assert users["caddy-app"] == ["admin_device_renewal_ca:/etc/caddy/admin-device-renewal:ro"]
+    assert set(users["app-server"]) == {
         "admin_device_renewal_socket:/run/admin-device-renewal:ro",
         "admin_device_renewal_ca:/run/admin-device-renewal-ca:ro",
     }

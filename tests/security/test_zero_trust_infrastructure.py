@@ -77,9 +77,11 @@ def test_docker_compose_zero_trust_topology():
     expected_networks = [
         "pki_net",
         "edge_net",
-        "admin_backend_net",
+        "admin_net",
         "data_net",
         "agent_runtime_net",
+        "connectors_net",
+        "rag_api_net",
         "runtime_pg_net",
         "vertex_net",
     ]
@@ -88,7 +90,10 @@ def test_docker_compose_zero_trust_topology():
 
     # Ядро не имеет прямого выхода в интернет.
     assert networks["pki_net"].get("internal") is True, "pki_net должна иметь флаг internal: true"
+    assert networks["admin_net"].get("internal") is True, "admin_net должна иметь флаг internal: true"
     assert networks["data_net"].get("internal") is True, "data_net должна иметь флаг internal: true"
+    assert networks["connectors_net"].get("internal") is True, "connectors_net должна иметь флаг internal: true"
+    assert networks["rag_api_net"].get("internal") is True, "rag_api_net должна иметь флаг internal: true"
     assert networks["agent_runtime_net"]["internal"] and networks["runtime_pg_net"]["internal"]
 
     services = compose.get("services", {})
@@ -125,40 +130,40 @@ def test_docker_compose_zero_trust_topology():
         nets = svc_conf.get("networks", [])
         if isinstance(nets, dict):
             nets = list(nets.keys())
-        if svc_name == "caddy":
+        if svc_name == "caddy-app":
             assert "edge_net" in nets
         else:
             assert "edge_net" not in nets, f"Сервис {svc_name} не должен иметь прямого подключения к edge_net!"
         if "agent_runtime_net" in nets:
             runtime_net_services.append(svc_name)
 
-    assert sorted(runtime_net_services) == ["agent-runtime", "caddy", "vertex-egress"]
+    assert sorted(runtime_net_services) == ["agent-runtime", "caddy-rag", "vertex-egress"]
 
 
 
 def test_caddyfile_mtls_ingress_rules():
-    """Проверяет настройки Caddyfile: строгий mTLS (require_and_verify), проброс X-Client-Cert и внутренний TLS."""
-    caddy_path = Path("src/infra/caddy/Caddyfile")
-    assert caddy_path.exists(), "Caddyfile не найден по пути src/infra/caddy/Caddyfile"
+    """Проверяет настройки Caddyfile.app и Caddyfile.rag: строгий mTLS, проброс X-Client-Cert и внутренний TLS."""
+    assert not Path("src/infra/caddy/Caddyfile").exists()
+    app_content = Path("src/infra/caddy/Caddyfile.app").read_text(encoding="utf-8")
+    rag_content = Path("src/infra/caddy/Caddyfile.rag").read_text(encoding="utf-8")
 
-    content = caddy_path.read_text(encoding="utf-8")
+    for content in (app_content, rag_content):
+        assert "client_auth" in content
+        assert "require_and_verify" in content
+        assert "/etc/caddy/certs/ca.crt" in content
+        assert "header_up X-Client-Cert-Verify SUCCESS" in content
+        assert "header_up X-Client-Cert-Subject {tls_client_subject}" in content
+        assert "header_up X-Client-Cert-Serial {tls_client_serial}" in content
+        assert "header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}" in content
+        assert "tls internal" not in content
 
-    # 1. Режим client_auth
-    assert "client_auth" in content
-    assert "require_and_verify" in content
-    assert "trusted_ca_cert_file" in content
-    assert "/etc/caddy/certs/ca.crt" in content
-
-    # 2. Проброс заголовков mTLS к backend
-    assert "header_up X-Client-Cert-Verify SUCCESS" in content
-    assert "header_up X-Client-Cert-Subject {tls_client_subject}" in content
-    assert "header_up X-Client-Cert-Serial {tls_client_serial}" in content
-    assert "header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}" in content
-
-    assert "admin-server.internal" in content
-    assert "simulation-api.internal" not in content
-    assert "tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key" in content
-    assert "tls internal" not in content
+    assert "reverse_proxy app-server:8000" in app_content
+    assert "admin-server.internal" in rag_content
+    assert "rag-api.internal" in rag_content
+    assert "simulation-api.internal" not in rag_content
+    assert "pem_file" in rag_content
+    assert "tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key" in rag_content
+    assert "reverse_proxy rag-api:8000" in rag_content
 
 
 def test_ingress_mtls_verification_matrix():
@@ -173,7 +178,7 @@ def test_ingress_mtls_verification_matrix():
         "method": "POST",
         "url": "http://testserver/api/v1/rag/documents",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=superadmin-workstation"),
             (b"x-client-cert-issuer", b"CN=Zero-Trust Root CA"),
@@ -192,7 +197,7 @@ def test_ingress_mtls_verification_matrix():
         "method": "POST",
         "url": "http://testserver/api/v1/rag/documents",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"FAILED: self-signed certificate in chain"),
             (b"x-client-cert-subject", b"CN=superadmin-workstation"),
         ]
@@ -218,7 +223,7 @@ def test_ingress_mtls_verification_matrix():
         "method": "POST",
         "url": "http://testserver/api/v1/rag/documents",
         "headers": [
-            (b"x-proxy-secret", os.environ["PROXY_INTERNAL_SECRET"].encode()),
+            (b"x-proxy-secret", os.environ["PROXY_APP_SECRET"].encode()),
             (b"x-client-cert-verify", b"SUCCESS"),
             (b"x-client-cert-subject", b"CN=untrusted-client-device"),
             (b"x-client-cert-issuer", b"CN=Zero-Trust Root CA"),

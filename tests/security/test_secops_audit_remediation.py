@@ -14,7 +14,6 @@ SEC-26: Маскирование одноразовых TOTP кодов в ло�
 """
 
 import os
-import sys
 import uuid
 from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
@@ -147,7 +146,7 @@ def test_sec10_strict_security_rejects_example_placeholders(name, value):
         "ADMIN_TOTP_SECRET": safe_totp,
         "MINIO_KMS_SECRET_KEY": safe_kms,
         "MINIO_SSE_C_KEY": "c" * 32,
-        "PROXY_INTERNAL_SECRET": "unit-proxy-secret-not-from-example",
+        "PROXY_APP_SECRET": "unit-proxy-secret-not-from-example",
         "POSTGRES_PASSWORD": "unit-postgres-password",
         "BANK_DB_PASSWORD": "unit-bank-password",
         "INVEST_DB_PASSWORD": "unit-invest-password",

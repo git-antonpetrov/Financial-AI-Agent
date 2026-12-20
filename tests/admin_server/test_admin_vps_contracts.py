@@ -142,7 +142,7 @@ def test_admin_server_ecdsa_receipt_rag_bytes_cert_scope_totp_suspended_and_work
     models = import_module("src.admin.servers.app.db.models")
     database = import_module("src.admin.servers.app.db.database")
     server = import_module("src.admin.servers.app.app")
-    rag_search_mod = import_module("src.admin.servers.app.routers.rag_search")
+    rag_search_mod = import_module("src.admin.servers.rag.api.routers.rag_search")
     rag_documents_mod = import_module("src.admin.servers.app.routers.rag_documents")
 
     # 1. ECDSA P-256 подпись квитанции и проверка подписи.

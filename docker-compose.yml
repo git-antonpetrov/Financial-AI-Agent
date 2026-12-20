@@ -40,6 +40,7 @@ services:
       - REDIS_CERTS_DIR=/export/redis_certs
       - MINIO_CERTS_DIR=/export/minio_certs
       - CADDY_INTERNAL_CERTS_DIR=/export/caddy_internal_certs
+      - RAG_API_CERTS_DIR=/export/rag_api_certs
       - RAG_DRIVER_CERTS_DIR=/export/rag_driver_certs
       - AGENT_RUNTIME_CERTS_DIR=/export/agent_runtime_certs
       - LEGACY_RUNTIME_CERTS_DIR=/legacy-runtime
@@ -60,6 +61,7 @@ services:
       - redis_certs:/export/redis_certs
       - minio_certs:/export/minio_certs
       - caddy_internal_certs:/export/caddy_internal_certs
+      - rag_api_certs:/export/rag_api_certs
       - rag_driver_certs:/export/rag_driver_certs
       - agent_runtime_rag_certs:/export/agent_runtime_certs
       - agent_runtime_certs:/legacy-runtime:ro
@@ -125,6 +127,7 @@ services:
       ADMIN_DB_PASSWORD: ${ADMIN_DB_PASSWORD:?ADMIN_DB_PASSWORD is required}
       VECTOR_DB_PASSWORD: ${VECTOR_DB_PASSWORD:?VECTOR_DB_PASSWORD is required}
       DOCUMENT_DB_PASSWORD: ${DOCUMENT_DB_PASSWORD:?DOCUMENT_DB_PASSWORD is required}
+      RAG_API_DB_PASSWORD: ${RAG_API_DB_PASSWORD:?RAG_API_DB_PASSWORD is required}
     entrypoint: ["/bin/sh", "/usr/local/bin/postgres-wrapper.sh"]
     command:
       - postgres
@@ -256,11 +259,18 @@ services:
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD is required}
       - REDIS_VECTOR_PASSWORD=${REDIS_VECTOR_PASSWORD:?REDIS_VECTOR_PASSWORD is required}
       - REDIS_DOCUMENT_PASSWORD=${REDIS_DOCUMENT_PASSWORD:?REDIS_DOCUMENT_PASSWORD is required}
+      - REDIS_RAG_PASSWORD=${REDIS_RAG_PASSWORD:?REDIS_RAG_PASSWORD is required}
     command:
       - /bin/sh
       - -ec
       - >-
         umask 077;
+        test "$$REDIS_RAG_PASSWORD" != "$$REDIS_PASSWORD";
+        test "$$REDIS_RAG_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
+        test "$$REDIS_RAG_PASSWORD" != "$$REDIS_DOCUMENT_PASSWORD";
+        case "$$REDIS_RAG_PASSWORD" in change_this_*) exit 1;; esac;
+        rag_digest="$$(printf '%s' "$$REDIS_RAG_PASSWORD" | sha256sum | cut -d' ' -f1)";
+        test "$${#rag_digest}" -eq 64;
         test "$$REDIS_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
         test "$$REDIS_DOCUMENT_PASSWORD" != "$$REDIS_PASSWORD";
         test "$$REDIS_DOCUMENT_PASSWORD" != "$$REDIS_VECTOR_PASSWORD";
@@ -278,6 +288,9 @@ services:
         printf 'user document_app reset on #%s ~document_jobs -@all +ping +lpush +rpop +llen\n'
         "$$document_digest" >>/run/redis-private/auth.conf;
         unset REDIS_DOCUMENT_PASSWORD document_digest;
+        printf 'user rag_api_app reset on #%s -@all +ping (+exists ~revoked:cert:*) (+set ~admin:nonce:rag:*) (+setex ~rag:runtime-report) (+subscribe &security:revocations)\n'
+        "$$rag_digest" >>/run/redis-private/auth.conf;
+        unset REDIS_RAG_PASSWORD rag_digest;
         chown redis:redis /run/redis-private /run/redis-private/auth.conf;
         unset REDIS_PASSWORD REDIS_VECTOR_PASSWORD digest vector_digest;
         exec docker-entrypoint.sh redis-server /run/redis-private/auth.conf
@@ -312,11 +325,11 @@ services:
     cpus: 1.0
     pids_limit: 100
 
-  admin-server:
+  app-server:
     build:
       context: .
       dockerfile: src/admin/servers/app/Dockerfile
-    container_name: admin-server
+    container_name: app-server
     depends_on:
       root-ca:
         condition: service_completed_successfully
@@ -348,7 +361,7 @@ services:
       - POSTGRES_SSLMODE=verify-full
       - CRL_PATH=/certs/ca.crl
       - REDIS_SSL_CA_CERTS=/certs/ca.crt
-      - PROXY_INTERNAL_SECRET=${PROXY_INTERNAL_SECRET:?PROXY_INTERNAL_SECRET is required}
+      - PROXY_APP_SECRET=${PROXY_APP_SECRET:?PROXY_APP_SECRET is required}
       - ADMIN_DOMAIN=${ADMIN_DOMAIN:-admin.fin-ai-agent.ru}
       - ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}
       - POSTGRES_USER=admin_app
@@ -392,8 +405,85 @@ services:
       retries: 3
       start_period: 15s
     networks:
-      - admin_backend_net
+      - admin_net
+      - vertex_net
       - data_net
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.5'
+          memory: 1024M
+          pids: 150
+    mem_limit: 1024m
+    cpus: 1.5
+    pids_limit: 150
+
+  rag-api:
+    build:
+      context: .
+      dockerfile: src/admin/servers/rag/api/Dockerfile
+    container_name: rag-api
+    depends_on:
+      # При первом запуске приложение создаёт таблицы и выдаёт права роли rag_api_app.
+      app-server:
+        condition: service_healthy
+      root-ca:
+        condition: service_completed_successfully
+      postgres-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      - STRICT_SECURITY=true
+      - DB_HOST=postgres-db
+      - POSTGRES_DB=admin_db
+      - POSTGRES_USER=rag_api_app
+      - POSTGRES_PASSWORD=${RAG_API_DB_PASSWORD:?RAG_API_DB_PASSWORD is required}
+      - POSTGRES_SSLMODE=verify-full
+      - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY}
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_SSL=true
+      - REDIS_SSL_CA_CERTS=/certs/ca.crt
+      - REDIS_PASSWORD=${REDIS_RAG_PASSWORD:?REDIS_RAG_PASSWORD is required}
+      - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8000
+      - CHROMA_AUTH_TOKEN=${CHROMA_AUTH_TOKEN:-}
+      - CHROMA_ENVELOPE_ENCRYPTION_ENABLED=true
+      - CHROMA_ENVELOPE_KEY=${CHROMA_ENVELOPE_KEY:-}
+      - RAG_API_KEY_PATH=/certs/rag_api.key
+      - PROXY_RAG_SECRET=${PROXY_RAG_SECRET:?PROXY_RAG_SECRET is required}
+      - RAG_CLIENT_CERT_SHA256=${RAG_CLIENT_CERT_SHA256:-}
+      - REQUIRE_MTLS=${REQUIRE_MTLS:-true}
+      - CRL_PATH=/certs/ca.crl
+      - GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json
+      - VERTEX_PROJECT=${VERTEX_PROJECT:-}
+      - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
+      - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}
+    volumes:
+      - ./data:/app/data:ro
+      - rag_api_certs:/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - rag_api_net
+      - data_net
+      - vertex_net
     restart: unless-stopped
     deploy:
       resources:
@@ -521,7 +611,7 @@ services:
       dockerfile: src/admin/servers/rag/workers/vectors/Dockerfile
     container_name: vector-worker
     depends_on:
-      admin-server:
+      app-server:
         condition: service_healthy
       root-ca:
         condition: service_completed_successfully
@@ -579,7 +669,7 @@ services:
       - ./data:/app/data:ro
       - ca_public:/certs:ro
     networks:
-      - admin_backend_net
+      - vertex_net
       - data_net
     restart: unless-stopped
     deploy:
@@ -592,10 +682,10 @@ services:
     cpus: 1.0
     pids_limit: 100
 
-  caddy:
+  caddy-app:
     image: caddy:2-alpine
-    container_name: caddy-server
-    # Читает только корневые root-ключи edge и internal TLS. Ключ JWT и прикладные ключи сюда не входят.
+    container_name: caddy-app
+    # Читает только сертификат публичной границы edge_certs. Ключ JWT и внутренний TLS сюда не входят.
     user: "0:0"
     cap_drop:
       - ALL
@@ -607,21 +697,20 @@ services:
     depends_on:
       root-ca:
         condition: service_completed_successfully
-      admin-server:
+      app-server:
         condition: service_healthy
     ports:
       - "80:80"
       - "443:443"
     environment:
-      - CADDY_CLIENT_AUTH_MODE=${CADDY_CLIENT_AUTH_MODE:-require_and_verify}
+      - CADDY_CLIENT_AUTH_MODE=require_and_verify
       - ADMIN_DOMAIN=${ADMIN_DOMAIN:-admin.fin-ai-agent.ru}
       - ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}
-      - PROXY_INTERNAL_SECRET=${PROXY_INTERNAL_SECRET:?PROXY_INTERNAL_SECRET is required}
+      - PROXY_APP_SECRET=${PROXY_APP_SECRET:?PROXY_APP_SECRET is required}
     volumes:
-      - ./src/infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./src/infra/caddy/Caddyfile.app:/etc/caddy/Caddyfile:ro
       - ca_public:/etc/caddy/certs:ro
       - edge_certs:/etc/caddy/edge:ro
-      - caddy_internal_certs:/etc/caddy/internal:ro
       - admin_device_renewal_ca:/etc/caddy/admin-device-renewal:ro
       - caddy_data:/data
       - caddy_config:/config
@@ -632,7 +721,7 @@ services:
       retries: 3
       start_period: 10s
     # Docker отправляет опубликованные порты на адрес сети с наибольшим
-    # gw_priority. Имя admin_backend_net идёт раньше edge_net, поэтому без
+    # gw_priority. Имя admin_net идёт раньше edge_net, поэтому без
     # приоритета хостовые 80 и 443 попадают на 10.90.20.10. Публичный site
     # block там не слушает, и Caddy отвечает пустым 200.
     networks:
@@ -640,24 +729,12 @@ services:
         ipv4_address: 10.90.10.10
         gw_priority: 100
         aliases:
-          - caddy
-      admin_backend_net:
+          - caddy-app
+      admin_net:
         ipv4_address: 10.90.20.10
         gw_priority: 0
         aliases:
           - caddy-backend
-          - admin-server.internal
-      rag_driver_net:
-        ipv4_address: 10.90.60.10
-        gw_priority: 0
-        aliases:
-          - admin-server.internal
-      agent_runtime_net:
-        ipv4_address: 10.90.40.10
-        gw_priority: 0
-        aliases:
-          - caddy-agent-runtime
-          - admin-server.internal
     deploy:
       resources:
         limits:
@@ -668,13 +745,73 @@ services:
     cpus: 1.0
     pids_limit: 100
 
-  rag-driver:
+  caddy-rag:
+    image: caddy:2-alpine
+    container_name: caddy-rag
+    # Внутренний mTLS-шлюз RAG без публичных портов и без доступа к edge_net или admin_net.
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    depends_on:
+      root-ca:
+        condition: service_completed_successfully
+      rag-api:
+        condition: service_healthy
+    environment:
+      - CADDY_CLIENT_AUTH_MODE=require_and_verify
+      - PROXY_RAG_SECRET=${PROXY_RAG_SECRET:?PROXY_RAG_SECRET is required}
+    volumes:
+      - ./src/infra/caddy/Caddyfile.rag:/etc/caddy/Caddyfile:ro
+      - ca_public:/etc/caddy/certs:ro
+      - caddy_internal_certs:/etc/caddy/internal:ro
+      - caddy_rag_data:/data
+      - caddy_rag_config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:80/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      agent_runtime_net:
+        ipv4_address: 10.90.40.10
+        aliases:
+          - caddy-rag
+          - caddy-agent-runtime
+          - admin-server.internal
+          - rag-api.internal
+      connectors_net:
+        ipv4_address: 10.90.60.10
+        aliases:
+          - caddy-rag
+          - admin-server.internal
+          - rag-api.internal
+      rag_api_net:
+        ipv4_address: 10.90.70.10
+        aliases:
+          - caddy-rag
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 256M
+          pids: 100
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 100
+
+  rag-connector:
     <<: *driver
     command: ["python", "-m", "src.connectors.api.knowledge", "rag"]
     depends_on:
       root-ca:
         condition: service_completed_successfully
-    networks: [rag_driver_net]
+    networks: [connectors_net]
     environment:
       - CONNECTOR_KIND=rag
       - CONNECTOR_SOCKET=/app/run/rag.sock
@@ -780,9 +917,9 @@ services:
     depends_on:
       root-ca:
         condition: service_completed_successfully
-      caddy:
+      caddy-rag:
         condition: service_healthy
-      admin-server:
+      rag-api:
         condition: service_healthy
       postgres-db:
         condition: service_healthy
@@ -846,11 +983,13 @@ services:
 # СЕТЕВАЯ МИКРОСЕГМЕНТАЦИЯ И БЕЗОПАСНОСТЬ (Defense-in-Depth / Zero-Trust)
 # 1. pki_net:        Изолированная подсеть Root CA (internal: true, нет доступа в интернет).
 # 2. edge_net:       Публичный контур ingress (Caddy обратный прокси с TLS 1.3 и mTLS).
-# 3. admin_backend_net: Сеть сервисов управления и рабочих процессов.
+# 3. admin_net: Изолированная сеть административного контура (internal: true).
 # 4. data_net: Изолированная сеть PostgreSQL, Redis, MinIO и ChromaDB.
-# 5. agent_runtime_net: Доступ к RAG через Caddy и к Google через vertex-egress.
-# 7. vertex_net: Внешняя сеть только для vertex-egress.
+# 5. agent_runtime_net: Доступ к RAG через caddy-rag и к Google через vertex-egress.
 # 6. runtime_pg_net: Только рантайм и PostgreSQL. Подсеть согласована с pg_hba.conf.
+# 7. connectors_net: Изолированная сеть RAG-коннектора к caddy-rag.
+# 8. rag_api_net: Изолированная сеть между caddy-rag и rag-api.
+# 9. vertex_net: Выход к Vertex для шлюза, API и индексации.
 networks:
   pki_net:
     driver: bridge
@@ -861,8 +1000,9 @@ networks:
       config:
         - subnet: 10.90.10.0/24
           gateway: 10.90.10.1
-  admin_backend_net:
+  admin_net:
     driver: bridge
+    internal: true
     ipam:
       config:
         - subnet: 10.90.20.0/24
@@ -883,13 +1023,20 @@ networks:
       config:
         - subnet: 10.90.40.0/24
           gateway: 10.90.40.1
-  rag_driver_net:
+  connectors_net:
     driver: bridge
     internal: true
     ipam:
       config:
         - subnet: 10.90.60.0/24
           gateway: 10.90.60.1
+  rag_api_net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.90.70.0/24
+          gateway: 10.90.70.1
   tavily_net:
     driver: bridge
   vertex_net:
@@ -911,6 +1058,7 @@ volumes:
   caddy_internal_certs:
   agent_runtime_certs:
   agent_runtime_rag_certs:
+  rag_api_certs:
   rag_driver_certs:
   rag_driver_socket:
   tavily_driver_socket:
@@ -918,6 +1066,8 @@ volumes:
   pgadmin_data:
   caddy_data:
   caddy_config:
+  caddy_rag_data:
+  caddy_rag_config:
   minio_data:
   redis_data:
   chroma_data:

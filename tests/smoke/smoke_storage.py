@@ -29,6 +29,8 @@ CREATE TABLE documents (
 );
 INSERT INTO documents(file_hash, agent_name, status, short_name, raw_content)
 VALUES ('sample', 'main', 'new', 'doc', 'private');
+CREATE TABLE agent_requests(id serial PRIMARY KEY, status text);
+CREATE TABLE audit_logs(id serial PRIMARY KEY, action text);
 CREATE TABLE system_settings(id serial PRIMARY KEY, value text);
 INSERT INTO system_settings(value) VALUES ('retained');
 """
@@ -89,7 +91,7 @@ class Cluster:
         stack.callback(docker, "volume", "rm", self.volume)
         self.network = network
         self.certs = certs
-        roles = (OWNER, "admin_app", "vector_app", "document_app", "runtime_app")
+        roles = (OWNER, "admin_app", "vector_app", "document_app", "rag_api_app", "runtime_app")
         self.passwords = {name: secrets.token_hex(32) for name in roles}
         self.container = ""
         stack.callback(self.stop)
@@ -123,6 +125,7 @@ class Cluster:
             env.update(
                 ADMIN_DB_PASSWORD=self.passwords["admin_app"],
                 VECTOR_DB_PASSWORD=self.passwords["vector_app"],
+                RAG_API_DB_PASSWORD=self.passwords["rag_api_app"],
                 DOCUMENT_DB_PASSWORD=self.passwords["document_app"],
                 RUNTIME_DB_PASSWORD=self.passwords["runtime_app"],
             )
@@ -208,7 +211,19 @@ class Cluster:
         self.sql("SELECT file_limit FROM document_registry.worker_settings", "document_app")
         self.sql("SELECT * FROM public.documents", "document_app", failure="permission denied")
         self.sql("UPDATE document_registry.worker_settings SET file_limit=2", "document_app", failure="permission denied")
-        for user in ("admin_app", "vector_app", "document_app"):
+        assert self.sql("SELECT id,agent_name FROM documents", "rag_api_app") == "1|main"
+        self.sql("SELECT * FROM document_registry.search_epoch", "rag_api_app")
+        self.sql("INSERT INTO agent_requests(status) VALUES ('pending') RETURNING id", "rag_api_app")
+        self.sql("INSERT INTO audit_logs(action) VALUES ('search')", "rag_api_app")
+        for statement in (
+            "SELECT raw_content FROM documents",
+            "SELECT * FROM system_settings",
+            "SELECT * FROM audit_logs",
+            "UPDATE agent_requests SET status='approved'",
+            "DELETE FROM document_registry.revisions",
+        ):
+            self.sql(statement, "rag_api_app", failure="permission denied")
+        for user in ("admin_app", "vector_app", "document_app", "rag_api_app"):
             self.sql("SELECT 1", user, database="runtime_db", failure="rejects connection")
         runtime = {"user": "runtime_app", "database": "runtime_db"}
         assert self.sql("SELECT version FROM security.schema_migrations ORDER BY version", **runtime) == "1\n2"
@@ -261,9 +276,7 @@ def main() -> None:
             # OpenSSL при первом создании контекста TLS обращается к системному каталогу Windows.
             environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
         with patch.dict(os.environ, environment, clear=True):
-            grant_vector_access = runpy.run_path(str(ROOT / "src/admin/servers/app/db/database.py"))[
-                "grant_vector_access"
-            ]
+            database = runpy.run_path(str(ROOT / "src/admin/servers/app/db/database.py"))
 
         for legacy in (False, True):
             cluster = Cluster(stack, certs)
@@ -283,7 +296,8 @@ def main() -> None:
             if not legacy:
                 assert cluster.sql("SELECT count(*) FROM pg_database WHERE datname LIKE '%_db'") == "2"
                 cluster.sql(DOCUMENTS)
-            asyncio.run(grant_vector_access(cluster))
+            asyncio.run(database["grant_vector_access"](cluster))
+            asyncio.run(database["grant_rag_api_access"](cluster))
             cluster.verify()
             cluster.stop()
             cluster.passwords["runtime_app"] = secrets.token_hex(32)

@@ -68,7 +68,7 @@ def _seed_corpus(stack: CoreStack) -> str:
     """Публикует контрольный фрагмент с разделением ролей реестра и без эмбеддингов."""
     doc, revision = str(uuid4()), str(uuid4())
     command = ("python", "-c", _SEED_DOCUMENT, doc, revision)
-    stack.compose("exec", "-T", "admin-server", *command, data=_DOCUMENT.encode())
+    stack.compose("exec", "-T", "app-server", *command, data=_DOCUMENT.encode())
     generation = stack.compose("exec", "-T", "vector-worker", *command, data=_DOCUMENT.encode())
     return f"https://admin-server.internal/api/v1/rag/sources/{revision}/{UUID(generation)}.0.current"
 
@@ -131,7 +131,7 @@ async def read_requests():
 
 asyncio.run(read_requests())
 """
-    data = stack.compose("exec", "-T", "admin-server", "python", "-c", query)
+    data = stack.compose("exec", "-T", "app-server", "python", "-c", query)
     request, = json.loads(data)
     assert request[:2] == ["main", "pending"] and "115-ФЗ" in request[2]
     text = " ".join(request)
@@ -174,5 +174,5 @@ def run_scenario(stack: CoreStack) -> None:
     assert "oauth ok" in traces and traces.count("vertex rag ok") == 4 and "rejected" not in traces
     assert traces.count("vertex plan ok") == 4
     assert _EMAIL not in json.dumps([first, second], ensure_ascii=False)
-    assert _EMAIL not in stack.compose("logs", "agent-runtime", "admin-server", "vertex-fixture", "vertex-egress")
+    assert _EMAIL not in stack.compose("logs", "agent-runtime", "app-server", "rag-api", "vertex-fixture", "vertex-egress")
     print("PASS restart, previous result, continued dialog, private OAuth/Vertex requests", flush=True)

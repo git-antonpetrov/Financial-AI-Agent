@@ -1,8 +1,5 @@
 # Публичный site block слушает только адрес edge-сети.
-# Внутренние имена слушают адреса сетей Docker и не принимают соединение
-# с опубликованного порта, потому что docker-proxy приходит со шлюза .1.
-
-# Публичный вход предъявляет отдельный сертификат границы. Ключ JWT сюда не монтируется.
+# Ключ JWT сюда не монтируется, а внутренние маршруты RAG обслуживает отдельный caddy-rag.
 {$ADMIN_DOMAIN:admin.fin-ai-agent.ru}, {$ADMIN_LOCAL_DOMAIN:admin.fin-ai-agent.local} {
     bind 10.90.10.10
 
@@ -47,75 +44,19 @@
         }
 
         abort @retired_client
-        @runtime_internal path_regexp (?i)^/+api/+v1/+rag/+(runtime-report|requests)/*$
-        respond @runtime_internal 404
 
         # header_up удаляет поле после записи, поэтому маска там стирает
         # уже проверенные значения. Подделку снимает request_header.
         request_header -X-Client-Cert-*
         request_header -X-Proxy-Secret
 
-        reverse_proxy admin-server:8000 {
+        reverse_proxy app-server:8000 {
             header_up -X-Edge-Client-Subject
             header_up Host {host}
             header_up X-Real-IP {remote_host}
             header_up X-Forwarded-For {remote_host}
             header_up X-Forwarded-Proto https
-            header_up X-Proxy-Secret "{$PROXY_INTERNAL_SECRET}"
-            # Плейсхолдера статуса проверки нет: непроверенный сертификат
-            # обрывается на рукопожатии require_and_verify и сюда не доходит.
-            header_up X-Client-Cert-Verify SUCCESS
-            header_up X-Client-Cert-Subject {tls_client_subject}
-            header_up X-Client-Cert-Issuer {tls_client_issuer}
-            header_up X-Client-Cert-Serial {tls_client_serial}
-            header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}
-            header_up X-Client-Cert-Pem {tls_client_escaped_cert}
-            header_up X-Client-Cert-Der {tls_client_certificate_der_base64}
-
-            transport http {
-                response_header_timeout 180s
-                read_timeout 180s
-                write_timeout 180s
-            }
-        }
-    }
-}
-
-# Внутренний контур администратора слушает адреса сетей управления и рантайма.
-admin-server.internal {
-    bind 10.90.20.10 10.90.40.10 10.90.60.10
-
-    tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key {
-        protocols tls1.3
-        client_auth {
-            mode {$CADDY_CLIENT_AUTH_MODE:require_and_verify}
-            trusted_ca_cert_file /etc/caddy/certs/ca.crt
-        }
-    }
-
-    @docker_proxy remote_ip 10.90.10.1 10.90.20.1 10.90.40.1 10.90.60.1
-    @outside not remote_ip 10.90.20.0/24 10.90.40.0/24 10.90.60.0/24
-
-    route {
-        header {
-            Strict-Transport-Security "max-age=31536000; includeSubDomains"
-            X-Content-Type-Options "nosniff"
-            X-Frame-Options "DENY"
-            -Server
-        }
-
-        abort @docker_proxy
-        abort @outside
-
-        request_header -X-Client-Cert-*
-        request_header -X-Proxy-Secret
-
-        reverse_proxy admin-server:8000 {
-            header_up Host {host}
-            header_up X-Real-IP {remote_host}
-            header_up X-Forwarded-For {remote_host}
-            header_up X-Forwarded-Proto https
-            header_up X-Proxy-Secret "{$PROXY_INTERNAL_SECRET}"
+            header_up X-Proxy-Secret "{$PROXY_APP_SECRET}"
             # Плейсхолдера статуса проверки нет: непроверенный сертификат
             # обрывается на рукопожатии require_and_verify и сюда не доходит.
             header_up X-Client-Cert-Verify SUCCESS

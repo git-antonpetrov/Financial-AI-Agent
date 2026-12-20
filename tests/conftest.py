@@ -136,7 +136,6 @@ _DEFAULT_ENV = {
     "POSTGRES_PASSWORD": "test_postgres_secret",
     "FINANCIAL_AGENT_CERTS_CACHE_DIR": str(_certs_dir),
     "SSL_CERT_FILE": str(_certs_dir / "ca.crt"),
-    "PROXY_INTERNAL_SECRET": "test-unit-proxy-secret-32b!",
 }
 
 # Экспортируем в os.environ сразу при импорте conftest (до импорта любого теста)
@@ -153,7 +152,8 @@ os.environ["STRICT_SECURITY"] = "false"
 os.environ["AUTH_FAIL_CLOSED"] = "false"
 os.environ["REDIS_CONNECT_TIMEOUT"] = "0.3"
 os.environ["FINANCIAL_AI_ALLOW_TEST_BRIDGES"] = "true"
-os.environ["PROXY_INTERNAL_SECRET"] = "test-unit-proxy-secret-32b!"
+os.environ["PROXY_RAG_SECRET"] = "test-unit-rag-proxy-secret-32b!"
+os.environ["PROXY_APP_SECRET"] = "test-unit-proxy-secret-32b!"
 os.environ["SSL_CERT_FILE"] = str(_certs_dir / "ca.crt")
 os.environ["REDIS_HOST"] = "127.0.0.1"
 os.environ["REDIS_SSL"] = "false"
@@ -256,12 +256,20 @@ def setup_test_fastapi_db():
                 apps.append(srv_pkg.app)
         except Exception:
             pass
+        try:
+            from src.admin.servers.rag.api import app as rag_pkg
+            if hasattr(rag_pkg, "app") and rag_pkg.app not in apps:
+                apps.append(rag_pkg.app)
+        except Exception:
+            pass
 
         all_get_dbs = set()
         for mod_name in [
+            "src.admin.servers.shared.db.database",
             "src.admin.servers.app.db.database",
             "src.admin.servers.app.app",
             "src.admin.servers.app.routers.rag_documents",
+            "src.admin.servers.rag.api.routers.rag_search",
         ]:
             try:
                 mod = sys.modules.get(mod_name)
@@ -326,6 +334,8 @@ def setup_test_fastapi_db():
         for mod_name in [
             "src.admin.servers.app.app",
             "src.admin.servers.app.db.database",
+            "src.admin.servers.shared.db.database",
+            "src.admin.servers.rag.api.app",
         ]:
             mod = sys.modules.get(mod_name)
             if mod:
@@ -350,6 +360,9 @@ def setup_test_fastapi_db():
                             all_get_dbs.add(dep.call)
                 if hasattr(route, "routes"):
                     _override_routes(target_app, route.routes)
+                orig = getattr(route, "original_router", None)
+                if orig is not None and hasattr(orig, "routes"):
+                    _override_routes(target_app, orig.routes)
 
         for target_app in apps:
             _override_routes(target_app, target_app.routes)

@@ -11,6 +11,7 @@ REQUIREMENT_FILES = (
     ROOT / "src" / "pki" / "requirements.txt",
     ROOT / "src" / "admin" / "client" / "backend" / "requirements.txt",
     ROOT / "src" / "admin" / "servers" / "app" / "requirements.txt",
+    ROOT / "src" / "admin" / "servers" / "rag" / "api" / "requirements.txt",
     ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "vectors" / "requirements.txt",
     ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "documents" / "requirements.txt",
     ROOT / "src" / "agent_runtime" / "requirements.txt",
@@ -46,6 +47,13 @@ def requirement_specs(path: Path) -> dict[str, str]:
     return specs
 
 
+def test_search_apis_include_embedding_dependencies() -> None:
+    """Проверяет зависимости семантического поиска обоих серверов."""
+    for service in ("app", "rag/api"):
+        specs = requirement_specs(ROOT / "src/admin/servers" / service / "requirements.txt")
+        assert {"litellm", "google-auth", "google-cloud-aiplatform"} <= specs.keys()
+
+
 def test_requirements_share_one_exact_version() -> None:
     """Проверяет, что одна библиотека имеет одну версию во всех сервисах и в корне."""
     root_specs = requirement_specs(REQUIREMENT_FILES[0])
@@ -69,11 +77,13 @@ def test_service_requirements_cover_direct_imports() -> None:
     """Проверяет пакеты, без которых процесс сервиса падает на импорте."""
     connector = requirement_specs(ROOT / "src" / "connectors" / "requirements.txt")
     admin_api = requirement_specs(ROOT / "src" / "admin" / "servers" / "app" / "requirements.txt")
+    rag_api = requirement_specs(ROOT / "src" / "admin" / "servers" / "rag" / "api" / "requirements.txt")
     vectors = requirement_specs(
         ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "vectors" / "requirements.txt"
     )
 
     assert {"fastapi", "httpx", "cryptography", "pydantic", "uvicorn"} <= connector.keys()
+    assert {"fastapi", "sqlalchemy", "asyncpg", "psycopg2-binary", "redis", "cryptography", "uvicorn"} <= rag_api.keys()
     assert "google-auth" in admin_api
     assert "google-auth" in vectors
 
@@ -107,6 +117,13 @@ def test_services_using_zoneinfo_require_tzdata() -> None:
             ROOT / "src" / "admin" / "servers" / "shared",
             ROOT / "src" / "admin" / "servers" / "rag" / "engine",
             ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "shared",
+            ROOT / "src" / "common",
+        ),
+        ROOT / "src" / "admin" / "servers" / "rag" / "api" / "requirements.txt": (
+            ROOT / "src" / "admin" / "servers" / "rag" / "api",
+            ROOT / "src" / "admin" / "servers" / "rag" / "engine",
+            ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "shared",
+            ROOT / "src" / "admin" / "servers" / "shared",
             ROOT / "src" / "common",
         ),
         ROOT / "src" / "admin" / "servers" / "rag" / "workers" / "documents" / "requirements.txt": (

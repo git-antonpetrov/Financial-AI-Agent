@@ -333,7 +333,7 @@ def test_docker_compose_and_env_config():
     worker_env = compose_data["services"]["vector-worker"]["environment"]
     assert any("CHROMA_ENVELOPE_ENCRYPTION_ENABLED" in e for e in worker_env)
 
-    admin_env = compose_data["services"]["admin-server"]["environment"]
+    admin_env = compose_data["services"]["app-server"]["environment"]
     assert any("CHROMA_ENVELOPE_ENCRYPTION_ENABLED" in e for e in admin_env)
 
     env_path = Path(__file__).resolve().parents[2] / ".env.example"

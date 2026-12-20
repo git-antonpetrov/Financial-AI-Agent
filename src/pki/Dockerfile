@@ -8,7 +8,7 @@ RUN apk add --no-cache gcc musl-dev libffi-dev && \
     mkdir -p /data/ca /shared_certs \
         /export/ca_public /export/admin_certs /export/edge_certs \
         /export/caddy_internal_certs /export/agent_runtime_certs /export/rag_driver_certs \
-        /export/admin_client_certs \
+        /export/rag_api_certs /export/admin_client_certs \
         /export/postgres_certs /export/redis_certs /export/minio_certs /app && \
     chown -R appuser:appgroup /data/ca /shared_certs /export /app && \
     mkdir -p /var/lib/admin-device-renewal /run/admin-device-renewal /run/admin-device-renewal-ca && \

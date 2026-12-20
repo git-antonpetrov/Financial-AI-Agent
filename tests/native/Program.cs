@@ -276,7 +276,7 @@ internal static class Program
         stub.HideIngressFromCatalog = true;
         Click(window, "Обновить");
         if (Descendants(window).OfType<System.Windows.Shapes.Path>()
-            .Any(path => AutomationProperties.GetName(path) == "outside → caddy-server"))
+            .Any(path => AutomationProperties.GetName(path) == "outside → caddy-app"))
             throw new InvalidOperationException("The desktop retained a catalog route removed by the server");
         stub.HideIngressFromCatalog = false;
         stub.ReportState = "new-network";
@@ -488,10 +488,10 @@ internal static class Program
         var strokes = canvas.Children.OfType<System.Windows.Shapes.Path>()
             .Where(x => !string.IsNullOrEmpty(AutomationProperties.GetName(x))).ToArray();
         System.Windows.Shapes.Path Edge(string name) => strokes.Single(x => AutomationProperties.GetName(x) == name);
-        var live = Edge("agent-runtime → caddy-server");
-        var documented = Edge("caddy-server → admin-server");
-        var socket = Edge("admin-server → admin-device-renewal");
-        var ingress = Edge("outside → caddy-server");
+        var live = Edge("agent-runtime → caddy-rag");
+        var documented = Edge("caddy-app → app-server");
+        var socket = Edge("app-server → admin-device-renewal");
+        var ingress = Edge("outside → caddy-app");
         var egressOauth = Edge("vertex-egress-1 → google-oauth");
         var egressVertex = Edge("vertex-egress-1 → google-vertex");
         if (ingress.StrokeDashArray.Count == 0 || egressOauth.StrokeDashArray.Count == 0 || egressVertex.StrokeDashArray.Count == 0)
@@ -827,8 +827,10 @@ internal static class Program
             var sample = System.Text.Json.Nodes.JsonNode.Parse(payload)!;
             sample["networks"] = System.Text.Json.Nodes.JsonNode.Parse("""
                 [{"name":"edge_net","internal":false,"subnets":["10.90.10.0/24"]},
-                 {"name":"admin_backend_net","internal":false,"subnets":["10.90.20.0/24"]},
+                 {"name":"admin_net","internal":true,"subnets":["10.90.20.0/24"]},
                  {"name":"agent_runtime_net","internal":true,"subnets":["10.90.40.0/24"]},
+                 {"name":"connectors_net","internal":true,"subnets":["10.90.60.0/24"]},
+                 {"name":"rag_api_net","internal":true,"subnets":["10.90.70.0/24"]},
                  {"name":"runtime_pg_net","internal":true,"subnets":["10.90.50.0/24"]},
                  {"name":"data_net","internal":true,"subnets":["172.19.0.0/16"]},
                  {"name":"vertex_net","internal":false,"subnets":["172.21.0.0/16"]},
@@ -837,12 +839,18 @@ internal static class Program
             sample["services"] = System.Text.Json.Nodes.JsonNode.Parse("""
                 [{"service":"agent-runtime","container":"agent-runtime","state":"running","health":"healthy",
                   "networks":["agent_runtime_net","runtime_pg_net"]},
-                 {"service":"caddy","container":"caddy-server","state":"running","health":"healthy",
-                  "networks":["edge_net","admin_backend_net","agent_runtime_net"]},
-                 {"service":"admin-server","container":"admin-server","state":"running","health":"healthy",
-                  "networks":["admin_backend_net","data_net"]},
+                 {"service":"caddy-app","container":"caddy-app","state":"running","health":"healthy",
+                  "networks":["edge_net","admin_net"]},
+                 {"service":"caddy-rag","container":"caddy-rag","state":"running","health":"healthy",
+                  "networks":["agent_runtime_net","connectors_net","rag_api_net"]},
+                 {"service":"app-server","container":"app-server","state":"running","health":"healthy",
+                  "networks":["admin_net","data_net","vertex_net"]},
                  {"service":"vector-worker","container":"vector-worker","state":"running","health":"healthy",
-                  "networks":["admin_backend_net","data_net"]},
+                  "networks":["data_net","vertex_net"]},
+                 {"service":"rag-api","container":"rag-api","state":"running","health":"healthy",
+                  "networks":["rag_api_net","data_net","vertex_net"]},
+                 {"service":"rag-connector","container":"rag-connector","state":"running","health":"healthy",
+                  "networks":["connectors_net"]},
                  {"service":"postgres-db","container":"financial-postgres","state":"running","health":"healthy",
                   "networks":["runtime_pg_net","data_net"]},
                  {"service":"vertex-egress","container":"vertex-egress-1","state":"running","health":"none",
@@ -859,8 +867,8 @@ internal static class Program
                 service["logs_available"] = false;
             }
             sample["links"] = System.Text.Json.Nodes.JsonNode.Parse("""
-                [{"source":"agent-runtime","target":"caddy","port":443,"connections":2,"expected":true,
-                  "source_container":"agent-runtime","target_container":"caddy-server",
+                [{"source":"agent-runtime","target":"caddy-rag","port":443,"connections":2,"expected":true,
+                  "source_container":"agent-runtime","target_container":"caddy-rag",
                   "source_network":"agent_runtime_net","target_network":"agent_runtime_net"}]
                 """);
             return sample.ToJsonString();

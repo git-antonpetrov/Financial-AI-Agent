@@ -1,6 +1,5 @@
 """Проверяет ограничения песочницы, цепочки сертификатов и ролей администратора."""
 
-import os
 import sys
 from datetime import datetime, timezone, timedelta
 from unittest.mock import MagicMock

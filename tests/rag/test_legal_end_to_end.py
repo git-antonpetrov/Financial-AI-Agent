@@ -9,6 +9,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
+from fastapi.testclient import TestClient
+import os
+
 import chromadb
 import pytest
 
@@ -33,14 +36,16 @@ from tests.document_processing.test_upload_queue import _chunk, _manifest, queue
 def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_cert, root_ca_fixture, monkeypatch):  # noqa: F811
     """Разделяет ключи загрузки и чтения, подменяет MinIO и внешнюю модель векторов."""
     client, _, _, cert, reader, public, security = rag_system
+    admin_client = TestClient(import_module("src.admin.servers.app.app").app)
     sessions, key, roles, database = registry_sessions
-    api = import_module("src.admin.servers.app.routers.rag_search")
+    api = import_module("src.admin.servers.rag.api.routers.rag_search")
     upload = import_module("src.admin.servers.app.routers.document_upload")
-    server = import_module("src.admin.servers.app.app")
+    rag_server = import_module("src.admin.servers.rag.api.app")
+    shared_db = import_module("src.admin.servers.shared.db.database")
     session = Mock()
     session.get_bind.return_value.dialect.name = "postgresql"
-    monkeypatch.setitem(server.app.dependency_overrides, server.get_db, lambda: session)
-    monkeypatch.setattr(api, "psycopg2", SimpleNamespace(connect=lambda **kwargs: _db(database, roles["admin_app"])))
+    monkeypatch.setitem(rag_server.app.dependency_overrides, shared_db.get_db, lambda: session)
+    monkeypatch.setattr(api, "psycopg2", SimpleNamespace(connect=lambda **kwargs: _db(database, roles["rag_api_app"])))
     monkeypatch.setattr(api, "resolve_encryption_key", lambda: key)
     monkeypatch.setattr(upload, "dispatch", queue.handle)
     signer = ZeroTrustClientSigner(
@@ -68,7 +73,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
         headers = signer.create_rag_request_headers(SIGNATURE_PREFIX + body)
         headers.update(
             {
-                "X-Proxy-Secret": "synthetic-test-proxy",
+                "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
                 "X-Client-Cert-Verify": "SUCCESS",
                 "X-Client-Cert-Subject": "CN=superadmin-workstation,O=FinancialAI",
                 "X-Client-Cert-Serial": "100500",
@@ -76,7 +81,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
         )
         with monkeypatch.context() as patch:
             patch.setattr(security, "_trusted_root_ca_cache", root_ca_fixture[1])
-            response = client.post(UPLOAD_PATH, content=body, headers=headers)
+            response = admin_client.post(UPLOAD_PATH, content=body, headers=headers)
         assert response.status_code == 200, response.text
 
     def publish(lines, *, embed=None, fail=False, excluded=False, table=None):

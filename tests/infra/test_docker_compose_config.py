@@ -11,19 +11,19 @@ def test_knowledge_driver_isolation() -> None:
     """Сверяет отдельные сети, сокеты и ключи двух драйверов знаний."""
     config = yaml.safe_load(Path("docker-compose.yml").read_text(encoding="utf-8"))
     services = config["services"]
-    assert config["networks"]["rag_driver_net"]["internal"]
+    assert config["networks"]["connectors_net"]["internal"]
     assert services["connector-api"]["network_mode"] == "none"
-    assert services["rag-driver"]["networks"] == ["rag_driver_net"]
+    assert services["rag-connector"]["networks"] == ["connectors_net"]
     assert services["tavily-driver"]["networks"] == ["tavily_net"]
     for name, service in services.items():
         volumes = service.get("volumes", [])
-        assert ("rag_driver_net" in service.get("networks", [])) == (name in {"caddy", "rag-driver"})
+        assert ("connectors_net" in service.get("networks", [])) == (name in {"caddy-rag", "rag-connector"})
         assert ("tavily_net" in service.get("networks", [])) == (name == "tavily-driver")
         assert ("TAVILY_API_KEY" in str(service.get("environment", []))) == (name == "tavily-driver")
-        assert any(str(v).startswith("rag_driver_certs:") for v in volumes) == (name in {"root-ca", "rag-driver"})
-        for provider in ("rag", "tavily"):
+        assert any(str(v).startswith("rag_driver_certs:") for v in volumes) == (name in {"root-ca", "rag-connector"})
+        for provider, svc_name in (("rag", "rag-connector"), ("tavily", "tavily-driver")):
             mounted = any(str(v).startswith(f"{provider}_driver_socket:") for v in volumes)
-            assert mounted == (name in {"connector-api", f"{provider}-driver"})
+            assert mounted == (name in {"connector-api", svc_name})
 
 
 def test_document_worker_isolation() -> None:
@@ -79,7 +79,8 @@ def test_storage_services_and_application_roles() -> None:
     for service in ("minio", "redis", "chromadb", "pgadmin"):
         assert services[service]["networks"] == ["data_net"]
     for name, role, password in (
-        ("admin-server", "admin_app", "ADMIN_DB_PASSWORD"),
+        ("app-server", "admin_app", "ADMIN_DB_PASSWORD"),
+        ("rag-api", "rag_api_app", "RAG_API_DB_PASSWORD"),
         ("vector-worker", "vector_app", "VECTOR_DB_PASSWORD"),
     ):
         env = dict(item.split("=", 1) for item in services[name]["environment"])
@@ -90,19 +91,42 @@ def test_storage_services_and_application_roles() -> None:
         assert {"MINIO_KMS_SECRET_KEY", "ROOT_CA_PASSPHRASE", "POSTGRES_SUPERUSER"}.isdisjoint(env)
         assert "env_file" not in services[name]
         assert env["POSTGRES_SSLMODE"] == "verify-full"
-        for flag in ("MINIO_SECURE", "REDIS_SSL", "CHROMA_ENVELOPE_ENCRYPTION_ENABLED", "MINIO_SSE_ENABLED"):
+        for flag in ("REDIS_SSL", "CHROMA_ENVELOPE_ENCRYPTION_ENABLED"):
             assert env[flag] == "true"
+        if name == "rag-api":
+            assert not any(key.startswith("MINIO_") for key in env)
+            assert "minio" not in services[name]["depends_on"]
+            assert env["REDIS_PASSWORD"] == "${REDIS_RAG_PASSWORD:?REDIS_RAG_PASSWORD is required}"
+        else:
+            assert env["MINIO_SECURE"] == env["MINIO_SSE_ENABLED"] == "true"
         assert env["CHROMA_ENVELOPE_KEY"] == "${CHROMA_ENVELOPE_KEY:-}"
         if name == "vector-worker":
             assert env["REDIS_PASSWORD"] == "${REDIS_VECTOR_PASSWORD:?REDIS_VECTOR_PASSWORD is required}"
         else:
             assert "REDIS_VECTOR_PASSWORD" not in env["REDIS_PASSWORD"]
-    assert services["vector-worker"]["depends_on"]["admin-server"]["condition"] == "service_healthy"
+    assert services["rag-api"]["depends_on"]["app-server"]["condition"] == "service_healthy"
+    assert services["rag-api"]["depends_on"]["redis"]["condition"] == "service_healthy"
+    assert services["rag-api"]["restart"] == "unless-stopped"
+    assert services["vector-worker"]["depends_on"]["app-server"]["condition"] == "service_healthy"
     assert "agent_runtime_certs:/legacy-runtime:ro" in services["root-ca"]["volumes"]
     for name, service in services.items():
         if name != "root-ca":
             assert not any(v.startswith("agent_runtime_certs:") for v in service.get("volumes", []))
     assert "agent_runtime_rag_certs:/app/certs:ro" in services["agent-runtime"]["volumes"]
+
+
+def test_rag_redis_acl() -> None:
+    """Проверяет раздельные разрешения Redis для отзывов, nonce и отчёта ядра."""
+    services = yaml.safe_load(Path("docker-compose.yml").read_text(encoding="utf-8"))["services"]
+    command = services["redis"]["command"][-1]
+    acl = command.split("user rag_api_app ", 1)[1].split(r"\n", 1)[0]
+    assert acl == (
+        "reset on #%s -@all +ping (+exists ~revoked:cert:*) (+set ~admin:nonce:rag:*) "
+        "(+setex ~rag:runtime-report) (+subscribe &security:revocations)"
+    )
+    assert {name for name, svc in services.items() if "REDIS_RAG_PASSWORD" in str(svc.get("environment"))} == {
+        "redis", "rag-api",
+    }
 
 
 def test_docker_compose_zero_trust_in_transit_encryption():
@@ -111,7 +135,7 @@ def test_docker_compose_zero_trust_in_transit_encryption():
     1. postgres-db запускается с ssl=on и примонтированными сертификатами;
     2. redis запускается с --tls-port 6379, --port 0 и сертификатами;
     3. minio монтирует certs/minio в /root/.minio/certs;
-    4. admin-server, vector-worker монтируют /certs и имеют включенный TLS.
+    4. app-server, vector-worker монтируют /certs и имеют включенный TLS.
     """
     compose_path = Path(__file__).resolve().parents[2] / "docker-compose.yml"
     with open(compose_path, "r", encoding="utf-8") as f:
@@ -147,14 +171,13 @@ def test_docker_compose_zero_trust_in_transit_encryption():
     assert "--certs-dir /certs/minio" in minio_svc.get("command", "")
 
     # 4. Клиентские сервисы с изолированными томами PKI (SEC-02)
-    admin_vols = services["admin-server"].get("volumes", [])
-    assert any("admin_certs:/certs:ro" in v for v in admin_vols), "admin-server должен монтировать admin_certs:/certs:ro"
+    admin_vols = services["app-server"].get("volumes", [])
+    assert any("admin_certs:/certs:ro" in v for v in admin_vols), "app-server должен монтировать admin_certs:/certs:ro"
 
-    assert "CRL_PATH=/certs/ca.crl" in services["admin-server"].get("environment", [])
+    assert "CRL_PATH=/certs/ca.crl" in services["app-server"].get("environment", [])
 
-    for s_name in ["vector-worker"]:
-        svc_vols = services[s_name].get("volumes", [])
-        assert any("ca_public:/certs:ro" in v for v in svc_vols), f"{s_name} должен монтировать ca_public:/certs:ro"
+    assert "ca_public:/certs:ro" in services["vector-worker"]["volumes"]
+    assert "rag_api_certs:/certs:ro" in services["rag-api"]["volumes"]
 
 
 def test_docker_compose_root_ca_service_and_pki_network():
@@ -194,9 +217,11 @@ def test_docker_compose_isolated_networks():
     required_nets = {
         "pki_net",
         "edge_net",
-        "admin_backend_net",
+        "admin_net",
         "data_net",
         "agent_runtime_net",
+        "connectors_net",
+        "rag_api_net",
         "runtime_pg_net",
         "vertex_net",
     }
@@ -205,12 +230,16 @@ def test_docker_compose_isolated_networks():
 
     # Проверка флагов internal: true
     assert networks["pki_net"].get("internal") is True, "pki_net должна быть строго изолирована (internal: true)"
+    assert networks["admin_net"].get("internal") is True, "admin_net должна быть строго изолирована (internal: true)"
     assert networks["data_net"].get("internal") is True, "data_net должна быть строго изолирована (internal: true)"
     assert networks["agent_runtime_net"]["internal"] is True
+    assert networks["connectors_net"]["internal"] is True
+    assert networks["rag_api_net"]["internal"] is True
 
     # Проверка изоляции Root CA и сети agent_runtime_net
     services = compose_data["services"]
     runtime_net_services = []
+    rag_api_net_services = []
     for svc_name, svc_conf in services.items():
         svc_nets = svc_conf.get("networks", [])
         if isinstance(svc_nets, dict):
@@ -221,9 +250,14 @@ def test_docker_compose_isolated_networks():
             assert "pki_net" not in svc_nets, f"Сервис {svc_name} не должен иметь доступа к изолированной сети pki_net"
         if "agent_runtime_net" in svc_nets:
             runtime_net_services.append(svc_name)
+        if "rag_api_net" in svc_nets:
+            rag_api_net_services.append(svc_name)
 
-    assert sorted(runtime_net_services) == ["agent-runtime", "caddy", "vertex-egress"]
-    assert [k for k, v in services.items() if "vertex_net" in v.get("networks", [])] == ["vertex-egress"]
+    assert sorted(runtime_net_services) == ["agent-runtime", "caddy-rag", "vertex-egress"]
+    assert sorted(rag_api_net_services) == ["caddy-rag", "rag-api"]
+    assert sorted(k for k, v in services.items() if "vertex_net" in v.get("networks", [])) == (
+        ["app-server", "rag-api", "vector-worker", "vertex-egress"]
+    )
     gateway = services["vertex-egress"]
     assert set(gateway["networks"]) == {"vertex_net", "agent_runtime_net"}
     assert not gateway.get("ports") and not gateway.get("env_file")
@@ -243,9 +277,9 @@ def test_docker_compose_isolated_networks():
 
 def test_docker_compose_caddy_and_volumes_configuration():
     """
-    Проверяет конфигурацию Caddy шлюза и персистентных томов:
-    - caddy зависит от admin-server и root-ca (холодный старт без гонок);
-    - caddy является единственной точкой входа в edge_net и связывает backend, simulation и runtime;
+    Проверяет конфигурацию шлюзов caddy-app и caddy-rag и персистентных томов:
+    - caddy-app зависит от app-server и root-ca, подключён к edge_net и admin_net;
+    - caddy-rag зависит от rag-api и root-ca, подключён к agent_runtime_net, connectors_net и rag_api_net;
     - Наличие персистентных томов и выделенных сертификатных томов.
     """
     compose_path = Path(__file__).resolve().parents[2] / "docker-compose.yml"
@@ -253,29 +287,30 @@ def test_docker_compose_caddy_and_volumes_configuration():
         compose_data = yaml.safe_load(f)
 
     services = compose_data["services"]
-    caddy = services["caddy"]
-    deps = caddy.get("depends_on", [])
-    if isinstance(deps, dict):
-        deps = list(deps.keys())
-    assert "admin-server" in deps
-    assert "root-ca" in deps
+    assert "caddy" not in services
 
-    caddy_nets = caddy.get("networks", [])
-    if isinstance(caddy_nets, dict):
-        caddy_nets = list(caddy_nets.keys())
-    assert "edge_net" in caddy_nets
-    assert "admin_backend_net" in caddy_nets
-    assert "simulation_net" not in caddy_nets
-    assert "agent_runtime_net" in caddy_nets
-    assert "data_net" not in caddy_nets
-    assert "pki_net" not in caddy_nets
+    caddy_app = services["caddy-app"]
+    app_deps = list(caddy_app.get("depends_on", {}).keys())
+    assert "app-server" in app_deps
+    assert "root-ca" in app_deps
 
-    # Проверяем, что edge_net не имеет никаких других сервисов, кроме caddy
+    caddy_app_nets = list(caddy_app.get("networks", {}).keys())
+    assert set(caddy_app_nets) == {"edge_net", "admin_net"}
+
+    caddy_rag = services["caddy-rag"]
+    rag_deps = list(caddy_rag.get("depends_on", {}).keys())
+    assert "rag-api" in rag_deps
+    assert "root-ca" in rag_deps
+
+    caddy_rag_nets = list(caddy_rag.get("networks", {}).keys())
+    assert set(caddy_rag_nets) == {"agent_runtime_net", "connectors_net", "rag_api_net"}
+
+    # Проверяем, что edge_net не имеет никаких других сервисов, кроме caddy-app
     for s_name, s_conf in services.items():
         s_nets = s_conf.get("networks", [])
         if isinstance(s_nets, dict):
             s_nets = list(s_nets.keys())
-        if s_name == "caddy":
+        if s_name == "caddy-app":
             assert "edge_net" in s_nets
         else:
             assert "edge_net" not in s_nets, f"Сервис {s_name} не должен быть в публичной edge_net"
@@ -283,8 +318,8 @@ def test_docker_compose_caddy_and_volumes_configuration():
     vols = compose_data.get("volumes", {})
     for vol in [
         "root_ca_data", "postgres_data", "redis_data", "chroma_data", "minio_data",
-        "caddy_data", "caddy_config", "ca_public", "admin_certs",
-        "caddy_internal_certs", "agent_runtime_certs", "agent_runtime_data",
+        "caddy_data", "caddy_config", "caddy_rag_data", "caddy_rag_config",
+        "ca_public", "admin_certs", "caddy_internal_certs", "agent_runtime_certs", "agent_runtime_data",
     ]:
         assert vol in vols, f"Том {vol} должен быть объявлен в volumes"
 
@@ -292,9 +327,9 @@ def test_docker_compose_caddy_and_volumes_configuration():
 def test_docker_compose_host_process_isolation_no_internal_ports():
     """
     Проверяет защиту от других процессов на хосте:
-    Внутренние сервисы (postgres, redis, minio, chroma, admin-server, simulation-api)
+    Внутренние сервисы (postgres, redis, minio, chroma, app-server, rag-api, caddy-rag)
     НЕ должны пробрасывать порты на хост (ports:).
-    Единственный сервис с портами на хост — caddy (80, 443).
+    Единственный сервис с портами на хост — caddy-app (80, 443).
     """
     compose_path = Path(__file__).resolve().parents[2] / "docker-compose.yml"
     with open(compose_path, "r", encoding="utf-8") as f:
@@ -303,8 +338,8 @@ def test_docker_compose_host_process_isolation_no_internal_ports():
     services = compose_data["services"]
     for s_name, s_conf in services.items():
         ports = s_conf.get("ports", [])
-        if s_name == "caddy":
-            assert len(ports) > 0, "Caddy должен иметь порты 80 и 443"
+        if s_name == "caddy-app":
+            assert len(ports) > 0, "caddy-app должен иметь порты 80 и 443"
             assert "80:80" in ports
             assert "443:443" in ports
         else:
@@ -322,9 +357,8 @@ def test_docker_compose_root_ca_race_condition_protection():
 
     services = compose_data["services"]
     dependent_on_ca = [
-        "postgres-db", "redis", "minio", "admin-server", "vector-worker",
-        "caddy",
-        "agent-runtime",
+        "postgres-db", "redis", "minio", "app-server", "rag-api", "vector-worker",
+        "caddy-app", "caddy-rag", "rag-connector", "agent-runtime",
     ]
     for s_name in dependent_on_ca:
         assert s_name in services, f"Сервис {s_name} отсутствует"
@@ -364,14 +398,14 @@ def test_docker_compose_admin_client_key_isolation():
 
     services = compose_data["services"]
     app_services = [
-        "admin-server", "vector-worker", "caddy", "agent-runtime",
+        "app-server", "rag-api", "vector-worker", "caddy-app", "caddy-rag", "agent-runtime",
     ]
     for s_name in app_services:
         vols = services[s_name].get("volumes", [])
         for v in vols:
             assert "admin_client_certs" not in v, f"Сервис {s_name} не должен монтировать закрытый ключ администратора!"
             assert "certs_data:/certs:ro" not in v, f"Сервис {s_name} не должен монтировать общий неразделенный том certs_data!"
-            if s_name != "caddy":
+            if s_name != "caddy-rag":
                 assert "caddy_internal_certs" not in v
             if s_name != "agent-runtime":
                 assert "agent_runtime_certs" not in v
@@ -410,7 +444,8 @@ def test_vector_worker_does_not_receive_proxy_secret():
     worker = services["vector-worker"]
     assert "env_file" not in worker
     worker_env = worker["environment"]
-    assert not any("PROXY_INTERNAL_SECRET" in item for item in worker_env)
+    for forbidden in ("PROXY_INTERNAL_SECRET", "PROXY_APP_SECRET", "PROXY_RAG_SECRET"):
+        assert not any(forbidden in item for item in worker_env)
     for required in (
         "REDIS_PASSWORD=",
         "MINIO_ACCESS_KEY=",
@@ -420,41 +455,61 @@ def test_vector_worker_does_not_receive_proxy_secret():
     ):
         assert any(required in item for item in worker_env), required
 
-    admin_env = services["admin-server"]["environment"]
-    assert any("PROXY_INTERNAL_SECRET" in item for item in admin_env)
-    assert "env_file" not in services["admin-server"]
+    for name, secret in (("app", "PROXY_APP_SECRET"), ("rag", "PROXY_RAG_SECRET")):
+        for service in (f"caddy-{name}", "app-server" if name == "app" else "rag-api"):
+            env = services[service]["environment"]
+            assert {item.split("=")[0] for item in env if item.startswith("PROXY_")} == {secret}
+    assert "rag_api_certs:/certs:ro" in services["rag-api"]["volumes"]
+    admin_env = services["app-server"]["environment"]
+    assert any("PROXY_APP_SECRET" in item for item in admin_env)
+    assert "env_file" not in services["app-server"]
+
+    rag_env = services["rag-api"]["environment"]
+    assert any("PROXY_RAG_SECRET" in item for item in rag_env)
+    assert "env_file" not in services["rag-api"]
+    for forbidden in ("ADMIN_PASSWORD_HASH", "ADMIN_TOTP_SECRET", "JWT_PRIVATE_KEY", "ADMIN_DB_PASSWORD"):
+        assert not any(forbidden in item for item in rag_env)
 
 
 def test_caddy_mounts_platform_cert_on_docker_addresses():
-    """Проверяет том сертификата платформы и внутренние адреса Caddy."""
+    """Проверяет разделённые тома сертификатов и внутренние адреса caddy-app и caddy-rag."""
     compose_path = Path(__file__).resolve().parents[2] / "docker-compose.yml"
     with open(compose_path, "r", encoding="utf-8") as f:
         compose_data = yaml.safe_load(f)
 
-    caddy = compose_data["services"]["caddy"]
-    assert "edge_certs:/etc/caddy/edge:ro" in caddy["volumes"]
-    assert "caddy_internal_certs:/etc/caddy/internal:ro" in caddy["volumes"]
-    assert not any("admin_certs" in item or "admin_server.key" in item for item in caddy["volumes"])
-    assert "ALL" in caddy.get("cap_drop", [])
-    assert "NET_BIND_SERVICE" in caddy.get("cap_add", [])
-    assert "no-new-privileges:true" in caddy.get("security_opt", [])
-    assert "443:443" in caddy["ports"]
-    assert "80:80" in caddy["ports"]
-    for volume in caddy["volumes"]:
+    caddy_app = compose_data["services"]["caddy-app"]
+    assert "./src/infra/caddy/Caddyfile.app:/etc/caddy/Caddyfile:ro" in caddy_app["volumes"]
+    assert "edge_certs:/etc/caddy/edge:ro" in caddy_app["volumes"]
+    assert not any("caddy_internal_certs" in item for item in caddy_app["volumes"])
+    assert not any("admin_certs" in item or "admin_server.key" in item for item in caddy_app["volumes"])
+    assert "ALL" in caddy_app.get("cap_drop", [])
+    assert "NET_BIND_SERVICE" in caddy_app.get("cap_add", [])
+    assert "no-new-privileges:true" in caddy_app.get("security_opt", [])
+    assert "443:443" in caddy_app["ports"]
+    assert "80:80" in caddy_app["ports"]
+    for volume in caddy_app["volumes"]:
         assert "admin_client" not in volume
         assert "bank.key" not in volume
 
-    assert caddy["networks"]["edge_net"]["ipv4_address"] == "10.90.10.10"
-    assert caddy["networks"]["admin_backend_net"]["ipv4_address"] == "10.90.20.10"
-    assert caddy["networks"]["agent_runtime_net"]["ipv4_address"] == "10.90.40.10"
-    edge_priority = caddy["networks"]["edge_net"]["gw_priority"]
-    assert edge_priority > caddy["networks"]["admin_backend_net"]["gw_priority"]
-    assert edge_priority > caddy["networks"]["agent_runtime_net"]["gw_priority"]
+    assert caddy_app["networks"]["edge_net"]["ipv4_address"] == "10.90.10.10"
+    assert caddy_app["networks"]["admin_net"]["ipv4_address"] == "10.90.20.10"
+    assert caddy_app["networks"]["edge_net"]["gw_priority"] > caddy_app["networks"]["admin_net"]["gw_priority"]
+
+    caddy_rag = compose_data["services"]["caddy-rag"]
+    assert "./src/infra/caddy/Caddyfile.rag:/etc/caddy/Caddyfile:ro" in caddy_rag["volumes"]
+    assert "caddy_internal_certs:/etc/caddy/internal:ro" in caddy_rag["volumes"]
+    assert not any("edge_certs" in item or "admin_device_renewal" in item for item in caddy_rag["volumes"])
+    assert not caddy_rag.get("ports")
+    assert caddy_rag["networks"]["agent_runtime_net"]["ipv4_address"] == "10.90.40.10"
+    assert caddy_rag["networks"]["connectors_net"]["ipv4_address"] == "10.90.60.10"
+    assert caddy_rag["networks"]["rag_api_net"]["ipv4_address"] == "10.90.70.10"
 
     networks = compose_data["networks"]
     assert networks["edge_net"]["ipam"]["config"][0]["gateway"] == "10.90.10.1"
-    assert networks["admin_backend_net"]["ipam"]["config"][0]["gateway"] == "10.90.20.1"
+    assert networks["admin_net"]["ipam"]["config"][0]["gateway"] == "10.90.20.1"
     assert networks["agent_runtime_net"]["ipam"]["config"][0]["gateway"] == "10.90.40.1"
+    assert networks["connectors_net"]["ipam"]["config"][0]["gateway"] == "10.90.60.1"
+    assert networks["rag_api_net"]["ipam"]["config"][0]["gateway"] == "10.90.70.1"
 
 
 def test_agent_runtime_starts_without_simulation_dependencies() -> None:
@@ -500,8 +555,8 @@ def test_agent_runtime_service_isolation_environment_and_db_sentinel():
     ]
     assert "simulation-api" not in services
     assert runtime["depends_on"]["root-ca"]["condition"] == "service_completed_successfully"
-    assert runtime["depends_on"]["caddy"]["condition"] == "service_healthy"
-    assert runtime["depends_on"]["admin-server"]["condition"] == "service_healthy"
+    assert runtime["depends_on"]["caddy-rag"]["condition"] == "service_healthy"
+    assert runtime["depends_on"]["rag-api"]["condition"] == "service_healthy"
     assert "simulation-api" not in runtime["depends_on"]
 
     assert not runtime.get("ports")
@@ -567,18 +622,21 @@ def test_vertex_services_use_adc_and_public_tls_roots():
 
     blocked_variables = {"SSL_CERT_FILE", "VERTEX_BASE_URL", "GATEWAY_SECRET"}
     assert blocked_variables.isdisjoint(template_variables)
-    for service_name in ("admin-server", "vector-worker", "agent-runtime"):
+    for service_name in ("app-server", "vector-worker", "agent-runtime"):
         service = services[service_name]
         environment = set(service["environment"])
         env_keys = {item.partition("=")[0] for item in environment}
         assert blocked_variables.isdisjoint(env_keys), service_name
         assert "GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json" in environment
         assert "./data:/app/data:ro" in service["volumes"], service_name
-        if service_name == "agent-runtime":
-            assert all(networks[network]["internal"] for network in service["networks"])
-            assert not networks["vertex_net"].get("internal", False)
-        else:
-            assert any(not networks[network].get("internal", False) for network in service["networks"])
+        external = {name for name in service["networks"] if not networks[name].get("internal")}
+        assert external == (set() if service_name == "agent-runtime" else {"vertex_net"})
+
+    rag_api = services["rag-api"]
+    assert "GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json" in set(rag_api["environment"])
+    assert "./data:/app/data:ro" in rag_api["volumes"]
+    assert "vertex_net" in rag_api["networks"]
+    assert not networks["vertex_net"].get("internal", False)
 
     vector_env = services["vector-worker"]["environment"]
     assert "EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}" in vector_env
@@ -591,11 +649,11 @@ def test_docker_compose_passes_admin_domains_and_cors_origins():
     compose_path = Path(__file__).resolve().parents[2] / "docker-compose.yml"
     services = yaml.safe_load(compose_path.read_text(encoding="utf-8"))["services"]
 
-    for name in ("root-ca", "admin-server", "caddy"):
+    for name in ("root-ca", "app-server", "caddy-app"):
         environment = services[name]["environment"]
         assert "ADMIN_DOMAIN=${ADMIN_DOMAIN:-admin.fin-ai-agent.ru}" in environment
         assert "ADMIN_LOCAL_DOMAIN=${ADMIN_LOCAL_DOMAIN:-admin.fin-ai-agent.local}" in environment
-        if name == "admin-server":
+        if name == "app-server":
             assert "CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}" in environment
 
 
@@ -617,7 +675,8 @@ def test_env_example_has_no_duplicate_keys() -> None:
     assert "EMBEDDING_MODEL_NAME=gemini-embedding-2" not in content.splitlines()
     for stage3_key in (
         "AGENT_RUNTIME_RAG_PROVIDER",
-        "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "AGENT_RUNTIME_CONNECTOR_KEY",
+        "ADMIN_DB_PASSWORD", "VECTOR_DB_PASSWORD", "RAG_API_DB_PASSWORD",
+        "PROXY_APP_SECRET", "PROXY_RAG_SECRET", "AGENT_RUNTIME_CONNECTOR_KEY",
     ):
         assert stage3_key in seen, f"Отсутствует ключ Stage 3: {stage3_key}"
 

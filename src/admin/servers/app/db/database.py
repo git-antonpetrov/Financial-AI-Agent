@@ -1,49 +1,36 @@
-"""Открывает соединения с БД администратора и ограничивает полномочия индексатора."""
+"""Публикует подключение к БД и выдаёт права на таблицы административного сервера."""
 
-import os
-from urllib.parse import quote_plus
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import declarative_base
-
-from src.common.storage.asyncpg_ssl import build_asyncpg_ssl, database_url_without_ssl_query
-
-POSTGRES_USER = os.getenv("POSTGRES_USER", "admin_app")
-POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
-POSTGRES_DB = os.getenv("POSTGRES_DB", "admin_db")
-DB_HOST = os.getenv("DB_HOST", "postgres-db")
-POSTGRES_SSLMODE = os.getenv("POSTGRES_SSLMODE", "").strip()
-
-
-def validate_database_env() -> None:
-    """Проверяет наличие обязательных параметров подключения к базе данных PostgreSQL."""
-    if not POSTGRES_PASSWORD:
-        raise ValueError(
-            "Критическая ошибка конфигурации: переменная окружения POSTGRES_PASSWORD обязательна, но не задана."
-        )
-
-
-encoded_password = quote_plus(POSTGRES_PASSWORD) if POSTGRES_PASSWORD else ""
-DATABASE_URL = database_url_without_ssl_query(
-    f"postgresql+asyncpg://{POSTGRES_USER}:{encoded_password}@{DB_HOST}:5432/{POSTGRES_DB}"
-)
-_ssl_arg = build_asyncpg_ssl(POSTGRES_SSLMODE)
-_connect_args = {"ssl": _ssl_arg} if _ssl_arg is not None else {}
-
-engine = create_async_engine(
+from src.admin.servers.shared.db.database import (
     DATABASE_URL,
-    echo=False,
-    hide_parameters=True,
-    pool_pre_ping=True,
-    pool_size=10,
-    max_overflow=20,
-    pool_recycle=3600,
-    pool_timeout=30.0,
-    connect_args=_connect_args,
+    DB_HOST,
+    POSTGRES_DB,
+    POSTGRES_PASSWORD,
+    POSTGRES_SSLMODE,
+    POSTGRES_USER,
+    Base,
+    async_session,
+    engine,
+    get_db,
+    validate_database_env,
 )
-async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-Base = declarative_base()
+__all__ = [
+    "DATABASE_URL",
+    "DB_HOST",
+    "POSTGRES_DB",
+    "POSTGRES_PASSWORD",
+    "POSTGRES_SSLMODE",
+    "POSTGRES_USER",
+    "Base",
+    "async_session",
+    "engine",
+    "get_db",
+    "grant_rag_api_access",
+    "grant_vector_access",
+    "validate_database_env",
+]
 
 
 async def grant_vector_access(conn: AsyncConnection) -> None:
@@ -59,7 +46,24 @@ async def grant_vector_access(conn: AsyncConnection) -> None:
         )
 
 
-async def get_db():
-    """Создает и возвращает асинхронную сессию базы данных PostgreSQL."""
-    async with async_session() as session:
-        yield session
+async def grant_rag_api_access(conn: AsyncConnection) -> None:
+    """Выдаёт роли rag_api_app минимальные права чтения корпуса и записи заявок/аудита.
+
+    Выполняется безопасно только при наличии роли ``rag_api_app`` в кластере PostgreSQL.
+    """
+    if POSTGRES_USER != "admin_app":
+        return
+    await conn.exec_driver_sql(
+        """
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rag_api_app') THEN
+                GRANT SELECT (id, agent_name) ON TABLE public.documents TO rag_api_app;
+                GRANT SELECT, INSERT ON TABLE public.agent_requests TO rag_api_app;
+                GRANT INSERT ON TABLE public.audit_logs TO rag_api_app;
+                GRANT USAGE, SELECT ON SEQUENCE public.agent_requests_id_seq, public.audit_logs_id_seq TO rag_api_app;
+            END IF;
+        END
+        $$;
+        """
+    )

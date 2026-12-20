@@ -21,6 +21,7 @@ from src.admin.servers.app.db.database import (
     async_session,
     engine,
     get_db as get_db,
+    grant_rag_api_access,
     grant_vector_access,
     validate_database_env,
 )
@@ -44,7 +45,6 @@ from src.admin.servers.app.routers.documents_tools import (
     router as documents_tools_router,
 )
 from src.admin.servers.app.routers.rag_documents import router as rag_router
-from src.admin.servers.app.routers.rag_search import is_rag_read, router as rag_search_router
 from src.admin.servers.app.routers.two_factor import (
     check_totp_enrolled as check_totp_enrolled,
     router as two_factor_router,
@@ -130,6 +130,7 @@ async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await grant_vector_access(conn)
+        await grant_rag_api_access(conn)
         log_info("Database", "Database tables created/verified")
 
     # Загрузка персистентных настроек безопасности из БД (если не заданы через .env)
@@ -258,8 +259,6 @@ async def mtls_enforcement_middleware(request: Request, call_next):
     Проверяет валидность и статус отзыва клиентского сертификата для всех непубличных эндпоинтов.
     """
     path = request.url.path
-    if is_rag_read(request.method, path):
-        return await call_next(request)
     rag_pins = {rag_client_fingerprint(), rag_client_fingerprint(driver=True)} - {""}
     if rag_pins:
         cert_info = parse_mtls_client_certificate(request)
@@ -298,7 +297,6 @@ async def mtls_enforcement_middleware(request: Request, call_next):
 
 # Подключение роутера защищенного приема документов RAG (Zero-Trust PKI)
 app.include_router(rag_router)
-app.include_router(rag_search_router)
 app.include_router(upload_router)
 app.include_router(registry_router)
 app.include_router(dashboard_router)

@@ -69,14 +69,17 @@ def extract_cn_from_subject(subject: str | None) -> str | None:
     return None
 
 
-def parse_mtls_client_certificate(request: Request) -> dict[str, Any]:
+def resolve_proxy_secret(proxy_secret_env: str = "PROXY_APP_SECRET") -> str:
+    """Возвращает только собственный секрет указанного прокси."""
+    return os.getenv(proxy_secret_env, "").strip()
+
+
+def parse_mtls_client_certificate(request: Request, *, proxy_secret_env: str = "PROXY_APP_SECRET") -> dict[str, Any]:
     """
     Извлекает и нормализует метаданные mTLS клиентского сертификата из HTTP-заголовков reverse proxy (Caddy/Nginx).
     Обеспечивает валидацию X-Proxy-Secret для исключения спуфинга mTLS-заголовков внутри сети.
     """
-    cfg = get_settings()
-    cfg_secret = cfg.PROXY_INTERNAL_SECRET.strip() if cfg is not None else ""
-    proxy_secret = os.getenv("PROXY_INTERNAL_SECRET", "").strip() or cfg_secret
+    proxy_secret = resolve_proxy_secret(proxy_secret_env)
     client_secret = request.headers.get("x-proxy-secret", "").strip()
     if (
         not proxy_secret
@@ -329,20 +332,24 @@ def _reject_revoked_client_certificate(cert_info: dict[str, Any], *, require_crl
             ) from exc
 
 
-def _verify_client_certificate_revocation(cert_info: dict[str, Any], *, strict: bool = False) -> None:
+def _verify_client_certificate_revocation(
+    cert_info: dict[str, Any], *, strict: bool = False, redis_conn: Any = None
+) -> None:
     """Проверяет отзыв сертификата в подписанном CRL и в Redis."""
     _reject_revoked_client_certificate(cert_info, require_crl=strict)
     serial = cert_info.get("serial")
     fingerprint = cert_info.get("fingerprint")
     if not serial and not fingerprint:
         return
-    revoked = is_certificate_revoked_in_redis(serial, fingerprint, require_redis=strict)
+    revoked = is_certificate_revoked_in_redis(serial, fingerprint, redis_conn=redis_conn, require_redis=strict)
     if not revoked and fingerprint:
         normalized = fingerprint.strip().lower()
         if re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", normalized):
             bare = normalized.removeprefix("sha256:")
             alternate = bare if normalized != bare else f"sha256:{bare}"
-            revoked = is_certificate_revoked_in_redis(fingerprint=alternate, require_redis=strict)
+            revoked = is_certificate_revoked_in_redis(
+                fingerprint=alternate, redis_conn=redis_conn, require_redis=strict
+            )
     if revoked:
         log_warning("mTLS", f"Отказ в доступе: клиентский сертификат (serial: {serial}) отозван")
         raise HTTPException(
@@ -370,7 +377,7 @@ def rag_client_fingerprint(*, driver: bool = False) -> str:
     return ""
 
 
-def verify_rag_client_certificate(request: Request) -> dict[str, Any]:
+def verify_rag_client_certificate(request: Request, *, redis_conn: Any) -> dict[str, Any]:
     """Требует проверенный Caddy сертификат, выделенный для чтения корпуса."""
     from src.common.wire.rag import REPORT_PATH, REQUEST_PATH
 
@@ -378,19 +385,19 @@ def verify_rag_client_certificate(request: Request) -> dict[str, Any]:
     fingerprint = rag_client_fingerprint(driver=driver)
     if not fingerprint or fingerprint == rag_client_fingerprint(driver=not driver):
         raise HTTPException(status_code=503, detail="Поиск по базе знаний не настроен")
-    cert_info = parse_mtls_client_certificate(request)
+    cert_info = parse_mtls_client_certificate(request, proxy_secret_env="PROXY_RAG_SECRET")
     presented = (cert_info.get("fingerprint") or "").lower()
     if not cert_info["verified"] or not cert_info.get("serial") or not hmac.compare_digest(presented, fingerprint):
         raise HTTPException(status_code=403, detail="Сертификат клиента поиска не авторизован")
-    if not get_redis_blacklist():
+    if not redis_conn:
         raise HTTPException(status_code=503, detail="Проверка отзыва сертификата недоступна")
-    _verify_client_certificate_revocation(cert_info, strict=True)
+    _verify_client_certificate_revocation(cert_info, strict=True, redis_conn=redis_conn)
     return cert_info
 
 
-def verify_mtls_client_certificate(request: Request) -> dict[str, Any]:
+def verify_mtls_client_certificate(request: Request, *, proxy_secret_env: str = "PROXY_APP_SECRET") -> dict[str, Any]:
     """Проверяет отзыв, валидацию и белые списки сертификатов администратора."""
-    cert_info = parse_mtls_client_certificate(request)
+    cert_info = parse_mtls_client_certificate(request, proxy_secret_env=proxy_secret_env)
     _verify_client_certificate_revocation(cert_info)
 
     cfg = get_settings()
