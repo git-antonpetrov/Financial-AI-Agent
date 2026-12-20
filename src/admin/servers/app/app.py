@@ -25,7 +25,7 @@ from src.admin.servers.app.db.database import (
     grant_vector_access,
     validate_database_env,
 )
-from src.admin.servers.app.device_renewal import router as admin_device_renewal_router
+from src.admin.servers.app.routers.device_renewal import router as admin_device_renewal_router
 from src.admin.servers.app.routers.agent_requests import router as agent_requests_router
 from src.admin.servers.app.routers.audit import router as audit_router
 from src.admin.servers.app.routers.auth import (

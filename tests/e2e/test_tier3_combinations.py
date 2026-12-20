@@ -20,7 +20,7 @@ from src.admin.servers.app.db.audit import (
     format_audit_timestamp,
     verify_audit_chain,
 )
-from src.admin.servers.app.rbac import Permission, Role
+from src.admin.servers.app.security.rbac import Permission, Role
 from src.admin.servers.app.security import (
     CurrentUser,
     create_access_token,

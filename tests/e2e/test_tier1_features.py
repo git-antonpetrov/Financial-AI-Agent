@@ -11,7 +11,7 @@ import pytest
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-from src.admin.servers.app.rbac import Permission, Role, get_permissions_for_role
+from src.admin.servers.app.security.rbac import Permission, Role, get_permissions_for_role
 from src.admin.servers.app.security import (
     create_access_token,
     decode_access_token,

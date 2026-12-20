@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
 from src.admin.servers.app.db import audit, crud, models
 from src.admin.servers.app.db.database import get_db
-from src.admin.servers.app.device_renewal import get_rag_workstation_issuer
+from src.admin.servers.app.routers.device_renewal import get_rag_workstation_issuer
 from src.admin.servers.app.security import (
     ReplayStoreUnavailable,
     compute_rag_canonical_digest,

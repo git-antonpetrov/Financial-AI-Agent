@@ -10,7 +10,7 @@ import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
 
-from src.admin.servers.app.rbac import (
+from src.admin.servers.app.security.rbac import (
     ROLE_PERMISSIONS,
     CurrentUser,
     Permission,

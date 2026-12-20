@@ -21,7 +21,7 @@ for mod in ["litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chro
         sys.modules[mod] = MagicMock()
 
 from src.admin.servers.app import security
-from src.admin.servers.app.rbac import (
+from src.admin.servers.app.security.rbac import (
     CurrentUser,
     Permission,
     Role,

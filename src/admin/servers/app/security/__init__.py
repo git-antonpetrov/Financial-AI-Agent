@@ -1,6 +1,6 @@
 """Предоставляет единый фасад безопасности административного API."""
 
-from src.admin.servers.app.rbac import (
+from src.admin.servers.app.security.rbac import (
     ROLE_DESCRIPTIONS,
     ROLE_PERMISSIONS,
     CurrentUser,

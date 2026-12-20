@@ -21,7 +21,7 @@ import pytest
 from tests.helpers.memory_redis import MemoryRedis
 
 
-renewal = import_module("src.admin.servers.app.device_renewal")
+renewal = import_module("src.admin.servers.app.routers.device_renewal")
 security = import_module("src.admin.servers.app.security")
 server = import_module("src.admin.servers.app.app")
 _authorize_rag_write_certificate = import_module(

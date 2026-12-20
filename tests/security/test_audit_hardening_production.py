@@ -31,7 +31,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from src.admin.servers.app.app import VALID_ADMIN_USERS
-from src.admin.servers.app.rbac import Role
+from src.admin.servers.app.security.rbac import Role
 from src.admin.servers.app.security import (
     set_trusted_root_ca,
     validate_x509_certificate_chain,
