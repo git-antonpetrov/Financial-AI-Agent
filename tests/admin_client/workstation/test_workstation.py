@@ -1,5 +1,6 @@
 """Проверяет локальный выбор, общие места и жизненный цикл обработчика."""
 
+from contextlib import contextmanager
 from multiprocessing import get_context
 import subprocess
 import sys
@@ -111,8 +112,34 @@ def test_child_environment(tmp_path, monkeypatch):
         processor.run([sys.executable, "-c", "raise SystemExit(3)"], 10)
 
 
-def test_timeout_cleans_tree(tmp_path):
+def test_group_cleanup_denied(monkeypatch):
+    """Сохраняет ошибку доступа к группе даже после завершения её лидера."""
+    from src.admin.client.backend.platforms import posix_processor
+
+    def denied(pid, sig):
+        """Имитирует отсутствие прав на остановку оставшихся потомков."""
+        raise PermissionError
+
+    monkeypatch.setattr(posix_processor.os, "killpg", denied, raising=False)
+    monkeypatch.setattr(posix_processor.signal, "SIGKILL", 9, raising=False)
+    with pytest.raises(PermissionError):
+        posix_processor._kill(123)
+
+
+def test_timeout_cleans_tree(tmp_path, monkeypatch):
     """Убеждается, что дочерняя модель не удерживается после истечения времени."""
+    launch = processor.child_process
+
+    @contextmanager
+    def check_reaped(*args):
+        """До повторного сигнала группе лидер должен быть собран, иначе macOS может вернуть EPERM."""
+        with launch(*args) as child:
+            try:
+                yield child
+            finally:
+                assert child.returncode is not None
+
+    monkeypatch.setattr(processor, "child_process", check_reaped)
     code = """
 import sys,time,subprocess,pathlib
 p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'])

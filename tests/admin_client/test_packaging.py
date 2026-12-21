@@ -165,6 +165,25 @@ def test_verify_bundle_contents_rejects_forbidden_artifacts(
     assert expected_fragment in message
 
 
+def test_verify_bundle_contents_checks_ssh_parser(tmp_path: Path) -> None:
+    """Разрешает константы парсера OpenSSH, но отклоняет ключ в том же файле."""
+    bundle = tmp_path / "bundle"
+    runtime = bundle / "processor/runtime/Lib/site-packages"
+    parser = runtime / "cryptography/hazmat/primitives/serialization/ssh.py"
+    parser.parent.mkdir(parents=True)
+    constants = (
+        '_SK_START = b"-----BEGIN OPENSSH PRIVATE KEY-----"\n'
+        '_SK_END = b"-----END OPENSSH PRIVATE KEY-----"\n'
+    )
+    parser.write_text(constants, encoding="utf-8")
+    packaging.verify_bundle_contents(bundle)
+
+    key = 'data = b"""-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----"""'
+    parser.write_text(constants + key, encoding="utf-8")
+    with pytest.raises(ValueError, match="PRIVATE KEY-----"):
+        packaging.verify_bundle_contents(bundle)
+
+
 def test_verify_bundle_contents_allows_processor_runtime_test_modules(tmp_path: Path) -> None:
     """Разрешает сторонние модули `test_*` и `pytest*` внутри `processor/runtime/`, но запрещает их вне его."""
     bundle = tmp_path / "bundle"

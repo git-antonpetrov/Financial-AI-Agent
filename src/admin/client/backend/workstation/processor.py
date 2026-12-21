@@ -76,5 +76,7 @@ def run(
             for p in children.values():
                 with suppress(psutil.NoSuchProcess):
                     p.kill()
+            # До killpg нужно забрать статус лидера. На macOS группа из зомби даёт EPERM.
+            child.wait()
             psutil.wait_procs(list(children.values()), timeout=3)
     return monotonic() - start, peak

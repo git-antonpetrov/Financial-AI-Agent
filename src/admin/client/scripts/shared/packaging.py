@@ -105,6 +105,10 @@ FORBIDDEN_TEXT_MARKERS: tuple[str, ...] = (
     "FINANCIAL_AI_ALLOW_TEST_BRIDGES",
     "PRIVATE KEY-----",
 )
+SSH_PARSER_DELIMITERS = (
+    '_SK_START = b"-----BEGIN OPENSSH PRIVATE KEY-----"',
+    '_SK_END = b"-----END OPENSSH PRIVATE KEY-----"',
+)
 
 
 def validate_rid(rid: str) -> str:
@@ -311,6 +315,9 @@ def _check_text_markers(path: Path, rel_posix: str) -> list[str]:
         content = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return []
+    if rel_posix.endswith("/cryptography/hazmat/primitives/serialization/ssh.py"):
+        # Парсер объявляет границы OpenSSH. Остальные строки проверяем как обычно.
+        content = "\n".join(line for line in content.splitlines() if line not in SSH_PARSER_DELIMITERS)
     found: list[str] = []
     for marker in FORBIDDEN_TEXT_MARKERS:
         if marker in content:
