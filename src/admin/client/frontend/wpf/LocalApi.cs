@@ -29,7 +29,17 @@ internal sealed partial class LocalApi : IDisposable
     private int pending;
     internal bool Busy => pending > 0;
     internal bool Reachable { get; private set; } = true;
-    internal const string HealthRoute = "/api/local/auth/mtls/status?probe=true";
+    internal event Action<bool>? ReachabilityChanged;
+    internal const string HealthRoute = "/api/local/auth/mtls/status";
+    internal const string ProbeRoute = "/api/local/auth/mtls/probe";
+
+    /// <summary>Фиксирует доступность локального сервиса и оповещает подписчиков при изменении.</summary>
+    private void SetReachable(bool value)
+    {
+        if (Reachable == value) return;
+        Reachable = value;
+        ReachabilityChanged?.Invoke(value);
+    }
 
     /// <summary>Создаёт клиент без внешних прокси, перенаправлений и хранения cookie.</summary>
     internal LocalApi(ushort port, string secret, Func<bool> running, HttpMessageHandler? handler = null,
@@ -63,11 +73,11 @@ internal sealed partial class LocalApi : IDisposable
         return uri;
     }
 
-    /// <summary>Ограничивает время опроса состояния интервалом между соседними замерами.</summary>
+    /// <summary>Ограничивает время чтения диагностических маршрутов и локального статуса mTLS.</summary>
     internal async Task<JsonElement> GetAsync(string path)
     {
-        if (path is not (HealthRoute or "/api/local/monitoring"
-            or "/api/local/agent-requests" or "/api/local/audit/logs?limit=5"))
+        bool monitoring = path.StartsWith("/api/local/monitoring", StringComparison.Ordinal);
+        if (!monitoring && path is not (HealthRoute or "/api/local/agent-requests" or "/api/local/audit/logs?limit=5"))
             return await SendAsync(HttpMethod.Get, path, null, default);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(path == HealthRoute ? 10 : 25));
         return await SendAsync(HttpMethod.Get, path, null, deadline.Token);
@@ -83,32 +93,28 @@ internal sealed partial class LocalApi : IDisposable
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(download || method == HttpMethod.Post && path is "/api/local/workstation" or "/api/local/process"
-            ? TimeSpan.FromHours(2) : TimeSpan.FromMinutes(3));
-        using var request = new HttpRequestMessage(method, Endpoint(path))
-        {
-            Content = body switch
-            {
-                null => null,
-                HttpContent content => content,
-                _ => JsonContent.Create(body)
-            }
-        };
-        bool probe = path == HealthRoute;
-        bool remote = path.StartsWith("/api/local/agent-requests", StringComparison.Ordinal)
-            || path.StartsWith("/api/local/documents", StringComparison.Ordinal) || path == "/api/local/monitoring"
-            || path.StartsWith("/api/local/audit", StringComparison.Ordinal) || path == "/api/local/auth/login";
+            ? TimeSpan.FromHours(2)
+            : path == ProbeRoute ? TimeSpan.FromSeconds(15) : TimeSpan.FromMinutes(3));
+        bool probe = path is HealthRoute or ProbeRoute;
         if (!probe) pending++;
         try
         {
+            using var request = new HttpRequestMessage(method, Endpoint(path))
+            {
+                Content = body switch
+                {
+                    null => null,
+                    HttpContent content => content,
+                    _ => JsonContent.Create(body)
+                }
+            };
             using var response = await client.SendAsync(request, deadline.Token);
-            if (remote) Reachable = (int)response.StatusCode < 500 && response.StatusCode != System.Net.HttpStatusCode.Unauthorized;
-            var result = await ParseResponseAsync(response, deadline.Token);
-            if (probe) Reachable = result.GetProperty("connected").GetBoolean();
-            return result;
+            SetReachable(true);
+            return await ParseResponseAsync(response, deadline.Token);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            if (!token.IsCancellationRequested) Reachable = false;
+            if (!token.IsCancellationRequested) SetReachable(false);
             throw;
         }
         finally { if (!probe) pending--; }
@@ -181,6 +187,7 @@ internal sealed partial class LocalApi : IDisposable
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(45));
         using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        SetReachable(true);
         if (!response.IsSuccessStatusCode) await ParseResponseAsync(response, deadline.Token);
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(token));
         while (await reader.ReadLineAsync(deadline.Token) is { } line)

@@ -45,11 +45,43 @@ internal static partial class Program
             TestTransport(api);
             window.Close();
             TestRestart(stub);
+            TestSidecarUnavailable(stub);
             if (stub.InvalidRequest) throw new InvalidOperationException("Unexpected IPC request");
             Console.WriteLine("WPF and IPC checks passed.");
             return 0;
         }
         finally { if (window.IsLoaded) window.Close(); }
+    }
+
+    /// <summary>Проверяет сброс доступности LocalApi и обновление индикатора окна при падении sidecar.</summary>
+    private static void TestSidecarUnavailable(ApiStub stub)
+    {
+        bool sidecarRunning = true;
+        using var api = new LocalApi(54321, "isolated-test", () => sidecarRunning, stub);
+        var window = new MainWindow(api) { ShowActivated = false, ShowInTaskbar = false, Left = -20000 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            Descendants(window).OfType<PasswordBox>().Single().Password = "example";
+            Click(window, "Подключиться");
+            Expect(window, "●  Подключено");
+            sidecarRunning = false;
+            try
+            {
+                api.GetAsync(LocalApi.HealthRoute).GetAwaiter().GetResult();
+                throw new InvalidOperationException("Expected HttpRequestException when sidecar is stopped");
+            }
+            catch (HttpRequestException) { }
+            if (api.Reachable) throw new InvalidOperationException("LocalApi.Reachable remained true after sidecar stop");
+            Pump(window);
+            Expect(window, "●  Локальный сервис недоступен");
+        }
+        finally
+        {
+            sidecarRunning = true;
+            window.Close();
+        }
     }
 
     /// <summary>Проверяет независимость настроек в новом окне с тем же состоянием IPC.</summary>
@@ -107,7 +139,7 @@ internal static partial class Program
         var password = Descendants(window).OfType<PasswordBox>().Single();
         password.Password = "example";
         Click(window, "Подключиться");
-        if (!stub.LoggedIn || !stub.Renewed) throw new InvalidOperationException("Login or renewal failed");
+        if (!stub.LoggedIn) throw new InvalidOperationException("Login failed");
         Click(window, "Настройки");
         if (Descendants(window).OfType<RadioButton>().Single(b => b.Content as string == "На этом компьютере").IsChecked != true
             || Descendants(window).OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "Одновременно на этом компьютере").Text != "2"
@@ -226,6 +258,13 @@ internal static partial class Program
         }
         WaitFor(() => Descendants(window).OfType<TextBlock>().Any(t => t.IsVisible
             && t.Text == $"qwen2.5-7b · qwen.gguf · {1d:N1} / {2d:N1} МиБ"));
+        Click(window, "Отменить");
+        WaitFor(() => Descendants(window).OfType<TextBlock>().Any(t => t.IsVisible
+            && t.Text == "Установка модели отменена."));
+        if (stub.Installed) throw new InvalidOperationException("Cancelled installation marked installed");
+        Click(window, "Установить");
+        WaitFor(() => Descendants(window).OfType<TextBlock>().Any(t => t.IsVisible
+            && t.Text == $"qwen2.5-7b · qwen.gguf · {1d:N1} / {2d:N1} МиБ"));
         stub.Download.SetResult();
         WaitFor(() => Descendants(window).OfType<Button>().Any(b => b.IsEnabled && b.Content as string == "Проверить пакет"));
         if (!stub.Installed) throw new InvalidOperationException("Package selection not submitted");
@@ -268,8 +307,8 @@ internal static partial class Program
             ("partial", "Получены неполные данные TCP"),
             ("empty", "В этом замере внутренних связей не обнаружено"),
             ("unknown", "Наблюдение TCP недоступно"),
-            ("legacy", "Нет данных мониторинга"),
-            ("stopped", "Нет данных мониторинга")
+            ("legacy", "Нет данных мониторинга (HTTP 502)"),
+            ("stopped", "Нет данных мониторинга (HTTP 502)")
         })
         {
             stub.ReportState = state;
@@ -671,7 +710,8 @@ internal static partial class Program
         public int UploadCount { get; private set; }
         public bool Configured { get; private set; }
         public bool Installed { get; private set; }
-        public TaskCompletionSource Download { get; } = new();
+        public TaskCompletionSource Download { get; private set; } = new();
+        private bool cancelInstall;
         private int transferLimit = 3;
         private int serverLimit = 1;
         /// <summary>Задаёт правила редактирования отдельного параметра в заглушке.</summary>
@@ -694,6 +734,29 @@ internal static partial class Program
                 || !request.Headers.TryGetValues("X-Local-Secret", out var values) || values.Single() != "isolated-test")
                 InvalidRequest = true;
             string result;
+            if (request.Method == HttpMethod.Get && uri.AbsolutePath.StartsWith("/api/local/monitoring", StringComparison.Ordinal))
+            {
+                if (ReportState == "forbidden") return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                if (ReportState is "legacy" or "stopped") return new HttpResponseMessage(HttpStatusCode.BadGateway);
+                string? monitoringJson = uri.AbsolutePath switch
+                {
+                    "/api/local/monitoring" when uri.Query.Contains("include_logs=false", StringComparison.Ordinal) =>
+                        HomeReportJson(ReportState),
+                    "/api/local/monitoring/resources" => ResourcesJson(ReportState),
+                    "/api/local/monitoring/services" => ServicesJson(ReportState),
+                    "/api/local/monitoring/topology" => TopologyJson(ReportState, HideIngressFromCatalog),
+                    "/api/local/monitoring/logs" => LogsJson(ReportState, uri.Query),
+                    "/api/local/monitoring/checks" => ChecksJson(ReportState),
+                    "/api/local/monitoring/enclave" => EnclaveJson(ReportState),
+                    _ => null
+                };
+                if (monitoringJson is null)
+                {
+                    InvalidRequest = true;
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(monitoringJson) };
+            }
             switch ($"{request.Method} {uri.PathAndQuery}")
             {
                 case "POST /api/local/documents/processing-limit":
@@ -708,6 +771,13 @@ internal static partial class Program
                     break;
                 case "GET /api/local/workstation/progress?model=qwen2.5-7b":
                     result = """{"file":"qwen.gguf","received":1048576,"total":2097152}""";
+                    break;
+                case "POST /api/local/workstation/cancel":
+                    var cancelBody = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
+                    if (cancelBody.GetProperty("model").GetString() != "qwen2.5-7b") InvalidRequest = true;
+                    cancelInstall = true;
+                    Download.TrySetResult();
+                    result = """{"cancelled":true,"model":"qwen2.5-7b"}""";
                     break;
                 case "POST /api/local/workstation":
                     var settings = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
@@ -724,6 +794,15 @@ internal static partial class Program
                             break;
                         case "install":
                             await Download.Task.WaitAsync(token);
+                            if (cancelInstall)
+                            {
+                                cancelInstall = false;
+                                Download = new();
+                                return new HttpResponseMessage(HttpStatusCode.Conflict)
+                                {
+                                    Content = new StringContent("""{"detail":"Установка модели отменена."}""")
+                                };
+                            }
                             Installed = true;
                             break;
                         case "verify": break;
@@ -734,20 +813,40 @@ internal static partial class Program
                     result = JsonSerializer.Serialize(new
                     {
                         configured = Configured, location,
+                        effective_location = Configured ? location : "server",
+                        effective_model = Configured ? "qwen2.5-7b" : "qwen3-1.7b",
+                        recommended_model_name = "qwen3-1.7b",
                         limits = new { local = Rule(localLimit), transfer = Rule(transferLimit, max: 8) },
                         model = Configured ? "qwen2.5-7b" : "qwen3-1.7b", limit = localLimit,
                         recommended_location = "server", recommended_model = "qwen3-1.7b",
                         summary = "Тест", message = "", benchmark = "",
                         models = new[] { "qwen3-1.7b", "qwen3-4b", "qwen2.5-7b", "qwen3-8b" }.Select(id =>
-                            new { id, name = id, size = 5000000000L, installed = Installed && id == "qwen2.5-7b",
-                                available = true, provider = "huggingface" })
+                        {
+                            bool installed = Installed && id == "qwen2.5-7b";
+                            return new
+                            {
+                                id, name = id, size = 5000000000L, size_bytes = 5000000000L,
+                                installed, available = true, compatible = true, ready_for_local = installed,
+                                actions_local = installed
+                                    ? new[] { "repair", "verify", "benchmark", "rollback", "remove" }
+                                    : new[] { "install" },
+                                actions_server = installed
+                                    ? new[] { "verify", "benchmark", "rollback", "remove" }
+                                    : Array.Empty<string>(),
+                                in_progress = false, cancellable = false,
+                                provider = "huggingface"
+                            };
+                        })
                     });
                     break;
                 case "GET /ipc/state":
                     result = JsonSerializer.Serialize(new
                     {
                         instance_id = "test", session_id = LoggedIn ? "in" : "out", sequence = 1,
-                        updated_at = DateTimeOffset.UtcNow, authenticated = LoggedIn
+                        updated_at = DateTimeOffset.UtcNow, authenticated = LoggedIn,
+                        mtls_verified = LoggedIn && !Disconnected ? (bool?)true : null,
+                        connection = ConnectionPayload(),
+                        renewal = RenewalPayload()
                     });
                     break;
                 case "GET /ipc/events?instance_id=test&session_id=in&after=1":
@@ -766,14 +865,21 @@ internal static partial class Program
                     Renewed = LoggedIn;
                     result = """{"status":"not_due"}""";
                     break;
-                case "GET /api/local/auth/mtls/status?probe=true":
-                    result = Disconnected
-                        ? """{"authenticated":true,"connected":false,"certificate_verified":null}"""
-                        : """{"authenticated":true,"connected":true,"certificate_verified":true}""";
-                    break;
-                case "GET /api/local/monitoring":
-                    if (ReportState == "forbidden") return new HttpResponseMessage(HttpStatusCode.Forbidden);
-                    result = ReportJson(ReportState, HideIngressFromCatalog);
+                case "POST /api/local/auth/mtls/probe":
+                    result = JsonSerializer.Serialize(new
+                    {
+                        authenticated = LoggedIn,
+                        connected = LoggedIn && !Disconnected,
+                        certificate_verified = LoggedIn && !Disconnected ? (bool?)true : null,
+                        connection_state = !LoggedIn ? "unknown" : Disconnected ? "unreachable" : "connected",
+                        reason = !LoggedIn ? "unauthenticated" : Disconnected ? "network_error" : "verified",
+                        stale = false,
+                        checking = false,
+                        last_success_at = "2026-12-12T10:00:00+00:00",
+                        last_attempt_at = "2026-12-12T10:00:00+00:00",
+                        connection = ConnectionPayload(),
+                        renewal = RenewalPayload()
+                    });
                     break;
                 case "GET /api/local/documents?limit=20&offset=0":
                     result = """
@@ -918,130 +1024,497 @@ internal static partial class Program
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(result) };
         }
 
-        /// <summary>Формирует синтетический Compose-проект с несколькими интерфейсами и Unix-сокетом.</summary>
-        private static string TopologySnapshot(string payload)
+        /// <summary>Формирует блок состояния подключения для снимка и ответа проверки mTLS.</summary>
+        private object ConnectionPayload() => new
         {
-            var sample = System.Text.Json.Nodes.JsonNode.Parse(payload)!;
-            sample["networks"] = System.Text.Json.Nodes.JsonNode.Parse("""
-                [{"name":"edge_net","internal":false,"subnets":["10.90.10.0/24"]},
-                 {"name":"admin_net","internal":true,"subnets":["10.90.20.0/24"]},
-                 {"name":"agent_runtime_net","internal":true,"subnets":["10.90.40.0/24"]},
-                 {"name":"connectors_net","internal":true,"subnets":["10.90.60.0/24"]},
-                 {"name":"rag_api_net","internal":true,"subnets":["10.90.70.0/24"]},
-                 {"name":"runtime_pg_net","internal":true,"subnets":["10.90.50.0/24"]},
-                 {"name":"data_net","internal":true,"subnets":["172.19.0.0/16"]},
-                 {"name":"vertex_net","internal":false,"subnets":["172.21.0.0/16"]},
-                 {"name":"pki_net","internal":true,"subnets":["172.22.0.0/16"]}]
-                """);
-            sample["services"] = System.Text.Json.Nodes.JsonNode.Parse("""
-                [{"service":"agent-runtime","container":"agent-runtime","state":"running","health":"healthy",
-                  "networks":["agent_runtime_net","runtime_pg_net"]},
-                 {"service":"caddy-app","container":"caddy-app","state":"running","health":"healthy",
-                  "networks":["edge_net","admin_net"]},
-                 {"service":"caddy-rag","container":"caddy-rag","state":"running","health":"healthy",
-                  "networks":["agent_runtime_net","connectors_net","rag_api_net"]},
-                 {"service":"app-server","container":"app-server","state":"running","health":"healthy",
-                  "networks":["admin_net","data_net","vertex_net"]},
-                 {"service":"vector-worker","container":"vector-worker","state":"running","health":"healthy",
-                  "networks":["data_net","vertex_net"]},
-                 {"service":"rag-api","container":"rag-api","state":"running","health":"healthy",
-                  "networks":["rag_api_net","data_net","vertex_net"]},
-                 {"service":"rag-connector","container":"rag-connector","state":"running","health":"healthy",
-                  "networks":["connectors_net"]},
-                 {"service":"postgres-db","container":"financial-postgres","state":"running","health":"healthy",
-                  "networks":["runtime_pg_net","data_net"]},
-                 {"service":"vertex-egress","container":"vertex-egress-1","state":"running","health":"none",
-                  "networks":["agent_runtime_net","vertex_net"]},
-                 {"service":"redis","container":"redis-server","state":"running","health":"unhealthy","networks":["data_net"]},
-                 {"service":"chromadb","container":"chromadb-server","state":"running","health":"healthy","networks":["data_net"]},
-                 {"service":"admin-device-renewal","container":"admin-device-renewal","state":"running","health":"none","networks":[]},
-                 {"service":"connector-api","container":"optional-connector","state":"exited","exit_code":0,"health":"none","networks":[]},
-                 {"service":"root-ca","container":"root-ca-service","state":"exited","exit_code":0,"health":"none","networks":[]}]
-                """);
-            foreach (var service in sample["services"]!.AsArray())
+            state = !LoggedIn ? "unknown" : Disconnected ? "unreachable" : "connected",
+            checking = false,
+            stale = false,
+            reason = !LoggedIn ? "unauthenticated" : Disconnected ? "network_error" : "verified",
+            last_success_at = "2026-12-12T10:00:00+00:00",
+            last_attempt_at = "2026-12-12T10:00:00+00:00",
+            next_check_in_seconds = 30.0,
+            consecutive_failures = Disconnected ? 1 : 0
+        };
+
+        /// <summary>Формирует блок состояния продления сертификата для снимка и ответа проверки mTLS.</summary>
+        private object RenewalPayload() => new
+        {
+            state = LoggedIn ? "not_due" : "idle",
+            in_progress = false,
+            last_attempt_at = (string?)null,
+            last_success_at = (string?)null,
+            next_check_in_seconds = 3600.0,
+            consecutive_failures = 0,
+            warning = (string?)null
+        };
+
+        /// <summary>Возвращает стандартный блок метрик ядра для тестовых ответов.</summary>
+        private static object CorePayload() => new
+        {
+            checked_at = "2026-12-12T10:00:00+00:00",
+            healthy = true,
+            authorized_api = false,
+            started_at = "2026-12-12T09:50:00+00:00",
+            active_dialogs = 3,
+            running = 1,
+            queued = 0,
+            processed = 22L,
+            errors = 1L,
+            average_ms = 34.5,
+            subgraphs = new object[]
             {
-                service!["restarts"] = 0;
-                service["logs_available"] = false;
+                new { name = "rag", processed = 0L, errors = 0L, average_ms = (double?)null },
+                new { name = "bank", processed = 12L, errors = 0L, average_ms = (double?)12.7 },
+                new { name = "invest", processed = 0L, errors = 0L, average_ms = (double?)null },
+                new { name = "digital", processed = 0L, errors = 0L, average_ms = (double?)null },
+                new { name = "analytics", processed = 0L, errors = 0L, average_ms = (double?)null }
             }
-            sample["links"] = System.Text.Json.Nodes.JsonNode.Parse("""
-                [{"source":"agent-runtime","target":"caddy-rag","port":443,"connections":2,"expected":true,
-                  "source_container":"agent-runtime","target_container":"caddy-rag",
-                  "source_network":"agent_runtime_net","target_network":"agent_runtime_net"}]
-                """);
-            return sample.ToJsonString();
+        };
+
+        /// <summary>Формирует ответ маршрута главной страницы без журналов событий.</summary>
+        private static string HomeReportJson(string status)
+        {
+            bool available = status is not ("stale" or "unavailable");
+            string outcome = available ? "ok" : status;
+            string? capturedAt = available ? "2026-12-12T10:00:00+00:00" : null;
+            return JsonSerializer.Serialize(new
+            {
+                status = outcome,
+                stale = outcome == "stale",
+                captured_at = capturedAt,
+                core = CorePayload(),
+                summary = new
+                {
+                    status = outcome,
+                    stale = outcome == "stale",
+                    captured_at = capturedAt,
+                    snapshot_available = available,
+                    core = CorePayload(),
+                    services_running = available ? 2 : 0,
+                    services_total = available ? 3 : 0,
+                    services_faults = 0,
+                    checks_ok = 1,
+                    checks_violations = 1,
+                    checks_total = 3,
+                    certificates_valid = 0,
+                    certificates_expiring = 1,
+                    certificates_expired = 0,
+                    certificates_total = 1,
+                    enclave_active = available,
+                    unexpected_tcp_connections = available ? 2 : 0
+                },
+                services = JsonSerializer.Deserialize<JsonElement>(ServicesJson(status)),
+                resources = JsonSerializer.Deserialize<JsonElement>(ResourcesJson(status)),
+                topology = JsonSerializer.Deserialize<JsonElement>(TopologyJson(status, false)),
+                enclave = JsonSerializer.Deserialize<JsonElement>(EnclaveJson(status))
+            });
         }
 
-        /// <summary>Добавляет неизвестную клиенту подсеть, два контейнера и одно наблюдаемое соединение.</summary>
-        private static string NewNetworkSnapshot(string payload)
+        /// <summary>Формирует ответ маршрута ресурсов с предвычисленными процентами и пиком трафика.</summary>
+        private static string ResourcesJson(string status)
         {
-            var sample = System.Text.Json.Nodes.JsonNode.Parse(payload)!;
-            sample["networks"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""
-                {"name":"user_services_net","internal":true,"subnets":["172.25.0.0/16"]}
-                """));
-            foreach (string service in new[] { "user-api", "user-db" })
-                sample["services"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse($$"""
-                    {"service":"{{service}}","container":"{{service}}","state":"running","health":"healthy",
-                     "networks":["user_services_net"],"restarts":0,"logs_available":false}
-                    """));
-            sample["links"]!.AsArray().Add(System.Text.Json.Nodes.JsonNode.Parse("""
-                {"source":"user-api","target":"user-db","port":5432,"connections":1,"expected":false,
-                 "source_container":"user-api","target_container":"user-db",
-                 "source_network":"user_services_net","target_network":"user_services_net"}
-                """));
-            return sample.ToJsonString();
+            bool available = status is not ("stale" or "unavailable");
+            string outcome = available ? "ok" : status;
+            return JsonSerializer.Serialize(new
+            {
+                status = outcome,
+                stale = outcome == "stale",
+                captured_at = available ? "2026-12-12T10:00:00+00:00" : null,
+                available,
+                host = available ? new
+                {
+                    cpu_percent = 12.0,
+                    cpu_count = 4,
+                    memory_used = 6442450944L,
+                    memory_total = 8589934592L,
+                    memory_percent = 75.0,
+                    disk_used = 10737418240L,
+                    disk_total = 42949672960L,
+                    disk_percent = 25.0,
+                    rx_bytes = 987654L,
+                    tx_bytes = 123456L,
+                    rx_bps = 12345.0,
+                    tx_bps = 6123.0,
+                    peak_rx_tx_bps = 12345.0,
+                    uptime_seconds = 3600L
+                } : null,
+                history = available ? new object[]
+                {
+                    new
+                    {
+                        at = "2026-12-12T10:00:00+00:00",
+                        cpu_percent = 12.0,
+                        memory_used = 6442450944L,
+                        memory_percent = 75.0,
+                        rx_bps = 12345.0,
+                        tx_bps = 6123.0
+                    }
+                } : Array.Empty<object>()
+            });
         }
 
-        /// <summary>Формирует тестовые наблюдения v2 и случаи, в которых показ связей запрещён.</summary>
-        private static string ReportJson(string status, bool hideIngress)
+        /// <summary>Формирует ответ маршрута контейнеров с предвычисленными флагами неисправности.</summary>
+        private static string ServicesJson(string status)
         {
+            bool available = status is not ("stale" or "unavailable");
+            string outcome = available ? "ok" : status;
+            var items = available ? new object[]
+            {
+                new
+                {
+                    service = "agent-runtime", container = "agent-runtime", state = "running", health = "healthy",
+                    restarts = 0, networks = new[] { "agent_runtime_net" }, logs_available = true,
+                    exit_code = (int?)null, fault = false, status_kind = "healthy"
+                },
+                new
+                {
+                    service = "gateway", container = "gateway-1", state = "running", health = "none",
+                    restarts = 0, networks = new[] { "agent_runtime_net" }, logs_available = true,
+                    exit_code = (int?)null, fault = false, status_kind = "neutral"
+                },
+                new
+                {
+                    service = "root-ca", container = "root-ca-service", state = "exited", health = "none",
+                    restarts = 0, networks = Array.Empty<string>(), logs_available = false,
+                    exit_code = (int?)0, fault = false, status_kind = "neutral"
+                }
+            } : Array.Empty<object>();
+            return JsonSerializer.Serialize(new
+            {
+                status = outcome,
+                stale = outcome == "stale",
+                captured_at = available ? "2026-12-12T10:00:00+00:00" : null,
+                available,
+                running_count = available ? 2 : 0,
+                total_count = items.Length,
+                fault_count = 0,
+                items
+            });
+        }
+
+        /// <summary>Формирует ответ маршрута журналов с серверной фильтрацией по службе и уровню.</summary>
+        private static string LogsJson(string status, string query)
+        {
+            bool available = status is not ("stale" or "unavailable");
+            string outcome = available ? "ok" : status;
+            string? serviceFilter = QueryValue(query, "service");
+            string? levelFilter = QueryValue(query, "level");
+            var allEvents = new[]
+            {
+                new
+                {
+                    at = "2026-12-12T10:00:00+00:00", service = "agent-runtime", level = "info",
+                    category = "startup", message = "Runtime started"
+                }
+            };
+            var matched = available
+                ? allEvents.Where(e => (serviceFilter is null || e.service == serviceFilter)
+                    && (levelFilter is null || e.level == levelFilter)).ToArray()
+                : [];
+            return JsonSerializer.Serialize(new
+            {
+                status = outcome,
+                stale = outcome == "stale",
+                captured_at = available ? "2026-12-12T10:00:00+00:00" : null,
+                available,
+                service_filter = serviceFilter,
+                level_filter = levelFilter,
+                limit = 100,
+                total_matched = matched.Length,
+                available_services = available ? new[] { "agent-runtime", "gateway", "root-ca" } : Array.Empty<string>(),
+                logs_unavailable_services = available ? new[] { "root-ca" } : Array.Empty<string>(),
+                items = matched
+            });
+        }
+
+        /// <summary>Извлекает значение параметра строки запроса для заглушки маршрута журналов.</summary>
+        private static string? QueryValue(string query, string name)
+        {
+            foreach (var part in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var pair = part.Split('=', 2);
+                if (pair.Length == 2 && pair[0] == name) return Uri.UnescapeDataString(pair[1]);
+            }
+            return null;
+        }
+
+        /// <summary>Формирует ответ маршрута проверок соединений и сертификатов.</summary>
+        private static string ChecksJson(string status)
+        {
+            bool available = status is not ("stale" or "unavailable");
+            string outcome = available ? "ok" : status;
+            return JsonSerializer.Serialize(new
+            {
+                status = outcome,
+                stale = outcome == "stale",
+                captured_at = available ? "2026-12-12T10:00:00+00:00" : null,
+                certificates = new[]
+                {
+                    new { name = "Root CA", status = "expiring", expires_at = "2026-12-26T00:00:00+00:00" }
+                },
+                checks = new object[]
+                {
+                    new { name = "PostgreSQL · TLS (pg_stat_ssl)", status = "ok", latency_ms = (double?)2, checked_at = "2026-12-12T10:00:02+00:00", is_rag = false },
+                    new { name = "Redis · TLS", status = "violation", latency_ms = (double?)null, checked_at = "2026-12-12T10:00:03+00:00", is_rag = false },
+                    status == "stale"
+                        ? new { name = "RAG", status = "ok", latency_ms = (double?)null, checked_at = (string?)"2026-12-12T10:01:50+00:00", is_rag = true }
+                        : new { name = "RAG", status = "unavailable", latency_ms = (double?)null, checked_at = (string?)null, is_rag = true }
+                }
+            });
+        }
+
+        /// <summary>Формирует ответ маршрута изоляции ядра и последних событий agent-runtime.</summary>
+        private static string EnclaveJson(string status)
+        {
+            bool available = status is not ("stale" or "unavailable");
+            string outcome = available ? "ok" : status;
+            return JsonSerializer.Serialize(new
+            {
+                status = outcome,
+                stale = outcome == "stale",
+                captured_at = available ? "2026-12-12T10:00:00+00:00" : null,
+                available,
+                active = available,
+                isolation = available ? new
+                {
+                    mode = "gramine-direct",
+                    read_only = true,
+                    privileged = false,
+                    no_new_privileges = true,
+                    cap_drop_all = true,
+                    seccomp = true,
+                    manifest_verified = true,
+                    manifest_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    allowed_connections = new[] { "test-channel" }
+                } : null,
+                runtimes = available ? new object[]
+                {
+                    new
+                    {
+                        service = "agent-runtime", container = "agent-runtime", state = "running", health = "healthy",
+                        restarts = 0, networks = new[] { "agent_runtime_net" }, logs_available = true,
+                        exit_code = (int?)null, fault = false, status_kind = "healthy"
+                    }
+                } : Array.Empty<object>(),
+                logs_available = available,
+                events = available ? new object[]
+                {
+                    new
+                    {
+                        at = "2026-12-12T10:00:00+00:00", service = "agent-runtime", level = "info",
+                        category = "startup", message = "Runtime started"
+                    }
+                } : Array.Empty<object>()
+            });
+        }
+
+        /// <summary>Формирует готовую топологию сетей Docker и маршрутов по формату локального сервиса.</summary>
+        private static string TopologyJson(string status, bool hideIngress)
+        {
+            if (status is "stale" or "unavailable")
+                return JsonSerializer.Serialize(new
+                {
+                    available = false, status, stale = status == "stale", captured_at = (string?)null,
+                    tcp_status = (string?)null, partial_tcp = false, unattributed_tcp = (int?)null,
+                    catalog_available = false, has_observed_links = false, enclave_active = false,
+                    zones = Array.Empty<object>(), routes = Array.Empty<object>()
+                });
+
             string tcp = status switch { "unknown" => "unavailable", "partial" => "partial", _ => "ok" };
-            string links = status is "empty" or "unknown" ? "[]" :
-                """[{"source":"agent-runtime","target":"gateway","port":443,"connections":2,"expected":false,"source_container":"agent-runtime","target_container":"gateway-1","source_network":"agent_runtime_net","target_network":"agent_runtime_net"}]""";
-            string catalog = "null";
-            if (status == "topology")
+            if (status == "topology") return FullTopologyJson(hideIngress);
+
+            var zones = new List<object>
             {
-                var entries = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "docker-links.json")))!.AsArray();
-                if (hideIngress)
-                    entries.Remove(entries.Single(edge => (string?)edge?["boundary"] == "ingress"));
-                catalog = entries.ToJsonString();
+                new
+                {
+                    name = "agent_runtime_net", kind = "network", @internal = (bool?)true,
+                    subnets = new[] { "172.18.0.0/16" },
+                    nodes = new object[]
+                    {
+                        Node("agent_runtime_net", "agent-runtime", "agent-runtime", "running", "healthy"),
+                        Node("agent_runtime_net", "gateway", "gateway-1", "running", "none")
+                    }
+                }
+            };
+            var routes = new List<object>();
+            if (status is not ("empty" or "unknown"))
+                routes.Add(Route("agent_runtime_net:agent-runtime", "agent_runtime_net:gateway-1",
+                    "agent-runtime", "gateway", "agent-runtime", "gateway-1",
+                    "agent_runtime_net", "agent_runtime_net", 443, 2, false, false, null, null, null, null, "observed_unexpected"));
+
+            if (status == "new-network")
+            {
+                zones.Add(new
+                {
+                    name = "user_services_net", kind = "network", @internal = (bool?)true,
+                    subnets = new[] { "172.25.0.0/16" },
+                    nodes = new object[]
+                    {
+                        Node("user_services_net", "user-api", "user-api", "running", "healthy"),
+                        Node("user_services_net", "user-db", "user-db", "running", "healthy")
+                    }
+                });
+                routes.Add(Route("user_services_net:user-api", "user_services_net:user-db",
+                    "user-api", "user-db", "user-api", "user-db",
+                    "user_services_net", "user_services_net", 5432, 1, false, false, null, null, null, null, "observed_unexpected"));
             }
-            var sample = $$"""
-                {"version":{{(status == "legacy" ? 1 : 2)}},"captured_at":"2026-12-12T10:00:00Z",
-                "host":{"cpu_percent":12,"cpu_count":4,"memory_used":6442450944,"memory_total":8589934592,
-                "disk_used":10737418240,"disk_total":42949672960,"rx_bytes":987654,"tx_bytes":123456,
-                "rx_bps":12345,"tx_bps":6123,"uptime_seconds":3600},
-                "services":[{"service":"agent-runtime","container":"agent-runtime","state":"running","health":"healthy",
-                "restarts":0,"networks":["agent_runtime_net"],"logs_available":true},
-                {"service":"gateway","container":"gateway-1","state":"{{(status == "stopped" ? "exited" : "running")}}",
-                "health":"none","restarts":0,"networks":["agent_runtime_net"],"logs_available":true},
-                {"service":"root-ca","container":"root-ca-service","state":"exited","exit_code":0,"health":"none",
-                "restarts":0,"networks":[],"logs_available":false}],
-                "networks":[{"name":"agent_runtime_net","internal":true,"subnets":["172.18.0.0/16"]}],
-                "tcp_status":"{{tcp}}","unattributed_tcp":{{(status == "unknown" ? "null" : "3")}},"links":{{links}},
-                "events":[{"service":"agent-runtime","at":"2026-12-12T10:00:00Z","level":"info","category":"startup","message":"Runtime started"}],
-                "enclave":{"mode":"gramine-direct","read_only":true,"privileged":false,"no_new_privileges":true,
-                "manifest_verified":true,"manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","allowed_connections":["test-channel"],"cap_drop_all":true,"seccomp":true},
-                "history":[{"at":"2026-12-12T10:00:00Z","rx_bps":12345,"tx_bps":6123,"cpu_percent":12,"memory_used":6442450944}]}
-                """;
-            if (status == "topology") sample = TopologySnapshot(sample);
-            if (status == "new-network") sample = NewNetworkSnapshot(sample);
-            string outcome = status is "stale" or "unavailable" ? status : "ok";
-            string rag = status == "stale"
-                ? """{"name":"RAG","status":"ok","latency_ms":null,"checked_at":"2026-12-12T10:01:50Z"}"""
-                : """{"name":"RAG","status":"unavailable","latency_ms":null,"checked_at":null}""";
-            return $$"""
-                {"status":"{{outcome}}","snapshot":{{(outcome == "ok" ? sample : "null")}},"network_catalog":{{catalog}},
-                "core":{"checked_at":"2026-12-12T10:00:00Z","healthy":true,"authorized_api":false,"started_at":"2026-12-12T09:50:00Z",
-                "active_dialogs":3,"running":1,"queued":0,"processed":22,"errors":1,"average_ms":34.5,
-                "subgraphs":[{"name":"rag","processed":0,"errors":0,"average_ms":null},
-                {"name":"bank","processed":12,"errors":0,"average_ms":12.7},
-                {"name":"invest","processed":0,"errors":0,"average_ms":null},
-                {"name":"digital","processed":0,"errors":0,"average_ms":null},
-                {"name":"analytics","processed":0,"errors":0,"average_ms":null}]},
-                "certificates":[{"name":"Root CA","status":"expiring","expires_at":"2026-12-26T00:00:00Z"}],
-                "checks":[{"name":"PostgreSQL · TLS (pg_stat_ssl)","status":"ok","latency_ms":2,"checked_at":"2026-12-12T10:00:02Z"},
-                {"name":"Redis · TLS","status":"violation","latency_ms":null,"checked_at":"2026-12-12T10:00:03Z"},{{rag}}]}
-                """;
+
+            zones.Add(new
+            {
+                name = (string?)null, kind = "isolated", @internal = (bool?)null,
+                subnets = Array.Empty<string>(),
+                nodes = new object[] { Node(null, "root-ca", "root-ca-service", "exited", "none", exitCode: 0) }
+            });
+
+            return JsonSerializer.Serialize(new
+            {
+                available = true, status = "ok", stale = false, captured_at = "2026-12-12T10:00:00+00:00",
+                tcp_status = tcp, partial_tcp = tcp == "partial", unattributed_tcp = status == "unknown" ? (int?)null : 3,
+                catalog_available = false, has_observed_links = routes.Count > 0, enclave_active = true,
+                zones, routes,
+                unexpected_links_count = status is "empty" or "unknown" ? 0 : status == "new-network" ? 3 : 2
+            });
         }
+
+        /// <summary>Собирает полную синтетическую топологию Compose и справочника связей docker-links.json.</summary>
+        private static string FullTopologyJson(bool hideIngress)
+        {
+            var networks = new (string Name, bool Internal, string[] Subnets)[]
+            {
+                ("edge_net", false, ["10.90.10.0/24"]),
+                ("admin_net", true, ["10.90.20.0/24"]),
+                ("agent_runtime_net", true, ["10.90.40.0/24"]),
+                ("connectors_net", true, ["10.90.60.0/24"]),
+                ("rag_api_net", true, ["10.90.70.0/24"]),
+                ("runtime_pg_net", true, ["10.90.50.0/24"]),
+                ("data_net", true, ["172.19.0.0/16"]),
+                ("vertex_net", false, ["172.21.0.0/16"]),
+                ("pki_net", true, ["172.22.0.0/16"])
+            };
+            var services = new (string Service, string Container, string State, string Health, int? ExitCode, string[] Networks)[]
+            {
+                ("agent-runtime", "agent-runtime", "running", "healthy", null, ["agent_runtime_net", "runtime_pg_net"]),
+                ("caddy-app", "caddy-app", "running", "healthy", null, ["edge_net", "admin_net"]),
+                ("caddy-rag", "caddy-rag", "running", "healthy", null, ["agent_runtime_net", "connectors_net", "rag_api_net"]),
+                ("app-server", "app-server", "running", "healthy", null, ["admin_net", "data_net", "vertex_net"]),
+                ("vector-worker", "vector-worker", "running", "healthy", null, ["data_net", "vertex_net"]),
+                ("rag-api", "rag-api", "running", "healthy", null, ["rag_api_net", "data_net", "vertex_net"]),
+                ("rag-connector", "rag-connector", "running", "healthy", null, ["connectors_net"]),
+                ("postgres-db", "financial-postgres", "running", "healthy", null, ["runtime_pg_net", "data_net"]),
+                ("vertex-egress", "vertex-egress-1", "running", "none", null, ["agent_runtime_net", "vertex_net"]),
+                ("redis", "redis-server", "running", "unhealthy", null, ["data_net"]),
+                ("chromadb", "chromadb-server", "running", "healthy", null, ["data_net"]),
+                ("admin-device-renewal", "admin-device-renewal", "running", "none", null, []),
+                ("connector-api", "optional-connector", "exited", "none", 0, []),
+                ("root-ca", "root-ca-service", "exited", "none", 0, [])
+            };
+            var zones = new List<object>();
+            var runningNodes = new List<(string Id, string? Network, string Service, string Container)>();
+            foreach (var net in networks)
+            {
+                var members = services.Where(s => s.Networks.Contains(net.Name)).OrderBy(s => s.Container, StringComparer.Ordinal).ToList();
+                if (net.Name == "pki_net") members.Add(services.Single(s => s.Service == "root-ca"));
+                var nodes = members.Select(s =>
+                {
+                    bool fault = s.Health == "unhealthy" || (s.State != "running" && !(s.Service == "root-ca" && s.State == "exited" && s.ExitCode == 0));
+                    if (s.State == "running") runningNodes.Add(($"{net.Name}:{s.Container}", net.Name, s.Service, s.Container));
+                    return Node(net.Name, s.Service, s.Container, s.State, s.Health, s.ExitCode, fault);
+                }).ToArray();
+                zones.Add(new { name = net.Name, kind = "network", @internal = (bool?)net.Internal, subnets = net.Subnets, nodes });
+            }
+            var isolated = services.Where(s => s.Networks.Length == 0 && s.Service != "root-ca").OrderBy(s => s.Container, StringComparer.Ordinal).ToArray();
+            var isolatedNodes = isolated.Select(s =>
+            {
+                bool fault = s.State != "running";
+                if (s.State == "running") runningNodes.Add(($"isolated:{s.Container}", null, s.Service, s.Container));
+                return Node(null, s.Service, s.Container, s.State, s.Health, s.ExitCode, fault);
+            }).ToArray();
+            zones.Add(new { name = (string?)null, kind = "isolated", @internal = (bool?)null, subnets = Array.Empty<string>(), nodes = isolatedNodes });
+
+            var routeMap = new Dictionary<(string From, string To, int? Port), object>();
+            routeMap[("agent_runtime_net:agent-runtime", "agent_runtime_net:caddy-rag", 443)] =
+                Route("agent_runtime_net:agent-runtime", "agent_runtime_net:caddy-rag",
+                    "agent-runtime", "caddy-rag", "agent-runtime", "caddy-rag",
+                    "agent_runtime_net", "agent_runtime_net", 443, 2, true, false, null, null, null, null, "observed_expected");
+
+            var externalNodes = new Dictionary<(string Name, bool Ingress), object>();
+            var entries = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "docker-links.json")))!.AsArray();
+            foreach (var entry in entries)
+            {
+                string? boundary = (string?)entry?["boundary"];
+                if (hideIngress && boundary == "ingress") continue;
+                string from = (string)entry!["from"]!;
+                string to = (string)entry["to"]!;
+                string? net = (string?)entry["network"];
+                int? port = (int?)entry["port"];
+                string? protocol = (string?)entry["protocol"];
+                string? ru = (string?)entry["ru"];
+                string? en = (string?)entry["en"];
+                if (boundary is "ingress" or "egress")
+                {
+                    bool ingress = boundary == "ingress";
+                    string service = ingress ? to : from;
+                    string outside = ingress ? from : to;
+                    string extId = $"_outside:{(ingress ? "ingress" : "egress")}:{outside}";
+                    foreach (var target in runningNodes.Where(n => n.Service == service && n.Network == net))
+                    {
+                        if (!externalNodes.ContainsKey((outside, ingress)))
+                            externalNodes[(outside, ingress)] = Node("_outside", outside, outside, "", "none",
+                                external: true, ingress: ingress, labelRu: (string?)entry["label_ru"], labelEn: (string?)entry["label_en"]);
+                        var (fId, fSvc, fCnt, fNet, tId, tSvc, tCnt, tNet) = ingress
+                            ? (extId, outside, outside, "_outside", target.Id, target.Service, target.Container, target.Network)
+                            : (target.Id, target.Service, target.Container, target.Network, extId, outside, outside, "_outside");
+                        routeMap[(fId, tId, port)] = Route(fId, tId, fSvc, tSvc, fCnt, tCnt, fNet, tNet, port, 0, true, true, protocol, ru, en, boundary, "documented_only");
+                    }
+                    continue;
+                }
+                var fromList = runningNodes.Where(n => n.Service == from && (port is null
+                    ? (n.Service == "agent-runtime" ? n.Network == "agent_runtime_net" : n.Service == "app-server" ? n.Network == "admin_net" : n.Network is null)
+                    : n.Network == net));
+                var toList = runningNodes.Where(n => n.Service == to && n.Network == net);
+                foreach (var orig in fromList)
+                foreach (var dest in toList)
+                {
+                    int observed = orig.Id == "agent_runtime_net:agent-runtime" && dest.Id == "agent_runtime_net:caddy-rag" && port == 443 ? 2 : 0;
+                    string tone = observed > 0 ? "observed_expected" : "documented_only";
+                    routeMap[(orig.Id, dest.Id, port)] = Route(orig.Id, dest.Id, orig.Service, dest.Service, orig.Container, dest.Container,
+                        orig.Network, dest.Network, port, observed, true, true, protocol, ru, en, null, tone);
+                }
+            }
+            if (externalNodes.Count > 0)
+                zones.Add(new { name = "_outside", kind = "outside", @internal = (bool?)null, subnets = Array.Empty<string>(), nodes = externalNodes.Values.ToArray() });
+
+            return JsonSerializer.Serialize(new
+            {
+                available = true, status = "ok", stale = false, captured_at = "2026-12-12T10:00:00+00:00",
+                tcp_status = "ok", partial_tcp = false, unattributed_tcp = 3,
+                catalog_available = true, has_observed_links = true, enclave_active = true,
+                zones, routes = routeMap.Values.ToArray(),
+                unexpected_links_count = 0
+            });
+        }
+
+        /// <summary>Создаёт DTO узла топологии для тестовой заглушки.</summary>
+        private static object Node(string? network, string service, string container, string state, string health,
+            int? exitCode = null, bool fault = false, bool external = false, bool ingress = false,
+            string? labelRu = null, string? labelEn = null) => new
+        {
+            id = external ? $"_outside:{(ingress ? "ingress" : "egress")}:{container}"
+                : network is null ? $"isolated:{container}" : $"{network}:{container}",
+            network, service, container, state, health, restarts = 0, exit_code = exitCode,
+            logs_available = false, fault, external, ingress, label_ru = labelRu, label_en = labelEn
+        };
+
+        /// <summary>Создаёт DTO маршрута топологии для тестовой заглушки.</summary>
+        private static object Route(string fromId, string toId, string fromService, string toService,
+            string fromContainer, string toContainer, string? fromNetwork, string? toNetwork, int? port,
+            int observed, bool expected, bool documented, string? protocol, string? ru, string? en,
+            string? boundary, string tone) => new
+        {
+            from_id = fromId, to_id = toId, from_service = fromService, to_service = toService,
+            from_container = fromContainer, to_container = toContainer, from_network = fromNetwork,
+            to_network = toNetwork, port, observed, expected, documented, protocol, ru, en, boundary, tone
+        };
     }
 }

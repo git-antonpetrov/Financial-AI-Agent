@@ -32,6 +32,11 @@ class RemoteAdminClient(RemoteTransport):
         with self._lock:
             return bool(self.access_token)
 
+    def has_bound_server(self) -> bool:
+        """Возвращает признак наличия активной сессии, привязанной к HTTPS-серверу входа."""
+        with self._lock:
+            return bool(self.access_token and self._authenticated_server_url)
+
     def public_identity(self) -> tuple[int, bool, str | None, str | None]:
         """Возвращает согласованную идентичность сеанса без токенов и сетевых вызовов."""
         with self._lock:

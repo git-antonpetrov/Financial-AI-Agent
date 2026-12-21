@@ -50,8 +50,9 @@ public sealed partial class MainWindow
         var panel = new StackPanel();
         int session = SessionId;
         var status = LabelText(T("Диагностика…", "Running diagnostics…"), 14, "Muted");
+        var cancelHost = new Border { VerticalAlignment = VerticalAlignment.Center };
         var form = new StackPanel();
-        panel.Children.Add(Stack(status, form));
+        panel.Children.Add(Stack(DashboardRow(status, cancelHost), form));
         if (Authenticated) panel.Children.Add(ServerLimitCard());
         panel.Loaded += async (_, _) =>
         {
@@ -62,44 +63,70 @@ public sealed partial class MainWindow
 
         bool Current() => panel.IsLoaded && session == SessionId && !closed;
 
-        async Task<JsonElement> Install(string model, object settings)
+        async Task CancelTransferAsync(string model, Button? trigger = null, Action? onRequested = null)
+        {
+            if (trigger is not null) trigger.IsEnabled = false;
+            onRequested?.Invoke();
+            status.Foreground = Ink("Muted");
+            status.Text = T("Отмена установки…", "Cancelling installation…");
+            try
+            {
+                await Api.PostAsync(WorkstationRoute + "/cancel", new { model });
+            }
+            catch (Exception ex) when (ex is ApiException or HttpRequestException or OperationCanceledException or JsonException)
+            {
+                // Отказ запроса отмены не прерывает ожидание завершения текущей операции.
+            }
+        }
+
+        async Task<JsonElement> Install(string model, object settings, Action onCancelRequested)
         {
             const int maxPollFailures = 5;
+            Button cancelButton = null!;
+            cancelButton = Btn(T("Отменить", "Cancel"), () => CancelTransferAsync(model, cancelButton, onCancelRequested));
+            cancelHost.Child = cancelButton;
             var operation = Api.InstallAsync(settings);
             int pollFailures = 0;
-            while (Current() && !operation.IsCompleted)
+            try
             {
-                if (await Task.WhenAny(operation, Task.Delay(750)) == operation) break;
-                if (!Current()) break;
-                try
+                while (Current() && !operation.IsCompleted)
                 {
-                    var transfer = await Api.TransferAsync(model);
-                    pollFailures = 0;
-                    if (!Current() || operation.IsCompleted || transfer.ValueKind != JsonValueKind.Object
-                        || !transfer.TryGetProperty("file", out var file) || file.ValueKind != JsonValueKind.String) continue;
-                    if (string.IsNullOrEmpty(file.GetString()))
+                    if (await Task.WhenAny(operation, Task.Delay(750)) == operation) break;
+                    if (!Current()) break;
+                    try
                     {
-                        status.Text = T("Контрольный прогон и проверка пакета…", "Testing and verifying the package…");
-                        continue;
+                        var transfer = await Api.TransferAsync(model);
+                        pollFailures = 0;
+                        if (!Current() || operation.IsCompleted || transfer.ValueKind != JsonValueKind.Object
+                            || !transfer.TryGetProperty("file", out var file) || file.ValueKind != JsonValueKind.String) continue;
+                        if (string.IsNullOrEmpty(file.GetString()))
+                        {
+                            status.Text = T("Контрольный прогон и проверка пакета…", "Testing and verifying the package…");
+                            continue;
+                        }
+                        if (!transfer.TryGetProperty("received", out var received) || received.ValueKind != JsonValueKind.Number
+                            || !received.TryGetInt64(out long done) || !transfer.TryGetProperty("total", out var size)
+                            || size.ValueKind != JsonValueKind.Number || !size.TryGetInt64(out long total)) continue;
+                        string amount = $"{done / 1048576d:N1}" + (total > 0 ? $" / {total / 1048576d:N1}" : "");
+                        status.Text = $"{model} · {file.GetString()} · {amount} " + T("МиБ", "MiB");
                     }
-                    if (!transfer.TryGetProperty("received", out var received) || received.ValueKind != JsonValueKind.Number
-                        || !received.TryGetInt64(out long done) || !transfer.TryGetProperty("total", out var size)
-                        || size.ValueKind != JsonValueKind.Number || !size.TryGetInt64(out long total)) continue;
-                    string amount = $"{done / 1048576d:N1}" + (total > 0 ? $" / {total / 1048576d:N1}" : "");
-                    status.Text = $"{model} · {file.GetString()} · {amount} " + T("МиБ", "MiB");
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or ApiException or OperationCanceledException
+                        or JsonException)
+                    {
+                        // Отказ опроса не прерывает выполняемую установку; цикл прекращается после серии сбоев подряд.
+                        if (++pollFailures >= maxPollFailures) break;
+                    }
                 }
-                catch (ObjectDisposedException)
-                {
-                    break;
-                }
-                catch (Exception ex) when (ex is HttpRequestException or ApiException or OperationCanceledException
-                    or JsonException)
-                {
-                    // Отказ опроса не прерывает выполняемую установку; цикл прекращается после серии сбоев подряд.
-                    if (++pollFailures >= maxPollFailures) break;
-                }
+                return await operation;
             }
-            return await operation;
+            finally
+            {
+                cancelHost.Child = null;
+            }
         }
 
         async Task Run(string? action = null, string location = "server", string model = "", int limit = 0, int transfer = 0,
@@ -108,18 +135,36 @@ public sealed partial class MainWindow
             form.IsEnabled = false;
             status.Foreground = Ink("Muted");
             status.Text = T("Выполняется…", "Working…");
+            bool cancelRequested = false;
             try
             {
                 var settings = new { action, location, model, limit, transfer_limit = transfer };
                 var state = action switch
                 {
                     null => initial ?? await Api.GetAsync(WorkstationRoute),
-                    "install" or "repair" => await Install(model, settings),
+                    "install" or "repair" => await Install(model, settings, () => cancelRequested = true),
                     _ => await Api.PostAsync(WorkstationRoute, settings)
                 };
                 if (!Current()) return;
                 if (!Authenticated && action == "save" && state.GetProperty("configured").GetBoolean()) Render();
                 else Show(state, action is null or "save" ? null : (location, model, limit, transfer));
+            }
+            catch (ApiException ex) when (ex.Status == 409 && action is "install" or "repair" && cancelRequested)
+            {
+                if (!Current()) return;
+                string cancelledText = T("Установка модели отменена.", "Model installation cancelled.");
+                try
+                {
+                    var refreshed = await Api.GetAsync(WorkstationRoute);
+                    if (!Current()) return;
+                    Show(refreshed, (location, model, limit, transfer));
+                }
+                catch (Exception)
+                {
+                    // Показывает сообщение об отмене даже если повторное чтение состояния не удалось.
+                }
+                status.Foreground = Ink("Muted");
+                status.Text = cancelledText;
             }
             catch (Exception ex)
             {
@@ -131,7 +176,11 @@ public sealed partial class MainWindow
                 if (form.Children.Count == 0)
                     form.Children.Add(Btn(T("Повторить", "Retry"), () => Run()));
             }
-            finally { form.IsEnabled = true; }
+            finally
+            {
+                cancelHost.Child = null;
+                form.IsEnabled = true;
+            }
         }
 
         void Show(JsonElement state, (string Location, string Model, int Limit, int Transfer)? draft = null)
@@ -139,12 +188,25 @@ public sealed partial class MainWindow
             var configured = state.GetProperty("configured").GetBoolean();
             var recommendation = state.GetProperty("recommended_location").GetString();
             var recommendedModel = state.GetProperty("recommended_model").GetString();
-            var location = draft?.Location ?? (configured ? state.GetProperty("location").GetString() : recommendation);
-            var selected = draft?.Model ?? (configured ? state.GetProperty("model").GetString() : recommendedModel);
+            var effectiveLocation = state.TryGetProperty("effective_location", out var effLoc) && effLoc.ValueKind == JsonValueKind.String
+                ? effLoc.GetString()
+                : configured ? state.GetProperty("location").GetString() : recommendation;
+            var effectiveModel = state.TryGetProperty("effective_model", out var effMod) && effMod.ValueKind == JsonValueKind.String
+                ? effMod.GetString()
+                : configured ? state.GetProperty("model").GetString() : recommendedModel;
+            var location = draft?.Location ?? effectiveLocation;
+            var selected = draft?.Model ?? effectiveModel;
             var models = state.GetProperty("models").EnumerateArray().ToList();
             if (models.Count == 0) throw new JsonException();
             string Name(JsonElement item) => item.GetProperty("name").GetString()!;
             string Id(JsonElement item) => item.GetProperty("id").GetString()!;
+            bool Flag(JsonElement item, string key, bool fallback = false) =>
+                item.TryGetProperty(key, out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? prop.GetBoolean() : fallback;
+            string[] ReadActions(JsonElement item, string key) =>
+                item.TryGetProperty(key, out var prop) && prop.ValueKind == JsonValueKind.Array
+                    ? prop.EnumerateArray().Select(x => x.GetString()).OfType<string>().ToArray()
+                    : [];
             var modelPicker = new ComboBox { MinWidth = 260, Padding = new Thickness(10, 6, 10, 6) };
             AutomationProperties.SetName(modelPicker, T("Модель коррекции", "Correction model"));
             foreach (var item in models)
@@ -182,32 +244,51 @@ public sealed partial class MainWindow
             void Refresh()
             {
                 var item = models[modelPicker.SelectedIndex];
-                bool installed = item.GetProperty("installed").GetBoolean();
-                bool available = item.GetProperty("available").GetBoolean();
-                long bytes = item.GetProperty("size").GetInt64();
+                bool compatible = Flag(item, "compatible", Flag(item, "available", true));
+                bool readyForLocal = Flag(item, "ready_for_local", Flag(item, "installed") && compatible);
+                bool inProgress = Flag(item, "in_progress");
+                bool cancellable = Flag(item, "cancellable");
+                long bytes = item.TryGetProperty("size_bytes", out var sizeBytes) && sizeBytes.TryGetInt64(out long parsedBytes)
+                    ? parsedBytes
+                    : item.GetProperty("size").GetInt64();
                 string download = bytes > 0 ? $"{bytes / 1073741824d:N2} " + T("ГиБ", "GiB") : T("неизвестно", "unknown");
                 size.Text = T($"Примерный объём загрузки — {download}.", $"Estimated download — {download}.");
                 if (localOption.IsChecked == true && item.TryGetProperty("provider", out var provider)
                     && provider.GetString() == "huggingface")
                     size.Text += T(" Загрузка с Hugging Face с проверкой SHA-256 каждого файла.",
                         " Downloads from Hugging Face with SHA-256 verification for each file.");
-                if (!available) size.Text += T(" Пакет для этой системы недоступен.", " Package unavailable for this system.");
+                if (!compatible) size.Text += T(" Пакет для этой системы недоступен.", " Package unavailable for this system.");
                 if (serverOption.IsChecked == true)
                     size.Text += T(" В серверном режиме ничего скачивать не нужно.", " Server mode requires no download.");
-                else if (!installed)
+                else if (!readyForLocal)
                     size.Text += T(" Для локальной обработки установи пакет или переключись на серверный режим.",
                         " Install this package for local processing or switch to server mode.");
                 package.Children.Clear();
                 var actions = Row();
-                void Add(string label, string action) => actions.Children.Add(Btn(label, () => Submit(action)));
-                if (available && localOption.IsChecked == true)
-                    Add(installed ? T("Восстановить", "Repair") : T("Установить", "Install"), installed ? "repair" : "install");
-                if (installed)
+                var allowed = ReadActions(item, localOption.IsChecked == true ? "actions_local" : "actions_server");
+                foreach (var actionName in allowed)
                 {
-                    Add(T("Проверить пакет", "Verify package"), "verify");
-                    Add(T("Тест обработки", "Benchmark"), "benchmark");
-                    Add(T("Откатить", "Roll back"), "rollback");
-                    Add(T("Удалить", "Remove"), "remove");
+                    string? label = actionName switch
+                    {
+                        "install" => T("Установить", "Install"),
+                        "repair" => T("Восстановить", "Repair"),
+                        "verify" => T("Проверить пакет", "Verify package"),
+                        "benchmark" => T("Тест обработки", "Benchmark"),
+                        "rollback" => T("Откатить", "Roll back"),
+                        "remove" => T("Удалить", "Remove"),
+                        _ => null
+                    };
+                    if (label is not null) actions.Children.Add(Btn(label, () => Submit(actionName)));
+                }
+                if (inProgress && cancellable)
+                {
+                    Button cancelActive = null!;
+                    cancelActive = Btn(T("Отменить", "Cancel"), async () =>
+                    {
+                        await CancelTransferAsync(Id(item), cancelActive);
+                        if (Current()) await Run();
+                    });
+                    actions.Children.Add(cancelActive);
                 }
                 package.Children.Add(actions);
             }
@@ -216,8 +297,13 @@ public sealed partial class MainWindow
             localOption.Checked += (_, _) => Refresh();
             serverOption.Checked += (_, _) => Refresh();
             Refresh();
-            var recommended = models.FindIndex(i => Id(i) == recommendedModel);
-            string suggestion = recommendation == "local" && recommended >= 0 ? local + " · " + Name(models[recommended]) : server;
+            var recommendedName = state.TryGetProperty("recommended_model_name", out var recName)
+                && recName.ValueKind == JsonValueKind.String
+                ? recName.GetString()
+                : models.FirstOrDefault(i => Id(i) == recommendedModel) is { ValueKind: JsonValueKind.Object } match
+                    ? Name(match) : recommendedModel;
+            string suggestion = recommendation == "local" && !string.IsNullOrEmpty(recommendedName)
+                ? local + " · " + recommendedName : server;
             var details = state.GetProperty("summary").GetString() ?? "";
             var benchmark = state.GetProperty("benchmark").GetString();
             if (!string.IsNullOrWhiteSpace(benchmark)) details += "\n" + benchmark;

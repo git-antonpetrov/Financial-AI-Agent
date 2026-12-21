@@ -128,3 +128,195 @@ def test_live_resources(monkeypatch, failure):
     free = gib if failure == "disk" else 3 * gib
     monkeypatch.setattr(capacity.shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
     assert capacity.resources_available(settings, 1024) == (failure is None)
+
+
+def test_workstation_state_metadata_and_action_matrix(client, monkeypatch) -> None:
+    """Возвращает единицы измерения, эффективный выбор и матрицу действий для каждой модели."""
+    monkeypatch.setattr(
+        diagnostics,
+        "diagnose",
+        lambda root: {"recommended_location": "local", "recommended_model": _MODEL},
+    )
+    monkeypatch.setattr(
+        api.PackageManager,
+        "catalog",
+        lambda self: [
+            {
+                "id": "qwen3-1.7b",
+                "name": "Qwen3 1.7B",
+                "size": 1000,
+                "installed": True,
+                "available": True,
+                "provider": "huggingface",
+            },
+            {
+                "id": _MODEL,
+                "name": "Qwen3 4B",
+                "size": 2000,
+                "installed": False,
+                "available": False,
+                "provider": "huggingface",
+            },
+        ],
+    )
+    payload = client.get(_PATH).json()
+    assert payload["diagnosed_at"].endswith("+00:00")
+    assert payload["units"] == {
+        "ram": "bytes",
+        "disk": "bytes",
+        "model_size": "bytes",
+        "sample": "seconds",
+    }
+    assert payload["effective_location"] == "local"
+    assert payload["effective_model"] == _MODEL
+    assert payload["recommended_model_name"] == "Qwen3 4B"
+
+    by_id = {item["id"]: item for item in payload["models"]}
+    assert by_id["qwen3-1.7b"]["size_bytes"] == 1000
+    assert by_id["qwen3-1.7b"]["compatible"] is True
+    assert by_id["qwen3-1.7b"]["ready_for_local"] is True
+    assert by_id["qwen3-1.7b"]["actions_local"] == ["repair", "verify", "benchmark", "rollback", "remove"]
+    assert by_id["qwen3-1.7b"]["actions_server"] == ["verify", "benchmark", "rollback", "remove"]
+    assert by_id["qwen3-1.7b"]["in_progress"] is False
+    assert by_id["qwen3-1.7b"]["cancellable"] is False
+
+    assert by_id[_MODEL]["compatible"] is False
+    assert by_id[_MODEL]["ready_for_local"] is False
+    assert by_id[_MODEL]["actions_local"] == []
+    assert by_id[_MODEL]["actions_server"] == []
+
+
+def test_workstation_cancel_aborts_install_cleanly(client, tmp_path, monkeypatch) -> None:
+    """Прерывает активную установку с HTTP 409, очищает staging и сохраняет прежнее поколение."""
+    from src.admin.document_processing.packages import manager as pkg_manager
+
+    monkeypatch.delenv("FAA_MODELS_SOURCE", raising=False)
+    monkeypatch.delenv("FAA_MODELS_PUBLIC_KEY", raising=False)
+    started, cancelled_sent = Event(), Event()
+    packages_root = tmp_path / "packages" / "huggingface" / _MODEL
+    active_version = "a" * 32
+    active_dir = packages_root / active_version / "files"
+    active_dir.mkdir(parents=True)
+    (active_dir / "marker.txt").write_text("previous-verified", encoding="utf-8")
+    (packages_root / "active").write_text(active_version, encoding="ascii")
+
+    monkeypatch.setattr(pkg_manager, "_verify_processor", lambda: None)
+    monkeypatch.setattr(
+        pkg_manager.hub_download,
+        "files",
+        lambda model: {"correction/qwen.gguf": ("https://huggingface.co/test/qwen.gguf", "b" * 64)},
+    )
+
+    def fake_download(url, digest, path, notify):
+        """Создаёт незавершённый файл в staging и ждёт отмены через API."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.with_name(path.name + ".part").write_bytes(b"partial-bytes")
+        notify(100, 1000)
+        started.set()
+        assert cancelled_sent.wait(5)
+        notify(200, 1000)
+
+    monkeypatch.setattr(pkg_manager.hub_download, "download", fake_download)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        install_future = worker.submit(client.post, _PATH, json={"action": "install", "model": _MODEL})
+        try:
+            assert started.wait(5)
+            state_during = client.get(_PATH).json()
+            entry = next(item for item in state_during["models"] if item["id"] == _MODEL)
+            assert entry["in_progress"] is True and entry["cancellable"] is True
+
+            cancel_res = client.post(f"{_PATH}/cancel", json={"model": _MODEL})
+            assert cancel_res.status_code == 200
+            assert cancel_res.json()["cancelled"] is True
+        finally:
+            cancelled_sent.set()
+        install_res = install_future.result(timeout=5)
+
+    assert install_res.status_code == 409
+    assert "отменена" in install_res.json()["detail"].lower()
+    assert client.get(f"{_PATH}/progress", params={"model": _MODEL}).json() == {}
+    assert not (packages_root / "weights").exists()
+    assert (packages_root / "active").read_text(encoding="ascii") == active_version
+    assert (active_dir / "marker.txt").read_text(encoding="utf-8") == "previous-verified"
+
+    idle_cancel = client.post(_PATH, json={"action": "cancel", "model": _MODEL})
+    assert idle_cancel.status_code == 200 and idle_cancel.json()["cancelled"] is False
+
+
+def test_workstation_cancel_signed_package_cleans_incoming_and_part(client, tmp_path, monkeypatch) -> None:
+    """Отменяет установку подписанного пакета с очисткой incoming и .part, сохраняя active."""
+    import base64
+    import hashlib
+    import json
+    import os
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    from src.admin.document_processing.packages import manager as pkg_manager
+
+    signing_key = Ed25519PrivateKey.generate()
+    pub_b64 = base64.b64encode(signing_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode("ascii")
+    source_dir = tmp_path / "signed-source"
+    source_dir.mkdir()
+
+    interpreter = "runtime/python.exe" if os.name == "nt" else "runtime/bin/python3"
+    blob_parts = [
+        (interpreter, b"py-runtime-bytes"),
+        ("processor.py", b"print('ok')"),
+        ("correction/qwen.gguf", b"gguf-model-data"),
+    ]
+    blob = b"".join(content for _, content in blob_parts)
+    blob_sha = hashlib.sha256(blob).hexdigest()
+    manifest = {
+        "schema": 1,
+        "target": pkg_manager.target(),
+        "model": _MODEL,
+        "sha256": blob_sha,
+        "files": [
+            [name, len(content), hashlib.sha256(content).hexdigest(), False]
+            for name, content in blob_parts
+        ],
+    }
+    raw_manifest = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    signature = base64.b64encode(signing_key.sign(raw_manifest)).decode("ascii")
+    (source_dir / f"{pkg_manager.target()}-{_MODEL}.json").write_bytes(
+        json.dumps({"manifest": manifest, "signature": signature}).encode()
+    )
+    (source_dir / f"{blob_sha}.bin").write_bytes(blob)
+
+    monkeypatch.setenv("FAA_MODELS_SOURCE", str(source_dir))
+    monkeypatch.setenv("FAA_MODELS_PUBLIC_KEY", pub_b64)
+
+    packages_root = tmp_path / "packages" / _MODEL
+    active_version = "f" * 32
+    active_dir = packages_root / active_version / "files"
+    active_dir.mkdir(parents=True)
+    (active_dir / "keep.txt").write_text("active-signed", encoding="utf-8")
+    (packages_root / "active").write_text(active_version, encoding="ascii")
+
+    started, cancelled_sent = Event(), Event()
+
+    def slow_benchmark(root, model, directory):
+        """Останавливает установку на контрольном прогоне до получения отмены."""
+        started.set()
+        assert cancelled_sent.wait(5)
+
+    monkeypatch.setattr(models, "run_benchmark", slow_benchmark)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        install_future = worker.submit(client.post, _PATH, json={"action": "install", "model": _MODEL})
+        try:
+            assert started.wait(5)
+            cancel_res = client.post(f"{_PATH}/cancel", json={"model": _MODEL})
+            assert cancel_res.status_code == 200 and cancel_res.json()["cancelled"] is True
+        finally:
+            cancelled_sent.set()
+        install_res = install_future.result(timeout=5)
+
+    assert install_res.status_code == 409
+    assert not (packages_root / "incoming").exists()
+    assert not (packages_root / f"{blob_sha}.part").exists()
+    assert (packages_root / "active").read_text(encoding="ascii") == active_version
+    assert (active_dir / "keep.txt").read_text(encoding="utf-8") == "active-signed"

@@ -18,6 +18,7 @@ public sealed partial class MainWindow : Window
     private bool closed;
     private CancellationTokenSource? subscription;
     private ApplicationState? snapshot;
+    private string? lastRenewalWarning;
 
     /// <summary>Подготавливает окно к запуску сервиса и принимает внедрённый транспорт для изолированных тестов.</summary>
     internal MainWindow(LocalApi? api = null)
@@ -29,17 +30,16 @@ public sealed partial class MainWindow : Window
         Width = Math.Min(1280, SystemParameters.WorkArea.Width * 0.92);
         Height = Math.Min(830, SystemParameters.WorkArea.Height * 0.9);
         StyleWindow(this);
-        healthTimer.Tick += RefreshHealth;
         Loaded += async (_, _) => await StartAsync(api);
         Closed += (_, _) =>
         {
             closed = true;
-            healthTimer.Stop();
             Authenticated = false;
             SessionId++;
-            StopRenewal();
+            lastRenewalWarning = null;
             ResetQueue();
             StopSubscription();
+            if (Api is not null) Api.ReachabilityChanged -= OnReachabilityChanged;
             Api?.Dispose();
             sidecar?.Dispose();
         };
@@ -57,7 +57,9 @@ public sealed partial class MainWindow : Window
                 api = await sidecar.ConnectAsync();
             }
             if (closed) { api.Dispose(); return; }
+            if (Api is not null) Api.ReachabilityChanged -= OnReachabilityChanged;
             Api = api;
+            Api.ReachabilityChanged += OnReachabilityChanged;
             var state = await Api.SnapshotAsync();
             if (closed) return;
             Subscribe(state);
@@ -67,6 +69,7 @@ public sealed partial class MainWindow : Window
         {
             if (closed) return;
             StopSubscription();
+            if (Api is not null) Api.ReachabilityChanged -= OnReachabilityChanged;
             Api?.Dispose();
             sidecar?.Dispose();
             sidecar = null;
@@ -107,11 +110,39 @@ public sealed partial class MainWindow : Window
             ClearSession();
             if (!state.Authenticated) Render();
         }
+        var previousRenewal = snapshot?.Renewal;
         snapshot = state;
         if (!state.Authenticated) return;
         SessionStarted();
-        certificateOk = state.MtlsVerified;
+        ApplyRenewalState(state.Renewal, previousRenewal);
         UpdateHealth();
+    }
+
+    /// <summary>Отображает предупреждения продления сертификата и обновляет открытый диалог после продления.</summary>
+    private void ApplyRenewalState(ApplicationState.RenewalInfo? renewal, ApplicationState.RenewalInfo? previous)
+    {
+        if (renewal?.Warning == "relogin_required")
+        {
+            SetWarning(T("Для продления сертификата войди снова.", "Sign in again to renew your certificate."), LogoutAsync);
+            lastRenewalWarning = renewal.Warning;
+        }
+        else if (renewal?.Warning == "renewal_failed")
+        {
+            SetWarning(T("Не удалось продлить сертификат устройства.", "Device certificate renewal failed."), ShowEnrollmentAsync);
+            lastRenewalWarning = renewal.Warning;
+        }
+        else if (lastRenewalWarning is not null)
+        {
+            SetWarning("");
+            lastRenewalWarning = null;
+        }
+
+        if (renewal?.State == "renewed"
+            && (previous?.State != "renewed" || previous?.LastSuccessAt != renewal.LastSuccessAt)
+            && CertificateRenewed is { } refresh)
+        {
+            _ = refresh();
+        }
     }
 
     /// <summary>Открывает сводку только после подтверждённого входа.</summary>
@@ -119,16 +150,10 @@ public sealed partial class MainWindow : Window
     {
         if (closed || Authenticated) return;
         history.Clear();
-        connected = null;
-        certificateOk = null;
-        nextCheck = DateTime.MinValue;
-        healthTimer.Start();
         SessionId++;
         Authenticated = true;
         section = Section.Home;
         Render();
-        RefreshHealth(null, EventArgs.Empty);
-        _ = CheckRenewalAsync();
     }
 
     /// <summary>Возвращает пользователя на экран входа после истечения сессии.</summary>
@@ -163,16 +188,25 @@ public sealed partial class MainWindow : Window
         if (expired) SetWarning(T("Сеанс истёк. Войди снова.", "Session expired. Sign in again."));
     }
 
+    /// <summary>Обновляет индикаторы доступности локального сервиса в потоке пользовательского интерфейса.</summary>
+    private void OnReachabilityChanged(bool reachable)
+    {
+        if (closed) return;
+        if (Dispatcher.CheckAccess()) UpdateHealth();
+        else _ = Dispatcher.BeginInvoke(UpdateHealth);
+    }
+
     /// <summary>Очищает историю, окна и очередь прошлого сеанса до применения нового снимка.</summary>
     private void ClearSession()
     {
         Authenticated = false;
         firstDiagnosis = null;
+        forceHomeRefresh = false;
         history.Clear();
-        healthTimer.Stop();
         SessionId++;
         foreach (var dialog in OwnedWindows.Cast<Window>().ToArray()) dialog.Close();
-        StopRenewal();
+        lastRenewalWarning = null;
+        SetWarning("");
         ResetQueue();
         ClearRequestSelection();
     }

@@ -15,15 +15,26 @@ from src.admin.client.backend.app import create_app
 HEADERS = {"X-Local-Secret": "unit-secret"}
 
 
-@pytest.mark.parametrize("url", [
-    "/ipc/ready", "/ipc/state", "/ipc/events", "/api/local/progress/unknown",
-    "/api/local/documents/registry/unknown/original",
-])
-def test_channels_require_secret(url: str) -> None:
-    """Отклоняет чтение даже до проверки аргументов и идентификатора."""
+@pytest.mark.parametrize(
+    ("method", "url", "payload"),
+    [
+        ("GET", "/ipc/ready", None),
+        ("GET", "/ipc/state", None),
+        ("GET", "/ipc/events", None),
+        ("GET", "/api/local/progress/unknown", None),
+        ("GET", "/api/local/documents/registry/unknown/original", None),
+        ("GET", "/api/local/monitoring/summary", None),
+        ("GET", "/api/local/monitoring/logs", None),
+        ("POST", "/api/local/workstation/cancel", {"model": "qwen3-1.7b"}),
+        ("POST", "/api/local/auth/mtls/probe", None),
+    ],
+)
+def test_channels_require_secret(method: str, url: str, payload: dict | None) -> None:
+    """Отклоняет запросы без секрета или с неверным X-Local-Secret до проверки аргументов."""
     with TestClient(create_app(HEADERS["X-Local-Secret"])) as client:
-        response = client.get(url, headers={"X-Local-Secret": "wrong"})
-        assert response.status_code == 403 and response.json()["code"] == "forbidden"
+        for headers in ({}, {"X-Local-Secret": "wrong"}):
+            response = client.request(method, url, headers=headers, json=payload)
+            assert response.status_code == 403 and response.json()["code"] == "forbidden"
 
 
 def test_contract_and_reset() -> None:

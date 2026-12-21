@@ -115,6 +115,21 @@
     <Compile Include="..\..\src\admin\client\backend\main.py">
       <Link>main.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\client\backend\monitoring\__init__.py">
+      <Link>Monitoring\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\monitoring\service.py">
+      <Link>Monitoring\service.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\monitoring\topology.py">
+      <Link>Monitoring\topology.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\monitoring\validation.py">
+      <Link>Monitoring\validation.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\monitoring\views.py">
+      <Link>Monitoring\views.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\__init__.py">
       <Link>Remote\__init__.py</Link>
     </Compile>
@@ -202,6 +217,9 @@
     <Compile Include="..\..\src\admin\client\backend\session\monitor.py">
       <Link>Session\monitor.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\client\backend\session\state.py">
+      <Link>Session\state.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\__init__.py">
       <Link>Workstation\__init__.py</Link>
     </Compile>
@@ -232,6 +250,7 @@
     <Folder Include="Documents\" />
     <Folder Include="Documents\Queue\" />
     <Folder Include="IPC\" />
+    <Folder Include="Monitoring\" />
     <Folder Include="Remote\" />
     <Folder Include="Security\" />
     <Folder Include="Security\Certificates\" />

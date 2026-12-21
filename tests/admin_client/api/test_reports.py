@@ -39,25 +39,55 @@ def test_mtls_probe(status: int, body: dict, error: Exception | None, expected: 
     response._content = json.dumps(body).encode()
     response._content_consumed = True
     client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
+    expected_state = "connected" if expected is True else "mtls_rejected" if expected is False else "unreachable"
     with (
         patch.object(remote, "access_token", "test-token"),
         patch.object(remote, "_authenticated_server_url", "https://login.example"),
         patch.object(remote, "server_url", "https://other.example"),
         patch.object(remote, "_get_windows_identity_status", return_value=None),
+        patch.object(remote.session, "cert", ("client.crt", "client.key")),
         patch.object(remote.session, "send", return_value=response, side_effect=error) as send,
     ):
         local = client.get("/api/local/auth/mtls/status").json()
-        assert "connected" not in local and "certificate_verified" not in local
+        assert local["connected"] is False
+        assert local["certificate_verified"] is None
+        assert local["connection_state"] == "unknown"
+        assert "connection" in local and "renewal" in local
         send.assert_not_called()
-        result = client.get("/api/local/auth/mtls/status?probe=true")
+        result = client.post("/api/local/auth/mtls/probe")
         assert result.status_code == 200
-        assert result.json() == {**local, "connected": expected is True, "certificate_verified": expected}
+        payload = result.json()
+        assert payload["connected"] is (expected is True)
+        assert payload["certificate_verified"] is expected
+        assert payload["connection_state"] == expected_state
+        assert payload["connection"]["state"] == expected_state
         send.assert_called_once()
         request = send.call_args.args[0]
         assert request.method == "GET" and request.url == "https://login.example/api/auth/mtls/status"
         assert not {"Authorization", "Cookie", "X-Local-Secret"}.intersection(request.headers)
         assert send.call_args.kwargs["allow_redirects"] is False
         assert 0 < send.call_args.kwargs["timeout"] <= 5
+
+
+def test_mtls_probe_without_certificate_reports_enrollment_required() -> None:
+    """Фиксирует enrollment_required без сетевого вызова, если mTLS-сертификат не настроен."""
+    app = create_app(IPC_SECRET)
+    remote = app.state.remote_client
+    client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
+    with (
+        patch.object(remote, "access_token", "test-token"),
+        patch.object(remote, "_authenticated_server_url", "https://login.example"),
+        patch.object(remote, "_get_windows_identity_status", return_value=None),
+        patch.object(remote.session, "cert", None),
+        patch.object(remote.session, "send") as send,
+    ):
+        result = client.post("/api/local/auth/mtls/probe")
+        assert result.status_code == 200
+        payload = result.json()
+        assert payload["connected"] is False
+        assert payload["connection_state"] == "enrollment_required"
+        assert payload["reason"] == "enrollment_required"
+        send.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -75,7 +105,13 @@ def test_dashboard_requires_bound_session(route: str, expected: str) -> None:
     url = "/api/local/" + route
     response = requests.Response()
     response.status_code = 200
-    response._content = b'{"items":[]}'
+    is_monitoring = route == "monitoring"
+    payload = (
+        {"status": "unavailable", "snapshot": None, "certificates": [], "checks": []}
+        if is_monitoring
+        else {"items": []}
+    )
+    response._content = json.dumps(payload).encode()
     response._content_consumed = True
     remote = app.state.remote_client
     with (
@@ -91,7 +127,11 @@ def test_dashboard_requires_bound_session(route: str, expected: str) -> None:
         assert client.get(url).status_code == 401
         send.assert_not_called()
         remote._authenticated_server_url = "https://login.example"
-        assert client.get(url).json() == {"items": []}
+        body = client.get(url).json()
+        if is_monitoring:
+            assert body["status"] == "unavailable" and body["snapshot"] is None
+        else:
+            assert body == {"items": []}
         send.assert_called_once()
         request = send.call_args.args[0]
         assert request.method == "GET" and request.url == "https://login.example/api/" + expected
@@ -99,7 +139,7 @@ def test_dashboard_requires_bound_session(route: str, expected: str) -> None:
         assert send.call_args.kwargs["allow_redirects"] is False
         response.status_code = 403
         response._content = b"private detail"
-        result = client.get(url)
+        result = client.get(url + ("?refresh=true" if is_monitoring else ""))
         assert result.status_code == 403 and "private detail" not in result.text
 
 
@@ -203,17 +243,19 @@ def test_mtls_probe_requires_authenticated_https() -> None:
     app = create_app(IPC_SECRET)
     remote = app.state.remote_client
     client = TestClient(app)
-    url = "/api/local/auth/mtls/status?probe=true"
+    url = "/api/local/auth/mtls/probe"
     with (
         patch.object(remote, "access_token", None),
         patch.object(remote, "_authenticated_server_url", "http://insecure.example"),
         patch.object(remote, "_get_windows_identity_status", return_value=None),
+        patch.object(remote.session, "cert", ("client.crt", "client.key")),
         patch.object(remote.session, "send") as send,
     ):
-        assert client.get(url).status_code == 403
+        assert client.post(url).status_code == 403
         client.headers["X-Local-Secret"] = IPC_SECRET
-        assert client.get(url).status_code == 401
+        assert client.post(url).status_code == 401
         remote.access_token = "test-token"
-        result = client.get(url).json()
+        result = client.post(url).json()
         assert result["connected"] is False and result["certificate_verified"] is None
+        assert result["connection_state"] == "unreachable"
         send.assert_not_called()

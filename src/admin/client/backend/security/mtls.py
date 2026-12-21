@@ -163,13 +163,28 @@ def _curl_request(
     return response
 
 
+def _has_valid_cert(cert: Any) -> bool:
+    """Проверяет, что клиентский сертификат задан непустой строкой или парой непустых путей."""
+    if isinstance(cert, str):
+        return bool(cert.strip())
+    if isinstance(cert, (tuple, list)):
+        return len(cert) == 2 and all(isinstance(part, str) and bool(part.strip()) for part in cert)
+    return False
+
+
 class WindowsMtlsSession(requests.Session):
     """Сохраняет вход через PEM для профиля, где ещё отсутствует удостоверение Windows."""
 
-    def __init__(self, identity_provider: Callable[[], WindowsIdentity | None] = get_active_windows_identity) -> None:
+    def __init__(
+        self,
+        identity_provider: Callable[[], WindowsIdentity | None] = get_active_windows_identity,
+        *,
+        require_mtls: bool = True,
+    ) -> None:
         """Привязывает выбор сертификата к состоянию профиля или текущей операции."""
         super().__init__()
         self._identity_provider = identity_provider
+        self._require_mtls = require_mtls
 
     def send(self, request: PreparedRequest, **kwargs: Any) -> Response:
         """Передаёт активное удостоверение нативному транспорту, обрабатывает ошибки как requests."""
@@ -178,6 +193,15 @@ class WindowsMtlsSession(requests.Session):
         except EnrollmentError as exc:
             raise SSLError(str(exc)) from exc
         if identity is None:
+            origin = urlsplit(request.url or "")
+            if origin.scheme != "https" or not origin.hostname or origin.username is not None or origin.fragment:
+                raise InvalidURL("Подключение mTLS требует HTTPS-адрес без учётных данных и фрагмента.")
+            effective_verify = kwargs["verify"] if "verify" in kwargs else self.verify
+            if not effective_verify:
+                raise SSLError("Проверка TLS-сертификата сервера не может быть отключена.")
+            effective_cert = kwargs["cert"] if "cert" in kwargs else self.cert
+            if self._require_mtls and not _has_valid_cert(effective_cert):
+                raise SSLError("Клиентский сертификат mTLS не настроен.")
             return super().send(request, **kwargs)
         response = _curl_request(request, identity, kwargs.get("timeout"))
         response.connection = self

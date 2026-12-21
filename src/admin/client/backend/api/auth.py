@@ -1,5 +1,7 @@
 """Управляет входом, привязкой 2FA и диагностикой mTLS."""
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -55,12 +57,15 @@ def local_auth_status(client: Client) -> dict:
 
 
 @router.post("/api/local/auth/logout")
-def local_auth_logout(request: Request, client: Client) -> dict:
-    """Аннулирует текущую сессию администратора."""
+async def local_auth_logout(request: Request, client: Client) -> dict:
+    """Аннулирует текущую сессию администратора и сбрасывает кэш мониторинга."""
     try:
-        client.logout(expected_generation=request.state.generation)
+        await asyncio.to_thread(client.logout, expected_generation=request.state.generation)
     except SessionExpiredError as exc:
         handle_remote_error(exc)
+    monitoring = getattr(request.app.state, "monitoring", None)
+    if monitoring is not None:
+        monitoring.invalidate()
     return {"status": "ok"}
 
 
@@ -80,13 +85,20 @@ def local_auth_2fa_pair(client: Client, req: Pair2FARequest) -> dict:
 
 
 @router.get("/api/local/auth/mtls/status")
-def local_get_mtls_status(request: Request, client: Client, probe: bool = False) -> dict[str, object]:
-    """Возвращает локальный статус mTLS и по запросу проверяет соединение с сервером текущей сессии."""
-    if not probe:
-        return client.get_mtls_status()
+async def local_get_mtls_status(request: Request, client: Client) -> dict[str, object]:
+    """Возвращает локальный статус mTLS и кэшированное состояние подключения без сетевого запроса."""
+    base_status = await asyncio.to_thread(client.get_mtls_status)
+    return request.app.state.monitor.mtls_status(client, base_status=base_status)
+
+
+@router.post("/api/local/auth/mtls/probe")
+async def local_probe_mtls(request: Request, client: Client) -> dict[str, object]:
+    """Запускает или коалесцирует проверку подключения mTLS для активной сессии."""
+    if not client.is_authenticated():
+        raise HTTPException(status_code=401, detail="Session expired")
     try:
-        verified = client.probe_mtls()
-        request.state.probe = verified
+        await request.app.state.monitor.trigger_probe()
     except SessionExpiredError as exc:
         raise HTTPException(status_code=401, detail="Session expired") from exc
-    return {**client.get_mtls_status(), "connected": verified is True, "certificate_verified": verified}
+    base_status = await asyncio.to_thread(client.get_mtls_status)
+    return request.app.state.monitor.mtls_status(client, base_status=base_status)

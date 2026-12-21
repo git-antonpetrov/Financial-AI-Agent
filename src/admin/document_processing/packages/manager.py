@@ -28,6 +28,10 @@ _CHUNK = 1 << 20
 _COMMON_WEIGHTS_SIZE = 520 << 20
 
 
+class TransferCancelledError(Exception):
+    """Сообщает об отмене установки или загрузки пакета модели до активации."""
+
+
 def target() -> str:
     """Возвращает идентификатор платформы пакета."""
     system = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}.get(platform.system(), "unknown")
@@ -227,6 +231,12 @@ class PackageManager:
         self.key = os.environ.get("FAA_MODELS_PUBLIC_KEY", "")
         self.direct = _direct()
         self.progress: Callable[[str, int, int], None] | None = None
+        self.cancel_check: Callable[[], bool] | None = None
+
+    def _check_cancelled(self) -> None:
+        """Прерывает загрузку или распаковку при запрошенной отмене."""
+        if self.cancel_check is not None and self.cancel_check():
+            raise TransferCancelledError("Установка модели отменена.")
 
     def _folder(self, model: str) -> Path:
         if model not in QWEN_MODELS:
@@ -280,6 +290,7 @@ class PackageManager:
         def copy(stream, start):
             with path.open("ab" if start else "wb") as out:
                 for chunk in stream:
+                    self._check_cancelled()
                     if out.tell() + len(chunk) > limit:
                         raise ValueError("Превышен размер пакета")
                     out.write(chunk)
@@ -372,18 +383,26 @@ class PackageManager:
             if not self.source or not self.key:
                 raise ValueError("Не заданы источник или открытый ключ пакетов")
             header = folder / "incoming"
-            self._download(f"{target()}-{model}.json", header, _MAX_MANIFEST)
-            raw = header.read_bytes()
-            manifest = _validate(raw, self.key, model)
-            digest = manifest["sha256"]
-            part = folder / f"{digest}.part"
-            size = manifest["size"]
-            _plain(part)
-            offset = part.stat().st_size if part.exists() else 0
-            if shutil.disk_usage(folder).free < size * 2 - offset:
-                raise ValueError("Недостаточно места для установки модели")
-            if offset < size:
-                self._download(digest + ".bin", part, size, offset)
+            part: Path | None = None
+            try:
+                self._check_cancelled()
+                self._download(f"{target()}-{model}.json", header, _MAX_MANIFEST)
+                raw = header.read_bytes()
+                manifest = _validate(raw, self.key, model)
+                digest = manifest["sha256"]
+                part = folder / f"{digest}.part"
+                size = manifest["size"]
+                _plain(part)
+                offset = part.stat().st_size if part.exists() else 0
+                if shutil.disk_usage(folder).free < size * 2 - offset:
+                    raise ValueError("Недостаточно места для установки модели")
+                if offset < size:
+                    self._download(digest + ".bin", part, size, offset)
+            except TransferCancelledError:
+                header.unlink(missing_ok=True)
+                if part is not None:
+                    part.unlink(missing_ok=True)
+                raise
             if part.stat().st_size < size:
                 raise ValueError("Загрузка прервана, повтори установку")
             with part.open("rb") as data:
@@ -405,6 +424,7 @@ class PackageManager:
                         h = sha256()
                         with dest.open("xb") as out:
                             while length:
+                                self._check_cancelled()
                                 chunk = data.read(min(length, _CHUNK))
                                 if not chunk:
                                     raise ValueError("Неполный файл")
@@ -418,11 +438,19 @@ class PackageManager:
                 self._check(folder, version)
                 if check:
                     check(directory)
+                    self._check_cancelled()
                     self._check(folder, version)
+                self._check_cancelled()
                 _publish(folder / "active", "\n".join([version, *versions[:1]]).encode())
+            except TransferCancelledError:
+                shutil.rmtree(base, ignore_errors=True)
+                header.unlink(missing_ok=True)
+                part.unlink(missing_ok=True)
+                raise
             except BaseException:
                 shutil.rmtree(base, ignore_errors=True)
                 raise
+            header.unlink(missing_ok=True)
             part.unlink(missing_ok=True)
             for old in versions[1:]:
                 shutil.rmtree(folder / old, ignore_errors=True)
@@ -443,26 +471,34 @@ class PackageManager:
         required = QWEN_MODELS[model][1] + _COMMON_WEIGHTS_SIZE
         if shutil.disk_usage(staging).free + existing < required:
             raise ValueError("Недостаточно места для установки модели")
-        for name, (url, digest) in files.items():
-            path = staging / name
-            for parent in path.relative_to(staging).parents:
-                _plain(staging / parent)
-            _plain(path)
-            _plain(path.with_name(path.name + ".part"))
-            if not path.exists():
-                self._reuse(name, digest, path)
+        try:
+            for name, (url, digest) in files.items():
+                self._check_cancelled()
+                path = staging / name
+                for parent in path.relative_to(staging).parents:
+                    _plain(staging / parent)
+                _plain(path)
+                _plain(path.with_name(path.name + ".part"))
+                if not path.exists():
+                    self._reuse(name, digest, path)
 
-            def notify(done: int, total: int, label: str = name) -> None:
-                if self.progress:
-                    self.progress(label, done, total)
+                def notify(done: int, total: int, label: str = name) -> None:
+                    self._check_cancelled()
+                    if self.progress:
+                        self.progress(label, done, total)
 
-            hub_download.download(url, digest, path, notify)
-        expected = {name: digest for name, (_, digest) in files.items()}
-        _verify_tree(staging, expected)
-        if check:
-            check(staging)
-            _verify_processor()
+                hub_download.download(url, digest, path, notify)
+            self._check_cancelled()
+            expected = {name: digest for name, (_, digest) in files.items()}
             _verify_tree(staging, expected)
+            if check:
+                check(staging)
+                self._check_cancelled()
+                _verify_processor()
+                _verify_tree(staging, expected)
+        except TransferCancelledError:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         version = uuid4().hex
         base = folder / version
         pending = folder / "pending"

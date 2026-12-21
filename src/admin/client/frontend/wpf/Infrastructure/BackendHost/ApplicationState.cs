@@ -15,24 +15,61 @@ internal sealed record ApplicationState(
     bool? MtlsVerified,
     string? Reason,
     string[]? Actions,
-    ApplicationState.Job[]? Jobs)
+    ApplicationState.Job[]? Jobs,
+    ApplicationState.ConnectionInfo? Connection = null,
+    ApplicationState.RenewalInfo? Renewal = null)
 {
     /// <summary>Сохраняет неизвестное состояние задания без подмены его успешным результатом.</summary>
     internal sealed record Job([property: JsonRequired] string JobId, [property: JsonRequired] string Status);
 
+    /// <summary>Описывает состояние mTLS-подключения, рассчитанное локальным сервисом.</summary>
+    internal sealed record ConnectionInfo(
+        [property: JsonRequired] string State,
+        bool Checking = false,
+        bool Stale = false,
+        string? Reason = null,
+        DateTimeOffset? LastSuccessAt = null,
+        DateTimeOffset? LastAttemptAt = null,
+        double? NextCheckInSeconds = null,
+        int ConsecutiveFailures = 0);
+
+    /// <summary>Описывает состояние автоматического и ручного продления сертификата устройства.</summary>
+    internal sealed record RenewalInfo(
+        [property: JsonRequired] string State,
+        bool InProgress = false,
+        DateTimeOffset? LastAttemptAt = null,
+        DateTimeOffset? LastSuccessAt = null,
+        double? NextCheckInSeconds = null,
+        int ConsecutiveFailures = 0,
+        string? Warning = null);
+
     private static readonly JsonSerializerOptions Options = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
-    /// <summary>Отклоняет повреждённый курсор и время без указания UTC.</summary>
+    /// <summary>Отклоняет повреждённый курсор, время без указания UTC и пустой статус блоков состояния.</summary>
     internal static ApplicationState Parse(JsonElement data)
     {
         var state = data.Deserialize<ApplicationState>(Options) ?? throw new JsonException();
         if (string.IsNullOrWhiteSpace(state.InstanceId) || string.IsNullOrWhiteSpace(state.SessionId)
             || state.Sequence < 0 || state.UpdatedAt.Offset != TimeSpan.Zero
             || data.GetProperty("updated_at").GetString() is not { } timestamp
-            || !(timestamp.EndsWith('Z') || timestamp.EndsWith("+00:00", StringComparison.Ordinal)))
+            || !(timestamp.EndsWith('Z') || timestamp.EndsWith("+00:00", StringComparison.Ordinal))
+            || state.Connection is { } connection && string.IsNullOrWhiteSpace(connection.State)
+            || state.Renewal is { } renewal && string.IsNullOrWhiteSpace(renewal.State))
             throw new JsonException();
         return state;
     }
+
+    /// <summary>Читает необязательный блок состояния подключения из отдельного ответа IPC.</summary>
+    internal static ConnectionInfo? ParseConnection(JsonElement data) =>
+        data.ValueKind == JsonValueKind.Object && data.TryGetProperty("connection", out var field)
+        && field.ValueKind == JsonValueKind.Object
+            ? field.Deserialize<ConnectionInfo>(Options) : null;
+
+    /// <summary>Читает необязательный блок состояния продления сертификата из отдельного ответа IPC.</summary>
+    internal static RenewalInfo? ParseRenewal(JsonElement data) =>
+        data.ValueKind == JsonValueKind.Object && data.TryGetProperty("renewal", out var field)
+        && field.ValueKind == JsonValueKind.Object
+            ? field.Deserialize<RenewalInfo>(Options) : null;
 }
 
 /// <summary>Обозначает несовместимые компоненты установочного комплекта.</summary>
@@ -105,6 +142,8 @@ internal sealed partial class LocalApi
                 or ApiException or JsonException or InvalidOperationException or KeyNotFoundException)
             {
                 if (stop.IsCancellationRequested) return;
+                if (!running() || error is IOException or HttpRequestException or OperationCanceledException)
+                    SetReachable(false);
             }
             reload = true;
         }

@@ -1,67 +1,15 @@
 using Microsoft.Win32;
 using System.Globalization;
 using System.IO;
-using System.Windows.Threading;
 
 namespace FinancialAdmin;
 
-/// <summary>Управляет запросами Windows и продлением действующего сертификата через sidecar.</summary>
+/// <summary>Управляет запросами Windows и ручным продлением действующего сертификата через sidecar.</summary>
 public sealed partial class MainWindow
 {
     private const string EnrollmentRoute = "/api/local/security/enrollment";
     private const int MaxCertificateBytes = 32 * 1024;
-    private readonly DispatcherTimer _renewal = new();
-    private int _retryMinutes = 1;
-    private Task<string>? _renewalInProgress;
     private event Func<Task>? CertificateRenewed;
-
-    /// <summary>Снимает отложенную проверку и разрывает связь с завершённой сессией.</summary>
-    private void StopRenewal()
-    {
-        _renewal.Stop();
-        _renewal.Tick -= OnRenewalTick;
-        _renewalInProgress = null;
-        _retryMinutes = 1;
-        SetWarning("");
-    }
-
-    /// <summary>Запускает очередную проверку, следующую назначает после ответа.</summary>
-    private async void OnRenewalTick(object? sender, EventArgs args) => await CheckRenewalAsync();
-
-    /// <summary>Объединяет автоматическую проверку и ручное продление в один запрос.</summary>
-    private async Task<string> CheckRenewalAsync()
-    {
-        if (!Authenticated) return "sign_in";
-        if (_renewalInProgress is not null) return await _renewalInProgress;
-        _renewal.Stop();
-        _renewal.Tick -= OnRenewalTick;
-        int session = SessionId;
-        _renewalInProgress = RenewAsync();
-        string outcome = await _renewalInProgress;
-        if (session != SessionId || !Authenticated) return "sign_in";
-        _renewalInProgress = null;
-        if (outcome == "sign_in")
-        {
-            SetWarning(T("Для продления сертификата войди снова.", "Sign in again to renew your certificate."), LogoutAsync);
-            return outcome;
-        }
-        if (outcome == "failed")
-        {
-            SetWarning(T("Не удалось продлить сертификат устройства.", "Device certificate renewal failed."), ShowEnrollmentAsync);
-            _renewal.Interval = TimeSpan.FromMinutes(_retryMinutes);
-            _retryMinutes = Math.Min(_retryMinutes * 2, 60);
-        }
-        else
-        {
-            SetWarning("");
-            _renewal.Interval = TimeSpan.FromHours(1);
-            _retryMinutes = 1;
-        }
-        _renewal.Tick += OnRenewalTick;
-        _renewal.Start();
-        if (outcome == "renewed" && CertificateRenewed is { } refresh) await refresh();
-        return outcome;
-    }
 
     /// <summary>Различает истечение сессии и временный отказ обновления сертификата.</summary>
     private async Task<string> RenewAsync()
@@ -196,11 +144,21 @@ public sealed partial class MainWindow
             return RefreshAsync();
         }
 
-        /// <summary>Показывает результат ручного продления даже при истёкшей сессии.</summary>
+        /// <summary>Отправляет ручной запрос продления напрямую и обновляет форму по результату.</summary>
         async Task ManualRenewalAsync()
         {
-            string result = await CheckRenewalAsync();
-            if (result == "not_due") await RefreshAsync();
+            string result = await RenewAsync();
+            if (result == "renewed")
+            {
+                renewed = true;
+                await RefreshAsync();
+                return;
+            }
+            if (result == "not_due")
+            {
+                await RefreshAsync();
+                return;
+            }
             if (result is "sign_in" or "failed")
             {
                 notice.Visibility = Visibility.Visible;

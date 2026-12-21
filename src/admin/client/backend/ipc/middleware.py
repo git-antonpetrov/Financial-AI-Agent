@@ -26,8 +26,6 @@ async def ipc_security_guard(request: Request, call_next: RequestResponseEndpoin
     request.state.generation = monitor.generation
     response = await call_next(request)
     monitor.snapshot()
-    if hasattr(request.state, "probe"):
-        monitor.probe(session_id, request.state.probe)
     if response.status_code < 300 and request.method == "POST" and request.url.path == "/api/local/workstation":
         request.app.state.jobs.scheduler.wake()
         monitor.publish("workstation")

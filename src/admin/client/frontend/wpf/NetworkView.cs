@@ -15,15 +15,14 @@ public sealed partial class MainWindow
         public bool ObservedOnly { get; set; }
     }
 
-    /// <summary>Показывает одну карту со связями, состоянием и отдельной расшифровкой стрелок.</summary>
-    private FrameworkElement NetworkView(Report report, MapViewState state)
+    /// <summary>Показывает карту со связями, состоянием и отдельной расшифровкой стрелок.</summary>
+    private FrameworkElement NetworkView(MapTopology map, MapViewState state)
     {
-        if (report.Snapshot is not { } data) return new Border();
-        var map = BuildMap(data, ReadNetworkCatalog(report.NetworkCatalog));
+        if (!map.Available) return new Border();
         if (map.Zones.Length == 0) return LabelText(T("Нет сетей и контейнеров", "No Docker networks or containers"), 14, "Muted");
 
         var panel = Stack();
-        var canvas = DrawNetworkMap(map, data.Enclave?.Mode == "gramine-direct");
+        var canvas = DrawNetworkMap(map);
         var viewport = new ScrollViewer
         {
             Content = canvas,
@@ -56,11 +55,11 @@ public sealed partial class MainWindow
                 Badge(T("━━  TCP вне схемы", "━━  TCP not in documentation"), "Error"))
             : Row(Badge(T("━━  TCP замечено", "━━  TCP observed"), "Accent"),
                 Badge(T("Справочник недоступен", "Catalog unavailable"))));
-        if (data.TcpStatus == "unavailable")
+        if (map.TcpStatus == "unavailable")
             panel.Children.Add(LabelText(T("Наблюдение TCP недоступно", "TCP observation unavailable"), 14, "Muted"));
-        else if (data.TcpStatus == "partial" || data.Links.Any(link => link.SourceNetwork == null || link.TargetNetwork == null))
+        else if (map.PartialTcp)
             panel.Children.Add(LabelText(T("Получены неполные данные TCP", "Partial TCP coverage"), 14, "Muted"));
-        else if (map.Routes.All(route => route.Observed == 0))
+        else if (!map.HasObservedLinks)
             panel.Children.Add(LabelText(T("В этом замере внутренних связей не обнаружено", "No internal links observed"), 14, "Muted"));
 
         viewport.Margin = new Thickness(0, 24, 0, 0);
@@ -184,9 +183,13 @@ public sealed partial class MainWindow
         return button;
     }
 
-    /// <summary>Отделяет увиденный TCP от справочных и неизвестных маршрутов.</summary>
-    private static string RouteTone(MapRoute route) =>
-        route.Observed == 0 ? "Muted" : route.Reference is null && route.CatalogAvailable ? "Error" : "Accent";
+    /// <summary>Переводит вычисленный тон маршрута в цвет палитры с учётом наличия справочника.</summary>
+    private static string RouteTone(MapRoute route, bool catalogAvailable) => route.Tone switch
+    {
+        "documented_only" => "Muted",
+        "observed_unexpected" when catalogAvailable => "Error",
+        _ => "Accent"
+    };
 
     /// <summary>Указывает наблюдение и защиту как два разных утверждения.</summary>
     private string RouteDetail(MapRoute route)
@@ -194,9 +197,9 @@ public sealed partial class MainWindow
         var port = route.Port is int number ? $" :{number}" : "";
         string basis = route.Observed > 0 ? T($"TCP замечено: {route.Observed}", $"TCP observed: {route.Observed}")
             : T("Только документация", "Documentation only");
-        string security = route.Reference is { } reference
-            ? reference.Protocol + " · " + T(reference.Ru, reference.En) + " (" + T("по документации", "documented") + ")"
+        string security = route.Documented && route.Protocol is not null
+            ? route.Protocol + " · " + T(route.Ru ?? "", route.En ?? "") + " (" + T("по документации", "documented") + ")"
             : T("Протокол и защита не подтверждены", "Protocol and protection unconfirmed");
-        return $"{route.From.Info.Container} → {route.To.Info.Container}{port}  |  {basis}  |  {security}";
+        return $"{route.FromContainer} → {route.ToContainer}{port}  |  {basis}  |  {security}";
     }
 }

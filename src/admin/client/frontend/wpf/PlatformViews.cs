@@ -10,27 +10,28 @@ public sealed partial class MainWindow
         return entries.Length == 0 ? LabelText(T("Нет записей", "No records"), 14, "Muted") : Stack(entries);
     }
 
-    /// <summary>Учитывает штатное завершение однократного выпуска сертификатов.</summary>
-    private static bool ServiceFault(ContainerInfo service) =>
-        service.Health == "unhealthy" || service.State != "running"
-        && service is not { Service: "root-ca", State: "exited", ExitCode: 0 };
+    /// <summary>Оформляет вычисленный статус контейнера, включая код завершения.</summary>
+    private static Border StateBadge(string state, string health, int? exitCode, bool fault, string? statusKind = null)
+    {
+        var color = statusKind switch
+        {
+            "fault" => "Error",
+            "healthy" => "Accent",
+            "neutral" => "Muted",
+            _ => fault ? "Error" : state == "running" && health == "healthy" ? "Accent" : "Muted"
+        };
+        string label = state == "exited" && exitCode is int code ? $"exited ({code})" : state;
+        return Badge(health == "none" ? label : $"{label}  ·  {health}", color);
+    }
 
     /// <summary>Указывает состояние контейнера, включая отсутствие проверки готовности.</summary>
-    private static Border StateBadge(ContainerInfo service)
-    {
-        var color = ServiceFault(service) ? "Error"
-            : service.State == "running" && service.Health == "healthy" ? "Accent" : "Muted";
-        string state = service.State == "exited" && service.ExitCode is int code ? $"exited ({code})" : service.State;
-        return Badge(service.Health == "none" ? state : $"{state}  ·  {service.Health}", color);
-    }
+    private static Border StateBadge(ContainerInfo service) =>
+        StateBadge(service.State, service.Health, service.ExitCode, service.Fault, service.StatusKind);
 
     /// <summary>Показывает все экземпляры, включая завершившиеся однократные задачи.</summary>
-    private FrameworkElement ServicesView(Snapshot data)
-    {
-        var running = data.Services.Count(s => s.State == "running");
-        return Stack(LabelText(T($"В работе   {running} / {data.Services.Length}", $"Running   {running} / {data.Services.Length}"), 17),
-            ReportRows(data.Services.OrderBy(s => s.Service).Select(ServiceCard)));
-    }
+    private FrameworkElement ServicesView(ServicesReport data) => Stack(
+        LabelText(T($"В работе   {data.RunningCount} / {data.TotalCount}", $"Running   {data.RunningCount} / {data.TotalCount}"), 17),
+        ReportRows(data.Items.Select(ServiceCard)));
 
     /// <summary>Сопоставляет имя службы, контейнер, подсети и счётчик перезапусков.</summary>
     private Border ServiceCard(ContainerInfo service)
@@ -46,21 +47,22 @@ public sealed partial class MainWindow
             LabelText(networks, 13)));
     }
 
-    /// <summary>Показывает последние события с независимыми фильтрами по уровню и службе.</summary>
-    private FrameworkElement LogsView(Snapshot snapshot, string? service, string? level, Action<string?, string?> select)
+    /// <summary>Показывает отфильтрованные локальным сервисом события с переключателями фильтров.</summary>
+    private FrameworkElement LogsView(LogsReport data, Action<string?, string?> select)
     {
-        var missing = snapshot.Services.Where(s => !s.LogsAvailable).Select(s => s.Service).ToArray();
-        var services = snapshot.Services.Select(s => s.Service).Append(service).OfType<string>().Distinct().Order();
-        var filters = new List<UIElement> { Filter(T("Все контейнеры", "All containers"), service == null, () => select(null, level)) };
-        filters.AddRange(services.Select(name => Filter(name, name == service, () => select(name, level))));
+        var filters = new List<UIElement>
+        {
+            Filter(T("Все контейнеры", "All containers"), data.ServiceFilter == null, () => select(null, data.LevelFilter))
+        };
+        filters.AddRange(data.AvailableServices.Select(name =>
+            Filter(name, name == data.ServiceFilter, () => select(name, data.LevelFilter))));
         var severity = new[] { null, "info", "warning", "error" }
-            .Select(s => Filter(s ?? T("Все уровни", "All levels"), s == level, () => select(service, s)));
-        var rows = snapshot.Events.Where(x => (service == null || x.Service == service) && (level == null || x.Level == level))
-            .OrderByDescending(x => DateTimeOffset.TryParse(x.At, out var at) ? at : DateTimeOffset.MinValue);
+            .Select(s => Filter(s ?? T("Все уровни", "All levels"), s == data.LevelFilter, () => select(data.ServiceFilter, s)));
         var panel = Stack(Row(filters.ToArray()), Row(severity.ToArray()));
-        if (missing.Length > 0) panel.Children.Add(LabelText(T("Логи недоступны   ", "Logs unavailable   ")
-            + string.Join(", ", missing), 13, "Error"));
-        return Stack(panel, Card(ReportRows(rows.Select(EventRow))));
+        if (data.LogsUnavailableServices.Length > 0)
+            panel.Children.Add(LabelText(T("Логи недоступны   ", "Logs unavailable   ")
+                + string.Join(", ", data.LogsUnavailableServices), 13, "Error"));
+        return Stack(panel, Card(ReportRows(data.Items.Select(EventRow))));
     }
 
     /// <summary>Оформляет выбранный фильтр и сохраняет навигацию с клавиатуры.</summary>
@@ -87,12 +89,12 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Отображает результаты только для проверочных соединений с их собственным временем.</summary>
-    private FrameworkElement Probes(Report report) => Stack(
+    private FrameworkElement Probes(ChecksReport report) => Stack(
         LabelText(T("Проверки из административного API", "Admin API probes"), 18),
         LabelText(T("Каждый результат относится только к проверенному соединению API.",
             "Each result applies only to the API connection tested."), 13, "Muted"),
         Card(ReportRows(report.Checks.Select(check => DashboardRow(Stack(
-            LabelText(check.Name == "RAG" ? T("RAG · доступ к каталогу", "RAG · catalog access") : check.Name),
+            LabelText(check.IsRag || check.Name == "RAG" ? T("RAG · доступ к каталогу", "RAG · catalog access") : check.Name),
             LabelText(check.CheckedAt == null ? "—" : DashboardDate(check.CheckedAt), 13, "Muted")),
             Row(LabelText(check.LatencyMs is double ms ? $"{ms:0.#} " + T("мс", "ms") : "—", 13, "Muted"),
                 check.Status switch
@@ -103,7 +105,7 @@ public sealed partial class MainWindow
                 }))))));
 
     /// <summary>Отделяет проверку срока действия сертификата от подтверждения соединения.</summary>
-    private FrameworkElement ChecksView(Report report) => Stack(
+    private FrameworkElement ChecksView(ChecksReport report) => Stack(
         Probes(report),
         LabelText(T("Сертификаты", "Certificates"), 18),
         LabelText(T("Отметка срока не подтверждает цепочку доверия. Предупреждение появляется за 15 дней до окончания.",
@@ -128,17 +130,16 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Разделяет режим запуска, ограничения Docker и события рантайма.</summary>
-    private FrameworkElement EnclaveView(Report report)
+    private FrameworkElement EnclaveView(EnclaveReport report)
     {
-        if (report.Snapshot is not { } data) return LabelText(T("Нет данных об изоляции", "Isolation data unavailable"));
-        var runtimes = data.Services.Where(s => s.Service == "agent-runtime").ToArray();
-        var flags = data.Enclave;
+        if (!report.Available) return LabelText(T("Нет данных об изоляции", "Isolation data unavailable"));
+        var flags = report.Isolation;
         var items = new List<UIElement>();
-        items.AddRange(runtimes.Select(ServiceCard));
+        items.AddRange(report.Runtimes.Select(ServiceCard));
         if (flags == null) items.Add(Card(LabelText(T("Нет данных об изоляции", "Isolation data unavailable"), 15, "Muted")));
         else items.Add(Card(Stack(
             DashboardRow(LabelText(T("Режим процесса", "Process mode"), 16, bold: true),
-                Badge(flags.Mode == "gramine-direct" ? "Gramine Direct" : T("Не подтверждён", "Unconfirmed"), "Text")),
+                Badge(report.Active ? "Gramine Direct" : T("Не подтверждён", "Unconfirmed"), "Text")),
             new Border { Margin = new Thickness(0, 14, 0, 2),
                 Child = LabelText(T("Параметры контейнера по данным Docker", "Container settings reported by Docker"), 15, bold: true) },
             Flag(T("Файловая система только для чтения", "Read-only filesystem"), flags.ReadOnly),
@@ -160,8 +161,8 @@ public sealed partial class MainWindow
         }
         items.Add(Card(Stack(manifest.ToArray())));
         items.Add(LabelText(T("Последние события по ключевым словам", "Recent events by keyword"), 18));
-        items.Add(Card(runtimes.Length > 0 && runtimes.All(s => s.LogsAvailable)
-            ? ReportRows(data.Events.Where(e => e.Service == "agent-runtime").OrderByDescending(e => DateTimeOffset.TryParse(e.At, out var at) ? at : DateTimeOffset.MinValue).Take(10).Select(EventRow))
+        items.Add(Card(report.LogsAvailable
+            ? ReportRows(report.Events.Select(EventRow))
             : LabelText(T("Логи недоступны", "Logs unavailable"), 14, "Muted")));
         return Stack(items.ToArray());
 

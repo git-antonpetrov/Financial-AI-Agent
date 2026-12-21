@@ -12,6 +12,7 @@ from .api.errors import ipc_error
 from .api import agent_requests, audit, auth, documents, enrollment, monitoring, ipc, uploads, workstation
 from .documents.jobs import DocumentJobs
 from .ipc.middleware import ipc_security_guard
+from .monitoring.service import MonitoringService
 from .remote.session import RemoteAdminClient
 from .session.monitor import SessionMonitor
 from .workstation.models import ModelTransfers
@@ -19,12 +20,13 @@ from .workstation.models import ModelTransfers
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Запускает обслуживание заданий и закрывает сетевую сессию при остановке."""
+    """Запускает обслуживание заданий, фоновый мониторинг и освобождает ресурсы при остановке."""
     await app.state.jobs.start()
+    await app.state.monitor.start()
     try:
         yield
     finally:
-        app.state.monitor.close()
+        await app.state.monitor.aclose()
         await app.state.jobs.close()
         app.state.remote_client.session.close()
 
@@ -37,7 +39,12 @@ def create_app(secret: str, remote_client: RemoteAdminClient | None = None) -> F
     app.state.ipc_secret = secret
     app.state.remote_client = remote_client if remote_client is not None else RemoteAdminClient()
     app.state.jobs = DocumentJobs(app.state.remote_client)
-    app.state.monitor = SessionMonitor(app.state.remote_client, app.state.jobs)
+    app.state.monitoring = MonitoringService(app.state.remote_client)
+    app.state.monitor = SessionMonitor(
+        app.state.remote_client,
+        app.state.jobs,
+        on_session_change=app.state.monitoring.invalidate,
+    )
     app.state.transfers = ModelTransfers()
     app.middleware("http")(ipc_security_guard)
     for module in (agent_requests, audit, auth, documents, enrollment, monitoring, ipc, uploads, workstation):

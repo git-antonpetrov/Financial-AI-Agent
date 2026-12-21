@@ -73,6 +73,12 @@
     <Compile Include="..\..\tests\admin_client\ipc\test_wpf.py">
       <Link>Admin Client\IPC\test_wpf.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_client\monitoring\__init__.py">
+      <Link>Admin Client\Monitoring\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\tests\admin_client\monitoring\test_monitoring.py">
+      <Link>Admin Client\Monitoring\test_monitoring.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_client\remote\__init__.py">
       <Link>Admin Client\Remote\__init__.py</Link>
     </Compile>
@@ -93,6 +99,12 @@
     </Compile>
     <Compile Include="..\..\tests\admin_client\security\test_windows_store.py">
       <Link>Admin Client\Security\test_windows_store.py</Link>
+    </Compile>
+    <Compile Include="..\..\tests\admin_client\session\__init__.py">
+      <Link>Admin Client\Session\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\tests\admin_client\session\test_monitor.py">
+      <Link>Admin Client\Session\test_monitor.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\test_persisted_formats.py">
       <Link>Admin Client\test_persisted_formats.py</Link>
@@ -508,8 +520,10 @@
     <Folder Include="Admin Client\API\" />
     <Folder Include="Admin Client\Documents\" />
     <Folder Include="Admin Client\IPC\" />
+    <Folder Include="Admin Client\Monitoring\" />
     <Folder Include="Admin Client\Remote\" />
     <Folder Include="Admin Client\Security\" />
+    <Folder Include="Admin Client\Session\" />
     <Folder Include="Admin Client\Workstation\" />
     <Folder Include="Admin Server\" />
     <Folder Include="Agent Runtime\" />

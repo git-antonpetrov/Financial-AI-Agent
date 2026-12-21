@@ -260,3 +260,115 @@ def test_windows_signer_binds_public_certificate_to_rag_header(
     headers = signer.create_rag_request_headers(b"{}", nonce="test-nonce", timestamp=100)
     assert headers["X-Signature"] == "TEST_SIGNATURE"
     assert base64.b64decode(headers["X-Cert"], validate=True) == cert.public_bytes(serialization.Encoding.DER)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://admin.example.test/api/auth/mtls/status",
+        "https://user:pass@admin.example.test/api/auth/mtls/status",
+        "https://admin.example.test/api/auth/mtls/status#fragment",
+        "https:///api/auth/mtls/status",
+    ],
+)
+def test_windows_mtls_session_rejects_invalid_url_without_identity(url: str) -> None:
+    """Отклоняет открытый HTTP, учётные данные и фрагмент в URL при отсутствии удостоверения Windows."""
+    request = requests.PreparedRequest()
+    request.method = "GET"
+    request.url = url
+    with mtls.WindowsMtlsSession(lambda: None) as session:
+        session.cert = ("client.crt", "client.key")
+        with pytest.raises(requests.exceptions.InvalidURL):
+            session.send(request)
+
+
+def test_windows_mtls_session_rejects_missing_cert_when_mtls_required() -> None:
+    """Отклоняет запрос без удостоверения Windows и без PEM-пары mTLS."""
+    request = requests.Request("GET", "https://admin.example.test/api/auth/mtls/status").prepare()
+    with mtls.WindowsMtlsSession(lambda: None) as session:
+        with pytest.raises(requests.exceptions.SSLError, match="Клиентский сертификат mTLS не настроен"):
+            session.send(request)
+
+
+def test_windows_mtls_session_rejects_disabled_tls_verify() -> None:
+    """Запрещает отключение проверки сертификата сервера в PEM-режиме."""
+    request = requests.Request("GET", "https://admin.example.test/api/auth/mtls/status").prepare()
+    with mtls.WindowsMtlsSession(lambda: None) as session:
+        session.cert = ("client.crt", "client.key")
+        with pytest.raises(requests.exceptions.SSLError, match="Проверка TLS-сертификата"):
+            session.send(request, verify=False)
+        session.verify = False
+        with pytest.raises(requests.exceptions.SSLError, match="Проверка TLS-сертификата"):
+            session.send(request)
+
+
+def test_windows_mtls_session_allows_https_with_pem_cert_and_verify(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Пропускает HTTPS-запрос с PEM-сертификатом и включённой проверкой TLS в базовый Session."""
+    request = requests.Request("GET", "https://admin.example.test/api/auth/mtls/status").prepare()
+    expected = requests.Response()
+    expected.status_code = 200
+    called: dict[str, object] = {}
+
+    def fake_send(self: requests.Session, req: requests.PreparedRequest, **kwargs: object) -> requests.Response:
+        """Фиксирует вызов родительского метода отправки requests."""
+        called["url"] = req.url
+        called["verify"] = self.verify
+        called["cert"] = self.cert
+        return expected
+
+    monkeypatch.setattr(requests.Session, "send", fake_send)
+    with mtls.WindowsMtlsSession(lambda: None) as session:
+        session.verify = "ca.crt"
+        session.cert = ("client.crt", "client.key")
+        response = session.send(request)
+
+    assert response is expected
+    assert called == {
+        "url": "https://admin.example.test/api/auth/mtls/status",
+        "verify": "ca.crt",
+        "cert": ("client.crt", "client.key"),
+    }
+
+
+@pytest.mark.parametrize("bad_verify", [False, None, "", 0])
+def test_windows_mtls_session_rejects_falsy_verify(bad_verify: object) -> None:
+    """Отклоняет любые ложные значения verify в kwargs и на уровне сессии."""
+    request = requests.Request("GET", "https://admin.example.test/api/auth/mtls/status").prepare()
+    with mtls.WindowsMtlsSession(lambda: None) as session:
+        session.cert = ("client.crt", "client.key")
+        with pytest.raises(requests.exceptions.SSLError, match="Проверка TLS-сертификата"):
+            session.send(request, verify=bad_verify)
+
+
+@pytest.mark.parametrize("bad_cert", [None, "", (), ("", "client.key"), ("client.crt", "")])
+def test_windows_mtls_session_rejects_invalid_cert_override(bad_cert: object) -> None:
+    """Отклоняет пустой или сброшенный cert в kwargs даже при настроенном session.cert."""
+    request = requests.Request("GET", "https://admin.example.test/api/auth/mtls/status").prepare()
+    with mtls.WindowsMtlsSession(lambda: None) as session:
+        session.cert = ("client.crt", "client.key")
+        with pytest.raises(requests.exceptions.SSLError, match="Клиентский сертификат mTLS не настроен"):
+            session.send(request, cert=bad_cert)
+
+
+def test_windows_mtls_session_does_not_fallback_to_pem_on_enrollment_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Преобразует EnrollmentError в SSLError и не откатывается к PEM-сессии."""
+    request = requests.Request("GET", "https://admin.example.test/api/auth/mtls/status").prepare()
+    called = False
+
+    def fail_if_called(*args: object, **kwargs: object) -> requests.Response:
+        nonlocal called
+        called = True
+        return requests.Response()
+
+    def broken_identity() -> None:
+        raise EnrollmentError("Активный сертификат Windows повреждён.")
+
+    monkeypatch.setattr(requests.Session, "send", fail_if_called)
+    with mtls.WindowsMtlsSession(broken_identity) as session:
+        session.verify = "ca.crt"
+        session.cert = ("client.crt", "client.key")
+        with pytest.raises(requests.exceptions.SSLError, match="повреждён"):
+            session.send(request)
+    assert called is False

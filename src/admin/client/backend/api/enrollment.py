@@ -1,6 +1,6 @@
 """Регистрирует и продлевает удостоверение рабочей станции."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..remote.errors import RemoteClientError, SessionExpiredError
@@ -55,12 +55,15 @@ def local_install_windows_certificate(client: Client, body: WindowsEnrollmentIns
 
 
 @router.post("/api/local/security/enrollment/renew")
-def local_renew_windows_certificate(client: Client) -> dict[str, str]:
+async def local_renew_windows_certificate(request: Request, client: Client) -> dict[str, str]:
     """Продлевает действующий сертификат через защищённую сессию администратора."""
     if not client.is_authenticated():
         raise HTTPException(status_code=401, detail="Войди с паролем и кодом 2FA для продления сертификата.")
     try:
-        return renew_windows_identity(client.renew_device_certificate)
+        return await request.app.state.monitor.trigger_renewal(
+            client=client,
+            renew_fn=renew_windows_identity,
+        )
     except EnrollmentError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except SessionExpiredError as exc:

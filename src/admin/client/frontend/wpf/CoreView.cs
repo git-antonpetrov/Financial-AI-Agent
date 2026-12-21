@@ -5,16 +5,17 @@ namespace FinancialAdmin;
 public sealed partial class MainWindow
 {
     /// <summary>Отображает отчёт процесса даже при отсутствии замеров Docker.</summary>
-    private FrameworkElement CoreView(Report report)
+    private FrameworkElement CoreView(HomeReport report)
     {
-        var core = report.Core;
-        var flags = report.Snapshot?.Enclave;
+        var core = report.Core ?? report.Summary?.Core;
+        var flags = report.Enclave?.Isolation;
+        bool enclaveActive = report.Enclave?.Active == true || report.Summary?.EnclaveActive == true;
         var overview = new List<UIElement> { Row(
             Badge(core == null ? T("Ядро · нет данных", "Runtime · unavailable")
                 : core.Healthy ? T("Ядро работает", "Runtime healthy") : T("Сбой ядра", "Runtime unhealthy"),
                 core == null ? "Muted" : core.Healthy ? "Accent" : "Error"),
-            Badge(flags?.Mode == "gramine-direct" ? "Gramine Direct" : T("Анклав · нет подтверждения", "Enclave · unconfirmed"),
-                flags?.Mode == "gramine-direct" ? "Accent" : "Muted"),
+            Badge(enclaveActive ? "Gramine Direct" : T("Анклав · нет подтверждения", "Enclave · unconfirmed"),
+                enclaveActive ? "Accent" : "Muted"),
             Badge(flags?.ManifestVerified switch
             {
                 true => T("Манифест совпадает", "Manifest matches"),
@@ -49,7 +50,7 @@ public sealed partial class MainWindow
                 grid.Children.Add(tile);
             }
         }
-        if (report.Snapshot != null) overview.Add(SummaryView(report.Snapshot, report));
+        if (report.Summary is { SnapshotAvailable: true } summary) overview.Add(SummaryView(summary, report));
         return Stack(overview.ToArray());
 
         string Duration(double? ms) => ms == null ? "—" : $"{ms:0.##} " + T("мс", "ms");

@@ -8,12 +8,9 @@ namespace FinancialAdmin;
 /// <summary>Показывает сводку и состояние подключения, сертификата и задач.</summary>
 public sealed partial class MainWindow
 {
-    private readonly DispatcherTimer healthTimer = new() { Interval = TimeSpan.FromSeconds(1) };
-    private DateTime nextCheck;
-    private bool? connected;
-    private bool? certificateOk;
     private Border[] lamps = [];
     private TextBlock? connectionText;
+    private bool forceHomeRefresh;
 
     /// <summary>Выводит три индикатора с доступными пояснениями в обоих режимах меню.</summary>
     private Border HealthPanel()
@@ -101,66 +98,114 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>Проверяет действующее удостоверение и сеанс через локальный сервис.</summary>
-    private async void RefreshHealth(object? sender, EventArgs args)
+    /// <summary>Запускает принудительную проверку подключения через локальный сервис.</summary>
+    private async Task ProbeConnectionAsync()
     {
         if (closed || !Authenticated) return;
-        UpdateHealth();
-        if (DateTime.UtcNow < nextCheck) return;
         int session = SessionId;
-        nextCheck = DateTime.MaxValue;
         try
         {
-            var result = await Api.GetAsync(LocalApi.HealthRoute);
-            if (session != SessionId) return;
-            connected = result.GetProperty("authenticated").GetBoolean() && result.GetProperty("connected").GetBoolean();
-            certificateOk = result.GetProperty("certificate_verified").ValueKind switch
+            var result = await Api.PostAsync(LocalApi.ProbeRoute);
+            if (session != SessionId || closed || !Authenticated) return;
+            if (snapshot is { } current)
             {
-                JsonValueKind.True => true,
-                JsonValueKind.False => false,
-                _ => null
-            };
+                var previousRenewal = current.Renewal;
+                var nextConnection = ApplicationState.ParseConnection(result) ?? current.Connection;
+                var nextRenewal = ApplicationState.ParseRenewal(result) ?? current.Renewal;
+                bool? nextVerified = result.TryGetProperty("certificate_verified", out var cert)
+                    ? cert.ValueKind switch
+                    {
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        _ => null
+                    }
+                    : current.MtlsVerified;
+                snapshot = current with
+                {
+                    Connection = nextConnection,
+                    Renewal = nextRenewal,
+                    MtlsVerified = nextVerified
+                };
+                ApplyRenewalState(snapshot.Renewal, previousRenewal);
+            }
+        }
+        catch (ApiException error) when (error.Status == 401)
+        {
+            if (session == SessionId && Authenticated) SessionEnded();
+            return;
         }
         catch (Exception error) when (IsEnrollmentFailure(error))
         {
-            if (session != SessionId) return;
-            connected = false;
-            certificateOk = null;
+            // Отказ ручной проверки отражается индикатором доступности без прерывания работы окна.
         }
-        if (session != SessionId) return;
-        nextCheck = DateTime.UtcNow.AddSeconds(30);
-        UpdateHealth();
+        if (session == SessionId && !closed) UpdateHealth();
     }
 
-    /// <summary>Обновляет показания без пересоздания открытых форм.</summary>
+    /// <summary>Переводит код причины подключения для всплывающей подсказки.</summary>
+    private string? ConnectionReasonText(string? reason) => reason switch
+    {
+        "network_error" => T("Ошибка сети", "Network error"),
+        "mtls_rejected" => T("Сервер отклонил сертификат mTLS", "Server rejected mTLS certificate"),
+        "enrollment_required" => T("Не установлен сертификат устройства", "Device certificate is missing"),
+        "session_expired" => T("Сеанс администратора истёк", "Administrator session expired"),
+        "wake_detected" => T("Обнаружен выход системы из сна", "System wake detected"),
+        "clock_jump" => T("Обнаружен скачок системного времени", "System clock jump detected"),
+        "stale_timeout" => T("Истёк срок свежести последней проверки", "Last check freshness window expired"),
+        _ => null
+    };
+
+    /// <summary>Обновляет показания без пересоздания открытых форм по последнему снимку состояния.</summary>
     private void UpdateHealth()
     {
         if (lamps.Length == 0) return;
         int active = uploads.Count(u => !u.Terminal);
-        bool busy = active > 0 || Api.Busy;
-        bool online = connected == true && Api.Reachable;
-        string connection = connected == null ? T("Проверка подключения", "Checking connection")
-            : online ? T("Подключено", "Connected") : T("Нет подключения", "Disconnected");
-        string connectionColor = connected == null ? "Muted" : online ? "Accent" : "Error";
-        Set(0, connectionColor, connection);
-        bool? verified = online || certificateOk == false ? certificateOk : null;
-        Set(1, verified switch { true => "Accent", false => "Error", _ => "Muted" }, verified switch
+        bool busy = active > 0 || Api.Busy || snapshot?.Renewal?.InProgress == true;
+        var conn = snapshot?.Connection;
+        var (connectionColor, connection) = !Api.Reachable
+            ? ("Error", T("Локальный сервис недоступен", "Local service unavailable"))
+            : conn?.State switch
+            {
+                "connected" => ("Accent", T("Подключено", "Connected")),
+                "checking" or "unknown" or null => ("Muted", T("Проверка подключения", "Checking connection")),
+                "stale" => ("Muted", T("Данные устарели", "Status stale")),
+                "unreachable" => ("Error", T("Нет подключения", "Disconnected")),
+                "mtls_rejected" => ("Error", T("Отказ mTLS", "mTLS rejected")),
+                "enrollment_required" => ("Error", T("Нужен сертификат", "Certificate required")),
+                "session_expired" => ("Error", T("Сеанс истёк", "Session expired")),
+                _ => ("Error", T("Нет подключения", "Disconnected"))
+            };
+        var tooltipLines = new List<string> { connection };
+        if (Api.Reachable && conn is not null)
+        {
+            if (conn.LastSuccessAt is { } lastSuccess)
+                tooltipLines.Add(T("Последняя успешная проверка: ", "Last successful check: ")
+                    + DashboardDate(lastSuccess.ToString("O")));
+            if (conn.State != "connected" && ConnectionReasonText(conn.Reason) is { } reasonText)
+                tooltipLines.Add(T("Причина: ", "Reason: ") + reasonText);
+        }
+        string connectionTooltip = string.Join("\n", tooltipLines);
+        Set(0, connectionColor, connection, connectionTooltip);
+        bool? verified = Api.Reachable ? snapshot?.MtlsVerified : null;
+        string certLabel = verified switch
         {
             true => T("Сертификат подтверждён", "Certificate verified"),
             false => T("Проверь сертификат", "Check the certificate"),
             _ => T("Нет данных о сертификате", "Certificate status unavailable")
-        });
-        Set(2, busy ? "Accent" : "Line", busy ? T("Выполняется задача", "Working") : T("Нет активных задач", "Idle"));
+        };
+        Set(1, verified switch { true => "Accent", false => "Error", _ => "Muted" }, certLabel, certLabel);
+        string taskLabel = busy ? T("Выполняется задача", "Working") : T("Нет активных задач", "Idle");
+        Set(2, busy ? "Accent" : "Line", taskLabel, taskLabel);
         if (connectionText != null)
         {
             connectionText.Text = "●  " + connection;
             connectionText.Foreground = Ink(connectionColor);
+            connectionText.ToolTip = connectionTooltip;
         }
 
-        void Set(int index, string color, string label)
+        void Set(int index, string color, string label, string tooltip)
         {
             lamps[index].Background = Ink(color);
-            lamps[index].ToolTip = label;
+            lamps[index].ToolTip = tooltip;
             AutomationProperties.SetName(lamps[index], label);
         }
     }
@@ -168,19 +213,24 @@ public sealed partial class MainWindow
     /// <summary>Загружает блоки независимо с учётом доступных разрешений администратора.</summary>
     private FrameworkElement HomePage()
     {
+        bool refreshMonitoring = forceHomeRefresh;
+        forceHomeRefresh = false;
         connectionText = LabelText("", 13);
         var tasks = new Border();
         var activities = new Border();
         var top = DashboardRow(Row(
             Btn(T("Загрузить документы", "Upload documents"), () => NavigateAsync(Section.Documents)),
             Btn(T("Открыть заявки", "Review requests"), () => NavigateAsync(Section.Requests)),
-            Btn(T("Обновить", "Refresh"), () =>
+            Btn(T("Обновить", "Refresh"), async () =>
             {
-                if (nextCheck != DateTime.MaxValue) nextCheck = DateTime.MinValue;
-                RefreshHealth(null, EventArgs.Empty);
-                return NavigateAsync(Section.Home);
+                await ProbeConnectionAsync();
+                if (Authenticated && !closed)
+                {
+                    forceHomeRefresh = true;
+                    await NavigateAsync(Section.Home);
+                }
             })), connectionText);
-        var page = Stack(top, MonitoringPanel(Section.Home), LabelText(SectionTitle(Section.Requests), 20), tasks,
+        var page = Stack(top, MonitoringPanel(Section.Home, refreshMonitoring), LabelText(SectionTitle(Section.Requests), 20), tasks,
             LabelText(T("Последние события", "Recent activity"), 20), activities);
         UpdateHealth();
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
