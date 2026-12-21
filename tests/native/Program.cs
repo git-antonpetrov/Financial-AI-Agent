@@ -12,14 +12,14 @@ using System.Windows.Threading;
 using FinancialAdmin;
 
 /// <summary>Проверяет рабочее окно WPF без сетевых запросов и системного хранилища сертификатов.</summary>
-internal static class Program
+internal static partial class Program
 {
     /// <summary>Создаёт скрытое окно и запускает проверки на UI-потоке Windows.</summary>
     [STAThread]
     private static int Main(string[] args)
     {
-        var app = new App();
-        app.InitializeComponent();
+        var start = System.Diagnostics.Stopwatch.StartNew();
+        var app = CreateApplication();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
         using var stub = new ApiStub();
@@ -33,6 +33,8 @@ internal static class Program
         window.Show();
         try
         {
+            if (args is ["--baseline", var language, var output])
+                return RunBaseline(window, stub, language, output, start);
             TestScreens(window, stub, args.FirstOrDefault());
             TestTransport(api);
             window.Close();
@@ -603,6 +605,8 @@ internal static class Program
     {
         if (output is null) return;
         var content = (FrameworkElement)window.Content;
+        if (!content.LayoutTransform.Value.IsIdentity)
+            content = (FrameworkElement)VisualTreeHelper.GetParent(content);
         var bitmap = new RenderTargetBitmap((int)content.ActualWidth, (int)content.ActualHeight, 96, 96, PixelFormats.Pbgra32);
         var rendered = new DrawingVisual();
         using (var context = rendered.RenderOpen())
@@ -626,6 +630,8 @@ internal static class Program
         public bool Renewed { get; private set; }
         public bool InvalidRequest { get; private set; }
         public bool Disconnected { get; set; }
+        public TaskCompletionSource? RequestsReady { get; set; }
+        public HttpStatusCode? RequestError { get; set; }
         public bool LongRequest { get; set; }
         public string ReportState { get; set; } = "ok";
         public bool HideIngressFromCatalog { get; set; }
@@ -640,7 +646,9 @@ internal static class Program
         public TaskCompletionSource First { get; } = new();
         public TaskCompletionSource Second { get; } = new();
         public TaskCompletionSource Complete { get; set; } = new();
-        public int Cancelled { get; private set; }
+        private readonly System.Collections.Concurrent.ConcurrentQueue<CancellationToken> streams = new();
+        public int StreamsStarted => streams.Count;
+        public int Cancelled => streams.Count(t => t.IsCancellationRequested);
 
         /// <summary>Проверяет адрес, метод, секрет и содержание формы входа.</summary>
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -759,6 +767,13 @@ internal static class Program
                         """;
                     break;
                 case "GET /api/local/agent-requests":
+                    if (RequestError is { } status) return new HttpResponseMessage(status);
+                    if (RequestsReady is { } pending)
+                    {
+                        await pending.Task.WaitAsync(token);
+                        result = "[]";
+                        break;
+                    }
                     result = """
                         [{"id":5,"agent_name":"bank","status":"pending",
                         "document_name_ru":"Тарифы на обслуживание счетов","document_name_en":"Account fees",
@@ -806,8 +821,8 @@ internal static class Program
                 case "GET /api/local/progress/test-upload":
                     var fallback = uri.AbsolutePath.EndsWith("test-fallback");
                     var gate = fallback ? Second : uri.AbsolutePath.EndsWith("test-raw") ? First : Complete;
-                    using (token.Register(() => Cancelled++))
-                        await gate.Task.WaitAsync(token);
+                    streams.Enqueue(token);
+                    await gate.Task.WaitAsync(token);
                     var mode = fallback || uri.AbsolutePath.EndsWith("test-raw") ? "RAW" : "PROCESSED";
                     result = "data: " + JsonSerializer.Serialize(new
                     {

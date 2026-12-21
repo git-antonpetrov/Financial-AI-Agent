@@ -1,24 +1,22 @@
 """Проверяет выбор и проверку сертификатов Windows."""
 
 import os
+from collections.abc import Iterator
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
 
 from src.admin.client.backend.security.certificates import (
     CertificateValidationError,
     WindowsCertificateStoreError,
     export_windows_cert_to_cache,
     resolve_and_validate_client_certificate,
+    windows_store,
 )
 from tests.helpers.crypto_material import create_test_ca_and_client_cert
-
-
-@pytest.fixture(autouse=True)
-def isolated_enrollment(monkeypatch, tmp_path) -> None:
-    """Изолирует тесты подписанных документов от реального профиля Windows."""
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
 
 
 @pytest.fixture
@@ -107,3 +105,26 @@ def test_resolve_and_validate_client_certificate_raises_when_root_ca_missing_in_
             assert "certmgr.msc" in err_msg
             assert "Доверенные корневые центры сертификации" in err_msg
             assert "ca.crt" in err_msg
+
+
+def test_windows_store_selects_matching_certificates(monkeypatch: pytest.MonkeyPatch, certificate_pair: dict) -> None:
+    """Проверяет разбор DER, выбор хранилища, имени, роли CA и открытого ключа."""
+    ca = x509.load_pem_x509_certificate(certificate_pair["ca_pem"].encode())
+    client = x509.load_pem_x509_certificate(certificate_pair["cert_pem"].encode())
+    _, other_pem, _ = create_test_ca_and_client_cert(cn="another-workstation")
+    other = x509.load_pem_x509_certificate(other_pem.encode())
+
+    def records(store_name: str) -> Iterator[bytes]:
+        stores = {"ROOT": (client, ca), "MY": (ca, other, client)}
+        yield b"invalid"
+        for cert in stores[store_name]:
+            yield cert.public_bytes(Encoding.DER)
+
+    monkeypatch.setattr(windows_store, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(windows_store, "_store_records", records)
+    assert windows_store.find_root_ca_in_windows_store() == (certificate_pair["ca_pem"], ca)
+    assert windows_store.find_client_cert_in_windows_store() == (certificate_pair["cert_pem"], client)
+    match = windows_store.find_client_cert_in_windows_store(expected_public_key=other.public_key())
+    assert match == (other_pem, other)
+    assert windows_store.find_cert_in_windows_store("MY", subject_cn="workstation", is_ca=True) is None
+    assert windows_store.find_cert_in_windows_store("MY", expected_public_key=ca.public_key(), is_ca=False) is None

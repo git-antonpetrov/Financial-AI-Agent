@@ -9,10 +9,26 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.helpers.crypto_material import create_test_ca_and_client_cert
+
 backend_path = Path(__file__).resolve().parents[3] / "src/admin/client/backend"
 IPC_SECRET = "unit-ipc-secret"
 
 
+@pytest.fixture
+def subprocess_certificates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Дочерний интерпретатор не наследует подмену Win32, поэтому использует учебные файлы."""
+    ca, client, _ = create_test_ca_and_client_cert()
+    for variable, filename, pem in (
+        ("CA_CERT_PATH", "ca.crt", ca),
+        ("ADMIN_CLIENT_CERT_PATH", "admin_client.crt", client),
+    ):
+        path = tmp_path / filename
+        path.write_text(pem, encoding="ascii")
+        monkeypatch.setenv(variable, str(path))
+
+
+@pytest.mark.usefixtures("subprocess_certificates")
 def test_admin_client_ports_dynamic_configuration():
     """Проверяет, что родитель получает выбранный ОС порт уже занятого loopback-сокета."""
     script = """
@@ -64,6 +80,7 @@ def test_packaging_contract(monkeypatch: pytest.MonkeyPatch, with_processor: boo
 
 
 @pytest.mark.parametrize("with_secret", [False, True])
+@pytest.mark.usefixtures("subprocess_certificates")
 def test_frozen_startup_without_console(with_secret: bool) -> None:
     """Запускает точку входа без консоли и проверяет IPC gate и логирование Uvicorn."""
     script = """

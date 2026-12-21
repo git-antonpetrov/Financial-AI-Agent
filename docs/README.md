@@ -44,5 +44,9 @@
 | Документ | О чём |
 | --- | --- |
 | [Агентская разработка](development/agents.md) | Проектные навыки, команды разработки и QA в Antigravity, Codex и Cursor |
+| [Сценарии клиента Windows](development/client-baseline/README.md) | Состав WPF-клиента, пользовательские операции и границы проверок |
+| [Экраны и измерения WPF](development/client-baseline/screens/README.md) | Снимки RU и EN, запуск, память, карта и очередь |
+| [Профиль и сеанс](development/client-baseline/lifecycle.md) | Готовность, выбор сертификата, смена пользователя и восстановление загрузки |
+| [Локальный API клиента](development/client-baseline/api.md) | Вызовы WPF, права, форматы, ограничения и ошибки |
 | [Автоматические проверки](../tests/README.md) | Структура каталога `tests/` и команды запуска pytest, `.NET`, smoke и замеров |
 | [Операционные скрипты](../scripts/README.md) | Структура каталога `scripts/` (выпуск, мониторинг, безопасность, сборка обработчика) |
