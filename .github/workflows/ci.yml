@@ -127,17 +127,17 @@ jobs:
         with:
           python-version: "3.14"
       - name: Build Windows desktop project
-        run: dotnet build src/admin/client/native -c Release
+        run: ./src/admin/client/scripts/frontend/build.ps1
       - name: Install packaging dependencies
         run: |
           python -m pip install -r src/admin/client/backend/requirements.txt pyinstaller==6.22.3
           choco install nsis -y --no-progress
       - name: Build and verify the standalone backend
         run: |
-          ./src/admin/client/backend/build.ps1
+          ./src/admin/client/scripts/backend/build.ps1
           python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/standalone/admin-backend.exe
       - name: Package the application
-        run: ./src/admin/client/build_all.ps1 -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+        run: ./src/admin/client/scripts/windows/build.ps1 -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
       - name: Verify bundled processor discovery and sidecar restart
         run: python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/admin-backend.exe --require-processor
       - name: Run native contract tests

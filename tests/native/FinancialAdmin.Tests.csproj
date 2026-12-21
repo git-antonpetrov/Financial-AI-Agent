@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../../src/admin/client/native/App.xaml" LogicalName="Theme.xaml" />
-    <ProjectReference Include="../../src/admin/client/native/FinancialAdmin.csproj" />
+    <EmbeddedResource Include="../../src/admin/client/frontend/wpf/App.xaml" LogicalName="Theme.xaml" />
+    <ProjectReference Include="../../src/admin/client/frontend/wpf/FinancialAdmin.csproj" />
     <None Include="../../docs/security/docker-links.json" Link="docker-links.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

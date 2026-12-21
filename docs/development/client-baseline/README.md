@@ -11,7 +11,7 @@ git ls-tree -r --name-only 1bfc913 -- src/admin/client tests/admin_client tests/
 git ls-files --others --ignored --exclude-standard --directory src/admin/client tests/admin_client tests/native
 ```
 
-Сборки находятся в `backend/build`, `backend/dist`, `native/bin`, `native/obj`, `tests/native/bin` и `tests/native/obj`. В локальном дереве есть также `__pycache__`, включая остатки байткода в `backend/core`. Эти каталоги не входят в список исходников.
+Сборки находятся в `backend/build`, `backend/dist`, `frontend/wpf/bin`, `frontend/wpf/obj`, `tests/native/bin` и `tests/native/obj`. В локальном дереве есть также `__pycache__`, включая остатки байткода в `backend/core`. Эти каталоги не входят в список исходников.
 
 ## Матрица сценариев
 
@@ -22,15 +22,15 @@ git ls-files --others --ignored --exclude-standard --directory src/admin/client 
 | Первый запуск | Открыть диагностику, выбрать место обработки, сохранить и снова открыть окно. Неверный лимит препятствует сохранению | TestWorkstation, TestRestart, workstation/test_workstation_api.py | Повторное открытие использует состояние того же имитатора. Чистую установку проверяют отдельно |
 | Доступ | Привязать 2FA, зарегистрировать станцию, войти, проверить продление и выйти. После выхода прежние данные исчезают | TestScreens, api/test_enrollment.py, remote/test_session.py | Регистрация и восстановление с реальным устройством требуют выделенной станции и тестового УЦ |
 | Обзор | Сверить сводку, время и пояснение индикаторов. Отключить связь и обновить ещё раз после восстановления | TestScreens, api/test_reports.py, [повторное подключение](screens/ru/reconnected.png) | Обновление вручную не доказывает фоновую проверку при закрытом обзоре |
-| Заявки | Отметить несколько заявок, выбрать файл для каждой, одобрить или отклонить. При сбое передачи сверить статус каждой загрузки | [DashboardRequests.cs](../../../src/admin/client/native/DashboardRequests.cs), api/test_auth.py, [выборка](screens/ru/requests.png) | Диалог выбора файлов проверяют вручную. Одобрение предшествует постановке файлов в очередь. Успешное решение не гарантирует передачу всего пакета |
-| Аудит | Обновить журнал и проверку цепочки, сопоставить действие, время и хеши записи | [Dashboard.cs](../../../src/admin/client/native/Dashboard.cs), api/test_reports.py | Окно запрашивает 50 записей и сокращает хеши. Отдельного поиска и раскрытия записи в нём нет |
+| Заявки | Отметить несколько заявок, выбрать файл для каждой, одобрить или отклонить. При сбое передачи сверить статус каждой загрузки | [DashboardRequests.cs](../../../src/admin/client/frontend/wpf/DashboardRequests.cs), api/test_auth.py, [выборка](screens/ru/requests.png) | Диалог выбора файлов проверяют вручную. Одобрение предшествует постановке файлов в очередь. Успешное решение не гарантирует передачу всего пакета |
+| Аудит | Обновить журнал и проверку цепочки, сопоставить действие, время и хеши записи | [Dashboard.cs](../../../src/admin/client/frontend/wpf/Dashboard.cs), api/test_reports.py | Окно запрашивает 50 записей и сокращает хеши. Отдельного поиска и раскрытия записи в нём нет |
 | Документы | Добавить файлы вручную и по заявке, прервать сеанс и проверить повтор после потери ответа | TestQueue, TestRestart, documents/test_jobs.py, documents/test_upload.py | Выход отменяет ожидание и запуск очереди. Это не подтверждение отмены на сервере. Маркер завершения не сохраняет всю очередь |
-| База знаний | Найти редакцию, открыть карточку, сверить текст, структуру, связи, замечания и историю, сохранить оригинал | TestMonitoring, api/test_registry.py, [RevisionCard.cs](../../../src/admin/client/native/RevisionCard.cs) | Получение байтов проверяется отдельно от системного диалога записи на диск |
+| База знаний | Найти редакцию, открыть карточку, сверить текст, структуру, связи, замечания и историю, сохранить оригинал | TestMonitoring, api/test_registry.py, [RevisionCard.cs](../../../src/admin/client/frontend/wpf/RevisionCard.cs) | Получение байтов проверяется отдельно от системного диалога записи на диск |
 | Управление редакцией | Повторить обработку и переиндексировать. Сопоставить раздельные признаки обработки, публикации и юридического действия | TestMonitoring, api/test_registry.py | Принятие команды не означает окончания работы индексатора |
 | Мониторинг | Сверить ядро, ресурсы, службы, журналы, сетевые связи, проверки, сертификаты и состояние анклава. Устаревшая сводка не должна выглядеть актуальной | TestMonitoring, TestTopology, api/test_reports.py | Учебный отчёт задаёт наблюдаемые связи. Доступность служб и аппаратная аттестация не проверяются |
 | Модели | Выбрать пакет, наблюдать загрузку, прервать её, восстановить и проверить готовность | TestWorkstation, workstation/test_model_packages.py, workstation/test_hub_download.py | Обрыв и возобновление имитируются в Python. Отдельной кнопки отмены установки в Workstation.cs нет |
 | Настройки | Менять локальный и серверный лимиты раздельно. После запрета записи перечитать прежнее серверное значение | TestScreens, TestRestart, api/test_registry.py | Ответ с отказом формирует стенд. Проверку ролей сервера проводят отдельно |
-| Завершение | Закрыть окно во время загрузки, проверить дерево процессов, очистку временных файлов и повтор после перезапуска | TestRestart, ipc/test_startup.py, documents/test_jobs.py, [Sidecar.cs](../../../src/admin/client/native/Sidecar.cs) | Стенд проверяет отмену при выходе. Закрытие установленного комплекта с работающим обработчиком требует отдельной проверки |
+| Завершение | Закрыть окно во время загрузки, проверить дерево процессов, очистку временных файлов и повтор после перезапуска | TestRestart, ipc/test_startup.py, documents/test_jobs.py, [Sidecar.cs](../../../src/admin/client/frontend/wpf/Sidecar.cs) | Стенд проверяет отмену при выходе. Закрытие установленного комплекта с работающим обработчиком требует отдельной проверки |
 
 ## Изоляция и повторение
 
@@ -39,7 +39,7 @@ git ls-files --others --ignored --exclude-standard --directory src/admin/client 
 ```powershell
 $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-dotnet build src/admin/client/native -c Release
+dotnet build src/admin/client/frontend/wpf -c Release
 dotnet run --project tests/native -c Release
 python -m pytest tests/admin_client
 python -m pytest tests/document_processing

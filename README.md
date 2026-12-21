@@ -47,7 +47,7 @@ docker compose up -d --build
 ### Настольный клиент (Windows)
 
 ```powershell
-dotnet build src/admin/client/native -c Release
+dotnet build src/admin/client/frontend/wpf -c Release
 dotnet run --project tests/native -c Release
 ```
 

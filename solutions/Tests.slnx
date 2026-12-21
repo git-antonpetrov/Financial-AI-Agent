@@ -1,5 +1,5 @@
 <Solution>
-  <Project Path="../src/admin/client/native/FinancialAdmin.csproj" />
+  <Project Path="../src/admin/client/frontend/wpf/FinancialAdmin.csproj" />
   <Project Path="../tests/native/FinancialAdmin.Tests.csproj" />
   <Project Path="python/Admin.Backend.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
     <Build Project="false" />
@@ -62,8 +62,21 @@
   <Folder Name="/ClientPackaging/src/admin/" />
   <Folder Name="/ClientPackaging/src/admin/client/">
     <File Path="../src/admin/client/README.md" />
-    <File Path="../src/admin/client/build_all.ps1" />
-    <File Path="../src/admin/client/installer.nsi" />
+  </Folder>
+  <Folder Name="/ClientPackaging/src/admin/client/scripts/" />
+  <Folder Name="/ClientPackaging/src/admin/client/scripts/backend/">
+    <File Path="../src/admin/client/scripts/backend/admin-backend.spec" />
+    <File Path="../src/admin/client/scripts/backend/build.ps1" />
+    <File Path="../src/admin/client/scripts/backend/windows-version.txt" />
+  </Folder>
+  <Folder Name="/ClientPackaging/src/admin/client/scripts/frontend/">
+    <File Path="../src/admin/client/scripts/frontend/build.ps1" />
+  </Folder>
+  <Folder Name="/ClientPackaging/src/admin/client/scripts/windows/">
+    <File Path="../src/admin/client/scripts/windows/build.ps1" />
+  </Folder>
+  <Folder Name="/ClientPackaging/src/admin/client/scripts/windows/installer/">
+    <File Path="../src/admin/client/scripts/windows/installer/installer.nsi" />
   </Folder>
   <Folder Name="/Configuration/">
     <File Path="../.dockerignore" />
@@ -242,10 +255,7 @@
   <Folder Name="/Resources/Admin.Backend/src/admin/" />
   <Folder Name="/Resources/Admin.Backend/src/admin/client/" />
   <Folder Name="/Resources/Admin.Backend/src/admin/client/backend/">
-    <File Path="../src/admin/client/backend/admin-backend.spec" />
-    <File Path="../src/admin/client/backend/build.ps1" />
     <File Path="../src/admin/client/backend/requirements.txt" />
-    <File Path="../src/admin/client/backend/windows-version.txt" />
   </Folder>
   <Folder Name="/Resources/Connectors/" />
   <Folder Name="/Resources/Connectors/src/" />

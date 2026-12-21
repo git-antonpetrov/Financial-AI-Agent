@@ -13,7 +13,7 @@ $processorArgs = @()
 if ($ProcessorRuntime) { $processorArgs += @('--runtime', (Resolve-Path -LiteralPath $ProcessorRuntime).Path) }
 if ($PoiBundle) { $processorArgs += @('--poi', (Resolve-Path -LiteralPath $PoiBundle).Path) }
 
-Push-Location $PSScriptRoot
+Push-Location "$PSScriptRoot/../../backend"
 try {
     # Разделяет сборки, чтобы отдельный сервис не перезаписал файл с индексом обработчика.
     $output = 'dist/standalone'
@@ -24,7 +24,7 @@ try {
         $output = 'dist'
         $specArgs = @('--', '--with-processor')
     }
-    & $Python -m PyInstaller --noconfirm --clean --distpath $output admin-backend.spec @specArgs
+    & $Python -m PyInstaller --noconfirm --clean --distpath $output "$PSScriptRoot/admin-backend.spec" @specArgs
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
     Get-FileHash -Algorithm SHA256 "$output/admin-backend.exe"
 }

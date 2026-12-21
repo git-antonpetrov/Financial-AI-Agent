@@ -64,16 +64,19 @@ runpy.run_path("main.py", run_name="__main__")
 @pytest.mark.parametrize("with_processor", [False, True])
 def test_packaging_contract(monkeypatch: pytest.MonkeyPatch, with_processor: bool) -> None:
     """Проверяет настройки упаковки и включение индекса только в комплект с обработчиком."""
-    spec = backend_path / "admin-backend.spec"
+    spec = backend_path.parent / "scripts/backend/admin-backend.spec"
     analysis, exe = MagicMock(), MagicMock()
     monkeypatch.setattr(sys, "argv", [str(spec), *(["--with-processor"] if with_processor else [])])
     runpy.run_path(
         str(spec),
-        init_globals={"SPECPATH": str(backend_path), "Analysis": analysis, "PYZ": MagicMock(), "EXE": exe},
+        init_globals={"SPECPATH": str(spec.parent), "Analysis": analysis, "PYZ": MagicMock(), "EXE": exe},
     )
     options = analysis.call_args.kwargs
-    assert analysis.call_args.args[0] == ["main.py"]
-    assert options["datas"] == ([("dist/processor.json", ".")] if with_processor else [])
+    assert analysis.call_args.args[0] == [str(backend_path / "main.py")]
+    assert options["pathex"] == [str(Path(__file__).resolve().parents[3])]
+    assert options["datas"] == ([(str(backend_path / "dist/processor.json"), ".")] if with_processor else [])
+    assert exe.call_args.kwargs["icon"] == str(backend_path.parent / "frontend/wpf/icon.ico")
+    assert exe.call_args.kwargs["version"] == str(spec.parent / "windows-version.txt")
     assert options["optimize"] == 2
     assert {"pdb", "unittest", "tkinter"} <= set(options["excludes"])
     assert exe.call_args.kwargs["disable_windowed_traceback"] is True

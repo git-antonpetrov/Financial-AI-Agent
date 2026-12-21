@@ -46,7 +46,7 @@ python -m pytest --noconftest tests/admin_client tests/document_processing/test_
 Контрактные тесты клиента Windows WPF (.NET 10):
 
 ```powershell
-dotnet build src/admin/client/native -c Release
+dotnet build src/admin/client/frontend/wpf -c Release
 dotnet run --project tests/native -c Release
 ```
 

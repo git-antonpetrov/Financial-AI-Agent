@@ -52,7 +52,31 @@
 | [workstation](backend/workstation) | Настройки, диагностика ресурсов, ограничение параллелизма, модели и запуск обработчика |
 | [security](backend/security) | Удостоверение Windows, сертификаты, mTLS, подпись запросов и проверка квитанций |
 
+## Словарь для кода и тестов
+
+В Python используй `snake_case` для функций и модулей, в C# — `PascalCase` для типов и файлов по имени основной сущности. Имя должно описывать задачу. Избегай общих названий вроде `Utils`, `Manager` и суффиксов `New` или `V2` вне версий протокола. Внутренние имена не меняют поля API, каталоги профиля, имена приложений и хранилищ.
+
+Заявка агента (`AgentRequest`) и задание станции (`UploadJob`) имеют разные идентификаторы. Квитанция сервера (`UploadReceipt`) подтверждает передачу по `upload_id`. Редакция документа (`DocumentRevision`) относится к реестру, основание загрузки (`DocumentOrigin`) объясняет, почему документ добавили.
+
+| Понятие | Единица и действующее ограничение |
+|---|---|
+| `TransferLimit` | Файлов в работе в [очереди WPF](frontend/wpf/Documents.cs). При серверной обработке одновременно до 3, при локальной действует лимит станции от 1 до 32. Отдельной настройки передачи нет. Место занято до завершения задания. |
+| `LocalProcessingLimit` | От 1 до 32 одновременных обработок на станции. Целое поле `limit` в [настройках станции](backend/workstation/settings.py). |
+| `ServerProcessingLimit` | От 1 до 32 одновременно обрабатываемых файлов на сервере суммарно для всех администраторов. Целое поле `limit` в [маршруте processing-limit](backend/api/documents.py). |
+
+В новых именах различай владельца процесса (`BackendHost`, в WPF это `Sidecar`), клиент IPC (`LocalApiClient`, в WPF это `LocalApi`), сеанс сервера (`RemoteSession`, в Python это `RemoteAdminClient`) и планирование проверок (`SessionMonitor`). Указывай, какое соединение проверяется. Для разметки используй `View`, для состояния экрана — `ViewModel`, для повторно используемого элемента — `Control`. Код представления отвечает за поведение интерфейса. Создавай классы только при наличии реализации.
+
 ## Сборка из корня репозитория
+
+### Только оболочка WPF
+
+[Скрипт публикации](scripts/frontend/build.ps1) требует .NET 10 SDK на Windows x64. Он создаёт `backend/dist/client/FinancialAdmin.exe` без упаковки Python и запуска NSIS. Для запуска приложения нужен локальный сервис.
+
+```powershell
+./src/admin/client/scripts/frontend/build.ps1
+```
+
+### Только бэкенд
 
 Подготовь окружение для упаковки на Windows x64 с PowerShell и Python 3.14 x64.
 
@@ -62,12 +86,10 @@ $python = (Resolve-Path src/admin/client/backend/build/pack-env/Scripts/python.e
 & $python -m pip install -r src/admin/client/backend/requirements.txt pyinstaller==6.22.3
 ```
 
-### Только бэкенд
-
-[Скрипт бэкенда](backend/build.ps1) собирает сервис без WPF и NSIS. Для серверной обработки документов достаточно отдельного исполняемого файла в `backend/dist/standalone/`. Проверка запускает его дважды с временным профилем.
+[Скрипт бэкенда](scripts/backend/build.ps1) собирает сервис без WPF и NSIS. Для серверной обработки документов достаточно отдельного исполняемого файла в `backend/dist/standalone/`. Проверка запускает его дважды с временным профилем.
 
 ```powershell
-./src/admin/client/backend/build.ps1 -Python $python
+./src/admin/client/scripts/backend/build.ps1 -Python $python
 & $python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/standalone/admin-backend.exe
 ```
 
@@ -75,10 +97,10 @@ $python = (Resolve-Path src/admin/client/backend/build/pack-env/Scripts/python.e
 
 ### Весь клиент
 
-[Общий скрипт](build_all.ps1) вызывает сборку бэкенда с обработчиком, публикует WPF и создаёт установщик. Нужны .NET 10 SDK и NSIS 3 с Unicode.
+[Общий скрипт](scripts/windows/build.ps1) вызывает сборку бэкенда с обработчиком, публикует WPF и создаёт установщик. Нужны .NET 10 SDK и NSIS 3 с Unicode.
 
 ```powershell
-./src/admin/client/build_all.ps1 -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+./src/admin/client/scripts/windows/build.ps1 -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 Результат лежит в `src/admin/client/backend/dist/FinancialAdmin-Setup-x64.exe`. Скрипт выводит SHA-256. Подпись Authenticode в локальную сборку не входит.
@@ -90,7 +112,7 @@ $python = (Resolve-Path src/admin/client/backend/build/pack-env/Scripts/python.e
 ## Проверка
 
 ```powershell
-dotnet build src/admin/client/native -c Release
+dotnet build src/admin/client/frontend/wpf -c Release
 dotnet run --project tests/native -c Release
 python -m pytest tests/admin_client
 ```

@@ -7,9 +7,9 @@ repo_root = Path(__file__).resolve().parents[3]
 
 def test_frontend_zero_trust_strict_static_analysis():
     """Проверяет, что только транспортный слой клиента обращается к локальному HTTP API."""
-    native = Path(repo_root, "src", "admin", "client", "native")
-    transport = (native / "LocalApi.cs").read_text(encoding="utf-8")
-    screens = "\n".join(path.read_text(encoding="utf-8") for path in native.glob("*.cs") if path.name != "LocalApi.cs")
+    wpf = repo_root / "src/admin/client/frontend/wpf"
+    transport = (wpf / "LocalApi.cs").read_text(encoding="utf-8")
+    screens = "\n".join(path.read_text(encoding="utf-8") for path in wpf.glob("*.cs") if path.name != "LocalApi.cs")
     for forbidden in ("new HttpClient", "access_token", "refresh_token"):
         assert forbidden not in screens
     for endpoint in ("auth/login", "auth/status", "monitoring", "agent-requests", "process"):

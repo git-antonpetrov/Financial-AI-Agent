@@ -40,21 +40,21 @@ def test_nested_sources_have_one_owner_and_relative_links() -> None:
 @pytest.mark.parametrize(
     "files",
     [
-        {"src/admin/client/native/FinancialAdmin.csproj", "new/tool.py"},
+        {"src/admin/client/frontend/wpf/FinancialAdmin.csproj", "new/tool.py"},
         {"src/admin/client/desktop/FinancialAdmin.csproj"},
-        {"src/admin/client/native/FinancialAdmin.csproj", "src/admin/client/native/Extra.csproj"},
+        {"src/admin/client/frontend/wpf/FinancialAdmin.csproj", "src/admin/client/frontend/wpf/Extra.csproj"},
     ],
 )
 def test_unassigned_or_moved_project_is_rejected(files: set[str]) -> None:
     """Обнаруживает утрату старой точки входа и появление новых без профиля."""
     with pytest.raises(ValueError):
-        assign([Group("FinancialAdmin", "src/admin/client/native", "CT", "csproj")], files)
+        assign([Group("FinancialAdmin", "src/admin/client/frontend/wpf", "CT", "csproj")], files)
 
 
 @pytest.mark.parametrize("filename", ["Reader.java", "tool.rs", "build.sh", "Dockerfile"])
 def test_dotnet_project_rejects_unregistered_file_types(filename: str) -> None:
     """Исключает молчаливую потерю файлов других языков в каталоге проекта .NET."""
-    group = Group("FinancialAdmin", "src/admin/client/native", "CT", "csproj")
+    group = Group("FinancialAdmin", "src/admin/client/frontend/wpf", "CT", "csproj")
     with pytest.raises(ValueError, match="Не определён способ подключения"):
         assign([group], {group.project, f"{group.source}/{filename}"})
 

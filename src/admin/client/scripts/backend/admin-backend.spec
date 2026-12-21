@@ -7,12 +7,15 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--with-processor', action='store_true')
 options = parser.parse_args()
 
+packaging_dir = Path(SPECPATH).resolve()
+client_dir = packaging_dir.parents[1]
+backend_dir = client_dir / 'backend'
 
 a = Analysis(
-    ['main.py'],
-    pathex=[str(Path(SPECPATH).resolve().parents[3])],
+    [str(backend_dir / 'main.py')],
+    pathex=[str(client_dir.parents[2])],
     binaries=[],
-    datas=[('dist/processor.json', '.')] if options.with_processor else [],
+    datas=[(str(backend_dir / 'dist/processor.json'), '.')] if options.with_processor else [],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -38,8 +41,8 @@ exe = EXE(
     a.datas,
     [],
     name='admin-backend',
-    icon='../native/icon.ico',
-    version='windows-version.txt',
+    icon=str(client_dir / 'frontend/wpf/icon.ico'),
+    version=str(packaging_dir / 'windows-version.txt'),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
