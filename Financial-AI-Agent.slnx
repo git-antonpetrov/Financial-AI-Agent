@@ -137,6 +137,12 @@
     <File Path=".gitattributes" />
     <File Path=".gitignore" />
   </Folder>
+  <Folder Name="/Configuration/Local/">
+    <File Path=".env" />
+  </Folder>
+  <Folder Name="/Configuration/Local/Data/">
+    <File Path="data/gcp-service-account.json" />
+  </Folder>
   <Folder Name="/Configuration/Testing/">
     <File Path="pytest.ini" />
   </Folder>

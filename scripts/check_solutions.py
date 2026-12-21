@@ -284,6 +284,9 @@ def solution(profile: str, members: dict[Group, list[str]]) -> str:
                 continue
             name = folder_name(file.parent) or ROOT_FILES.get(path, "Configuration/Development")
             ET.SubElement(folder(name), "File", Path=prefix + path)
+    # Статические ссылки не зависят от наличия локальных файлов вне индекса Git.
+    ET.SubElement(folder("Configuration/Local"), "File", Path=prefix + ".env")
+    ET.SubElement(folder("Configuration/Local/Data"), "File", Path=prefix + "data/gcp-service-account.json")
     root[:] = sorted(root, key=lambda node: node.get("Name", ""))
     return xml(root)
 

@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from scripts.check_solutions import Group, assign, generate, validate_table
+from scripts.check_solutions import PROFILES, Group, assign, generate, validate_table
 
 
 def test_nested_sources_have_one_owner_and_relative_links() -> None:
@@ -28,7 +28,11 @@ def test_nested_sources_have_one_owner_and_relative_links() -> None:
         "solutions/python/Station.pyproj",
     ]
     assert [item.get("Path") for item in client.iter("Project")] == ["python/Station.pyproj"]
-    assert [item.get("Path") for item in client.iter("File")] == ["../scripts/station/Reader.java"]
+    assert [item.get("Path") for item in client.iter("File")] == [
+        "../.env",
+        "../data/gcp-service-account.json",
+        "../scripts/station/Reader.java",
+    ]
     assert client.find("Folder/Project/Build").get("Project") == "false"
     assert client.find("Folder[@Name='/Scripts/Station/']/File") is not None
 
@@ -40,6 +44,21 @@ def test_distinct_source_directories_cannot_merge(kind: str, extension: str) -> 
     paths = {f"scripts/admin-api/first/a.{extension}", f"scripts/admin_api/second/b.{extension}"}
     with pytest.raises(ValueError, match="Scripts/Admin API: scripts/admin-api и scripts/admin_api"):
         generate(assign([group], paths))
+
+
+def test_local_links_without_tracked_secrets() -> None:
+    """Проверяет ссылки на локальные файлы и отдельный шаблон во всех решениях."""
+    group = Group("Configuration", ".env.example", "".join(PROFILES), "items")
+    outputs = generate(assign([group], {".env.example"}))
+    for path, body in outputs.items():
+        root = ET.fromstring(body)
+        prefix = "../" if path.startswith("solutions/") else ""
+        local = root.findall("Folder[@Name='/Configuration/Local/']/File")
+        assert [file.get("Path") for file in local] == [prefix + ".env"]
+        data = root.findall("Folder[@Name='/Configuration/Local/Data/']/File")
+        assert [file.get("Path") for file in data] == [prefix + "data/gcp-service-account.json"]
+        template = root.find("Folder[@Name='/Configuration/Development/']/File")
+        assert template is not None and template.get("Path") == prefix + ".env.example"
 
 
 def test_pyproject_is_in_code_quality() -> None:
