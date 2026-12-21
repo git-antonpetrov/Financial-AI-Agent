@@ -72,6 +72,12 @@ internal static class NetworkChecks
                 window.MouseUp(grab + shift, MouseButton.Left);
                 if ((map.Offset - start - shift).Length > 0.001)
                     throw new InvalidOperationException("Не работает панорамирование");
+                window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                if (map.Details?.Contains("api") != true) throw new InvalidOperationException("Выбор с клавиатуры");
+                window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+                window.KeyReleaseQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+                if (map.Details != null) throw new InvalidOperationException("Не снято выделение");
                 var offset = map.Offset;
                 double zoom = map.Zoom;
                 map.UpdateReport(report);

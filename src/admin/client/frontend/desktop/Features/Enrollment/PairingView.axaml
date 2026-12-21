@@ -1,0 +1,13 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
+             x:Class="FinancialAdmin.Desktop.PairingView" x:DataType="ui:PairingViewModel">
+<StackPanel IsVisible="{Binding Visible}" Spacing="6">
+        <Border Width="208" Height="208" Background="White" Padding="14" IsVisible="{Binding HasImage}">
+            <Path Data="{Binding Qr}" Fill="Black" Stretch="Uniform"/>
+        </Border>
+        <TextBlock Text="{Binding Hint}" TextWrapping="Wrap"/>
+        <SelectableTextBlock Text="{Binding Key}" TextWrapping="Wrap"/>
+        <Button Content="{Binding Cancel}" Click="HideKey"/>
+    </StackPanel>
+</UserControl>

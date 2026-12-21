@@ -1,0 +1,26 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.LogsView" x:ClassModifier="internal"
+             x:DataType="ui:LogsViewModel">
+    <StackPanel Spacing="10">
+        <TextBlock Text="{Binding Hint}" TextWrapping="Wrap"/>
+        <TextBlock Text="{Binding Empty}" IsVisible="{Binding IsEmpty}"/>
+        <ItemsControl ItemsSource="{Binding Rows}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ui:DiagnosticRow">
+                    <Expander HorizontalAlignment="Stretch" Margin="0,0,0,4"
+                              IsExpanded="{Binding Expanded, Mode=TwoWay}">
+                        <Expander.Header>
+                            <WrapPanel>
+                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Margin="0,0,14,0" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding Value}" TextWrapping="Wrap"/>
+                            </WrapPanel>
+                        </Expander.Header>
+                        <SelectableTextBlock Text="{Binding Details}" TextWrapping="Wrap"/>
+                    </Expander>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+    </StackPanel>
+</UserControl>

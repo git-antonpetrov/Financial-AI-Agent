@@ -1,0 +1,6 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
+             x:Class="FinancialAdmin.Desktop.SecondFactorView" x:DataType="ui:SignInViewModel">
+<TextBox x:Name="Otp" PasswordChar="●" MaxLength="6" Watermark="2FA" AutomationProperties.Name="2FA" IsUndoEnabled="False"/>
+</UserControl>

@@ -1,0 +1,23 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.ResourceChartsView" x:ClassModifier="internal"
+             x:DataType="ui:ResourceChartsViewModel">
+    <StackPanel Spacing="12">
+        <ui:DiagnosticRowsView/>
+        <ItemsControl ItemsSource="{Binding Charts}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ui:ResourceSeries">
+                    <StackPanel Margin="0,0,0,14" Spacing="4">
+                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding Details}" IsVisible="{Binding Details, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                        <Grid IsVisible="{Binding HasSamples}" ColumnDefinitions="90,*">
+                            <TextBlock Text="{Binding Scale}" TextWrapping="Wrap"/>
+                            <ui:ResourcePlot Grid.Column="1" Height="80" AutomationProperties.Name="{Binding Title}"/>
+                        </Grid>
+                    </StackPanel>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+    </StackPanel>
+</UserControl>

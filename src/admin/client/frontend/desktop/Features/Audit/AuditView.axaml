@@ -1,0 +1,21 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.AuditView" x:ClassModifier="internal"
+             x:DataType="local:AuditViewModel">
+  <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10">
+    <Button Content="{Binding Text.Verify}" Click="Refresh" IsEnabled="{Binding !Busy}"/>
+    <TextBlock Grid.Row="1" Text="{Binding Verification}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+    <ListBox Grid.Row="2" ItemsSource="{Binding Entries}">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="local:AuditRow">
+          <StackPanel>
+            <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+            <TextBlock Text="{Binding Metadata}" TextWrapping="Wrap"/>
+            <SelectableTextBlock Text="{Binding Hashes}" TextWrapping="Wrap"/>
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </Grid>
+</UserControl>

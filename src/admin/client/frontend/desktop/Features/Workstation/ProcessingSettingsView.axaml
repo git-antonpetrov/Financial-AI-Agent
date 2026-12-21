@@ -1,0 +1,36 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
+             x:Class="FinancialAdmin.Desktop.ProcessingSettingsView" x:DataType="ui:ProcessingSettingsViewModel">
+<ScrollViewer>
+        <StackPanel Classes="form">
+            <TextBlock Classes="heading" Text="{Binding Text.Station}"/>
+            <TextBlock Text="{Binding Text.Setup}" IsVisible="{Binding Initial}" TextWrapping="Wrap"/>
+            <ui:DiagnosticsView/>
+            <StackPanel IsEnabled="{Binding !Busy}" Spacing="8">
+                <CheckBox x:Name="LocalMode" Content="{Binding Text.Local}" IsChecked="{Binding Local}"/>
+                <TextBlock Text="{Binding Location}"/>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                    <StackPanel>
+                        <TextBlock Text="{Binding Text.Local}"/>
+                        <NumericUpDown Minimum="{Binding Files.Min}" Maximum="{Binding Files.Max}" Value="{Binding Files.Value}"
+                                       IsEnabled="{Binding Files.Editable}" AutomationProperties.Name="{Binding Text.Local}" FormatString="0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1">
+                        <TextBlock Text="{Binding Text.Transfer}"/>
+                        <NumericUpDown Minimum="{Binding Transfers.Min}" Maximum="{Binding Transfers.Max}" Value="{Binding Transfers.Value}"
+                                       IsEnabled="{Binding Transfers.Editable}" AutomationProperties.Name="{Binding Text.Transfer}" FormatString="0"/>
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+            <ui:ModelPackagesView/>
+            <Button x:Name="Save" Classes="accent" Content="{Binding Text.Save}" IsEnabled="{Binding !Busy}" Click="SaveClicked"/>
+            <StackPanel IsVisible="{Binding SignedIn}" IsEnabled="{Binding !Busy}" Spacing="6">
+                <TextBlock Text="{Binding Text.Remote}"/>
+                <NumericUpDown Minimum="{Binding Server.Min}" Maximum="{Binding Server.Max}" Value="{Binding Server.Value}"
+                               IsEnabled="{Binding Server.Editable}" AutomationProperties.Name="{Binding Text.Remote}" FormatString="0"/>
+                <Button Content="{Binding Text.SaveServer}" IsEnabled="{Binding Server.Editable}" Click="SaveServer"/>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

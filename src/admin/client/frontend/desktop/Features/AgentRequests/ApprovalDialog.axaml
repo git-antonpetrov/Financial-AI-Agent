@@ -1,0 +1,26 @@
+<Window xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.ApprovalDialog" x:ClassModifier="internal"
+             x:DataType="local:RequestsViewModel" Width="620" Height="520" WindowStartupLocation="CenterOwner" Title="{Binding Text.Approve}">
+  <Grid RowDefinitions="*,Auto,Auto" Margin="16" RowSpacing="10">
+    <ScrollViewer>
+      <ItemsControl ItemsSource="{Binding Selection}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="local:DecisionRow">
+            <StackPanel Margin="0,8">
+              <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+              <Button Click="Choose" Content="{Binding FileLabel}"/>
+            </StackPanel>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+    <TextBox Grid.Row="1" Text="{Binding Comment}" MaxLength="500" Watermark="{Binding Text.Comment}" AutomationProperties.Name="{Binding Text.Comment}"/>
+    <WrapPanel Grid.Row="2">
+      <Button Content="{Binding Text.Approve}" Click="Confirm"/>
+      <Button Content="{Binding Text.Back}" Click="Cancel"/>
+      <TextBlock x:Name="Warning" Margin="10,6"/>
+    </WrapPanel>
+  </Grid>
+</Window>

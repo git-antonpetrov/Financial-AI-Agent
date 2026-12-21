@@ -1,0 +1,132 @@
+using System.Globalization;
+
+namespace FinancialAdmin.Desktop;
+
+internal enum CatalogMode { Catalog, Registry, History }
+internal sealed record DocumentEntry(string Key, string Title, string Description, Guid? Revision = null);
+
+/// <summary>Фиксирует фильтры при поиске и сохраняет выбор при обновлении той же страницы.</summary>
+internal sealed partial class CatalogViewModel(bool english, LocalApi api) : PageViewModel(english, api)
+{
+    private const string Route = "/api/local/documents";
+    private const int Limit = 20;
+    private int offset;
+    private long total;
+    private string filters = "", search = "";
+    public DocumentText Text { get; } = new(english);
+    public CatalogMode Mode { get; private set; }
+    public bool IsRegistry => Mode == CatalogMode.Registry;
+    public bool IsCatalog => Mode == CatalogMode.Catalog;
+    public bool IsHistory => Mode == CatalogMode.History;
+    public string Query { get; set; } = "";
+    public int Status { get; set; }
+    public int Source { get; set; }
+    public int Agent { get; set; }
+    public int Justified { get; set; }
+    public string Request { get; set; } = "";
+    public string Uploader { get; set; } = "";
+    public string From { get; set; } = "";
+    public string Until { get; set; } = "";
+    public string[] SourceOptions => [Text.Source, Text.Manual, Text.ByAgent, Text.Unknown];
+    public string[] AgentOptions => [Text.Agent, "main", "bank", "invest", "digital"];
+    public string[] JustifiedOptions => [Text.Justified, Text.Yes, Text.No];
+    public string[] StatusOptions => [Text.Status, Text.Checking, Text.Processing, Text.Completed, Text.Error, Text.Repealed, Text.Old];
+    public DocumentEntry[] Rows { get; private set; } = [];
+    public DocumentEntry? Selected { get; set; }
+    public bool CanBack => offset > 0;
+    public bool CanNext => offset + Limit < total;
+    public string Range => Rows.Length == 0 ? $"0 / {total}" : $"{offset + 1}–{offset + Rows.Length} / {total}";
+
+    internal Task ResetAsync()
+    {
+        Status = Source = Agent = Justified = 0;
+        Query = Request = Uploader = From = Until = "";
+        Changed(nameof(Status));
+        Changed(nameof(Source));
+        Changed(nameof(Agent));
+        Changed(nameof(Justified));
+        Changed(nameof(Query));
+        Changed(nameof(Request));
+        Changed(nameof(Uploader));
+        Changed(nameof(From));
+        Changed(nameof(Until));
+        return LoadAsync(Mode);
+    }
+
+    internal string RegistryFilters()
+    {
+        static DateTimeOffset? Date(string value) => string.IsNullOrWhiteSpace(value) ? null :
+            DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+        var start = Date(From);
+        var end = Date(Until);
+        if (start >= end || (!string.IsNullOrWhiteSpace(Request) &&
+            (!long.TryParse(Request.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0)))
+            throw new FormatException();
+        var values = new Dictionary<string, string?>
+        {
+            ["source_type"] = Source switch { 1 => "manual", 2 => "agent_request", 3 => "unknown", _ => null },
+            ["agent_name"] = Agent > 0 && Agent < AgentOptions.Length ? AgentOptions[Agent] : null,
+            ["request_id"] = Request.Trim(),
+            ["has_justification"] = Justified switch { 1 => "true", 2 => "false", _ => null },
+            ["uploaded_by"] = Uploader.Trim(),
+            ["uploaded_from"] = start?.UtcDateTime.ToString("O"),
+            ["uploaded_to"] = end?.UtcDateTime.ToString("O")
+        };
+        return string.Concat(values.Where(pair => !string.IsNullOrEmpty(pair.Value))
+            .Select(pair => $"&{pair.Key}={Uri.EscapeDataString(pair.Value!)}"));
+    }
+
+    public override Task RefreshAsync() => ShowingDetails ? ShowRevisionAsync(revision, originOffset)
+        : RunAsync(() => ReadAsync(Mode, offset, filters, search));
+
+    internal Task MoveAsync(int direction) =>
+        RunAsync(() => ReadAsync(Mode, offset + Limit * direction, filters, search));
+
+    internal Task LoadAsync(CatalogMode mode) => RunAsync(async () =>
+    {
+        string[] states = ["", "checking", "processing", "completed", "error", "repealed", "old_version"];
+        string filter = "";
+        if (mode == CatalogMode.Registry)
+        {
+            try { filter = RegistryFilters(); }
+            catch (FormatException) { Message = Text.Invalid; return; }
+        }
+        if (mode == CatalogMode.Catalog && Status > 0 && Status < states.Length) filter = "&status=" + states[Status];
+        await ReadAsync(mode, 0, filter, mode == CatalogMode.Catalog ? Query.Trim() : "");
+    });
+
+    private async Task ReadAsync(CatalogMode mode, int start, string filter, string query)
+    {
+        string suffix = mode switch
+        {
+            CatalogMode.Registry => "/registry",
+            CatalogMode.History => "/history",
+            _ => query.Length > 0 ? "/search" : ""
+        };
+        string url = $"{Route}{suffix}?limit={Limit}&offset={start}{filter}";
+        var result = query.Length == 0 ? await Api.GetAsync(url) : await Api.PostAsync(url, new { q = query }, Token);
+        Token.ThrowIfCancellationRequested();
+        var rows = result.GetProperty("items").EnumerateArray().Select(item => Entry(mode, item)).ToArray();
+        var selected = Mode == mode ? Selected?.Key : null;
+        total = result.GetProperty("total").GetInt64();
+        (Mode, offset, filters, search, Rows) = (mode, start, filter, query, rows);
+        Changed(nameof(Rows));
+        Selected = rows.FirstOrDefault(item => item.Key == selected) ?? rows.FirstOrDefault();
+        foreach (var property in new[] { nameof(Selected), nameof(IsRegistry), nameof(IsCatalog), nameof(IsHistory),
+            nameof(CanBack), nameof(CanNext), nameof(Range) }) Changed(property);
+        if (Rows.Length == 0) Message = Text.Empty;
+    }
+
+    private DocumentEntry Entry(CatalogMode mode, JsonElement item)
+    {
+        string Field(string key) => item.TryGetProperty(key, out var value) ? value.ToString() : "";
+        string Join(params string[] fields) => string.Join(" · ", fields.Select(Field).Where(s => s.Length > 0));
+        return mode switch
+        {
+            CatalogMode.Registry => new(Field("revision_id"), Field("filename"), State(item), item.GetProperty("revision_id").GetGuid()),
+            CatalogMode.History => new(Field("id"), Join("created_at", "actor", "action"),
+                Join("agent_name", "collection", "targets", "target_count", "reason", "receipt_id")),
+            _ => new(Field("id"), Join("filename", "agent_name", "status"), Join("short_name", "system_name", "created_at", "file_hash"))
+        };
+    }
+}

@@ -1,0 +1,21 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
+             x:Class="FinancialAdmin.Desktop.ModelPackagesView" x:DataType="ui:ProcessingSettingsViewModel">
+<StackPanel Spacing="8">
+        <StackPanel IsEnabled="{Binding !Busy}" Spacing="6">
+            <ComboBox ItemsSource="{Binding Names}" SelectedIndex="{Binding Index}" MinWidth="250" AutomationProperties.Name="{Binding Text.Model}"/>
+            <TextBlock Text="{Binding Description}" TextWrapping="Wrap"/>
+            <CheckBox Content="{Binding Text.Confirm}" IsVisible="{Binding CanRemove}" IsChecked="{Binding Confirm}"/>
+            <WrapPanel>
+                <Button Tag="install" Content="{Binding Text.Install}" IsVisible="{Binding CanInstall}" Click="Action"/>
+                <Button Tag="repair" Content="{Binding Text.Repair}" IsVisible="{Binding CanRepair}" Click="Action"/>
+                <Button Tag="verify" Content="{Binding Text.Check}" IsVisible="{Binding CanVerify}" Click="Action"/>
+                <Button Tag="benchmark" Content="{Binding Text.Benchmark}" IsVisible="{Binding CanBenchmark}" Click="Action"/>
+                <Button Tag="rollback" Content="{Binding Text.Rollback}" IsVisible="{Binding CanRollback}" Click="Action"/>
+                <Button Tag="remove" Content="{Binding Text.Remove}" IsVisible="{Binding CanRemove}" IsEnabled="{Binding Confirm}" Click="Action"/>
+            </WrapPanel>
+        </StackPanel>
+        <Button Content="{Binding Text.Cancel}" Click="Cancel" IsVisible="{Binding CanCancel}"/>
+    </StackPanel>
+</UserControl>

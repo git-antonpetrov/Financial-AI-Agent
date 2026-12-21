@@ -2,8 +2,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="using:FinancialAdmin.Desktop"
         x:Class="FinancialAdmin.Desktop.Shell" x:ClassModifier="internal"
-        Title="Finance AI Admin" Width="1170" Height="780" MinWidth="700" MinHeight="490">
-    <Grid RowDefinitions="Auto,Auto,*" Margin="22,18" RowSpacing="14">
+        Background="{DynamicResource Surface}" Icon="/Resources/Icons/icon.ico" RequestedThemeVariant="Dark" Title="Finance AI Admin" Width="1170" Height="780" MinWidth="700" MinHeight="490">
+    <Grid RowDefinitions="Auto,*" Margin="18,14" RowSpacing="12">
         <DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
                 <Button x:Name="Reload" Click="RefreshClicked"/>
@@ -11,16 +11,28 @@
                 <Button x:Name="ThemeButton" Click="ChangeTheme"/>
                 <Button x:Name="Language" Click="ChangeLanguage"/>
             </StackPanel>
-            <TextBlock FontWeight="SemiBold" FontSize="21" VerticalAlignment="Center" Text="Finance AI Admin"/>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="Menu" Click="ToggleSide" Content="☰"/>
+                <TextBlock x:Name="Brand" FontWeight="SemiBold" FontSize="21" VerticalAlignment="Center" Text="Finance AI"/>
+                <Button x:Name="Back" Click="GoBack"/>
+                <Button x:Name="Home" Click="GoHome"/>
+            </StackPanel>
         </DockPanel>
-        <TextBlock Grid.Row="1" x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-        <TabControl x:Name="Pages" Grid.Row="2">
-            <TabItem x:Name="Requests">
-                <ui:WorkspaceView x:Name="Workspace"/>
-            </TabItem>
-            <TabItem x:Name="Topology" IsEnabled="False">
-                <ui:NetworkView x:Name="Network"/>
-            </TabItem>
-        </TabControl>
+
+
+        <DockPanel Grid.Row="1">
+            <ListBox x:Name="Side" DockPanel.Dock="Left" Width="210" Margin="0,0,18,0" CornerRadius="10"
+                     Background="{DynamicResource PanelSurface}" Padding="6" SelectionChanged="RouteChanged"/>
+            <Grid RowDefinitions="Auto,Auto,Auto,*">
+                <DockPanel Margin="0,0,0,8">
+                    <ComboBox x:Name="Routes" SelectionChanged="RouteChanged" MinWidth="240" DockPanel.Dock="Left" Margin="0,0,16,0"/>
+                    <TextBlock x:Name="Status" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                </DockPanel>
+                <ProgressBar Grid.Row="1" Height="3" IsIndeterminate="True" x:DataType="ui:PageViewModel" IsVisible="{Binding Busy}"/>
+                <TextBlock Grid.Row="2" x:DataType="ui:PageViewModel" Text="{Binding Message}" TextWrapping="Wrap"
+                           IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite"/>
+                <ContentControl Grid.Row="3" x:Name="Page" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+            </Grid>
+        </DockPanel>
     </Grid>
 </Window>

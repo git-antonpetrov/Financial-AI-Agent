@@ -1,0 +1,18 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
+             x:Class="FinancialAdmin.Desktop.SignInView" x:DataType="ui:SignInViewModel">
+    <ScrollViewer>
+      <Border Classes="card" VerticalAlignment="Center" MaxWidth="460" Padding="28" Margin="12">
+        <StackPanel Classes="form">
+            <TextBlock Classes="heading" Text="{Binding Text.Login}"/>
+            <TextBox x:Name="Password" PasswordChar="●" Watermark="{Binding Text.Password}" IsUndoEnabled="False"
+                     AutomationProperties.Name="{Binding Text.Password}" KeyDown="Advance"/>
+            <ui:SecondFactorView x:Name="Factor"/>
+            <Button x:Name="SignIn" Classes="accent" HorizontalAlignment="Stretch" MinHeight="42" Content="{Binding Text.Login}" Click="Submit" IsDefault="True" IsEnabled="{Binding !Busy}"/>
+            <Button x:Name="Pair" Content="{Binding Text.Pair}" Click="StartPairing" IsEnabled="{Binding !Busy}"/>
+            <ui:PairingView DataContext="{Binding Pairing}"/>
+        </StackPanel>
+      </Border>
+    </ScrollViewer>
+</UserControl>

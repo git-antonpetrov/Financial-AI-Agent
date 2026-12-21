@@ -1,0 +1,33 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.RevisionDetailsView" x:ClassModifier="internal"
+             x:DataType="local:CatalogViewModel">
+  <Grid RowDefinitions="Auto,Auto,Auto,*" IsEnabled="{Binding !Busy}" RowSpacing="6">
+    <WrapPanel>
+      <Button Content="{Binding Text.Back}" Click="CloseDetails"/>
+      <Button Content="{Binding Text.Save}" Click="Save"/>
+      <Button Content="{Binding Text.Reprocess}" Click="Reprocess"/>
+      <Button Content="{Binding Text.Reindex}" Click="Reindex"/>
+      <Button Content="{Binding Text.Requests}" Click="Requests"/>
+    </WrapPanel>
+    <TextBlock Grid.Row="1" Text="{Binding Heading}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+    <WrapPanel Grid.Row="2">
+      <TextBlock Text="{Binding OriginRange}" Margin="0,6,12,0"/>
+      <Button Content="{Binding Text.Back}" Click="Previous" IsEnabled="{Binding Earlier}"/>
+      <Button Content="{Binding Text.Next}" Click="Next" IsEnabled="{Binding Later}"/>
+    </WrapPanel>
+    <ScrollViewer Grid.Row="3">
+      <ItemsControl ItemsSource="{Binding Fields}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="local:RevisionField">
+            <Expander Header="{Binding Name}" IsExpanded="{Binding Expanded, Mode=OneWay}" HorizontalAlignment="Stretch">
+              <TextBox IsReadOnly="True" Text="{Binding Value, Mode=OneWay}" TextWrapping="Wrap" MaxHeight="320"
+                       AutomationProperties.Name="{Binding Name}" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+            </Expander>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

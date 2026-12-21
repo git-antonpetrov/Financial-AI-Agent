@@ -1,0 +1,28 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.DiagnosticRowsView" x:ClassModifier="internal"
+             x:DataType="ui:ReportRows">
+    <StackPanel Spacing="10">
+        <TextBlock Text="{Binding Hint}" TextWrapping="Wrap" FontSize="15"/>
+        <TextBlock Text="{Binding Empty}" IsVisible="{Binding IsEmpty}"/>
+        <ItemsControl ItemsSource="{Binding Rows}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ui:DiagnosticRow">
+                    <Border Padding="14,10" Margin="0,0,0,6" CornerRadius="6" BorderThickness="1"
+                            BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
+                        <StackPanel Spacing="4">
+                            <WrapPanel>
+                                <TextBlock Text="⚠  " IsVisible="{Binding Warning}" FontWeight="Bold"/>
+                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,16,0"/>
+                                <TextBlock Text="{Binding Value}" TextWrapping="Wrap"/>
+                            </WrapPanel>
+                            <SelectableTextBlock Text="{Binding Details}" TextWrapping="Wrap"
+                                                 IsVisible="{Binding Details, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+    </StackPanel>
+</UserControl>

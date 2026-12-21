@@ -11,11 +11,16 @@ using static FinancialAdmin.Desktop.NetworkLayout;
 namespace FinancialAdmin.Desktop;
 
 /// <summary>Отображает интерактивную топологию Docker в логических координатах Avalonia.</summary>
-internal sealed class NetworkView : UserControl
+internal sealed partial class NetworkView : UserControl
 {
     private NetworkLayout? layout;
     private bool english;
+    private DesktopText Labels => DesktopText.For(english);
     private Point? drag;
+    private Point? origin;
+    private object? selected;
+    private IEnumerable<object> Targets => layout is null ? [] : layout.Tiles.Values.Cast<object>().Concat(layout.Links);
+    internal string? Details => Selection.Text;
     private object? hover;
     private bool autoFit = true;
     internal int NodeCount => layout?.Tiles.Count ?? 0;
@@ -26,6 +31,7 @@ internal sealed class NetworkView : UserControl
     /// <summary>Включает получение фокуса и ограничивает отрисовку областью карты.</summary>
     public NetworkView()
     {
+        InitializeComponent();
         Focusable = true;
         ClipToBounds = true;
         SetLanguage(false);
@@ -37,7 +43,7 @@ internal sealed class NetworkView : UserControl
     internal void SetLanguage(bool english)
     {
         this.english = english;
-        AutomationProperties.SetName(this, english ? "Docker network map" : "Карта сетей Docker");
+        AutomationProperties.SetName(this, Labels.MapName);
         SetHover(null);
         InvalidateVisual();
     }
@@ -46,6 +52,13 @@ internal sealed class NetworkView : UserControl
     internal void UpdateReport(JsonElement report)
     {
         layout = new NetworkLayout(report);
+        Select(selected switch
+        {
+            Tile tile => layout.Tiles.GetValueOrDefault(tile.Node.Id),
+            Link link => layout.Links.FirstOrDefault(item => item.Route.FromId == link.Route.FromId
+                && item.Route.ToId == link.Route.ToId && item.Route.Port == link.Route.Port),
+            _ => null
+        });
         SetHover(null);
         if (autoFit) Fit();
         InvalidateVisual();
@@ -54,6 +67,7 @@ internal sealed class NetworkView : UserControl
     /// <summary>Забывает снимок, подсказку и пользовательское положение при выходе.</summary>
     internal void Clear()
     {
+        Select(null);
         layout = null;
         drag = null;
         SetHover(null);
@@ -114,7 +128,7 @@ internal sealed class NetworkView : UserControl
         if (e.ClickCount == 2) Fit();
         else
         {
-            drag = e.GetPosition(this);
+            origin = drag = e.GetPosition(this);
             e.Pointer.Capture(this);
         }
         e.Handled = true;
@@ -124,6 +138,9 @@ internal sealed class NetworkView : UserControl
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        var point = e.GetPosition(this);
+        if (drag != null && origin is { } start && ((Vector)(point - start)).Length < 4)
+            Select(point.Y < 40 ? null : layout?.Hit(World(point), 5 / Zoom));
         if (drag is not null) e.Pointer.Capture(null);
         drag = null;
     }
@@ -162,6 +179,11 @@ internal sealed class NetworkView : UserControl
         var center = new Point(Bounds.Width / 2, Bounds.Height / 2);
         switch (e.Key)
         {
+            case Key.Escape: Select(null); break;
+            case Key.Enter:
+                Select(Targets.SkipWhile(target => !ReferenceEquals(target, selected)).Skip(1).FirstOrDefault()
+                    ?? Targets.FirstOrDefault());
+                break;
             case Key.Home: Fit(); break;
             case Key.OemPlus or Key.Add: ScaleAt(center, 1); break;
             case Key.OemMinus or Key.Subtract: ScaleAt(center, -1); break;
@@ -182,17 +204,27 @@ internal sealed class NetworkView : UserControl
     {
         if (ReferenceEquals(value, hover)) return;
         hover = value;
-        string? tip = value switch
+        ToolTip.SetTip(this, Describe(value));
+        InvalidateVisual();
+    }
+
+    /// <summary>Удерживает подробности выбора при уходе указателя и изменении масштаба.</summary>
+    private void Select(object? target)
+    {
+        selected = target;
+        Selection.Text = Describe(target);
+        SelectionPanel.IsVisible = target != null;
+        InvalidateVisual();
+    }
+
+    private string? Describe(object? value) => value switch
         {
             Tile tile => $"{NameOf(tile.Node)}\n{tile.Node.State} · {tile.Node.Health}",
             Link edge => $"{edge.Source} → {edge.Target}  {edge.Route.Protocol} {edge.Route.Port}\n" +
-                (english ? "Connections" : "Соединения") + $": {edge.Route.Observed}\n" +
+                Labels.MapConnections + $": {edge.Route.Observed}\n" +
                 (english ? edge.Route.En : edge.Route.Ru),
             _ => null
         };
-        ToolTip.SetTip(this, tip);
-        InvalidateVisual();
-    }
 
     /// <summary>Рисует связи под карточками, отличая наблюдаемые линии от справочных.</summary>
     public override void Render(DrawingContext context)
@@ -205,15 +237,15 @@ internal sealed class NetworkView : UserControl
         context.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size));
         string status = layout?.Report switch
         {
-            null or { Available: false } => english ? "No report available" : "Отчёт недоступен",
-            { Stale: true } => english ? "Stale report" : "Устаревший отчёт",
-            _ when NodeCount == 0 => english ? "No containers" : "Нет контейнеров",
-            { TcpStatus: "unavailable" } => english ? "TCP unavailable" : "TCP недоступен",
-            { PartialTcp: true } => english ? "Partial TCP data" : "Неполные данные TCP",
-            _ => english ? "Network map" : "Карта сетей"
+            null or { Available: false } => Labels.NoReport,
+            { Stale: true } => Labels.StaleReport,
+            _ when NodeCount == 0 => Labels.NoContainers,
+            { TcpStatus: "unavailable" } => Labels.TcpUnavailable,
+            { PartialTcp: true } => Labels.TcpPartial,
+            _ => Labels.Network
         };
         DrawLabel(new Point(12, 8), status + $"   {Zoom:P0}   " +
-            (english ? "Wheel to zoom · Drag to pan · Home to fit" : "Колесо — масштаб · Потяни для сдвига · Home — обзор"), 14);
+            Labels.MapHelp, 14);
         if (layout is null || NodeCount == 0 || Bounds.Height <= 40) return;
         using var clip = context.PushClip(new Rect(0, 40, Bounds.Width, Bounds.Height - 40));
         using var transform = context.PushTransform(Matrix.CreateScale(Zoom, Zoom) *
@@ -221,7 +253,7 @@ internal sealed class NetworkView : UserControl
         foreach (var edge in layout.Links)
         {
             var color = !edge.Route.Expected ? alert : edge.Route.Observed > 0 ? accent : ink;
-            var pen = new Pen(color, ReferenceEquals(hover, edge) ? 4 : 1.6,
+            var pen = new Pen(color, ReferenceEquals(hover, edge) || ReferenceEquals(selected, edge) ? 4 : 1.6,
                 edge.Route.Observed == 0 ? DashStyle.Dash : null);
             var points = edge.Points;
             for (int i = 1; i < points.Length; i++) context.DrawLine(pen, points[i - 1], points[i]);
@@ -230,11 +262,11 @@ internal sealed class NetworkView : UserControl
             context.DrawLine(arrow, points[^1], points[^1] + new Vector(7, 4));
         }
         foreach (var (origin, name) in layout.Headings)
-            DrawLabel(origin, name ?? (english ? "Isolated" : "Без сети"), 15);
+            DrawLabel(origin, name ?? Labels.Isolated, 15);
         foreach (var tile in layout.Tiles.Values)
         {
             var node = tile.Node;
-            var pen = new Pen(node.Fault ? alert : accent, ReferenceEquals(hover, tile) ? 4 : 1.5);
+            var pen = new Pen(node.Fault ? alert : accent, ReferenceEquals(hover, tile) || ReferenceEquals(selected, tile) ? 4 : 1.5);
             context.DrawRectangle(dark ? Brushes.DarkSlateGray : Brushes.AliceBlue, pen, tile.Bounds, 7, 7);
             using var crop = context.PushClip(tile.Bounds.Deflate(4));
             DrawLabel(tile.Bounds.TopLeft + new Vector(10, 7), NameOf(node), 14);

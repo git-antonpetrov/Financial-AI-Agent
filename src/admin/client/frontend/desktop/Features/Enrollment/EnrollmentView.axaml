@@ -1,0 +1,22 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
+             x:Class="FinancialAdmin.Desktop.EnrollmentView" x:DataType="ui:EnrollmentViewModel">
+<ScrollViewer>
+        <StackPanel Classes="form" IsEnabled="{Binding !Busy}">
+            <TextBlock Classes="heading" Text="{Binding Text.Enrollment}"/>
+            <TextBlock Text="{Binding Status}" TextWrapping="Wrap"/>
+            <Button Content="{Binding Text.Renew}" IsVisible="{Binding CanRenew}" Click="Renew"/>
+            <Button Content="{Binding Text.Request}" IsVisible="{Binding CanRequest}" Click="Request"/>
+            <StackPanel IsVisible="{Binding HasPending}" Spacing="8">
+                <TextBlock Text="{Binding Text.Pending}"/>
+                <SelectableTextBlock Text="{Binding Fingerprint}" TextWrapping="Wrap"/>
+                <SelectableTextBlock Text="{Binding Pem}" TextWrapping="Wrap"/>
+                <Button Content="{Binding Text.SaveRequest}" Click="SaveRequest"/>
+                <Button Content="{Binding Text.InstallCert}" Click="Install"/>
+                <CheckBox Content="{Binding Text.Replace}" IsChecked="{Binding Replace}"/>
+                <Button Content="{Binding Text.Request}" Click="Request" IsEnabled="{Binding Replace}"/>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -1,0 +1,40 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Styles.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="Surface">#191A1A</SolidColorBrush>
+                    <SolidColorBrush x:Key="PanelSurface">#242525</SolidColorBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="Surface">#F3F5F6</SolidColorBrush>
+                    <SolidColorBrush x:Key="PanelSurface">#FFFFFF</SolidColorBrush>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Styles.Resources>
+    <Style Selector="WrapPanel > Button">
+        <Setter Property="Margin" Value="0,0,8,6"/>
+    </Style>
+    <Style Selector="Border.card">
+        <Setter Property="Padding" Value="18,14"/>
+        <Setter Property="CornerRadius" Value="12"/>
+        <Setter Property="Background" Value="{DynamicResource PanelSurface}"/>
+    </Style>
+    <Style Selector="Button.accent">
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button">
+        <Setter Property="Padding" Value="12,7"/>
+    </Style>
+    <Style Selector="TextBlock.heading">
+        <Setter Property="FontSize" Value="20"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style Selector="StackPanel.form">
+        <Setter Property="Spacing" Value="12"/>
+        <Setter Property="MaxWidth" Value="760"/>
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    </Style>
+</Styles>

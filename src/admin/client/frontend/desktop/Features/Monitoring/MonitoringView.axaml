@@ -1,0 +1,33 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.MonitoringView" x:ClassModifier="internal"
+             x:DataType="ui:MonitoringViewModel">
+    <UserControl.DataTemplates>
+        <DataTemplate DataType="ui:RuntimeOverviewViewModel"><ui:RuntimeOverviewView/></DataTemplate>
+        <DataTemplate DataType="ui:ServicesViewModel"><ui:ServicesView/></DataTemplate>
+        <DataTemplate DataType="ui:LogsViewModel"><ui:LogsView/></DataTemplate>
+        <DataTemplate DataType="ui:ChecksViewModel"><ui:ChecksView/></DataTemplate>
+        <DataTemplate DataType="ui:CertificatesViewModel"><ui:CertificatesView/></DataTemplate>
+        <DataTemplate DataType="ui:EnclaveViewModel"><ui:EnclaveView/></DataTemplate>
+        <DataTemplate DataType="ui:ResourceChartsViewModel"><ui:ResourceChartsView/></DataTemplate>
+    </UserControl.DataTemplates>
+    <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10">
+        <WrapPanel>
+            <ComboBox x:Name="SectionPicker" Width="230" ItemsSource="{Binding Text.Sections}"
+                      SelectedIndex="{Binding Section, Mode=TwoWay}" IsEnabled="{Binding !Busy}"
+                      AutomationProperties.Name="{Binding Text.Section}"/>
+            <TextBlock Margin="12,6" Text="{Binding Stamp}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        </WrapPanel>
+        <WrapPanel Grid.Row="1" IsVisible="{Binding ShowFilters}" IsEnabled="{Binding !Busy}">
+            <ComboBox x:Name="ServiceFilter" Width="200" ItemsSource="{Binding Services}"
+                      SelectedItem="{Binding SelectedService, Mode=TwoWay}" AutomationProperties.Name="{Binding Text.AllServices}"/>
+            <ComboBox x:Name="LevelFilter" Width="155" Margin="8,0" ItemsSource="{Binding Levels}"
+                      SelectedItem="{Binding SelectedLevel, Mode=TwoWay}" AutomationProperties.Name="{Binding Text.AllLevels}"/>
+            <Button x:Name="ApplyFilters" Command="{Binding ApplyFilters}" Content="{Binding Text.Apply}"/>
+        </WrapPanel>
+        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
+            <ContentControl Content="{Binding Report}" HorizontalContentAlignment="Stretch"/>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

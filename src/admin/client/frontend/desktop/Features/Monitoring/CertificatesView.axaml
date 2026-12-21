@@ -1,0 +1,10 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.CertificatesView" x:ClassModifier="internal"
+             x:DataType="ui:CertificatesViewModel">
+    <StackPanel Spacing="12">
+        <ui:DiagnosticRowsView/>
+        <Button Content="{Binding Label}" Command="{Binding Enroll}"/>
+    </StackPanel>
+</UserControl>

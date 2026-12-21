@@ -1,0 +1,20 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.UploadFormView" x:ClassModifier="internal"
+             x:DataType="local:UploadFormViewModel">
+  <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,*" RowSpacing="8">
+    <WrapPanel>
+      <ComboBox IsEnabled="{Binding !Busy}" ItemsSource="{Binding Agents}" SelectedItem="{Binding Agent}" AutomationProperties.Name="{Binding Text.Agent}"/>
+      <ComboBox IsEnabled="{Binding !Busy}" ItemsSource="{Binding Languages}" SelectedItem="{Binding Language}" AutomationProperties.Name="{Binding Text.Language}"/>
+      <Button Content="{Binding Text.Choose}" Click="Choose" IsEnabled="{Binding !Busy}"/>
+      <Button Content="{Binding Text.Upload}" Click="Send" IsEnabled="{Binding !Busy}"/>
+      <Button Content="{Binding Text.Sending}" Click="Stop" IsEnabled="{Binding Submitting}"/>
+    </WrapPanel>
+    <TextBlock Grid.Row="1" Text="{Binding Names}" TextWrapping="Wrap" MaxHeight="80"/>
+    <TextBox IsEnabled="{Binding !Busy}" Grid.Row="2" Text="{Binding Reason}" Watermark="{Binding Text.Reason}" AutomationProperties.Name="{Binding Text.Reason}" MaxLength="500"/>
+    <TextBox IsEnabled="{Binding !Busy}" Grid.Row="3" Text="{Binding Comment}" Watermark="{Binding Text.Comment}" AutomationProperties.Name="{Binding Text.Comment}" MaxLength="500"/>
+    <TextBlock Grid.Row="4" Text="{Binding Text.Hint}" TextWrapping="Wrap"/>
+    <local:UploadQueueView IsEnabled="{Binding !Busy}" Grid.Row="5"/>
+  </Grid>
+</UserControl>

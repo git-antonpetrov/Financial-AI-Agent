@@ -1,0 +1,9 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
+             x:Class="FinancialAdmin.Desktop.DiagnosticsView" x:DataType="ui:ProcessingSettingsViewModel">
+<StackPanel Spacing="6">
+        <TextBlock Text="{Binding Summary}" TextWrapping="Wrap"/>
+        <Button Content="{Binding Text.Diagnose}" Click="Diagnose" IsEnabled="{Binding !Busy}"/>
+    </StackPanel>
+</UserControl>

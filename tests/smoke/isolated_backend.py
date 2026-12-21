@@ -73,7 +73,10 @@ class Registry:
 
     def send(self, request: requests.PreparedRequest, **options: object) -> requests.Response:
         """Обслуживает учебный сеанс, мониторинг, заявки и карточку принятого файла."""
-        url = request.url
+        # Обслуживает фиксированный адрес оболочки и локальный адрес автономной проверки без сетевого запроса.
+        url = request.url or ""
+        if url.startswith("https://admin.finance-ai.site/"):
+            url = "https://localhost/" + url.removeprefix("https://admin.finance-ai.site/")
         payload: dict | list
         if url == "https://localhost/login" and request.method == "POST":
             payload = {"access_token": secrets.token_hex(), "refresh_token": secrets.token_hex()}

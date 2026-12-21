@@ -1,0 +1,24 @@
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
+
+namespace FinancialAdmin.Desktop;
+
+/// <summary>Связывает разметку с моделью раздела и системными диалогами.</summary>
+internal sealed partial class CatalogView : UserControl
+{
+    public CatalogView() => InitializeComponent();
+
+    private CatalogViewModel Model => (CatalogViewModel)DataContext!;
+    private async void Browse(object? sender, RoutedEventArgs e) => await Model.LoadAsync(CatalogMode.Catalog);
+    private async void Registry(object? sender, RoutedEventArgs e) => await Model.LoadAsync(CatalogMode.Registry);
+    private async void Events(object? sender, RoutedEventArgs e) => await Model.LoadAsync(CatalogMode.History);
+    private async void Search(object? sender, RoutedEventArgs e) => await Model.LoadAsync(Model.Mode);
+    private async void Reset(object? sender, RoutedEventArgs e) => await Model.ResetAsync();
+    private async void Previous(object? sender, RoutedEventArgs e) => await Model.MoveAsync(-1);
+    private async void Next(object? sender, RoutedEventArgs e) => await Model.MoveAsync(1);
+    private async void Details(object? sender, RoutedEventArgs e)
+    {
+        if (Model.Selected?.Revision is Guid id) await Model.ShowRevisionAsync(id);
+    }
+}

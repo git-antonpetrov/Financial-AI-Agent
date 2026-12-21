@@ -1,0 +1,7 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="FinancialAdmin.Desktop.NetworkView" x:ClassModifier="internal">
+    <Border x:Name="SelectionPanel" Classes="card" VerticalAlignment="Bottom" HorizontalAlignment="Right"
+            Margin="8" MaxWidth="400" IsHitTestVisible="False" IsVisible="False">
+        <TextBlock x:Name="Selection" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+    </Border>
+</UserControl>

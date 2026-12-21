@@ -43,8 +43,11 @@ internal static class DesktopChecks
         builder.SetupWithoutStarting();
         if (args.Length == 0)
         {
+            AccessChecks.Run();
             WorkspaceChecks.Run();
             NetworkChecks.Run();
+            DocumentChecks.Run();
+            MonitoringChecks.Run();
             return;
         }
         if (args is not ["--backend" or "--isolated" or "--window" or "--dialogs"])
@@ -118,16 +121,28 @@ internal static class DesktopChecks
             if (!shell.Connected || shell.SignedIn) throw new InvalidOperationException("Initial state");
             Console.WriteLine($"ipc_ms={start.ElapsedMilliseconds} idle_working_set_bytes={Environment.WorkingSet}");
             if (mode == "--backend") return;
-            var view = shell.FindControl<WorkspaceView>("Workspace")!;
-            view.FindControl<TextBox>("ServerUrl")!.Text = "https://localhost";
+            var page = shell.FindControl<ContentControl>("Page")!;
+            if (page.Content is ProcessingSettingsView settings)
+            {
+                settings.FindControl<CheckBox>("LocalMode")!.IsChecked = false;
+                Click(settings, "Save");
+                await WaitAsync(shell);
+                if (page.Content is not SignInView) throw new InvalidOperationException("First launch");
+            }
+            var view = (SignInView)page.Content!;
+            if (view.FindControl<TextBox>("ServerUrl") != null || view.FindControl<TextBox>("Username") != null)
+                throw new InvalidOperationException("Editable login destination");
             view.FindControl<TextBox>("Password")!.Text = Guid.NewGuid().ToString();
-            view.FindControl<TextBox>("Otp")!.Text = "123456";
+            view.FindControl<SecondFactorView>("Factor")!.Code.Text = "123456";
             Click(view, "SignIn");
             await WaitAsync(shell);
             if (!shell.SignedIn) throw new InvalidOperationException("Login");
-            shell.FindControl<TabControl>("Pages")!.SelectedIndex = 1;
+            if (view.FindControl<TextBox>("Password")!.Text is { Length: > 0 }
+                || view.FindControl<SecondFactorView>("Factor")!.Code.Text is { Length: > 0 })
+                throw new InvalidOperationException("Credentials retained");
+            shell.Navigate(Route.Network);
             await WaitAsync(shell);
-            var network = shell.FindControl<NetworkView>("Network")!;
+            var network = (NetworkView)page.Content!;
             if (network.NodeCount < 2 || network.RouteCount < 1 || !network.IsEffectivelyVisible)
                 throw new InvalidOperationException("Topology");
             foreach (int percent in new[] { 100, 125, 150, 200 })
@@ -140,6 +155,8 @@ internal static class DesktopChecks
             }
             Click(shell, "ThemeButton");
             Click(shell, "Language");
+            await WaitAsync(shell);
+            network = (NetworkView)page.Content!;
             Click(shell, "Reload");
             await WaitAsync(shell);
             if (network.RouteCount == 0) throw new InvalidOperationException("Refresh");
@@ -149,7 +166,7 @@ internal static class DesktopChecks
                 child.Kill(entireProcessTree: true);
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(50));
                 while (shell.BackendProcessId != null) await Task.Delay(50, deadline.Token);
-                if (shell.SignedIn || view.IsEnabled || network.NodeCount != 0)
+                if (shell.SignedIn || page.Content != null || network.NodeCount != 0)
                     throw new InvalidOperationException("Stale data after backend exit");
                 Click(shell, "Reload");
                 await WaitAsync(shell);

@@ -1,0 +1,34 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.RequestsView" x:ClassModifier="internal"
+             x:DataType="local:RequestsViewModel">
+  <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+    <WrapPanel IsEnabled="{Binding !Busy}">
+      <Button Content="{Binding Text.Approve}" Click="Approve" IsEnabled="{Binding CanDecide}"/>
+      <Button Content="{Binding Text.Reject}" Click="Reject" IsEnabled="{Binding CanDecide}"/>
+      <TextBlock Text="{Binding Count}" Margin="12,6"/>
+    </WrapPanel>
+    <ScrollViewer Grid.Row="1" MaxHeight="100"><SelectableTextBlock Text="{Binding Outcome}" TextWrapping="Wrap"/></ScrollViewer>
+    <ListBox Grid.Row="2" ItemsSource="{Binding Rows}" IsEnabled="{Binding !Busy}">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="local:DecisionRow">
+          <StackPanel Spacing="4">
+            <CheckBox IsChecked="{Binding Chosen, Mode=TwoWay}" IsEnabled="{Binding Pending}">
+              <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+            </CheckBox>
+            <TextBlock Text="{Binding Reason}" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Details}" TextWrapping="Wrap"/>
+            <ItemsControl ItemsSource="{Binding Revisions}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="local:RevisionLink">
+                  <Button Content="{Binding Label}" Tag="{Binding Id}" Click="Open"/>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </Grid>
+</UserControl>

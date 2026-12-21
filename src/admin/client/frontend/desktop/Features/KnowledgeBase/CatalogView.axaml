@@ -1,0 +1,40 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.CatalogView" x:ClassModifier="internal"
+             x:DataType="local:CatalogViewModel">
+  <Grid>
+    <Grid RowDefinitions="Auto,Auto,*,Auto" IsVisible="{Binding !ShowingDetails}" IsEnabled="{Binding !Busy}" RowSpacing="8">
+      <WrapPanel>
+        <Button Content="{Binding Text.Catalog}" Click="Browse"/>
+        <Button Content="{Binding Text.Versions}" Click="Registry"/>
+        <Button Content="{Binding Text.History}" Click="Events"/>
+      </WrapPanel>
+      <WrapPanel Grid.Row="1">
+        <WrapPanel IsVisible="{Binding IsCatalog}">
+          <TextBox Width="260" Text="{Binding Query}" Watermark="{Binding Text.Query}" MaxLength="100" AutomationProperties.Name="{Binding Text.Query}"/>
+          <ComboBox Width="166" ItemsSource="{Binding StatusOptions}" SelectedIndex="{Binding Status}" AutomationProperties.Name="{Binding Text.Status}"/>
+        </WrapPanel>
+        <WrapPanel IsVisible="{Binding IsRegistry}">
+          <ComboBox Width="166" ItemsSource="{Binding SourceOptions}" SelectedIndex="{Binding Source}" AutomationProperties.Name="{Binding Text.Source}"/>
+          <ComboBox Width="166" ItemsSource="{Binding AgentOptions}" SelectedIndex="{Binding Agent}" AutomationProperties.Name="{Binding Text.Agent}"/>
+          <TextBox Width="166" Text="{Binding Request}" Watermark="{Binding Text.Request}" AutomationProperties.Name="{Binding Text.Request}"/>
+          <ComboBox Width="166" ItemsSource="{Binding JustifiedOptions}" SelectedIndex="{Binding Justified}" AutomationProperties.Name="{Binding Text.Justified}"/>
+          <TextBox Width="166" Text="{Binding Uploader}" Watermark="{Binding Text.Author}" AutomationProperties.Name="{Binding Text.Author}"/>
+          <TextBox Width="166" Text="{Binding From}" Watermark="{Binding Text.From}" AutomationProperties.Name="{Binding Text.From}"/>
+          <TextBox Width="166" Text="{Binding Until}" Watermark="{Binding Text.To}" AutomationProperties.Name="{Binding Text.To}"/>
+        </WrapPanel>
+        <Button Content="{Binding Text.Find}" Click="Search" IsVisible="{Binding !IsHistory}"/>
+        <Button Content="{Binding Text.Reset}" Click="Reset" IsVisible="{Binding !IsHistory}"/>
+      </WrapPanel>
+      <local:DocumentHistoryView Grid.Row="2"/>
+      <WrapPanel Grid.Row="3">
+        <Button Content="{Binding Text.Back}" Click="Previous" IsEnabled="{Binding CanBack}"/>
+        <TextBlock Text="{Binding Range}" Margin="10,6"/>
+        <Button Content="{Binding Text.Next}" Click="Next" IsEnabled="{Binding CanNext}"/>
+        <Button Content="{Binding Text.Details}" Click="Details" IsVisible="{Binding IsRegistry}"/>
+      </WrapPanel>
+    </Grid>
+    <local:RevisionDetailsView IsVisible="{Binding ShowingDetails}"/>
+  </Grid>
+</UserControl>

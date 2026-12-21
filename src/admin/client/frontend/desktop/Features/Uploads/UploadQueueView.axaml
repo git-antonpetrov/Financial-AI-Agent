@@ -1,0 +1,26 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.UploadQueueView" x:ClassModifier="internal"
+             x:DataType="local:UploadFormViewModel">
+  <Grid RowDefinitions="Auto,*">
+    <WrapPanel>
+      <TextBlock Text="{Binding Text.Queue}" Margin="0,6,12,0"/>
+      <Button Content="{Binding Text.Cancel}" Click="Cancel"/>
+      <Button Content="{Binding Text.Retry}" Click="Retry" IsEnabled="{Binding Selected.CanRetry, FallbackValue=False}"/>
+      <Button Content="{Binding Text.Details}" Click="Open"/>
+      <Button Content="{Binding Text.New}" Click="Again" IsEnabled="{Binding Selected.CanStartNew, FallbackValue=False}"/>
+    </WrapPanel>
+    <TextBlock Grid.Row="1" Text="{Binding Text.Empty}" IsVisible="{Binding Empty}" Margin="12"/>
+    <ListBox IsVisible="{Binding !Empty}" Grid.Row="1" ItemsSource="{Binding Jobs}" SelectedItem="{Binding Selected}" AutomationProperties.Name="{Binding Text.Queue}">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="local:UploadJob">
+          <StackPanel>
+            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding Description}" TextWrapping="Wrap"/>
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </Grid>
+</UserControl>

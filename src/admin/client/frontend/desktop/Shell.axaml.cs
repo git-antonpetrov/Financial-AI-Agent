@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -7,75 +8,163 @@ using Avalonia.Styling;
 
 namespace FinancialAdmin.Desktop;
 
-/// <summary>Управляет навигацией и временем жизни единственного локального подключения.</summary>
+/// <summary>Связывает активный экран с единственной подпиской локального процесса.</summary>
 internal sealed partial class Shell : Window
 {
     private readonly CancellationTokenSource stop = new();
+    private readonly ShellViewModel navigation = new();
     private Sidecar? host;
     private LocalApi? api;
     private ApplicationState? state;
     private bool busy;
-    private bool english = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "en";
-    private Notice notice;
-    private enum Notice { Connecting, Ready, Failed, Partial, Loading, Denied }
+    private bool selecting;
+    private bool collapsed;
+    private Dictionary<string, UploadSource> sources = [];
+    private readonly Stack<Route> history = new();
+    private bool english = LanguagePreference.Read();
+    private DesktopText Text => DesktopText.For(english);
 
     internal bool Connected => state != null && api?.Reachable == true;
     internal bool SignedIn => state?.Authenticated == true;
-    internal bool Busy => busy;
+    private bool Submitting => navigation.Active is RequestsViewModel { Submitting: true }
+        or UploadFormViewModel { Submitting: true };
+    internal bool Busy => busy || navigation.Active?.Busy == true;
     internal int? BackendProcessId => host?.ProcessId;
 
-    /// <summary>Связывает экран входа с текущим сеансом оболочки.</summary>
     public Shell()
     {
         InitializeComponent();
-        Workspace.IsEnabled = false;
-        Workspace.SignInAsync = SignInAsync;
+        SizeChanged += (_, _) => ResizeNavigation();
         UpdateLabels();
         Opened += async (_, _) => await RefreshAsync();
     }
 
-    /// <summary>Локализует навигацию и последнее уведомление без пересоздания экранов.</summary>
+    internal Shell(LocalApi service) : this() => api = service;
+
+    private void ResizeNavigation()
+    {
+        Side.IsVisible = Bounds.Width >= 940 && !collapsed;
+        Brand.IsVisible = Bounds.Width >= 840;
+        Menu.IsVisible = Bounds.Width >= 940;
+        Routes.IsVisible = !Side.IsVisible;
+    }
+
+    private void ToggleSide(object? sender, RoutedEventArgs e)
+    {
+        collapsed = !collapsed;
+        ResizeNavigation();
+    }
+
+    private void GoHome(object? sender, RoutedEventArgs e) => Navigate(SignedIn ? Route.Overview : Route.Login);
+
+    private void GoBack(object? sender, RoutedEventArgs e)
+    {
+        if (!Submitting && history.TryPop(out var previous)) Open(previous, remember: false);
+    }
+
     private void UpdateLabels()
     {
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(english ? "en-US" : "ru-RU");
         Language.Content = english ? "Русский" : "English";
-        ThemeButton.Content = english ? "Theme" : "Тема";
-        Reload.Content = english ? "Refresh" : "Обновить";
-        Logout.Content = english ? "Sign out" : "Выйти";
-        Requests.Header = english ? "Workspace" : "Рабочая область";
-        Topology.Header = english ? "Network map" : "Карта сети";
-        Workspace.SetLanguage(english);
-        Network.SetLanguage(english);
-        Notify(notice);
+        ThemeButton.Content = Text.Theme;
+        Reload.Content = Text.Reload;
+        Logout.Content = Text.Logout;
+        Home.Content = Text.Home;
+        Back.Content = Text.Back;
+        UpdateNavigation();
+        AutomationProperties.SetName(Side, Text.Section);
+        AutomationProperties.SetName(Menu, Text.Sidebar);
+        AutomationProperties.SetName(Routes, Text.Section);
+        Status.Text = !Connected ? Text.Failed : SignedIn ? Text.Ready : Text.Connected;
+        selecting = true;
+        var items = ShellViewModel.Routes(SignedIn, Text);
+        Side.ItemsSource = Routes.ItemsSource = items.Values.ToArray();
+        Side.SelectedIndex = Routes.SelectedIndex = navigation.Current is { } route ? items.Keys.ToList().IndexOf(route) : -1;
+        selecting = false;
     }
 
-    /// <summary>Отображает только локальные сообщения без текста исключений и данных входа.</summary>
-    private void Notify(Notice next)
+    private void RouteChanged(object? sender, SelectionChangedEventArgs args)
     {
-        notice = next;
-        Status.Text = next switch
+        int index = sender == Side ? Side.SelectedIndex : Routes.SelectedIndex;
+        if (selecting || index < 0 || !Connected) return;
+        if (Submitting)
         {
-            Notice.Connecting => english ? "Connecting to Python…" : "Подключение к Python…",
-            Notice.Loading => english ? "Loading…" : "Загрузка…",
-            Notice.Denied => english ? "Sign-in failed." : "Вход не выполнен.",
-            Notice.Partial => english ? "Some sections are unavailable." : "Часть разделов недоступна.",
-            Notice.Failed => english ? "Operation failed. Refresh to retry." : "Операция не выполнена. Нажми «Обновить».",
-            _ when SignedIn => english ? "Signed in" : "Вход выполнен",
-            _ => english ? "Python connected. Sign in to continue." : "Python подключён. Выполни вход для продолжения."
-        };
+            UpdateLabels();
+            return;
+        }
+        Navigate(ShellViewModel.Routes(SignedIn, Text).Keys.ElementAt(index));
     }
 
-    /// <summary>Переключает язык текущего окна.</summary>
+    internal void Navigate(Route route) => Open(route);
+
+    private void UpdateNavigation()
+    {
+        bool enabled = !busy && !Submitting;
+        Side.IsEnabled = Home.IsEnabled = Routes.IsEnabled = enabled && Connected;
+        Back.IsEnabled = enabled && Connected && history.Count > 0;
+        Language.IsEnabled = Reload.IsEnabled = Logout.IsEnabled = enabled;
+    }
+
+    private void Open(Route route, Guid? revision = null, bool remember = true, bool resetSession = false)
+    {
+        if (Submitting && !resetSession) return;
+        if (api == null || state == null || !ShellViewModel.Routes(SignedIn, Text).ContainsKey(route)) return;
+        if (remember && navigation.Current is { } current && current != route) history.Push(current);
+        if (Page.Content is NetworkView old) old.Clear();
+        void Revision(Guid id) => Open(Route.Catalog, id);
+        (Control, PageViewModel) entry = route switch
+        {
+            Route.Login => (new SignInView(), new SignInViewModel(english, api, LoginAsync)),
+            Route.Overview => (new OverviewView(), new OverviewViewModel(english, api) { Navigate = Navigate }),
+            Route.Enrollment => (new EnrollmentView(), new EnrollmentViewModel(english, api)),
+            Route.Station => (new ProcessingSettingsView(), new ProcessingSettingsViewModel(english, api,
+                () => Navigate(SignedIn ? Route.Overview : Route.Login))),
+            Route.Uploads => (new UploadFormView(), new UploadFormViewModel(english, api)
+                { OpenRevision = Revision, Sources = sources, SubmissionChanged = UpdateNavigation }),
+            Route.Requests => (new RequestsView(), new RequestsViewModel(english, api)
+                { OpenRevision = Revision, Sources = sources, SubmissionChanged = UpdateNavigation }),
+            Route.Catalog => (new CatalogView(), new CatalogViewModel(english, api)
+                { OpenRevision = Revision, OpenRequests = () => Navigate(Route.Requests) }),
+            Route.Audit => (new AuditView(), new AuditViewModel(english, api)),
+            Route.Monitoring => (new MonitoringView(), new MonitoringViewModel(english, api) { OpenEnrollment = () => Navigate(Route.Enrollment) }),
+            Route.Network => CreateMap(api),
+            _ => throw new ArgumentOutOfRangeException(nameof(route))
+        };
+        var (view, model) = entry;
+        navigation.Select(route, model);
+        if (SignedIn) model.Expired += Expire;
+        view.DataContext = DataContext = model;
+        Page.Content = view;
+        UpdateLabels();
+        model.UpdateState(state);
+        _ = revision is { } id && model is CatalogViewModel catalog ? catalog.ShowRevisionAsync(id) : model.RefreshAsync();
+    }
+
+    private (Control, PageViewModel) CreateMap(LocalApi service)
+    {
+        var view = new NetworkView();
+        view.SetLanguage(english);
+        return (view, new NetworkMapViewModel(english, service, view.UpdateReport));
+    }
+
+    private void Expire()
+    {
+        Disconnect();
+        Status.Text = Text.Denied;
+    }
+
     private void ChangeLanguage(object? sender, RoutedEventArgs args)
     {
+        if (Submitting) return;
         english = !english;
         UpdateLabels();
+        if (navigation.Current is { } route) Navigate(route);
+        if (!LanguagePreference.Save(english)) Status.Text = Text.Failed;
     }
 
-    /// <summary>Переключает фактическую тему окна.</summary>
     private void ChangeTheme(object? sender, RoutedEventArgs args) =>
         RequestedThemeVariant = ActualThemeVariant == ThemeVariant.Dark ? ThemeVariant.Light : ThemeVariant.Dark;
 
-    /// <summary>Поддерживает обновление с клавиатуры.</summary>
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
@@ -84,116 +173,105 @@ internal sealed partial class Shell : Window
         _ = RefreshAsync();
     }
 
-    /// <summary>Запрашивает новый снимок по действию пользователя.</summary>
     private async void RefreshClicked(object? sender, RoutedEventArgs args) => await RefreshAsync();
 
-    /// <summary>Закрывает сеанс через локальный API.</summary>
     private async void LogoutClicked(object? sender, RoutedEventArgs args) =>
         await RefreshAsync("/api/local/auth/logout");
 
-    /// <summary>Передаёт параметры входа только в локальный сервис.</summary>
-    private async Task<bool> SignInAsync(string url, string username, string password, string otp) =>
-        await RefreshAsync("/api/local/auth/login", new { server_url = url, username, password, otp_code = otp })
-        && SignedIn;
+    private async Task<bool> LoginAsync(object body) =>
+        await RefreshAsync("/api/local/auth/login", body) && SignedIn;
 
-    /// <summary>Отбрасывает запоздавшие события и очищает данные при смене сеанса.</summary>
+    /// <summary>Игнорирует опоздавший снимок. Данные экрана не переходят в следующий сеанс.</summary>
     private void Apply(ApplicationState next)
     {
         if (state != null && next.InstanceId == state.InstanceId && next.Sequence < state.Sequence) return;
-        if (!next.Authenticated || state?.SessionId != next.SessionId)
-        {
-            Pages.SelectedIndex = 0;
-            Network.Clear();
-        }
+        var reset = state?.SessionId != next.SessionId || SignedIn != next.Authenticated;
         state = next;
-        Logout.IsVisible = Topology.IsEnabled = next.Authenticated;
-        Workspace.UpdateState(next);
-        if (!busy && (notice != Notice.Partial || !next.Authenticated)) Notify(Notice.Ready);
+        Logout.IsVisible = next.Authenticated;
+        if (reset)
+        {
+            sources = [];
+            history.Clear();
+            Open(SignedIn ? Route.Overview : Route.Login, remember: false, resetSession: true);
+        }
+        else navigation.Active?.UpdateState(next);
     }
 
-    /// <summary>Определяет ожидаемые сбои подключения и нарушения формата ответа.</summary>
-    private static bool Unavailable(Exception error) => error is IOException or HttpRequestException
-        or OperationCanceledException or ApiException or JsonException or IncompatibleBackendException
-        or Win32Exception or InvalidOperationException or KeyNotFoundException or UnauthorizedAccessException
-        or PlatformNotSupportedException or FormatException;
-
-    /// <summary>Проверяет состояние, подписывается на изменения и обновляет отчёты для текущего сеанса.</summary>
     private async Task<bool> RefreshAsync(string? action = null, object? body = null)
     {
-        if (busy || stop.IsCancellationRequested) return false;
+        if (busy || Submitting || stop.IsCancellationRequested) return false;
         busy = true;
-        Reload.IsEnabled = Logout.IsEnabled = Workspace.IsEnabled = false;
-        Notify(api == null ? Notice.Connecting : Notice.Loading);
+        UpdateNavigation();
+        Status.Text = Text.Loading;
         try
         {
-            bool subscribe = api == null;
+            bool subscribe = state == null;
             if (api == null)
             {
                 host = new Sidecar();
                 api = await host.ConnectAsync();
-                api.ReachabilityChanged += ReachabilityChanged;
                 stop.Token.ThrowIfCancellationRequested();
             }
-            var currentApi = api;
+            var current = api;
+            if (subscribe) current.ReachabilityChanged += ReachabilityChanged;
             if (action != null)
             {
-                await currentApi.PostAsync(action, body, stop.Token);
-                if (currentApi != api) return false;
+                var response = await current.PostAsync(action, body, stop.Token);
+                if (current != api || body != null && response.GetProperty("status").GetString() != "ok") return false;
                 body = null;
             }
-            var snapshot = await currentApi.SnapshotAsync(stop.Token);
-            if (currentApi != api) return false;
+            var snapshot = await current.SnapshotAsync(stop.Token);
+            if (current != api) return false;
+            var previous = navigation.Active;
             Apply(snapshot);
-            if (subscribe) _ = currentApi.ObserveAsync(state!, Apply, stop.Token);
-            bool complete = true;
-            if (SignedIn)
+            if (current != api) return false;
+            if (subscribe)
             {
-                string session = state!.SessionId;
-                bool Current() => currentApi == api && SignedIn && session == state.SessionId && !stop.IsCancellationRequested;
-                try
-                {
-                    var report = await currentApi.GetAsync("/api/local/monitoring/topology?refresh=true");
-                    if (Current()) Network.UpdateReport(report);
-                }
-                catch (Exception error) when (Unavailable(error))
-                {
-                    Network.Clear();
-                    complete = false;
-                }
-                if (Current())
+                _ = current.ObserveAsync(snapshot, Apply, stop.Token);
+                if (!SignedIn)
                 {
                     try
                     {
-                        var requests = await currentApi.GetAsync("/api/local/agent-requests");
-                        if (Current()) Workspace.UpdateRequests(requests);
+                        var station = await current.GetAsync("/api/local/workstation");
+                        if (current == api && !SignedIn && !station.GetProperty("configured").GetBoolean())
+                            Navigate(Route.Station);
                     }
                     catch (Exception error) when (Unavailable(error))
                     {
-                        Workspace.ClearRequests();
-                        complete = false;
+                        if (current == api) Status.Text = Text.Failed;
+                        return false;
                     }
                 }
             }
-            if (!Connected) throw new HttpRequestException();
-            Notify(complete ? Notice.Ready : Notice.Partial);
+            else if (previous != null && navigation.Active == previous) await previous.RefreshAsync();
+            if (!Connected || current != api) return false;
+            Status.Text = SignedIn ? Text.Ready : Text.Connected;
             return true;
+        }
+        catch (ApiException) when (body != null)
+        {
+            Status.Text = Text.Denied;
+            throw;
         }
         catch (Exception error) when (Unavailable(error))
         {
-            if (api == null || !api.Reachable || state == null)
+            if (api == null || !api.Reachable || state == null || action?.EndsWith("/logout") == true)
                 Disconnect();
-            Notify(body != null ? Notice.Denied : Notice.Failed);
+            Status.Text = body != null ? Text.Denied : Text.Failed;
             return false;
         }
         finally
         {
             busy = false;
-            Workspace.IsEnabled = Connected;
-            Reload.IsEnabled = Logout.IsEnabled = true;
+            UpdateNavigation();
         }
     }
 
-    /// <summary>Убирает данные недоступного сервиса и разрешает повторный запуск по F5.</summary>
+    private static bool Unavailable(Exception error) => error is IOException or HttpRequestException
+        or OperationCanceledException or ApiException or JsonException or IncompatibleBackendException
+        or Win32Exception or InvalidOperationException or KeyNotFoundException or UnauthorizedAccessException
+        or PlatformNotSupportedException or FormatException;
+
     private void ReachabilityChanged(bool reachable)
     {
         if (reachable) return;
@@ -202,14 +280,19 @@ internal sealed partial class Shell : Window
         {
             if (failed == null || api != failed || failed.Reachable) return;
             Disconnect();
-            Notify(Notice.Failed);
+            Status.Text = Text.Failed;
         });
     }
 
-    /// <summary>Сбрасывает подписку и останавливает дерево дочернего процесса.</summary>
     private void Disconnect()
     {
-        Workspace.IsEnabled = false;
+        sources = [];
+        history.Clear();
+        Side.IsEnabled = Home.IsEnabled = Back.IsEnabled = false;
+        navigation.Dispose();
+        if (Page.Content is NetworkView network) network.Clear();
+        Page.Content = DataContext = null;
+        Logout.IsVisible = Routes.IsEnabled = false;
         if (api != null)
         {
             api.ReachabilityChanged -= ReachabilityChanged;
@@ -218,12 +301,16 @@ internal sealed partial class Shell : Window
         api = null;
         host?.Dispose();
         host = null;
-        if (state != null)
-            Apply(state with { Authenticated = false, Jobs = [] });
         state = null;
+        UpdateNavigation();
     }
 
-    /// <summary>Прерывает ожидание запросов при закрытии окна.</summary>
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (Submitting && !e.IsProgrammatic) e.Cancel = true;
+        base.OnClosing(e);
+    }
+
     protected override void OnClosed(EventArgs e)
     {
         stop.Cancel();
