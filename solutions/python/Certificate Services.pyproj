@@ -6,7 +6,7 @@
     <Name>Certificate Services</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -43,6 +43,9 @@
     <Compile Include="..\..\src\pki\renew_admin_device.py">
       <Link>renew_admin_device.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="Core\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

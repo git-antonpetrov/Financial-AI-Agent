@@ -22,7 +22,7 @@
     <File Path="../requirements.txt" />
   </Folder>
   <Folder Name="/Configuration/Development/Visual Studio/">
-    <File Path="../solutions/coverage.csv" />
+    <File Path="coverage.csv" />
   </Folder>
   <Folder Name="/Configuration/Git/">
     <File Path="../.gitattributes" />
@@ -135,11 +135,11 @@
     <File Path="../docs/security/privacy.md" />
   </Folder>
   <Folder Name="/Scripts/">
-    <Project Path="python/Repository Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../scripts/README.md" />
     <File Path="../scripts/requirements.txt" />
+    <Project Path="python/Repository Tools.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="79e2cb27-37de-522b-84be-d4adbb9130fe">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Scripts/Deployment/">
     <File Path="../scripts/deploy/bootstrap_host.sh" />
@@ -181,7 +181,7 @@
     <File Path="../src/agent_runtime/Dockerfile.dockerignore" />
   </Folder>
   <Folder Name="/Source Code/Common/">
-    <Project Path="python/Shared Libraries.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Shared Libraries.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="60cd0ace-7519-5d2e-ae32-c711e084e5d0">
       <Build Project="false" />
     </Project>
   </Folder>
@@ -210,16 +210,16 @@
     <File Path="../src/infra/vertex_egress/haproxy.cfg" />
   </Folder>
   <Folder Name="/Source Code/PKI/">
-    <Project Path="python/Certificate Services.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/pki/Dockerfile" />
     <File Path="../src/pki/requirements.txt" />
-  </Folder>
-  <Folder Name="/Tests/">
-    <Project Path="python/Python Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Certificate Services.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="05b4cdb3-0d80-5da1-a167-eab8db684c55">
       <Build Project="false" />
     </Project>
+  </Folder>
+  <Folder Name="/Tests/">
     <File Path="../tests/README.md" />
+    <Project Path="python/Python Tests.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="dad6a15e-4858-568a-9517-9ff3847f65e1">
+      <Build Project="false" />
+    </Project>
   </Folder>
 </Solution>

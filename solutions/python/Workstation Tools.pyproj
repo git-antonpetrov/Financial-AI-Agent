@@ -6,7 +6,7 @@
     <Name>Workstation Tools</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -40,6 +40,9 @@
     <Compile Include="..\..\scripts\workstation\processor.py">
       <Link>processor.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="Apache POI\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

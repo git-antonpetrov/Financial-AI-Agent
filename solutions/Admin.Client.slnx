@@ -14,7 +14,7 @@
     <File Path="../requirements.txt" />
   </Folder>
   <Folder Name="/Configuration/Development/Visual Studio/">
-    <File Path="../solutions/coverage.csv" />
+    <File Path="coverage.csv" />
   </Folder>
   <Folder Name="/Configuration/Git/">
     <File Path="../.gitattributes" />
@@ -128,7 +128,7 @@
   </Folder>
   <Folder Name="/Scripts/" />
   <Folder Name="/Scripts/Workstation/">
-    <Project Path="python/Workstation Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Workstation Tools.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="baf516b5-7ee9-5fb4-a03d-97aa51096a85">
       <Build Project="false" />
     </Project>
   </Folder>
@@ -138,7 +138,7 @@
   </Folder>
   <Folder Name="/Source Code/" />
   <Folder Name="/Source Code/Admin/">
-    <Project Path="python/Admin Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Admin Package.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="8ab40652-493f-5b55-9fac-4bb9ccd78cf9">
       <Build Project="false" />
     </Project>
   </Folder>
@@ -146,10 +146,10 @@
     <File Path="../src/admin/client/README.md" />
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Backend/">
-    <Project Path="python/Local Backend.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <File Path="../src/admin/client/backend/requirements.txt" />
+    <Project Path="python/Local Backend.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="6e01e1b2-5276-5588-bb08-0f148d877ec2">
       <Build Project="false" />
     </Project>
-    <File Path="../src/admin/client/backend/requirements.txt" />
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Frontend/" />
   <Folder Name="/Source Code/Admin/Client/Frontend/WPF/">
@@ -171,10 +171,10 @@
     <File Path="../src/admin/client/scripts/windows/installer/installer.nsi" />
   </Folder>
   <Folder Name="/Source Code/Admin/Document Processing/">
-    <Project Path="python/Document Processing Pipeline.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <File Path="../src/admin/document_processing/requirements.txt" />
+    <Project Path="python/Document Processing Pipeline.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="bbe147ee-f582-58dd-87a8-8ca265b55f5d">
       <Build Project="false" />
     </Project>
-    <File Path="../src/admin/document_processing/requirements.txt" />
   </Folder>
   <Folder Name="/Source Code/Admin/Document Processing/Correction/">
     <File Path="../src/admin/document_processing/correction/requirements.txt" />
@@ -183,15 +183,15 @@
     <File Path="../src/admin/document_processing/ocr/requirements.txt" />
   </Folder>
   <Folder Name="/Source Code/Common/">
-    <Project Path="python/Shared Libraries.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Shared Libraries.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="60cd0ace-7519-5d2e-ae32-c711e084e5d0">
       <Build Project="false" />
     </Project>
   </Folder>
   <Folder Name="/Tests/">
-    <Project Path="python/Python Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <File Path="../tests/README.md" />
+    <Project Path="python/Python Tests.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="dad6a15e-4858-568a-9517-9ff3847f65e1">
       <Build Project="false" />
     </Project>
-    <File Path="../tests/README.md" />
   </Folder>
   <Folder Name="/Tests/Native/">
     <Project Path="../tests/native/FinancialAdmin.Tests.csproj" />

@@ -6,7 +6,7 @@
     <Name>Admin API</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -97,6 +97,13 @@
     <Compile Include="..\..\src\admin\servers\app\services\monitoring\snapshot.py">
       <Link>Services\Monitoring\snapshot.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="Database\" />
+    <Folder Include="Routers\" />
+    <Folder Include="Security\" />
+    <Folder Include="Services\" />
+    <Folder Include="Services\Monitoring\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

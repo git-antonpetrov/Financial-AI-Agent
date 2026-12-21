@@ -6,7 +6,7 @@
     <Name>Document Processing Pipeline</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -154,6 +154,16 @@
     <Compile Include="..\..\src\admin\document_processing\pipeline\runner.py">
       <Link>Pipeline\runner.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="Artifacts\" />
+    <Folder Include="Contracts\" />
+    <Folder Include="Correction\" />
+    <Folder Include="Extractors\" />
+    <Folder Include="Extractors\PDF\" />
+    <Folder Include="OCR\" />
+    <Folder Include="Packages\" />
+    <Folder Include="Pipeline\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

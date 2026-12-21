@@ -6,7 +6,7 @@
     <Name>Shared Libraries</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -70,6 +70,13 @@
     <Compile Include="..\..\src\common\wire\rag.py">
       <Link>Wire\rag.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="LLM\" />
+    <Folder Include="Logging\" />
+    <Folder Include="Security\" />
+    <Folder Include="Storage\" />
+    <Folder Include="Wire\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

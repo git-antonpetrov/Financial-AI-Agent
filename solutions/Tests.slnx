@@ -22,7 +22,7 @@
     <File Path="../requirements.txt" />
   </Folder>
   <Folder Name="/Configuration/Development/Visual Studio/">
-    <File Path="../solutions/coverage.csv" />
+    <File Path="coverage.csv" />
   </Folder>
   <Folder Name="/Configuration/Git/">
     <File Path="../.gitattributes" />
@@ -135,12 +135,12 @@
     <File Path="../docs/security/privacy.md" />
   </Folder>
   <Folder Name="/Scripts/">
-    <Project Path="python/Repository Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../scripts/README.md" />
     <File Path="../scripts/requirements.txt" />
-    <Project Path="python/Solution Generator.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Repository Tools.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="79e2cb27-37de-522b-84be-d4adbb9130fe">
+      <Build Project="false" />
+    </Project>
+    <Project Path="python/Solution Generator.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="d0ab2f42-3de7-5929-a59c-7666b9e7e550">
       <Build Project="false" />
     </Project>
   </Folder>
@@ -163,7 +163,7 @@
     <File Path="../scripts/security/issue_admin_device_cert.sh" />
   </Folder>
   <Folder Name="/Scripts/Workstation/">
-    <Project Path="python/Workstation Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Workstation Tools.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="baf516b5-7ee9-5fb4-a03d-97aa51096a85">
       <Build Project="false" />
     </Project>
   </Folder>
@@ -173,7 +173,7 @@
   </Folder>
   <Folder Name="/Source Code/" />
   <Folder Name="/Source Code/Admin/">
-    <Project Path="python/Admin Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Admin Package.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="8ab40652-493f-5b55-9fac-4bb9ccd78cf9">
       <Build Project="false" />
     </Project>
   </Folder>
@@ -181,10 +181,10 @@
     <File Path="../src/admin/client/README.md" />
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Backend/">
-    <Project Path="python/Local Backend.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <File Path="../src/admin/client/backend/requirements.txt" />
+    <Project Path="python/Local Backend.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="6e01e1b2-5276-5588-bb08-0f148d877ec2">
       <Build Project="false" />
     </Project>
-    <File Path="../src/admin/client/backend/requirements.txt" />
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Frontend/" />
   <Folder Name="/Source Code/Admin/Client/Frontend/WPF/">
@@ -206,10 +206,10 @@
     <File Path="../src/admin/client/scripts/windows/installer/installer.nsi" />
   </Folder>
   <Folder Name="/Source Code/Admin/Document Processing/">
-    <Project Path="python/Document Processing Pipeline.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <File Path="../src/admin/document_processing/requirements.txt" />
+    <Project Path="python/Document Processing Pipeline.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="bbe147ee-f582-58dd-87a8-8ca265b55f5d">
       <Build Project="false" />
     </Project>
-    <File Path="../src/admin/document_processing/requirements.txt" />
   </Folder>
   <Folder Name="/Source Code/Admin/Document Processing/Correction/">
     <File Path="../src/admin/document_processing/correction/requirements.txt" />
@@ -218,47 +218,47 @@
     <File Path="../src/admin/document_processing/ocr/requirements.txt" />
   </Folder>
   <Folder Name="/Source Code/Admin/Servers/">
-    <Project Path="python/Shared Server Modules.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Shared Server Modules.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="9e52303f-aa09-5fad-b728-f8d7b58b7dd7">
       <Build Project="false" />
     </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Servers/Application/">
-    <Project Path="python/Admin API.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/admin/servers/app/Dockerfile" />
     <File Path="../src/admin/servers/app/requirements.txt" />
+    <Project Path="python/Admin API.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="a69e2f3d-4ff6-5de5-975a-b23f0423cab2">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Servers/RAG/" />
   <Folder Name="/Source Code/Admin/Servers/RAG/API/">
-    <Project Path="python/RAG API.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/admin/servers/rag/api/Dockerfile" />
     <File Path="../src/admin/servers/rag/api/requirements.txt" />
+    <Project Path="python/RAG API.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="af04a5a3-cf98-5d2b-86ac-bd20015f0746">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Servers/RAG/Workers/" />
   <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Documents/">
-    <Project Path="python/Document Worker.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/admin/servers/rag/workers/documents/Dockerfile" />
     <File Path="../src/admin/servers/rag/workers/documents/requirements.txt" />
+    <Project Path="python/Document Worker.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="991fbc3a-9bba-538e-8277-6427adbd4199">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Vectors/">
-    <Project Path="python/Vector Worker.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/admin/servers/rag/workers/vectors/Dockerfile" />
     <File Path="../src/admin/servers/rag/workers/vectors/requirements.txt" />
-  </Folder>
-  <Folder Name="/Source Code/Agent Runtime/">
-    <Project Path="python/Agent Runtime Services.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Vector Worker.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="d0e92b34-8ae7-5df9-9f13-db9880f6a958">
       <Build Project="false" />
     </Project>
+  </Folder>
+  <Folder Name="/Source Code/Agent Runtime/">
     <File Path="../src/agent_runtime/Dockerfile" />
     <File Path="../src/agent_runtime/Dockerfile.dockerignore" />
     <File Path="../src/agent_runtime/requirements.txt" />
+    <Project Path="python/Agent Runtime Services.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="3d4b2957-c37c-53c8-a3be-accae66eab31">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Source Code/Agent Runtime/Agents/" />
   <Folder Name="/Source Code/Agent Runtime/Agents/Digital Ruble/">
@@ -274,17 +274,17 @@
     <File Path="../src/agent_runtime/storage/migrations/002_domains.sql" />
   </Folder>
   <Folder Name="/Source Code/Common/">
-    <Project Path="python/Shared Libraries.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Shared Libraries.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="60cd0ace-7519-5d2e-ae32-c711e084e5d0">
       <Build Project="false" />
     </Project>
   </Folder>
   <Folder Name="/Source Code/Connectors/">
-    <Project Path="python/Service Connectors.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/connectors/Dockerfile" />
     <File Path="../src/connectors/Dockerfile.dockerignore" />
     <File Path="../src/connectors/requirements.txt" />
+    <Project Path="python/Service Connectors.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="94f6d81c-53bc-5423-8889-bd0fa29aca88">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Source Code/Connectors/Browser/">
     <File Path="../src/connectors/browser/README.md" />
@@ -313,17 +313,17 @@
     <File Path="../src/infra/vertex_egress/haproxy.cfg" />
   </Folder>
   <Folder Name="/Source Code/PKI/">
-    <Project Path="python/Certificate Services.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/pki/Dockerfile" />
     <File Path="../src/pki/requirements.txt" />
-  </Folder>
-  <Folder Name="/Tests/">
-    <Project Path="python/Python Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Certificate Services.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="05b4cdb3-0d80-5da1-a167-eab8db684c55">
       <Build Project="false" />
     </Project>
+  </Folder>
+  <Folder Name="/Tests/">
     <File Path="../tests/README.md" />
+    <Project Path="python/Python Tests.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="dad6a15e-4858-568a-9517-9ff3847f65e1">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Tests/Native/">
     <Project Path="../tests/native/FinancialAdmin.Tests.csproj" />

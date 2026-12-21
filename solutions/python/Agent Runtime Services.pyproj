@@ -6,7 +6,7 @@
     <Name>Agent Runtime Services</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -229,6 +229,24 @@
     <Compile Include="..\..\src\agent_runtime\tools\connectors\runtime.py">
       <Link>Tools\Connectors\runtime.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="Agents\" />
+    <Folder Include="Agents\Analytics\" />
+    <Folder Include="Agents\Digital Ruble\" />
+    <Folder Include="Agents\Digital Ruble\Smart Contracts\" />
+    <Folder Include="Agents\Knowledge\" />
+    <Folder Include="Agents\Knowledge\RAG\" />
+    <Folder Include="Agents\Supervisor\" />
+    <Folder Include="API\" />
+    <Folder Include="Enclave\" />
+    <Folder Include="Jobs\" />
+    <Folder Include="LLM\" />
+    <Folder Include="Privacy\" />
+    <Folder Include="Shared\" />
+    <Folder Include="Storage\" />
+    <Folder Include="Tools\" />
+    <Folder Include="Tools\Connectors\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

@@ -6,7 +6,7 @@
     <Name>Repository Tools</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -40,6 +40,12 @@
     <Compile Include="..\..\scripts\security\sign_connector_catalog.py">
       <Link>Security\sign_connector_catalog.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="Deployment\" />
+    <Folder Include="Maintenance\" />
+    <Folder Include="Monitoring\" />
+    <Folder Include="Security\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

@@ -6,7 +6,7 @@
     <Name>Python Tests</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -499,6 +499,28 @@
     <Compile Include="..\..\tests\smoke\smoke_workstation.py">
       <Link>Smoke\smoke_workstation.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="Admin Client\" />
+    <Folder Include="Admin Client\API\" />
+    <Folder Include="Admin Client\Documents\" />
+    <Folder Include="Admin Client\IPC\" />
+    <Folder Include="Admin Client\Remote\" />
+    <Folder Include="Admin Client\Security\" />
+    <Folder Include="Admin Client\Workstation\" />
+    <Folder Include="Admin Server\" />
+    <Folder Include="Agent Runtime\" />
+    <Folder Include="Benchmarks\" />
+    <Folder Include="Connectors\" />
+    <Folder Include="Document Processing\" />
+    <Folder Include="End-to-End\" />
+    <Folder Include="Gramine\" />
+    <Folder Include="Helpers\" />
+    <Folder Include="Infrastructure\" />
+    <Folder Include="Privacy\" />
+    <Folder Include="RAG\" />
+    <Folder Include="Security\" />
+    <Folder Include="Smoke\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

@@ -14,7 +14,7 @@
     <File Path="../requirements.txt" />
   </Folder>
   <Folder Name="/Configuration/Development/Visual Studio/">
-    <File Path="../solutions/coverage.csv" />
+    <File Path="coverage.csv" />
   </Folder>
   <Folder Name="/Configuration/Git/">
     <File Path="../.gitattributes" />
@@ -128,15 +128,15 @@
   </Folder>
   <Folder Name="/Source Code/" />
   <Folder Name="/Source Code/Admin/">
-    <Project Path="python/Admin Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Admin Package.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="8ab40652-493f-5b55-9fac-4bb9ccd78cf9">
       <Build Project="false" />
     </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Document Processing/">
-    <Project Path="python/Document Processing Pipeline.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <File Path="../src/admin/document_processing/requirements.txt" />
+    <Project Path="python/Document Processing Pipeline.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="bbe147ee-f582-58dd-87a8-8ca265b55f5d">
       <Build Project="false" />
     </Project>
-    <File Path="../src/admin/document_processing/requirements.txt" />
   </Folder>
   <Folder Name="/Source Code/Admin/Document Processing/Correction/">
     <File Path="../src/admin/document_processing/correction/requirements.txt" />
@@ -145,49 +145,49 @@
     <File Path="../src/admin/document_processing/ocr/requirements.txt" />
   </Folder>
   <Folder Name="/Source Code/Admin/Servers/">
-    <Project Path="python/Shared Server Modules.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Shared Server Modules.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="9e52303f-aa09-5fad-b728-f8d7b58b7dd7">
       <Build Project="false" />
     </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Servers/Application/">
-    <Project Path="python/Admin API.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/admin/servers/app/Dockerfile" />
     <File Path="../src/admin/servers/app/requirements.txt" />
+    <Project Path="python/Admin API.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="a69e2f3d-4ff6-5de5-975a-b23f0423cab2">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Servers/RAG/" />
   <Folder Name="/Source Code/Admin/Servers/RAG/API/">
-    <Project Path="python/RAG API.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/admin/servers/rag/api/Dockerfile" />
     <File Path="../src/admin/servers/rag/api/requirements.txt" />
+    <Project Path="python/RAG API.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="af04a5a3-cf98-5d2b-86ac-bd20015f0746">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Servers/RAG/Workers/" />
   <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Documents/">
-    <Project Path="python/Document Worker.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-      <Build Project="false" />
-    </Project>
     <File Path="../src/admin/servers/rag/workers/documents/Dockerfile" />
     <File Path="../src/admin/servers/rag/workers/documents/requirements.txt" />
-  </Folder>
-  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Vectors/">
-    <Project Path="python/Vector Worker.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Document Worker.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="991fbc3a-9bba-538e-8277-6427adbd4199">
       <Build Project="false" />
     </Project>
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Vectors/">
     <File Path="../src/admin/servers/rag/workers/vectors/Dockerfile" />
     <File Path="../src/admin/servers/rag/workers/vectors/requirements.txt" />
+    <Project Path="python/Vector Worker.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="d0e92b34-8ae7-5df9-9f13-db9880f6a958">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Folder Name="/Source Code/Common/">
-    <Project Path="python/Shared Libraries.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Project Path="python/Shared Libraries.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="60cd0ace-7519-5d2e-ae32-c711e084e5d0">
       <Build Project="false" />
     </Project>
   </Folder>
   <Folder Name="/Tests/">
-    <Project Path="python/Python Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <File Path="../tests/README.md" />
+    <Project Path="python/Python Tests.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="dad6a15e-4858-568a-9517-9ff3847f65e1">
       <Build Project="false" />
     </Project>
-    <File Path="../tests/README.md" />
   </Folder>
 </Solution>

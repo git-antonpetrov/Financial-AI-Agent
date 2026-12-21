@@ -6,7 +6,7 @@
     <Name>Local Backend</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -208,6 +208,18 @@
     <Compile Include="..\..\src\admin\client\backend\workstation\settings.py">
       <Link>Workstation\settings.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="API\" />
+    <Folder Include="Documents\" />
+    <Folder Include="IPC\" />
+    <Folder Include="Remote\" />
+    <Folder Include="Security\" />
+    <Folder Include="Security\Certificates\" />
+    <Folder Include="Security\Identity\" />
+    <Folder Include="Security\Signing\" />
+    <Folder Include="Session\" />
+    <Folder Include="Workstation\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

@@ -6,7 +6,7 @@
     <Name>Shared Server Modules</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
-    <SearchPath>..\..</SearchPath>
+    <SearchPath>..\..\</SearchPath>
     <OutputPath>.</OutputPath>
     <LaunchProvider>Standard Python launcher</LaunchProvider>
   </PropertyGroup>
@@ -121,6 +121,17 @@
     <Compile Include="..\..\src\admin\servers\shared\security\x509.py">
       <Link>Shared\Security\x509.py</Link>
     </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <Folder Include="RAG\" />
+    <Folder Include="RAG\Engine\" />
+    <Folder Include="RAG\Workers\" />
+    <Folder Include="RAG\Workers\Shared\" />
+    <Folder Include="Shared\" />
+    <Folder Include="Shared\Database\" />
+    <Folder Include="Shared\Documents\" />
+    <Folder Include="Shared\Legal\" />
+    <Folder Include="Shared\Security\" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
   <Target Name="BeforeBuild" />

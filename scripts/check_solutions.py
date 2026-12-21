@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import posixpath
 import re
 import subprocess
 import uuid
@@ -20,7 +21,7 @@ PROFILES = {
     "U": "Tools",
     "T": "Tests",
 }
-PYTHON_TYPE = "888888A0-9F3D-457C-B088-3A5042F75D52"
+PYTHON_TYPE = "888888a0-9f3d-457c-b088-3a5042f75d52"
 DOTNET_EXTENSIONS = {".cs", ".xaml", ".ico"}
 PYTHON_PROJECT_NAMES = {
     "Admin.Api": "Admin API",
@@ -196,6 +197,11 @@ def project_directory(group: Group) -> PurePosixPath:
     return source.parent if group.source.endswith(".py") else source
 
 
+def python_project_id(group: Group) -> uuid.UUID:
+    """Связывает ProjectGuid и Id во всех решениях со стабильным именем группы."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, "Financial-AI-Agent/" + group.name)
+
+
 def python_project(group: Group, paths: list[str]) -> str:
     """Ссылается на файлы вне каталога проекта без привязки к установленному Python."""
     root = ET.Element(
@@ -207,13 +213,12 @@ def python_project(group: Group, paths: list[str]) -> str:
     properties = ET.SubElement(root, "PropertyGroup")
     ET.SubElement(properties, "Configuration", Condition="'$(Configuration)' == ''").text = "Debug"
     ET.SubElement(properties, "SchemaVersion").text = "2.0"
-    project_id = uuid.uuid5(uuid.NAMESPACE_URL, "Financial-AI-Agent/" + group.name)
     for key, value in {
-        "ProjectGuid": "{" + str(project_id).upper() + "}",
+        "ProjectGuid": "{" + str(python_project_id(group)).upper() + "}",
         "Name": PurePosixPath(group.project).stem,
         "ProjectHome": ".",
         "WorkingDirectory": "..\\..",
-        "SearchPath": "..\\..",
+        "SearchPath": "..\\..\\",
         "OutputPath": ".",
         "LaunchProvider": "Standard Python launcher",
     }.items():
@@ -225,15 +230,25 @@ def python_project(group: Group, paths: list[str]) -> str:
     entries = ET.SubElement(root, "ItemGroup")
     directory = project_directory(group)
     links: set[str] = set()
+    folders: dict[str, None] = {}
     for path in paths:
         link = path.replace("/", "\\")
         entry = ET.SubElement(entries, "Compile", Include="..\\..\\" + link)
         relative = PurePosixPath(path).relative_to(directory)
-        display = "\\".join([*map(label, relative.parent.parts), relative.name])
+        prefix = ""
+        for part in relative.parent.parts:
+            prefix += label(part) + "\\"
+            folders[prefix] = None
+        display = prefix + relative.name
         if display.casefold() in links:
             raise ValueError(f"Повтор ссылки в {group.project}: {display}")
         links.add(display.casefold())
         ET.SubElement(entry, "Link").text = display
+    # При сохранении проекта Visual Studio перечисляет папки в порядке появления ссылок.
+    if folders:
+        directories = ET.SubElement(root, "ItemGroup")
+        for name in folders:
+            ET.SubElement(directories, "Folder", Include=name)
     ET.SubElement(
         root,
         "Import",
@@ -242,14 +257,17 @@ def python_project(group: Group, paths: list[str]) -> str:
     )
     ET.SubElement(root, "Target", Name="BeforeBuild")
     ET.SubElement(root, "Target", Name="AfterBuild")
-    return xml(root)
+    return xml(root).removesuffix("\n")
 
 
 def solution(profile: str, members: dict[Group, list[str]]) -> str:
     """Собирает профиль или общее решение с теми же проектами и относительными ссылками."""
     root = ET.Element("Solution")
-    prefix = "../" if profile else ""
     folders: dict[str, ET.Element] = {}
+
+    def solution_path(path: str) -> str:
+        """Записывает кратчайший относительный путь от каталога решения с разделителем Visual Studio."""
+        return posixpath.relpath(path, "solutions") if profile else path
 
     def folder(name: str) -> ET.Element:
         """Создаёт недостающие уровни пути от корня к листу."""
@@ -267,13 +285,14 @@ def solution(profile: str, members: dict[Group, list[str]]) -> str:
         if included and group.kind != "items":
             parent = folder(folder_name(project_directory(group)))
             if group.kind == "csproj":
-                ET.SubElement(parent, "Project", Path=prefix + group.project)
+                ET.SubElement(parent, "Project", Path=solution_path(group.project))
                 continue
             project = ET.SubElement(
                 parent,
                 "Project",
-                Path=group.project.removeprefix("solutions/") if profile else group.project,
+                Path=solution_path(group.project),
                 Type=PYTHON_TYPE,
+                Id=str(python_project_id(group)),
             )
             ET.SubElement(project, "Build", Project="false")
         for path in paths:
@@ -283,11 +302,13 @@ def solution(profile: str, members: dict[Group, list[str]]) -> str:
             if path.endswith(".py"):
                 continue
             name = folder_name(file.parent) or ROOT_FILES.get(path, "Configuration/Development")
-            ET.SubElement(folder(name), "File", Path=prefix + path)
+            ET.SubElement(folder(name), "File", Path=solution_path(path))
     # Статические ссылки не зависят от наличия локальных файлов вне индекса Git.
-    ET.SubElement(folder("Configuration/Local"), "File", Path=prefix + ".env")
-    ET.SubElement(folder("Configuration/Local/Data"), "File", Path=prefix + "data/gcp-service-account.json")
+    ET.SubElement(folder("Configuration/Local"), "File", Path=solution_path(".env"))
+    ET.SubElement(folder("Configuration/Local/Data"), "File", Path=solution_path("data/gcp-service-account.json"))
     root[:] = sorted(root, key=lambda node: node.get("Name", ""))
+    for parent in folders.values():
+        parent[:] = sorted(parent, key=lambda node: node.tag != "File")
     return xml(root)
 
 
@@ -334,10 +355,13 @@ def main() -> int:
         target = ROOT / path
         if target.resolve() != target:
             raise ValueError(f"Файл за пределами репозитория: {path}")
-        if args.write:
+        # Чтение в текстовом режиме сохраняет время изменения при совпадении XML с CRLF или LF.
+        matches = target.is_file() and target.read_text(encoding="utf-8") == body
+        if args.write and not matches:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(body, encoding="utf-8", newline="\n")
-        elif path not in files or not target.is_file() or target.read_text(encoding="utf-8") != body:
+            newline = "\r\n" if path.endswith(".slnx") else "\n"
+            target.write_text(body, encoding="utf-8", newline=newline)
+        elif not args.write and (path not in files or not matches):
             errors.append(path)
     if errors:
         print("Check solution coverage and run python scripts/check_solutions.py --write:")

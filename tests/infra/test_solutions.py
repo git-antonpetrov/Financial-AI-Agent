@@ -1,10 +1,51 @@
 """Проверяет границы профилей Visual Studio без установленной IDE."""
 
+import os
+import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import pytest
 
+from scripts import check_solutions
 from scripts.check_solutions import PROFILES, Group, assign, generate, validate_table
+
+
+def test_write_updates_only_the_project_that_gained_a_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет повторный запуск и точечное обновление с сохранением времён записи и окончаний строк."""
+    monkeypatch.setattr(check_solutions, "ROOT", tmp_path.resolve())
+    monkeypatch.setattr(sys, "argv", ["check_solutions.py", "--write"])
+    (tmp_path / "solutions").mkdir()
+    (tmp_path / "solutions/coverage.csv").write_text(
+        "name,source,profiles,kind\nTools,scripts,U,pyproj\nTests,tests,T,pyproj\n", encoding="utf-8"
+    )
+    tracked = {"scripts/tool.py", "tests/test_tool.py"}
+    monkeypatch.setattr(check_solutions, "inventory", lambda: tracked)
+    for path in tracked:
+        (tmp_path / path).parent.mkdir()
+        (tmp_path / path).touch()
+    assert check_solutions.main() == 0
+    outputs = [*tmp_path.rglob("*.slnx"), *tmp_path.rglob("*.pyproj")]
+    assert len(outputs) == 11
+    assert all(b"\r\n" in target.read_bytes() for target in outputs if target.suffix == ".slnx")
+    assert all(b"\r\n" not in target.read_bytes() for target in outputs if target.suffix == ".pyproj")
+    for index, target in enumerate(outputs):
+        tracked.add(target.relative_to(tmp_path).as_posix())
+        if index % 2:
+            target.write_text(target.read_text(encoding="utf-8"), encoding="utf-8", newline="\r\n")
+        os.utime(target, (1_600_000_000, 1_600_000_000))
+    before = {target: (target.read_bytes(), target.stat().st_mtime_ns) for target in outputs}
+    (tmp_path / "scripts/tool.py").write_text("import sys\n", encoding="utf-8")
+    new_module = "scripts/second.py"
+    (tmp_path / new_module).touch()
+    assert check_solutions.main() == 0
+    assert {target: (target.read_bytes(), target.stat().st_mtime_ns) for target in outputs} == before
+    tracked.add(new_module)
+    assert check_solutions.main() == 0
+    changed = {target for target in outputs if (target.read_bytes(), target.stat().st_mtime_ns) != before[target]}
+    project = tmp_path / "solutions/python/Repository Tools.pyproj"
+    assert changed == {project}
+    assert [link.text for link in ET.parse(project).iterfind(".//{*}Link")] == ["second.py", "tool.py"]
 
 
 def test_nested_sources_have_one_owner_and_relative_links() -> None:
@@ -61,6 +102,18 @@ def test_local_links_without_tracked_secrets() -> None:
         assert template is not None and template.get("Path") == prefix + ".env.example"
 
 
+def test_solution_items_are_relative_to_each_solution() -> None:
+    """Проверяет пути внутри каталога профилей без выхода и возврата в тот же каталог."""
+    group = Group("Configuration", "solutions", "".join(PROFILES), "items")
+    paths = {"solutions/coverage.csv", "solutions/guides/README.md"}
+    for name, body in generate(assign([group], paths)).items():
+        files = {node.get("Path") for node in ET.fromstring(body).iter("File")}
+        if name == "Financial-AI-Agent.slnx":
+            assert files == paths | {".env", "data/gcp-service-account.json"}
+        else:
+            assert files == {"coverage.csv", "guides/README.md", "../.env", "../data/gcp-service-account.json"}
+
+
 def test_pyproject_is_in_code_quality() -> None:
     """Проверяет размещение настроек Ruff в решении."""
     group = Group("Configuration", "pyproject.toml", "U", "items")
@@ -85,12 +138,17 @@ def test_profile_preserves_source_hierarchy_and_acronyms() -> None:
     project = ET.fromstring(outputs["solutions/python/Document Processing Pipeline.pyproj"])
     assert project.findtext(".//{*}Name") == "Document Processing Pipeline"
     assert project.findtext(".//{*}ProjectGuid") == "{BBE147EE-F582-58DD-87A8-8CA265B55F5D}"
+    assert project.findtext(".//{*}SearchPath") == "..\\..\\"
+    assert [element.get("Include") for element in project.findall(".//{*}Folder")] == ["RAG\\", "RAG\\API\\"]
+    assert not outputs[group.project].endswith("\n")
     assert project.findtext(".//{*}Compile/{*}Link") == r"RAG\API\reader.py"
     assert project.find(".//{*}Compile").get("Include") == "..\\..\\" + module.replace("/", "\\")
     for path in ("Financial-AI-Agent.slnx", "solutions/Admin.Client.slnx"):
         solution = ET.fromstring(outputs[path])
-        assert solution.find("Folder[@Name='/Source Code/Admin/Document Processing/']/File") is not None
-        assert solution.find("Folder/Project") is not None
+        folder = solution.find("Folder[@Name='/Source Code/Admin/Document Processing/']")
+        assert [child.tag for child in folder] == ["File", "Project"]
+        assert folder[1].get("Id") == "bbe147ee-f582-58dd-87a8-8ca265b55f5d"
+        assert folder[1].get("Type") == "888888a0-9f3d-457c-b088-3a5042f75d52"
         assert solution.find("Project") is None
 
 
