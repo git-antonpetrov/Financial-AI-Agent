@@ -147,7 +147,7 @@ GET /api/local/documents/registry?limit=20&offset=0&source_type=agent_request&ag
 ```powershell
 dotnet restore tests/desktop --locked-mode
 dotnet build src/admin/client/frontend/desktop -c Release --no-restore
-dotnet run --project tests/desktop -c Release --no-restore
+dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release --no-restore
 ```
 
 Для запуска на Windows сначала [собери бэкенд](#только-бэкенд). Используй отдельный каталог для каждой сборки, чтобы учебный процесс не попал в рабочее приложение.
@@ -181,15 +181,15 @@ Copy-Item src/admin/client/backend/dist/standalone/admin-backend.exe .cache/desk
 dotnet build tests/desktop -c Release -o .cache/desktop/real
 New-Item -ItemType Directory -Force .cache/desktop/real/backend
 Copy-Item src/admin/client/backend/dist/standalone/admin-backend.exe .cache/desktop/real/backend/FinancialAdmin.exe
-dotnet .cache/desktop/real/FinancialAdmin.DesktopChecks.dll --backend
+dotnet .cache/desktop/real/FinancialAdmin.Tests.dll --backend
 
 & $python -m PyInstaller --noconfirm --paths . --distpath .cache/desktop/dist --workpath .cache/desktop/build --specpath .cache/desktop --onedir tests/smoke/isolated_backend.py
 dotnet build tests/desktop -c Release -o .cache/desktop/mock
 New-Item -ItemType Directory -Force .cache/desktop/mock/backend
 Copy-Item .cache/desktop/dist/isolated_backend/isolated_backend.exe .cache/desktop/mock/backend/FinancialAdmin.exe
 Copy-Item -Recurse -Force .cache/desktop/dist/isolated_backend/_internal .cache/desktop/mock/backend/
-dotnet .cache/desktop/mock/FinancialAdmin.DesktopChecks.dll --isolated
-dotnet .cache/desktop/mock/FinancialAdmin.DesktopChecks.dll --window
+dotnet .cache/desktop/mock/FinancialAdmin.Tests.dll --isolated
+dotnet .cache/desktop/mock/FinancialAdmin.Tests.dll --window
 ```
 
 Для проверки системных диалогов на тестовом экране запусти `dotnet run --project tests/desktop -c Release -- --dialogs`. Скопируй выведенный после `DIALOG_PATH=` путь в поле имени файла при сохранении и открытии. Стенд сверяет текст и имя, затем удаляет временный профиль. На выполнение отведено две минуты.
@@ -200,7 +200,7 @@ dotnet .cache/desktop/mock/FinancialAdmin.DesktopChecks.dll --window
 
 #### Компоненты и лицензии
 
-Таблица использует штатный виртуализированный ListBox со столбцами. Карту рисует [NetworkView](frontend/desktop/Network/NetworkView.cs). Отдельной библиотеки графов нет. При изменениях геометрии придётся поддерживать расчёт маршрутов, попадание указателя, клавиатуру и подсказки вместе с [тестами карты](../../../tests/desktop/NetworkChecks.cs).
+Таблица использует штатный виртуализированный ListBox со столбцами. Карту рисует [NetworkView](frontend/desktop/Network/NetworkView.cs). Отдельной библиотеки графов нет. При изменениях геометрии придётся поддерживать расчёт маршрутов, попадание указателя, клавиатуру и подсказки вместе с [тестами карты](../../../tests/desktop/Features/NetworkTests.cs).
 
 | Компонент | Версия и условия |
 |---|---|
@@ -257,6 +257,7 @@ $python = (Resolve-Path src/admin/client/backend/build/pack-env/Scripts/python.e
 ```powershell
 dotnet build src/admin/client/frontend/wpf -c Release
 dotnet run --project tests/native -c Release
+dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
 python -m pytest tests/admin_client
 ```
 

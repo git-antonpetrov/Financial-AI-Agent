@@ -110,6 +110,7 @@ jobs:
           tests/admin_client/workstation tests/admin_client/documents/test_pipeline.py
           tests/admin_client/api/test_registry.py tests/admin_client/documents/test_jobs.py
           tests/admin_client/documents/test_upload.py
+          tests/admin_client/test_architecture.py
 
   build-desktop:
     name: Windows desktop client
@@ -143,6 +144,8 @@ jobs:
         run: ./src/admin/client/scripts/windows/build.ps1 -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
       - name: Verify bundled processor discovery and sidecar restart
         run: python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/admin-backend.exe --require-processor
+      - name: Run desktop unit tests
+        run: dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
       - name: Run native contract tests
         run: dotnet run --project tests/native -c Release
       - uses: actions/upload-artifact@v4

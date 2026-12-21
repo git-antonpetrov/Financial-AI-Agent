@@ -7,12 +7,12 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 
-namespace FinancialAdmin.Desktop;
+namespace FinancialAdmin.Desktop.Tests;
 
-/// <summary>Проверяет оконную оболочку, включая сборку с установленным рядом Python.</summary>
-internal static class DesktopChecks
+/// <summary>Запускает интеграционные CLI-режимы (--backend, --isolated, --window, --dialogs) и автономный прогон.</summary>
+internal static class Program
 {
-    /// <summary>Запускает обычный оконный драйвер или виртуальный дисплей со Skia.</summary>
+    /// <summary>Изолирует профиль запуска и передаёт управление выбранному режиму проверки.</summary>
     [STAThread]
     public static void Main(string[] args)
     {
@@ -29,35 +29,88 @@ internal static class DesktopChecks
         finally
         {
             Environment.CurrentDirectory = directory;
-            profile.Delete(recursive: true);
+            try { profile.Delete(recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
     /// <summary>Выбирает режим проверки, ограничивая время работы оконного диспетчера.</summary>
     private static void Run(string[] args)
     {
+        if (args.Length == 0)
+        {
+            RunHeadlessSuiteAsync().GetAwaiter().GetResult();
+            return;
+        }
+        if (args is not ["--backend" or "--isolated" or "--window" or "--dialogs"])
+            throw new ArgumentException("Expected --backend, --isolated, --window or --dialogs.");
+
         var start = Stopwatch.StartNew();
         var builder = AppBuilder.Configure<App>();
         if (args is ["--window" or "--dialogs"]) builder.UsePlatformDetect();
         else builder.UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
         builder.SetupWithoutStarting();
-        if (args.Length == 0)
-        {
-            AccessChecks.Run();
-            WorkspaceChecks.Run();
-            NetworkChecks.Run();
-            DocumentChecks.Run();
-            MonitoringChecks.Run();
-            return;
-        }
-        if (args is not ["--backend" or "--isolated" or "--window" or "--dialogs"])
-            throw new ArgumentException("Expected --backend, --isolated, --window or --dialogs.");
+
         using var done = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        var test = args[0] == "--dialogs" ? CheckDialogsAsync() : CheckSessionAsync(start, args[0]);
+        Task test = args[0] == "--dialogs" ? CheckDialogsAsync() : CheckSessionAsync(start, args[0]);
         _ = test.ContinueWith(_ => done.Cancel(), TaskScheduler.Default);
         Dispatcher.UIThread.MainLoop(done.Token);
         if (!test.IsCompleted) throw new TimeoutException();
         test.GetAwaiter().GetResult();
+    }
+
+    /// <summary>Прогоняет все headless-сценарии при запуске исполняемого файла без аргументов.</summary>
+    private static async Task RunHeadlessSuiteAsync()
+    {
+        var transport = new TransportTests();
+        await transport.SendsLocalSecretHeaderToLoopbackServer();
+        await transport.RejectsWrongSecretWith401And403(401);
+        await transport.DisablesAutoRedirectAndDoesNotLeakSecret();
+        await transport.ReportsFailureAndUnreachableWhenPortClosedOrSidecarStopped();
+        await transport.StreamsMultipartUploadToLoopbackServer();
+        await transport.ReadsSseProgressStreamAndReconnectsAfterDrop();
+        await transport.DownloadsOriginalFileStreamAndPropagatesErrors();
+
+        var access = new AccessTests();
+        access.LanguagePreferenceRoundTrip();
+        await access.SignInOtpValidationAndPairingLifecycle();
+        await access.SignInOtpErrorCodesLanguageToggleAndReopen();
+        await access.SignInAndSignOutClearProtectedFieldsAndSession();
+        await access.SessionResetOnExpiredEventsStopsBatch();
+        await access.BatchApprovalLocksNavigationAndNested401RevokesAccess();
+        await access.EnrollmentWorkflowAndValidation();
+        await access.EnrollmentFailuresShowExplicitStateWithoutSoftwareFallback(false, "Недоступен TPM.");
+        await access.EnrollmentFailuresShowExplicitStateWithoutSoftwareFallback(true, "Срок действия сертификата истёк.");
+        await access.WorkstationSettingsCancelsModelInstallation();
+
+        var workspace = new WorkspaceTests();
+        workspace.PasswordAndOtpInputMaskingFocusAndCleanup();
+        workspace.QueueSummaryDisplaysHundredJobs();
+        workspace.TenThousandRecordsUseVirtualizationAndScroll();
+        workspace.ThousandStateUpdatesPreserveSelectionAndUserInput();
+        workspace.InvalidRequestsRejectedAndSessionLossClearsData();
+
+        var network = new NetworkTests();
+        network.TopologyNodesRoutesPanZoomKeyboardAndBounds(false);
+        network.TopologyNodesRoutesPanZoomKeyboardAndBounds(true);
+        await network.NetworkViewHasNoOuterScrollViewer();
+
+        var documents = new DocumentTests();
+        await documents.CatalogSearchAndRegistryFilters();
+        await documents.RevisionCardDetailsOriginsPaginationAndDownload();
+        await documents.AgentRequestsTranslationPartialApprovalAndSelection();
+        await documents.RequestsCountVisibilityAndAlignment(960);
+        await documents.ManualUploadOriginQueueCancelAndRepeat();
+        await documents.AuditVerificationAndStaleVerificationClear();
+
+        var monitoring = new MonitoringTests();
+        await monitoring.OverviewConnectionStatusAndHealthLegend(false);
+        await monitoring.OverviewConnectionStatusAndHealthLegend(true);
+        await monitoring.MonitoringSectionsFiltersChartsAndAccessDenial(false);
+        await monitoring.MonitoringSectionsFiltersChartsAndAccessDenial(true);
+
+        Console.WriteLine("Desktop headless checks OK");
     }
 
     /// <summary>Ожидает завершения запроса и отрисовки без блокировки диспетчера.</summary>
@@ -147,7 +200,7 @@ internal static class DesktopChecks
                 throw new InvalidOperationException("Topology");
             foreach (int percent in new[] { 100, 125, 150, 200 })
             {
-                var scale = percent / 100d;
+                double scale = percent / 100d;
                 using var image = new RenderTargetBitmap(PixelSize.FromSize(network.Bounds.Size, scale),
                     new Vector(96 * scale, 96 * scale));
                 image.Render(network);

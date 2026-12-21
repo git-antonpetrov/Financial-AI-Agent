@@ -8,12 +8,8 @@ from pathlib import Path
 from threading import Event
 from time import monotonic
 
+from ..platforms.workstation import child_process
 from .concurrency import _RESERVATIONS
-
-if os.name == "nt":
-    from ..platforms.windows.processor import child_process
-else:
-    from ..platforms.posix_processor import child_process
 
 
 def run(

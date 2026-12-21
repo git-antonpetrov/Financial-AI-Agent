@@ -9,9 +9,40 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from ...platforms import security as platform
+from ..certificates import (
+    find_client_cert_in_windows_store,
+    resolve_and_validate_client_certificate,
+)
 from ..identity import WindowsIdentity
 from .canonical import compute_rag_canonical_digest
 from .receipts import ReceiptVerifier
+
+
+def _resolve_hardware_certificate(
+    public_key: Any,
+    cert_path: str | None,
+    ca_cert_path: str | None,
+) -> str:
+    """Находит и проверяет клиентский сертификат, соответствующий открытому ключу TPM."""
+    try:
+        found = find_client_cert_in_windows_store(expected_public_key=public_key)
+        if found:
+            pem_data, _ = found
+            validated_pem, _ = resolve_and_validate_client_certificate(
+                cert_pem=pem_data,
+                ca_cert_path=ca_cert_path,
+                expected_public_key=public_key,
+            )
+            return validated_pem
+    except Exception:
+        pass
+    pem_data, _ = resolve_and_validate_client_certificate(
+        cert_path=cert_path,
+        cert_pem=None,
+        ca_cert_path=ca_cert_path,
+        expected_public_key=public_key,
+    )
+    return pem_data
 
 
 class ZeroTrustClientSigner:
@@ -48,6 +79,11 @@ class ZeroTrustClientSigner:
                 cert_path=cert_path,
                 cert_pem=cert_pem,
                 ca_cert_path=ca_cert_path,
+                certificate_resolver=lambda public_key: _resolve_hardware_certificate(
+                    public_key,
+                    cert_path=cert_path,
+                    ca_cert_path=ca_cert_path,
+                ),
             )
 
         else:

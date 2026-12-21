@@ -11,19 +11,9 @@ from .settings import _GIB, _MODELS, load
 
 def _cpu(system: str) -> tuple[str, list[str], str]:
     """Читает модель и набор команд без идентификаторов устройств."""
-    if system == "Windows":
-        from ..platforms.windows.hardware import hardware
+    from ..platforms.workstation import hardware
 
-        return hardware()
-    if system == "Darwin":
-        from ..platforms.macos.hardware import hardware
-
-        return hardware()
-    if system == "Linux":
-        from ..platforms.linux.hardware import hardware
-
-        return hardware()
-    return "", [], ""
+    return hardware(system)
 
 
 def _sample() -> float:

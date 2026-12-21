@@ -1,17 +1,15 @@
 """Использует аппаратный TPM через Windows CNG."""
 
 import base64
+from collections.abc import Callable
 import hashlib
 import struct
 import sys
+from typing import Any
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from ...security.certificates import (
-    find_client_cert_in_windows_store,
-    resolve_and_validate_client_certificate,
-)
 from ...security.credentials import EnrollmentError
 
 
@@ -74,6 +72,7 @@ class HardwareSigningBridge:
         cert_pem: str | None = None,
         ca_cert_path: str | None = None,
         auto_create_key: bool = True,
+        certificate_resolver: Callable[[Any], str] | None = None,
     ):
         self.key_name = key_name
         self.require_biometrics = require_biometrics
@@ -81,6 +80,7 @@ class HardwareSigningBridge:
         self._cert_pem = cert_pem
         self.ca_cert_path = ca_cert_path
         self.auto_create_key = auto_create_key
+        self._certificate_resolver = certificate_resolver
 
         self._is_windows = sys.platform == "win32"
         self._provider_handle = None
@@ -300,38 +300,12 @@ class HardwareSigningBridge:
         """Возвращает X.509 сертификат оператора в формате PEM, соответствующий аппаратному ключу."""
         if self._cert_pem:
             return self._cert_pem
-
-        win_cert = self._find_cert_in_windows_store()
-        if win_cert:
-            self._cert_pem = win_cert
-            return win_cert
-
+        if self._certificate_resolver is None:
+            raise EnrollmentError("Не задан обработчик поиска клиентского сертификата.")
         tpm_pub_key = serialization.load_pem_public_key(self.get_public_key_pem().encode("utf-8"))
-        pem_data, _ = resolve_and_validate_client_certificate(
-            cert_path=self.cert_path,
-            cert_pem=None,
-            ca_cert_path=self.ca_cert_path,
-            expected_public_key=tpm_pub_key,
-        )
+        pem_data = self._certificate_resolver(tpm_pub_key)
         self._cert_pem = pem_data
         return pem_data
-
-    def _find_cert_in_windows_store(self) -> str | None:
-        """Ищет соответствующий сертификат в системном хранилище сертификатов Windows 'MY'."""
-        try:
-            tpm_pub_key = serialization.load_pem_public_key(self.get_public_key_pem().encode("utf-8"))
-            found = find_client_cert_in_windows_store(expected_public_key=tpm_pub_key)
-            if found:
-                pem_data, _ = found
-                validated_pem, _ = resolve_and_validate_client_certificate(
-                    cert_pem=pem_data,
-                    ca_cert_path=self.ca_cert_path,
-                    expected_public_key=tpm_pub_key,
-                )
-                return validated_pem
-        except Exception:
-            pass
-        return None
 
     def close(self) -> None:
         """Освобождает дескрипторы CNG с защитой от сбоев во время выгрузки интерпретатора Python."""

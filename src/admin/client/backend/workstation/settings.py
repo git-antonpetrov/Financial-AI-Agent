@@ -68,15 +68,10 @@ def _publish(root: Path, data: dict) -> None:
 @contextmanager
 def _lock(root: Path, name: str, wait: bool = False) -> Iterator[int]:
     """Закрытие дескриптора освобождает блокировку и при аварии процесса."""
+    from ..platforms.workstation import lock_file
+
     with (root / name).open("a+b") as stream:
-        if os.name == "nt":
-            from ..platforms.windows.workstation import lock
-
-            lock(stream, wait)
-        else:
-            import fcntl
-
-            fcntl.flock(stream, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        lock_file(stream, wait)
         yield stream.fileno()
 
 

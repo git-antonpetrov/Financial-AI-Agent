@@ -442,7 +442,7 @@
     </Project>
   </Folder>
   <Folder Name="/Tests/Desktop/">
-    <Project Path="tests/desktop/FinancialAdmin.DesktopChecks.csproj" />
+    <Project Path="tests/desktop/FinancialAdmin.Tests.csproj" />
   </Folder>
   <Folder Name="/Tests/Native/">
     <Project Path="tests/native/FinancialAdmin.Tests.csproj" />

@@ -1,10 +1,10 @@
 """Выбирает системные операции без загрузки чужих нативных зависимостей."""
 
 import sys
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from cryptography import x509
 from requests import PreparedRequest, Response
@@ -130,6 +130,7 @@ def hardware_key(
     cert_path: str | None,
     cert_pem: str | None,
     ca_cert_path: str | None,
+    certificate_resolver: Callable[[Any], str] | None = None,
 ) -> SigningKey:
     """Открывает именованный ключ только после проверки аппаратного провайдера."""
     info = capabilities()
@@ -137,7 +138,14 @@ def hardware_key(
         raise EnrollmentError(str(info["reason"]))
     from .windows.tpm import HardwareSigningBridge
 
-    return HardwareSigningBridge(key_name, require_biometrics, cert_path, cert_pem, ca_cert_path)
+    return HardwareSigningBridge(
+        key_name,
+        require_biometrics,
+        cert_path,
+        cert_pem,
+        ca_cert_path,
+        certificate_resolver=certificate_resolver,
+    )
 
 
 def send(

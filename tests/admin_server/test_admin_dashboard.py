@@ -494,3 +494,151 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
     assert len(packed) <= 512
     assert packed.split(log_details._SEPARATOR) == list(long_reasons[:7])
     assert log_details.validate_detail(packed)
+
+
+def test_two_operators_conflicting_agent_request_actions(monkeypatch) -> None:
+    """Проверяет детерминированный итог и понятный конфликт, когда два оператора меняют одну заявку."""
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.db.database import Base, get_db
+    from src.admin.servers.shared.db.models import AgentRequest
+
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+
+    class AsyncSessionAdapter:
+        """Адаптирует синхронную сессию SQLite к асинхронному интерфейсу маршрутов заявок."""
+
+        def __init__(self) -> None:
+            self._session = Session(engine)
+
+        def get_bind(self):
+            """Возвращает движок SQLite для определения диалекта."""
+            return self._session.get_bind()
+
+        async def execute(self, statement, params=None):
+            """Выполняет запрос SQLAlchemy в текущей тестовой сессии."""
+            return self._session.execute(statement, params) if params is not None else self._session.execute(statement)
+
+        def add(self, instance) -> None:
+            """Добавляет запись (например, событие аудита) в текущую транзакцию."""
+            self._session.add(instance)
+
+        async def commit(self) -> None:
+            """Фиксирует изменения в тестовой SQLite."""
+            self._session.commit()
+
+        async def refresh(self, instance) -> None:
+            """Перечитывает сохранённую запись после фиксации."""
+            self._session.refresh(instance)
+
+        async def rollback(self) -> None:
+            """Откатывает незавершённую транзакцию."""
+            self._session.rollback()
+
+        async def close(self) -> None:
+            """Закрывает синхронную сессию после обработки запроса."""
+            self._session.close()
+
+    async def override_get_db():
+        adapter = AsyncSessionAdapter()
+        try:
+            yield adapter
+        finally:
+            await adapter.close()
+
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as session:
+            session.add_all(
+                [
+                    AgentRequest(
+                        id=1,
+                        agent_name="bank",
+                        document_name_ru="Положение 115-ФЗ",
+                        document_name_en="AML Policy",
+                        justification_ru="Нужна актуальная редакция",
+                        justification_en="Current edition required",
+                        status="pending",
+                        version=1,
+                    ),
+                    AgentRequest(
+                        id=2,
+                        agent_name="invest",
+                        document_name_ru="Регламент рисков",
+                        document_name_en="Risk Regulation",
+                        justification_ru="Нужна для проверки лимитов",
+                        justification_en="Required for limit checks",
+                        status="pending",
+                        version=1,
+                    ),
+                ]
+            )
+            session.commit()
+
+        monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+        client = TestClient(app)
+        op_a = _headers("operator")
+        op_b = _headers("superadmin")
+
+        # 1. Первый оператор одобряет заявку 1.
+        first = client.post("/api/agent-requests/approve", json={"request_ids": [1]}, headers=op_a)
+        assert first.status_code == 200
+        assert first.json() == {
+            "status": "ok",
+            "results": [{"request_id": 1, "status": "approved", "changed": True, "version": 2, "error": None}],
+        }
+
+        # 2. Второй оператор пытается отклонить ту же заявку и получает понятный конфликт без перезаписи.
+        conflict = client.post("/api/agent-requests/reject", json={"request_ids": [1]}, headers=op_b)
+        assert conflict.status_code == 200
+        assert conflict.json() == {
+            "status": "error",
+            "results": [
+                {
+                    "request_id": 1,
+                    "status": "approved",
+                    "changed": False,
+                    "version": 2,
+                    "error": "Заявка уже находится в статусе 'approved'",
+                }
+            ],
+        }
+
+        # 3. Повтор того же статуса вторым оператором идемпотентен и не увеличивает версию.
+        repeat = client.post("/api/agent-requests/approve", json={"request_ids": [1]}, headers=op_b)
+        assert repeat.status_code == 200
+        assert repeat.json() == {
+            "status": "ok",
+            "results": [{"request_id": 1, "status": "approved", "changed": False, "version": 2, "error": None}],
+        }
+
+        # 4. В пакетном действии конфликт по заявке 1 не мешает отклонить свободную заявку 2 (status=partial).
+        partial = client.post("/api/agent-requests/reject", json={"request_ids": [1, 2]}, headers=op_b)
+        assert partial.status_code == 200
+        assert partial.json() == {
+            "status": "partial",
+            "results": [
+                {
+                    "request_id": 1,
+                    "status": "approved",
+                    "changed": False,
+                    "version": 2,
+                    "error": "Заявка уже находится в статусе 'approved'",
+                },
+                {"request_id": 2, "status": "rejected", "changed": True, "version": 2, "error": None},
+            ],
+        }
+
+        # 5. Итоговое состояние детерминировано и сохраняет исходного автора решения.
+        listing = client.get("/api/agent-requests", headers=op_a)
+        assert listing.status_code == 200
+        by_id = {item["id"]: item for item in listing.json()}
+        assert by_id[1]["status"] == "approved"
+        assert by_id[1]["version"] == 2
+        assert by_id[1]["approved_by"] == "operator"
+        assert by_id[1]["rejected_by"] is None
+        assert by_id[2]["status"] == "rejected"
+        assert by_id[2]["version"] == 2
+        assert by_id[2]["rejected_by"] == "admin"
+        assert by_id[2]["approved_by"] is None
+    finally:
+        engine.dispose()

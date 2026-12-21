@@ -193,6 +193,9 @@
     <Compile Include="..\..\src\admin\client\backend\platforms\windows\workstation.py">
       <Link>Platforms\Windows\workstation.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\workstation.py">
+      <Link>Platforms\workstation.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\__init__.py">
       <Link>Remote\__init__.py</Link>
     </Compile>

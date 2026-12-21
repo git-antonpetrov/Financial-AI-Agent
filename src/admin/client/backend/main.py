@@ -21,8 +21,8 @@ def main() -> None:
     from src.admin.client.backend.ipc.server import serve
 
     app_id = os.environ.pop("FINANCIAL_ADMIN_APP_ID", "")
-    if sys.platform == "win32" and app_id:
-        from src.admin.client.backend.platforms.windows.workstation import set_app_id
+    if app_id:
+        from src.admin.client.backend.platforms.workstation import set_app_id
 
         set_app_id(app_id)
 

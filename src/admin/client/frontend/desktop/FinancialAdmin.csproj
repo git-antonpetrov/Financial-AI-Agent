@@ -17,6 +17,6 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
     <Compile Include="../wpf/Infrastructure/BackendHost/*.cs" Link="BackendHost/%(Filename)%(Extension)" />
     <Compile Include="../wpf/LocalApi.cs" Link="LocalApi.cs" />
-    <InternalsVisibleTo Include="FinancialAdmin.DesktopChecks" />
+    <InternalsVisibleTo Include="FinancialAdmin.Tests" />
   </ItemGroup>
 </Project>

@@ -17,6 +17,7 @@
 | `gramine/` | Мост Unix-сокетов, запуск рантайма и воркеров в Gramine Direct |
 | `infra/` | Docker Compose, Caddy, роли PostgreSQL, Redis, оркестратор выпуска, сборщик мониторинга и согласованность зависимостей |
 | `e2e/` | Сквозные сценарии уровней `tier1`–`tier3` |
+| `desktop/` | Модульные, интерфейсные и интеграционные тесты оболочки Avalonia на .NET 10 (`FinancialAdmin.Tests`, xUnit, Avalonia.Headless) |
 | `native/` | Контрактные тесты клиента WPF и IPC на .NET 10 |
 | `smoke/` | Дымовые сценарии с одноразовыми контейнерами Docker, собранным sidecar и весами моделей |
 | `benchmarks/` | Контрольные замеры модуля `privacy` и финансовых инструментов |
@@ -43,11 +44,12 @@ python -m pytest tests/infra/test_deployment_orchestrator.py
 python -m pytest --noconftest tests/admin_client tests/document_processing/test_source_formats.py
 ```
 
-Контрактные тесты клиента Windows WPF (.NET 10):
+Контрактные тесты клиента Windows WPF и тесты оболочки Avalonia (.NET 10):
 
 ```powershell
 dotnet build src/admin/client/frontend/wpf -c Release
 dotnet run --project tests/native -c Release
+dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
 ```
 
 Дымовые сценарии и замеры запускаются из корня репозитория:
