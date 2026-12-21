@@ -26,7 +26,11 @@ internal sealed class Sidecar : IDisposable
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
             var executable = Path.Combine(AppContext.BaseDirectory, "backend", "FinancialAdmin.exe");
-            var start = new ProcessStartInfo(executable, "--port 0")
+            if (!File.Exists(executable)
+                || File.GetAttributes(Path.GetDirectoryName(executable)!).HasFlag(FileAttributes.ReparsePoint)
+                || File.GetAttributes(executable).HasFlag(FileAttributes.ReparsePoint))
+                throw new FileNotFoundException();
+            var start = new ProcessStartInfo(executable, "--mode managed --port 0")
             {
                 WorkingDirectory = AppContext.BaseDirectory,
                 UseShellExecute = false,
@@ -66,7 +70,18 @@ internal sealed class Sidecar : IDisposable
             if (!ushort.TryParse(line.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port == 0)
                 throw new InvalidDataException();
             _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-            return new LocalApi(port, secret, () => !process.HasExited);
+            var owner = new LoopbackOwner(job, port);
+            var api = new LocalApi(port, secret, () => !process.HasExited, owner: owner);
+            try
+            {
+                await api.NegotiateAsync(() => owner.ProcessId, timeout.Token);
+                return api;
+            }
+            catch
+            {
+                api.Dispose();
+                throw;
+            }
         }
         throw new EndOfStreamException();
     }
@@ -77,7 +92,7 @@ internal sealed class Sidecar : IDisposable
         try
         {
             process.StandardInput.Close();
-            process.WaitForExit(2000);
+            process.WaitForExit(6000);
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception) { }
         job.Dispose();

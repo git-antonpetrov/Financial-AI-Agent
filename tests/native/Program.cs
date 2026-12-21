@@ -18,6 +18,12 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--backend"])
+        {
+            CheckBackendAsync().GetAwaiter().GetResult();
+            return 0;
+        }
+        TestSubscriptionAsync().GetAwaiter().GetResult();
         var start = System.Diagnostics.Stopwatch.StartNew();
         var app = CreateApplication();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -705,8 +711,17 @@ internal static partial class Program
                                 available = true, provider = "huggingface" })
                     });
                     break;
-                case "GET /api/local/auth/status":
-                    result = """{"is_authenticated":false}""";
+                case "GET /ipc/state":
+                    result = JsonSerializer.Serialize(new
+                    {
+                        instance_id = "test", session_id = LoggedIn ? "in" : "out", sequence = 1,
+                        updated_at = DateTimeOffset.UtcNow, authenticated = LoggedIn
+                    });
+                    break;
+                case "GET /ipc/events?instance_id=test&session_id=in&after=1":
+                case "GET /ipc/events?instance_id=test&session_id=out&after=1":
+                    await Task.Delay(Timeout.Infinite, token);
+                    result = "";
                     break;
                 case "POST /api/local/auth/login":
                     var data = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));

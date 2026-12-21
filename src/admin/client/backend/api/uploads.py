@@ -30,6 +30,10 @@ async def process_document(
     """Проверяет поля локальной очереди и передаёт обработчику только файл и защищённую сессию."""
     if agent_name not in {"main", "bank", "invest", "digital"}:
         raise HTTPException(400, "Invalid agent")
+    monitor = request.app.state.monitor
+    session_id = request.state.session_id
+    if session_id != monitor.snapshot()["session_id"]:
+        raise HTTPException(401, "Session changed")
     try:
         url, token = request.app.state.remote_client.upload_credentials()
         client = await run_in_threadpool(_prepare_upload_client, url, token)
@@ -43,6 +47,9 @@ async def process_document(
     jobs: DocumentJobs = request.app.state.jobs
     try:
         path = await temporary_files.save(file)
+        if session_id != monitor.snapshot()["session_id"]:
+            temporary_files.remove(path)
+            raise HTTPException(401, "Session changed")
         job_id = jobs.submit(path, client)
     except temporary_files.SizeExceeded as exc:
         client.session.close()
@@ -57,7 +64,9 @@ async def process_document(
 async def get_progress(request: Request, job_id: str) -> StreamingResponse:
     """Открывает поток событий зарегистрированного задания."""
     jobs: DocumentJobs = request.app.state.jobs
+    monitor = request.app.state.monitor
+    monitor.snapshot()
     job = jobs.get(job_id)
     if job is None:
         raise HTTPException(404, "Job not found")
-    return StreamingResponse(progress_events(jobs, job_id, job), media_type="text/event-stream")
+    return StreamingResponse(progress_events(monitor, job), media_type="text/event-stream")

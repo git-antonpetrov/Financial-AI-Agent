@@ -16,6 +16,8 @@ public sealed partial class MainWindow : Window
     private Sidecar? sidecar;
     private readonly Border warning = new();
     private bool closed;
+    private CancellationTokenSource? subscription;
+    private ApplicationState? snapshot;
 
     /// <summary>Подготавливает окно к запуску сервиса и принимает внедрённый транспорт для изолированных тестов.</summary>
     internal MainWindow(LocalApi? api = null)
@@ -37,6 +39,7 @@ public sealed partial class MainWindow : Window
             SessionId++;
             StopRenewal();
             ResetQueue();
+            StopSubscription();
             Api?.Dispose();
             sidecar?.Dispose();
         };
@@ -55,23 +58,60 @@ public sealed partial class MainWindow : Window
             }
             if (closed) { api.Dispose(); return; }
             Api = api;
-            var status = await Api.GetAsync("/api/local/auth/status");
+            var state = await Api.SnapshotAsync();
             if (closed) return;
-            if (status.GetProperty("is_authenticated").GetBoolean())
-                SessionStarted();
+            Subscribe(state);
             await CheckWorkstationAsync();
         }
-        catch (Exception)
+        catch (Exception error)
         {
             if (closed) return;
+            StopSubscription();
             Api?.Dispose();
             sidecar?.Dispose();
             sidecar = null;
             Content = Centered(Card(Stack(
-                LabelText(T("Локальный сервис недоступен", "Local service unavailable"), 20),
+                LabelText(error is IncompatibleBackendException
+                    ? T("Версии клиента и локального сервиса несовместимы", "Client and local service versions are incompatible")
+                    : T("Локальный сервис недоступен", "Local service unavailable"), 20),
                 LabelText(T("Проверь установку клиента и повтори запуск.", "Check the installation and try again."), 14, "Muted"),
                 Btn(T("Повторить", "Retry"), () => StartAsync(), true))));
         }
+    }
+
+    /// <summary>Связывает подписку с окном независимо от выбранного раздела.</summary>
+    private void Subscribe(ApplicationState state)
+    {
+        StopSubscription();
+        subscription = new();
+        ApplySnapshot(state);
+        _ = Api.ObserveAsync(state, ApplySnapshot, subscription.Token);
+    }
+
+    /// <summary>Отзывает подписку до отправки выхода или освобождения транспорта.</summary>
+    private void StopSubscription()
+    {
+        subscription?.Cancel();
+        subscription?.Dispose();
+        subscription = null;
+        snapshot = null;
+    }
+
+    /// <summary>Отделяет состояние нового пользователя без повторной отправки команды выхода.</summary>
+    private void ApplySnapshot(ApplicationState state)
+    {
+        if (closed) return;
+        if (Authenticated && (!state.Authenticated || snapshot?.SessionId != state.SessionId
+            || snapshot.InstanceId != state.InstanceId))
+        {
+            ClearSession();
+            if (!state.Authenticated) Render();
+        }
+        snapshot = state;
+        if (!state.Authenticated) return;
+        SessionStarted();
+        certificateOk = state.MtlsVerified;
+        UpdateHealth();
     }
 
     /// <summary>Открывает сводку только после подтверждённого входа.</summary>
@@ -101,6 +141,31 @@ public sealed partial class MainWindow : Window
     private async Task LogoutAsync(bool expired)
     {
         if (!Authenticated) return;
+        StopSubscription();
+        ClearSession();
+        Content = Centered(LabelText(T("Завершение сеанса…", "Signing out…"), 17, "Muted"));
+        try
+        {
+            await Api.PostAsync("/api/local/auth/logout");
+            var state = await Api.SnapshotAsync();
+            if (closed) return;
+            Subscribe(state);
+        }
+        catch (Exception)
+        {
+            if (closed) return;
+            Api.Dispose();
+            sidecar?.Dispose();
+            await StartAsync();
+            return;
+        }
+        Render();
+        if (expired) SetWarning(T("Сеанс истёк. Войди снова.", "Session expired. Sign in again."));
+    }
+
+    /// <summary>Очищает историю, окна и очередь прошлого сеанса до применения нового снимка.</summary>
+    private void ClearSession()
+    {
         Authenticated = false;
         firstDiagnosis = null;
         history.Clear();
@@ -110,19 +175,6 @@ public sealed partial class MainWindow : Window
         StopRenewal();
         ResetQueue();
         ClearRequestSelection();
-        Content = Centered(LabelText(T("Завершение сеанса…", "Signing out…"), 17, "Muted"));
-        try { await Api.PostAsync("/api/local/auth/logout"); }
-        catch (Exception)
-        {
-            if (closed) return;
-            Api.Dispose();
-            sidecar?.Dispose();
-            await StartAsync();
-            return;
-        }
-        if (closed) return;
-        Render();
-        if (expired) SetWarning(T("Сеанс истёк. Войди снова.", "Session expired. Sign in again."));
     }
 
     /// <summary>Показывает предупреждение о сеансе или продлении сертификата с действием восстановления.</summary>

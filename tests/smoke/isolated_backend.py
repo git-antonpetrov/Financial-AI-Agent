@@ -1,0 +1,62 @@
+"""Собирает отдельный тестовый процесс без доступа к сети и личным ключам."""
+
+import json
+import secrets
+from pathlib import Path
+from time import monotonic, sleep
+from types import SimpleNamespace
+from uuid import uuid4
+
+import requests
+
+from src.admin.client.backend.api import uploads
+from src.admin.client.backend.main import main
+from src.admin.client.backend.remote import session, transport
+
+
+class Registry:
+    """Имитирует приём одного оригинала и чтение принятой редакции."""
+
+    def __init__(self) -> None:
+        """Выделяет временную сессию загрузчика."""
+        self.session = requests.Session()
+        self.revision = ""
+
+    def upload(self, source: Path, *, upload_id: str, **options: object) -> SimpleNamespace:
+        """Ждёт отключения первого читателя, затем принимает файл один раз."""
+        if self.revision or source.read_bytes() != b"Sample document":
+            raise ValueError("Повторная загрузка или повреждённый файл")
+        deadline = monotonic() + 30
+        while not Path("resume").exists():
+            if monotonic() >= deadline:
+                raise TimeoutError("Клиент не возобновил чтение")
+            sleep(0.05)
+        self.revision = str(uuid4())
+        return SimpleNamespace(status="accepted", revision_id=self.revision, upload_id=upload_id, route="RAW")
+
+    def send(self, request: requests.PreparedRequest, **options: object) -> requests.Response:
+        """Обслуживает только учебный вход, выход и карточку принятого файла."""
+        url = request.url
+        if url == "https://localhost/login" and request.method == "POST":
+            payload = {"access_token": secrets.token_hex(), "refresh_token": secrets.token_hex()}
+        elif url == "https://localhost/api/auth/logout":
+            payload = {"status": "ok"}
+        elif url == "https://localhost/api/auth/mtls/status":
+            payload = {"verified": True}
+        elif self.revision and url == f"https://localhost/api/documents/registry/{self.revision}":
+            payload = {"revision_id": self.revision, "filename": "sample.txt"}
+        else:
+            raise requests.ConnectionError("Неизвестная операция учебного сервера")
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(payload).encode()
+        return response
+
+
+if __name__ == "__main__":
+    registry = Registry()
+    transport.configure_mtls = lambda *args: (None, None, None)
+    transport.WindowsMtlsSession.send = registry.send
+    session.get_active_windows_identity = lambda: None
+    uploads._prepare_upload_client = lambda url, token: registry
+    main()

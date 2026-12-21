@@ -1,83 +1,182 @@
-"""Проверяет IPC первого запуска на собранном Python sidecar без внешнего сервера."""
+"""Проверяет владение процессом, доступ к IPC и восстановление прогресса на сборке."""
 
 import argparse
 import json
 import os
-from pathlib import Path
 import secrets
+import signal
+import socket
 import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+
+import psutil
+import requests
 
 
-def check(path: Path, *, require_processor: bool = False) -> None:
-    """Проверяет защиту IPC, сохранение решения и штатную остановку процесса."""
-    with TemporaryDirectory() as folder:
-        for configured in (False, True):
-            secret = secrets.token_hex(32)
-            env = {**os.environ, "SIDECAR_IPC_SECRET": secret, "FAA_WORKSTATION_ROOT": folder}
-            env.pop("FAA_MODELS_SOURCE", None)
-            env.pop("FAA_MODELS_PUBLIC_KEY", None)
-            with subprocess.Popen(
-                [str(path.resolve()), "--port", "0"],
-                env=env,
-                cwd=folder,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                text=True,
-            ) as child:
-                try:
-                    for line in child.stdout:
-                        if line.startswith("SIDECAR_PORT="):
-                            break
-                    else:
-                        raise RuntimeError("Sidecar завершился до запуска IPC")
-                    url = f"http://127.0.0.1:{int(line.split('=')[1])}/api/local/workstation"
-                    progress = url + "/progress?model=qwen3-4b"
-                    for endpoint in (url, progress):
-                        try:
-                            urlopen(endpoint, timeout=15)
-                        except HTTPError as exc:
-                            with exc:
-                                assert exc.code == 403
-                                exc.read()
-                        else:
-                            raise AssertionError("Нет проверки секрета")
-                    headers = {"X-Local-Secret": secret, "Content-Type": "application/json"}
-                    with urlopen(Request(progress, headers=headers), timeout=15) as response:
-                        assert json.load(response) == {}
-                    with urlopen(Request(url, headers=headers), timeout=30) as response:
-                        state = json.load(response)
-                    assert state["configured"] is configured and len(state["models"]) == 4
-                    bundled = (path.resolve().parent / "processor/runtime/python.exe").is_file()
-                    if require_processor and not bundled:
-                        raise AssertionError("В поставке отсутствует локальный обработчик")
-                    for model in state["models"]:
-                        assert model["provider"] == "huggingface" and model["available"] is bundled
-                    assert state["limit"] == (2 if configured else 1)
-                    if configured:
-                        assert state["model"] == "qwen3-4b" and state["location"] == "server"
-                    else:
-                        payload = {"action": "save", "model": "qwen3-4b", "location": "server", "limit": 2}
-                        with urlopen(
-                            Request(url, headers=headers, data=json.dumps(payload).encode()), timeout=30
-                        ) as response:
-                            assert json.load(response)["configured"]
-                    print("IPC OK", configured, state["recommended_location"], state["recommended_model"])
-                finally:
-                    child.stdin.close()
+def _certificates(root: Path, env: dict[str, str]) -> None:
+    """Выдаёт процессу только временные публичные сертификаты учебной пары."""
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from tests.helpers.crypto_material import create_test_ca_and_client_cert
+
+    ca, client, _ = create_test_ca_and_client_cert()
+    for variable, name, pem in (("CA_CERT_PATH", "ca.crt", ca), ("ADMIN_CLIENT_CERT_PATH", "client.crt", client)):
+        path = root / name
+        path.write_text(pem, encoding="ascii")
+        env[variable] = str(path)
+
+
+def _settings(client: requests.Session, base: str, configured: bool, bundled: bool) -> None:
+    """Проверяет первое сохранение и восстановление настроек после перезапуска."""
+    url = base + "/api/local/workstation"
+    assert client.get(url + "/progress?model=qwen3-4b", timeout=15).json() == {}
+    state = client.get(url, timeout=30).json()
+    assert state["configured"] is configured and len(state["models"]) == 4
+    for model in state["models"]:
+        assert model["provider"] == "huggingface" and model["available"] is bundled
+    assert state["limit"] == (2 if configured else 1)
+    if configured:
+        assert state["model"] == "qwen3-4b" and state["location"] == "server"
+    else:
+        payload = {"action": "save", "model": "qwen3-4b", "location": "server", "limit": 2}
+        assert client.post(url, json=payload, timeout=30).json()["configured"]
+
+
+def _exercise(client: requests.Session, base: str, root: Path) -> None:
+    """Проходит вход, обрыв SSE и чтение редакции без повторной загрузки."""
+    api = base + "/api/local"
+    login = {"server_url": "https://localhost", "password": secrets.token_hex(), "otp_code": "123456"}
+    assert client.post(api + "/auth/login", json=login, timeout=15).json()["status"] == "ok"
+    snapshot = client.get(base + "/ipc/state", timeout=15).json()
+    assert snapshot["authenticated"]
+    _settings(client, base, False, False)
+    cursor = {key: snapshot[key] for key in ("instance_id", "session_id")}
+    cursor["after"] = snapshot["sequence"]
+    with client.get(base + "/ipc/events", params=cursor, stream=True, timeout=15) as stream:
+        frame = next(line for line in stream.iter_lines() if line.startswith(b"data:"))
+        saved = json.loads(frame[5:])
+        assert saved["reason"] == "workstation" and saved["sequence"] == cursor["after"] + 1
+        cursor["after"] = saved["sequence"]
+    fields = {"agent_name": "main", "reason": "Учебная редакция"}
+    files = {"file": ("sample.txt", b"Sample document", "text/plain")}
+    job = client.post(api + "/process", data=fields, files=files, timeout=15).json()["job_id"]
+    progress = api + "/progress/" + job
+    with client.get(progress, stream=True, timeout=15) as stream:
+        first = next(line for line in stream.iter_lines() if line.startswith(b"data:"))
+        assert json.loads(first[5:])["status"] == "processing"
+    (root / "resume").touch()
+    with client.get(progress, stream=True, timeout=15) as stream:
+        events = [json.loads(line[5:]) for line in stream.iter_lines() if line.startswith(b"data:")]
+    assert events[-1]["status"] == "done"
+    receipt = events[-1]["result"]
+    assert receipt["upload_id"] == job
+    revision = receipt["revision_id"]
+    card = client.get(api + "/documents/registry/" + revision, timeout=15).json()
+    assert card == {"revision_id": revision, "filename": "sample.txt"}
+    assert client.post(api + "/auth/logout", timeout=15).json()["status"] == "ok"
+    assert not client.get(base + "/ipc/state", timeout=15).json()["authenticated"]
+    assert client.get(progress, timeout=15).status_code == 404
+    with client.get(base + "/ipc/events", params=cursor, stream=True, timeout=15) as stream:
+        frame = next(line for line in stream.iter_lines() if line.startswith(b"data:"))
+        assert json.loads(frame[5:]) == {"reset": True}
+    assert not (root / "financial_ai_admin_uploads" / job).exists()
+
+
+def _probe(client: requests.Session, base: str, secret: str) -> int:
+    """Проверяет общий запрет чтения, изменения, скачивания и подписки."""
+    client.trust_env = False
+    client.max_redirects = 0
+    registry = "/api/local/documents/registry/00000000-0000-0000-0000-000000000001/original"
+    for token in ("", secrets.token_hex(32)):
+        client.headers["X-Local-Secret"] = token
+        for route in ("/ipc/ready", "/ipc/state", "/ipc/events", "/api/local/workstation",
+                      "/api/local/workstation/progress?model=qwen3-4b", "/api/local/progress/unknown", registry):
+            assert client.get(base + route, timeout=15).status_code == 403
+        assert client.post(base + "/api/local/process", timeout=15).status_code == 403
+    client.headers["X-Local-Secret"] = secret
+    ready = client.get(base + "/ipc/ready", timeout=15).json()
+    assert ready["version"] == 1 and {"snapshot", "events"} <= set(ready["capabilities"])
+    return ready["pid"]
+
+
+def _run(path: Path, root: Path, mode: str, fixed: bool, isolated: bool) -> None:
+    """Проверяет один запуск, включая штатную остановку и освобождение ресурсов."""
+    secret = secrets.token_hex(32)
+    env = {**os.environ, "SIDECAR_IPC_SECRET": secret, "FAA_WORKSTATION_ROOT": str(root / "workstation")}
+    for key in ("TEMP", "TMP", "TMPDIR", "LOCALAPPDATA", "APPDATA"):
+        env[key] = str(root)
+    for key in ("FAA_MODELS_SOURCE", "FAA_MODELS_PUBLIC_KEY"):
+        env.pop(key, None)
+    _certificates(root, env)
+    port = 0
+    if fixed:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+    args = [str(path.resolve()), "--mode", mode, "--port", str(port)]
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    with ThreadPoolExecutor(1) as reader, subprocess.Popen(
+        args, env=env, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, creationflags=flags
+    ) as child:
+        try:
+            line = reader.submit(child.stdout.readline).result(timeout=60)
+            assert line.startswith("SIDECAR_PORT=")
+            actual = int(line.split("=")[1])
+            assert actual == port or not fixed
+            base = f"http://127.0.0.1:{actual}"
+            if mode == "standalone":
+                child.stdin.close()
+            with requests.Session() as client:
+                pid = _probe(client, base, secret)
+                descendants = psutil.Process(child.pid).children(recursive=True)
+                assert pid in {child.pid, *(p.pid for p in descendants)}
+                if isolated:
+                    _exercise(client, base, root)
+                elif mode == "managed":
+                    _settings(client, base, fixed, (path.resolve().parent / "processor/runtime/python.exe").is_file())
+            if mode == "managed":
+                child.stdin.close()
+            else:
+                with requests.Session() as second:
+                    assert _probe(second, base, secret) == pid
+                child.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
+            assert child.wait(timeout=30) == 0
+            assert not psutil.wait_procs(descendants, timeout=5)[1]
+            with socket.socket() as probe:
+                probe.settimeout(2)
+                assert probe.connect_ex(("127.0.0.1", actual)) != 0
+            print("IPC OK", mode, "fixed" if fixed else "dynamic", "isolated" if isolated else "production")
+        finally:
+            if child.poll() is None:
+                for process in psutil.Process(child.pid).children(recursive=True):
                     try:
-                        assert child.wait(timeout=15) == 0
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait()
-                        raise
+                        process.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+                child.kill()
+                child.wait()
+
+
+def check(path: Path, *, require_processor: bool = False, isolated_backend: Path | None = None) -> None:
+    """Проверяет комплект и при наличии отдельную сборку с учебным сервером."""
+    if require_processor and not (path.resolve().parent / "processor/runtime/python.exe").is_file():
+        raise AssertionError("В поставке отсутствует локальный обработчик")
+    with TemporaryDirectory() as folder:
+        for mode in ("managed", "standalone"):
+            for fixed in (False, True):
+                _run(path, Path(folder), mode, fixed, False)
+    if isolated_backend:
+        with TemporaryDirectory() as folder:
+            _run(isolated_backend, Path(folder), "standalone", False, True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sidecar", type=Path)
     parser.add_argument("--require-processor", action="store_true")
+    parser.add_argument("--isolated-backend", type=Path)
     args = parser.parse_args()
-    check(args.sidecar, require_processor=args.require_processor)
+    check(args.sidecar, require_processor=args.require_processor, isolated_backend=args.isolated_backend)

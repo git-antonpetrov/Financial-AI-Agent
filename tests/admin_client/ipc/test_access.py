@@ -11,15 +11,15 @@ IPC_SECRET = "unit-ipc-secret"
 
 @pytest.mark.parametrize("terminal", ["completed", "done", "skipped", "error"])
 def test_progress_stream_with_header_only(terminal):
-    """Проверяет передачу событий и освобождение очереди на штатном маршруте SSE."""
+    """Проверяет передачу событий и повторное чтение на штатном маршруте SSE."""
     app = create_app(IPC_SECRET)
     from fastapi.testclient import TestClient
 
     events = [{"status": "processing", "message": "Файл"}, {"status": terminal, "message": "Result"}]
     job = "test-local-progress"
-    queue = app.state.jobs.register(job).events
-    for event in events:
-        queue.put_nowait(event)
+    record = app.state.jobs.register(job)
+    record.publish(events[0])
+    record.finish(events[1])
     with TestClient(app) as client:
         url = f"/api/local/progress/{job}"
         assert client.get(url, params={"secret": IPC_SECRET}).status_code == 403
@@ -27,7 +27,8 @@ def test_progress_stream_with_header_only(terminal):
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         assert [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")] == events
-        assert app.state.jobs.get(job) is None
+        assert client.get(url, headers={"X-Local-Secret": IPC_SECRET}).text == response.text
+        app.state.jobs.discard(job)
         assert client.get(url, headers={"X-Local-Secret": IPC_SECRET}).status_code == 404
 
 

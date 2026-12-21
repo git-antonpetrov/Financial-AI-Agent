@@ -89,3 +89,38 @@ def test_progress_available_while_opening_key() -> None:
         finally:
             release.set()
         assert pending.result(timeout=5).status_code == 422
+
+
+def test_logout_while_opening_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отклоняет задание прежнего пользователя после смены сеанса во время подготовки."""
+    app = create_app(IPC_SECRET)
+    remote = app.state.remote_client
+    remote.access_token = "synthetic"
+    remote._authenticated_server_url = "https://localhost"
+    entered, release = Event(), Event()
+    monkeypatch.setattr(temporary_files, "_root", lambda: tmp_path)
+
+    def open_key(*args: object) -> None:
+        """Задерживает создание загрузчика до отзыва сеанса."""
+        entered.set()
+        assert release.wait(5)
+
+    with (
+        patch.object(uploads, "get_active_windows_identity", side_effect=open_key),
+        patch.object(uploads, "create_upload_client") as create,
+        patch.object(jobs, "upload") as upload,
+        TestClient(app, headers={"X-Local-Secret": IPC_SECRET}) as client,
+        ThreadPoolExecutor(max_workers=1) as worker,
+    ):
+        pending = worker.submit(
+            client.post, "/api/local/process", data={"agent_name": "main"}, files={"file": ("doc.txt", b"doc")}
+        )
+        try:
+            assert entered.wait(5)
+            assert client.post("/api/local/auth/logout").status_code == 200
+        finally:
+            release.set()
+        assert pending.result(timeout=5).status_code == 401
+        upload.assert_not_called()
+        create.return_value.session.close.assert_called_once()
+        assert not list(tmp_path.iterdir())

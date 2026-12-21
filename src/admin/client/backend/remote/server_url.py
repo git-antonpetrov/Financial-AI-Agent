@@ -5,7 +5,6 @@ import os
 import socket
 import urllib.parse
 
-from fastapi import HTTPException
 
 
 def validate_server_url(server_url: str) -> None:
@@ -18,11 +17,11 @@ def validate_server_url(server_url: str) -> None:
     """
     parsed_server = urllib.parse.urlparse(server_url)
     if parsed_server.scheme not in ["http", "https"] or not parsed_server.netloc:
-        raise HTTPException(status_code=400, detail="Invalid server_url format")
+        raise ValueError("Invalid server_url format")
 
     hostname = parsed_server.hostname
     if not hostname:
-        raise HTTPException(status_code=400, detail="Invalid server hostname")
+        raise ValueError("Invalid server hostname")
 
     admin_local_domain = os.getenv("ADMIN_LOCAL_DOMAIN", "admin.fin-ai-agent.local").strip().lower()
     allowed_hostnames = {"localhost", "127.0.0.1", "::1"}
@@ -62,12 +61,10 @@ def validate_server_url(server_url: str) -> None:
                 or ip_obj.is_reserved
                 or ip_obj.is_multicast
             ):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"SSRF protection: access to private or local network ({hostname}) is forbidden",
+                raise ValueError(
+                    f"SSRF protection: access to private or local network ({hostname}) is forbidden",
                 )
     except socket.gaierror:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid server_url: unable to resolve hostname {hostname}",
+        raise ValueError(
+            f"Invalid server_url: unable to resolve hostname {hostname}",
         )

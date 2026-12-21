@@ -43,6 +43,9 @@
     <Compile Include="..\..\src\admin\client\backend\api\errors.py">
       <Link>API\errors.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\client\backend\api\ipc.py">
+      <Link>API\ipc.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\monitoring.py">
       <Link>API\monitoring.py</Link>
     </Compile>
@@ -174,6 +177,12 @@
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\signing\windows_store.py">
       <Link>Security\Signing\windows_store.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\session\__init__.py">
+      <Link>Session\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\session\monitor.py">
+      <Link>Session\monitor.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\__init__.py">
       <Link>Workstation\__init__.py</Link>

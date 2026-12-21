@@ -15,6 +15,7 @@ def test_registry_ipc(monkeypatch):
 
     secret = str(uuid4())
     remote = Mock()
+    remote.public_identity.return_value = (1, True, "admin", "admin")
     monkeypatch.setattr(documents, "document_request", remote.document_request)
     api_client = TestClient(create_app(secret, remote_client=remote))
     path = "/api/local/documents/processing-limit"

@@ -1,6 +1,8 @@
 """Владеет очередями, пулом и временем жизни заданий одного приложения."""
 
 import asyncio
+from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -14,15 +16,29 @@ from .upload import UploadClient
 
 @dataclass
 class DocumentJob:
-    """Хранит события одного задания до их получения клиентом."""
+    """Сохраняет последние этапы и результат для повторного подключения окон."""
 
-    events: asyncio.Queue[dict] = field(default_factory=asyncio.Queue)
+    changed: Callable[[str], None]
+    events: deque[dict] = field(default_factory=lambda: deque(maxlen=64))
+    updated: asyncio.Event = field(default_factory=asyncio.Event)
+    sequence: int = 0
+    revoked: bool = False
     finished_at: float | None = None
+
+    def publish(self, event: dict) -> None:
+        """Будит все окна без ожидания чтения события."""
+        if self.revoked:
+            return
+        self.sequence += 1
+        self.events.append(event)
+        self.updated.set()
+        self.updated = asyncio.Event()
+        self.changed("jobs")
 
     def finish(self, event: dict) -> None:
         """Публикует итог и начинает отсчёт срока хранения."""
         self.finished_at = monotonic()
-        self.events.put_nowait(event)
+        self.publish(event)
 
 
 class DocumentJobs:
@@ -30,6 +46,8 @@ class DocumentJobs:
 
     def __init__(self) -> None:
         """Создаёт изолированное состояние приложения."""
+        self.changed: Callable[[str], None] = lambda reason: None
+        self._stopped = False
         self._jobs: dict[str, DocumentJob] = {}
         self._executor = ThreadPoolExecutor(max_workers=32, thread_name_prefix="document")
         self._cleanup: asyncio.Task | None = None
@@ -41,11 +59,31 @@ class DocumentJobs:
 
     async def close(self) -> None:
         """Останавливает очистку и прекращает приём заданий."""
+        self.stop()
         if self._cleanup:
             self._cleanup.cancel()
             with suppress(asyncio.CancelledError):
                 await self._cleanup
-        self._executor.shutdown(wait=False)
+        await asyncio.to_thread(self._executor.shutdown, wait=True)
+
+    def stop(self) -> None:
+        """Отклоняет новые задания и закрывает потоки перед остановкой."""
+        self._stopped = True
+        self.revoke()
+
+    def revoke(self) -> None:
+        """Удаляет историю прежнего пользователя без прерывания обработки файлов."""
+        for job in self._jobs.values():
+            job.revoked = True
+            job.updated.set()
+        self._jobs.clear()
+
+    def snapshot(self) -> list[dict]:
+        """Возвращает статусы доступных заданий без имён и содержимого файлов."""
+        return [
+            {"job_id": key, "status": job.events[-1]["status"] if job.events else "pending"}
+            for key, job in self._jobs.items()
+        ]
 
     async def _expire(self) -> None:
         """Удаляет невостребованные результаты через час после завершения."""
@@ -62,16 +100,24 @@ class DocumentJobs:
 
     def discard(self, job_id: str) -> None:
         """Удаляет прочитанное или просроченное задание."""
-        self._jobs.pop(job_id, None)
+        job = self._jobs.pop(job_id, None)
+        if job:
+            job.revoked = True
+            job.updated.set()
+            self.changed("jobs")
 
     def register(self, job_id: str) -> DocumentJob:
         """Регистрирует задание до начала передачи событий."""
-        job = DocumentJob()
+        job = DocumentJob(self.changed)
         self._jobs[job_id] = job
+        self.changed("jobs")
         return job
 
     def submit(self, path: Path, client: UploadClient) -> str:
         """Передаёт обработчику временный файл и выделенную сессию."""
+        if self._stopped:
+            temporary_files.remove(path)
+            raise RuntimeError("Server stopping")
         job_id = path.parent.name
         job = self.register(job_id)
         try:
@@ -89,7 +135,7 @@ def _run(loop: asyncio.AbstractEventLoop, job: DocumentJob, client: UploadClient
     def progress(filename: str, status: str, message: str) -> None:
         """Публикует этап обработки в основном цикле."""
         event = {"status": status, "message": message, "filename": filename}
-        loop.call_soon_threadsafe(job.events.put_nowait, event)
+        loop.call_soon_threadsafe(job.publish, event)
 
     try:
         with client.session:

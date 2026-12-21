@@ -182,11 +182,14 @@ public sealed partial class MainWindow
             _certificateInstalled = false;
             input.Password.Clear();
             input.Code.Clear();
-            SessionStarted();
+            var state = await Api.SnapshotAsync();
+            if (closed || input.Session != SessionId) return;
+            if (!state.Authenticated) throw new SignInException(T("Сеанс завершён.", "Session ended."));
+            Subscribe(state);
         }
         catch (ApiException error)
         {
-            string message = error.Message switch
+            string message = (error.Code ?? error.Message) switch
             {
                 "errorEmptyOtp" or "2FA code required" => T("Для входа нужен код 2FA.", "A 2FA code is required."),
                 "errorBadOtp" or "Invalid 2FA TOTP code" => T("Неверный код 2FA.", "Invalid 2FA code."),

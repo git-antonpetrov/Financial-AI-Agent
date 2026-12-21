@@ -32,6 +32,11 @@ class RemoteAdminClient(RemoteTransport):
         with self._lock:
             return bool(self.access_token)
 
+    def public_identity(self) -> tuple[int, bool, str | None, str | None]:
+        """Возвращает согласованную идентичность сеанса без токенов и сетевых вызовов."""
+        with self._lock:
+            return self._session_generation, bool(self.access_token), self.username, self.role
+
     def get_session_info(self) -> dict[str, Any]:
         """Возвращает текущую информацию о сессии для клиентского UI."""
         windows_identity = self._get_windows_identity_status()
@@ -53,6 +58,8 @@ class RemoteAdminClient(RemoteTransport):
         username: str = "admin",
         password: str = "",
         otp_code: str = "",
+        *,
+        expected_generation: int | None = None,
     ) -> dict[str, Any]:
         """
         Выполняет вход администратора с валидацией пароля и 2FA TOTP.
@@ -64,7 +71,10 @@ class RemoteAdminClient(RemoteTransport):
             raise AuthenticationError("Пароль не может быть пустым")
 
         login_url = self._normalize_server_url(server_url)
-        self.server_url = login_url
+        with self._lock:
+            generation = self._session_generation
+            if expected_generation is not None and expected_generation != generation:
+                raise SessionExpiredError("Session changed")
         endpoint = f"{login_url}/login"
         form_data = {
             "username": username,
@@ -87,6 +97,8 @@ class RemoteAdminClient(RemoteTransport):
         if resp.status_code == 200:
             data = resp.json()
             with self._lock:
+                if generation != self._session_generation:
+                    raise SessionExpiredError("Session changed")
                 self.server_url = login_url
                 self._authenticated_server_url = login_url
                 self._session_generation += 1
@@ -171,9 +183,11 @@ class RemoteAdminClient(RemoteTransport):
             raise RemoteClientError("Сервер вернул некорректные данные для продления сертификата.") from exc
         return certificate_pem, issuer_pem
 
-    def logout(self) -> None:
+    def logout(self, *, expected_generation: int | None = None) -> None:
         """Аннулирует активную сессию администратора."""
         with self._lock:
+            if expected_generation is not None and expected_generation != self._session_generation:
+                raise SessionExpiredError("Session changed")
             token = self.access_token
             r_token = self.refresh_token
             url = self._authenticated_server_url or self.server_url

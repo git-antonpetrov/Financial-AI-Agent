@@ -97,13 +97,14 @@ diagnostics = sys.stderr
 sys.frozen = True
 sys.stdout = sys.stderr = None
 
-def start(app, *, host, port):
+def start(self, sockets):
+    host, port = sockets[0].getsockname()
     assert host == "127.0.0.1"
     assert port == 8123
-    uvicorn.Config(app, host=host, port=port)
+    assert not self.config.access_log
     raise SystemExit(23)
 
-uvicorn.run = start
+uvicorn.Server.run = start
 sys.argv = ["main.py", "--port", "8123"]
 try:
     runpy.run_path("main.py", run_name="__main__")

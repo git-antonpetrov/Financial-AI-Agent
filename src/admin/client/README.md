@@ -86,7 +86,7 @@ $python = (Resolve-Path src/admin/client/backend/build/pack-env/Scripts/python.e
 & $python -m pip install -r src/admin/client/backend/requirements.txt pyinstaller==6.22.3
 ```
 
-[Скрипт бэкенда](scripts/backend/build.ps1) собирает сервис без WPF и NSIS. Для серверной обработки документов достаточно отдельного исполняемого файла в `backend/dist/standalone/`. Проверка запускает его дважды с временным профилем.
+[Скрипт бэкенда](scripts/backend/build.ps1) собирает сервис без WPF и NSIS. Для серверной обработки документов достаточно отдельного исполняемого файла в `backend/dist/standalone/`. Проверка запускает его в обоих режимах с временным профилем.
 
 ```powershell
 ./src/admin/client/scripts/backend/build.ps1 -Python $python
@@ -119,4 +119,33 @@ python -m pytest tests/admin_client
 
 Для pytest используй окружение разработки с корневыми зависимостями. Для проверки IPC запусти `python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/admin-backend.exe --require-processor`. Для ручной проверки без установки скопируй собранный admin-backend.exe в backend/dist/client/backend/FinancialAdmin.exe и весь каталог backend/dist/processor в backend/dist/client/backend/processor. Запусти backend/dist/client/FinancialAdmin.exe. После установки модели командой `python -m tests.smoke.smoke_installed_processor ПУТЬ_К_PROCESSOR ПУТЬ_К_FILES` можно проверить обработку TXT на скачанных весах. Второй путь указывает на каталог files активного поколения из первой строки файла active в `packages/huggingface/<модель>`.
 
-Клиент запускает backend\FinancialAdmin.exe с аргументом `--port 0` и случайным SIDECAR_IPC_SECRET. Сервис занимает порт на 127.0.0.1 и сообщает его через stdout. Запросы к /api/local/ содержат X-Local-Secret. Сессионные токены, подпись и обращения к серверу остаются в Python. При закрытии приложения закрывается stdin сервиса. Windows Job Object ограничивает время жизни дочерних процессов.
+## Локальный API и запуск без окна
+
+Владелец запускает один бэкенд на экземпляр интерфейса. Для запуска из исходников используй команду `python -m src.admin.client.backend.main --mode standalone --port 0` из корня проекта. Для отдельной сборки замени `python -m src.admin.client.backend.main` на `src/admin/client/backend/dist/standalone/admin-backend.exe`. Графическая среда для этих команд не требуется.
+
+- До запуска создай новый секрет, например через `secrets.token_hex(32)`, и передай его только в окружении дочернего процесса под именем `SIDECAR_IPC_SECRET`. Не передавай его через параметры команды. Бэкенд извлекает переменную из окружения при старте. Без секрета он завершится до открытия порта.
+- Сервис слушает только `127.0.0.1`. Порт 0 выбирает ОС. Для заданного порта используй число от 1 до 65535. Прочитай из stdout строку `SIDECAR_PORT=<порт>`, проверь диапазон, соответствие запрошенному порту и принадлежность соединения запущенному процессу. Объявление порта подтверждает только привязку сокета.
+- Отключи прокси, перенаправления и cookie. Для каждого запроса передавай секрет только в заголовке `X-Local-Secret`, включая файлы и SSE. Проверь `GET /ipc/ready` и прочитай `GET /ipc/state` до отправки команд. Токены удалённого API и подпись остаются в Python.
+- В режиме `standalone` (по умолчанию) закрытие stdin или HTTP-соединения не останавливает сервис. Для штатной остановки передай Ctrl+Break группе процесса на Windows или SIGTERM на Unix. Сервис закрывает подписки, прекращает приём заданий и ждёт завершения обработчиков. Маршрута остановки нет.
+- В режиме `managed` владелец держит stdin открытым и закрывает его для остановки. WPF запускает соседний `backend\FinancialAdmin.exe --mode managed --port 0` и проверяет принадлежность соединения своему Windows Job Object. На запуск и согласование версии отведено 60 секунд. При аварийном закрытии оболочки Windows завершает дерево процессов.
+
+### Совместимость IPC версии 1
+
+| Запрос | Ответ Python и правила чтения в C# |
+|---|---|
+| `GET /ipc/ready` | Целые `version=1`, `pid` процесса, обслуживающего соединение, и массив `capabilities` с `snapshot` и `events`. Лишние возможности допустимы. При несовместимости установи согласованный комплект. |
+| `GET /ipc/state` | Строки `instance_id` и `session_id`, неотрицательный Int64 `sequence`, `updated_at` в UTC (ISO 8601 с Z или +00:00), логический `authenticated`. Поля `username`, `role`, `mtls_verified`, `reason`, `actions`, `jobs` могут отсутствовать или быть null. Неизвестный `jobs[].status` сохраняется как строка. |
+| `GET /ipc/events?instance_id=…&session_id=…&after=…` | SSE передаёт снимки после `sequence` из предыдущего чтения. Каждое окно имеет свой курсор. Журнал содержит 32 последних снимка. При смене процесса, сеанса или потере истории приходит `{"reset":true}`. При сбросе, пропуске номера или разрыве связи заново прочитай состояние и подпишись без повторной отправки команд. |
+| `POST /api/local/process` → `GET /api/local/progress/{job_id}` | Multipart с `agent_name`, `reason` до 500 символов и `file` возвращает `job_id`. Основание проверяется на входе, его хранение в реестре не предусмотрено этим контрактом. Повторная подписка получает до 64 последних событий задания. Результат доступен около часа или до смены сеанса. |
+| Ошибка HTTP | `code`, `params`, `retryable`, `operation_id` и совместимое поле `detail`. Возможность повтора не подтверждает отсутствие побочных эффектов. |
+
+Снимок содержит состояние сеанса, последнюю проверку mTLS и статусы заданий. Для подробностей станции, заявок, реестра и мониторинга используй соответствующие маршруты `/api/local/`. Событие `workstation` сообщает о необходимости перечитать параметры станции.
+
+### Интеграционная проверка без UI
+
+[Тест](../../../tests/smoke/smoke_workstation.py) проверяет штатную сборку с динамическим и заданным портами. Для проверки входа, изменения настроек, разрыва подписки, приёма файла и выхода собери дополнительно отдельный тестовый процесс. [Учебный сервер](../../../tests/smoke/isolated_backend.py) заменяет удалённый транспорт и подписывающий клиент. Он не входит в поставку и не проверяет реальные сертификаты и подпись.
+
+```powershell
+& $python -m PyInstaller --noconfirm --paths . --distpath .cache/ipc-dist --workpath .cache/ipc-build --specpath .cache --onedir tests/smoke/isolated_backend.py
+& $python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/standalone/admin-backend.exe --isolated-backend .cache/ipc-dist/isolated_backend/isolated_backend.exe
+```

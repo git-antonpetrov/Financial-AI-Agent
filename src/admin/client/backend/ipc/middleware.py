@@ -5,19 +5,30 @@ import secrets
 from fastapi import Request, Response
 from starlette.middleware.base import RequestResponseEndpoint
 
+from ..api.errors import error_response
+
 
 async def ipc_security_guard(request: Request, call_next: RequestResponseEndpoint) -> Response:
     """Допускает только запросы локального транспорта с секретом текущего запуска."""
     if request.headers.get("origin"):
-        return Response("Forbidden: Invalid origin", status_code=403)
+        return error_response(403, "Forbidden: Invalid origin")
     if request.headers.get("sec-fetch-site") == "cross-site":
-        return Response("Forbidden: Cross-site request rejected", status_code=403)
+        return error_response(403, "Forbidden: Cross-site request rejected")
     secret = request.app.state.ipc_secret
     if not secret:
-        return Response("Forbidden: IPC secret is not configured", status_code=403)
+        return error_response(403, "Forbidden: IPC secret is not configured")
     token = request.headers.get("x-local-secret", "").strip()
     if not token or not secrets.compare_digest(token.encode(), secret.encode()):
-        return Response("Forbidden: Invalid or missing IPC secret", status_code=403)
+        return error_response(403, "Forbidden: Invalid or missing IPC secret")
+    monitor = request.app.state.monitor
+    session_id = monitor.snapshot()["session_id"]
+    request.state.session_id = session_id
+    request.state.generation = monitor.generation
     response = await call_next(request)
+    monitor.snapshot()
+    if hasattr(request.state, "probe"):
+        monitor.probe(session_id, request.state.probe)
+    if response.status_code < 300 and request.method == "POST" and request.url.path == "/api/local/workstation":
+        monitor.publish("workstation")
     response.headers["Cache-Control"] = "no-store"
     return response

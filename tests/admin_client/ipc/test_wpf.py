@@ -12,9 +12,10 @@ def test_frontend_zero_trust_strict_static_analysis():
     screens = "\n".join(path.read_text(encoding="utf-8") for path in wpf.glob("*.cs") if path.name != "LocalApi.cs")
     for forbidden in ("new HttpClient", "access_token", "refresh_token"):
         assert forbidden not in screens
-    for endpoint in ("auth/login", "auth/status", "monitoring", "agent-requests", "process"):
+    for endpoint in ("auth/login", "monitoring", "agent-requests", "process"):
         assert f"/api/local/{endpoint}" in screens
     assert "http://127.0.0.1:{port}/" in transport
     assert "X-Local-Secret" in transport and "?secret=" not in transport
     assert "UseProxy = false" in transport and "AllowAutoRedirect = false" in transport
+    assert "/ipc/state" in transport
     assert "/api/local/progress/" in transport

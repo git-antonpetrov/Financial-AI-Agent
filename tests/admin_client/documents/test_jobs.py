@@ -22,6 +22,7 @@ def test_failed_transfer_cleans_job(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     incoming = tmp_path / "incoming"
     monkeypatch.setattr(temporary_files, "_root", lambda: incoming)
     remote = Mock()
+    remote.public_identity.return_value = (1, True, "admin", "admin")
     remote.upload_credentials.return_value = ("https://test.invalid", "synthetic")
     transfer = Mock(session=Session())
     transfer.upload.side_effect = ConnectionError("internal details")
@@ -42,6 +43,6 @@ def test_failed_transfer_cleans_job(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         assert events[0]["status"] == "processing"
         assert events[-1]["status"] == "error"
         assert "internal details" not in stream.text
-        assert ipc.get(progress).status_code == 404
+        assert ipc.get(progress).text == stream.text
         transfer.upload.assert_called_once()
         assert not list(incoming.iterdir())

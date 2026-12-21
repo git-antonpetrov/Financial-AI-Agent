@@ -34,8 +34,11 @@ def main() -> None:
     _set_windows_app_id()
     parser = argparse.ArgumentParser(description="Financial Admin Client Sidecar")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--mode", choices=("managed", "standalone"), default="standalone")
     args = parser.parse_args()
-    serve(create_app(secret), args.port)
+    if not 0 <= args.port <= 65535:
+        parser.error("Port must be between 0 and 65535")
+    serve(create_app(secret), args.port, managed=args.mode == "managed")
 
 
 if __name__ == "__main__":

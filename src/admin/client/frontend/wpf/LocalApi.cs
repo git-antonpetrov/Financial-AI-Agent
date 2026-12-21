@@ -11,10 +11,18 @@ internal sealed class ApiException(int status, JsonElement data) : Exception(
 {
     public int Status { get; } = status;
     public new JsonElement Data { get; } = data;
+    internal string? Code => Field("code") is { ValueKind: JsonValueKind.String } code ? code.GetString() : null;
+    internal bool Retryable => Field("retryable").ValueKind == JsonValueKind.True;
+    internal string? OperationId => Field("operation_id") is { ValueKind: JsonValueKind.String } id ? id.GetString() : null;
+    internal JsonElement Parameters => Field("params");
+
+    /// <summary>Допускает отказ без структурированных полей.</summary>
+    private JsonElement Field(string key) =>
+        Data.ValueKind == JsonValueKind.Object && Data.TryGetProperty(key, out var field) ? field : default;
 }
 
 /// <summary>Ограничивает все запросы защищённым локальным API, включая поток событий.</summary>
-internal sealed class LocalApi : IDisposable
+internal sealed partial class LocalApi : IDisposable
 {
     private readonly HttpClient client;
     private readonly Func<bool> running;
@@ -24,12 +32,14 @@ internal sealed class LocalApi : IDisposable
     internal const string HealthRoute = "/api/local/auth/mtls/status?probe=true";
 
     /// <summary>Создаёт клиент без внешних прокси, перенаправлений и хранения cookie.</summary>
-    internal LocalApi(ushort port, string secret, Func<bool> running, HttpMessageHandler? handler = null)
+    internal LocalApi(ushort port, string secret, Func<bool> running, HttpMessageHandler? handler = null,
+        LoopbackOwner? owner = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(secret);
         this.running = running;
-        client = new HttpClient(handler ?? new HttpClientHandler
+        client = new HttpClient(handler ?? new SocketsHttpHandler
         {
+            ConnectCallback = owner is null ? null : owner.ConnectAsync,
             AllowAutoRedirect = false,
             UseProxy = false,
             UseCookies = false
@@ -46,7 +56,9 @@ internal sealed class LocalApi : IDisposable
     {
         if (!running()) throw new HttpRequestException();
         var uri = new Uri(client.BaseAddress!, path);
-        if (!client.BaseAddress!.IsBaseOf(uri) || !uri.AbsolutePath.StartsWith("/api/local/", StringComparison.Ordinal))
+        if (!client.BaseAddress!.IsBaseOf(uri) ||
+            (!uri.AbsolutePath.StartsWith("/api/local/", StringComparison.Ordinal)
+             && uri.AbsolutePath is not ("/ipc/ready" or "/ipc/state" or "/ipc/events")))
             throw new ArgumentException(nameof(path));
         return uri;
     }
@@ -70,9 +82,8 @@ internal sealed class LocalApi : IDisposable
         bool download = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        if (!download)
-            deadline.CancelAfter(method == HttpMethod.Post && path is "/api/local/workstation" or "/api/local/process"
-                ? TimeSpan.FromHours(2) : TimeSpan.FromMinutes(3));
+        deadline.CancelAfter(download || method == HttpMethod.Post && path is "/api/local/workstation" or "/api/local/process"
+            ? TimeSpan.FromHours(2) : TimeSpan.FromMinutes(3));
         using var request = new HttpRequestMessage(method, Endpoint(path))
         {
             Content = body switch
@@ -135,21 +146,57 @@ internal sealed class LocalApi : IDisposable
     /// <summary>Читает по одному событию прогресса, оставляя секрет только в заголовке запроса.</summary>
     internal async IAsyncEnumerable<JsonElement> ProgressAsync(string jobId, [EnumeratorCancellation] CancellationToken token)
     {
-        var url = Endpoint($"/api/local/progress/{Uri.EscapeDataString(jobId)}");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromMinutes(3));
-        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-        if (!response.IsSuccessStatusCode) throw new ApiException((int)response.StatusCode, default);
-        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(token));
-        while (await reader.ReadLineAsync(token) is { } line)
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, lifetime.Token);
+        token = stop.Token;
+        var delay = 250;
+        while (true)
         {
+            token.ThrowIfCancellationRequested();
+            var url = Endpoint($"/api/local/progress/{Uri.EscapeDataString(jobId)}");
+            await using var stream = ReadEventsAsync(url, token).GetAsyncEnumerator();
+            while (true)
+            {
+                try
+                {
+                    if (!await stream.MoveNextAsync()) throw new EndOfStreamException();
+                }
+                catch (Exception error) when (!token.IsCancellationRequested && running()
+                    && error is IOException or HttpRequestException or OperationCanceledException
+                        or ApiException { Retryable: true })
+                {
+                    await Task.Delay(delay, token);
+                    delay = Math.Min(delay * 2, 4000);
+                    break;
+                }
+                yield return stream.Current;
+                if (stream.Current.GetProperty("status").GetString() is "done" or "completed" or "skipped" or "error")
+                    yield break;
+            }
+        }
+    }
+
+    /// <summary>Ограничивает ожидание заголовков и следующей строки, сохраняя долгую подписку при наличии пульса.</summary>
+    private async IAsyncEnumerable<JsonElement> ReadEventsAsync(Uri url, [EnumeratorCancellation] CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        if (!response.IsSuccessStatusCode) await ParseResponseAsync(response, deadline.Token);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(token));
+        while (await reader.ReadLineAsync(deadline.Token) is { } line)
+        {
+            deadline.CancelAfter(TimeSpan.FromSeconds(45));
             if (line.StartsWith("data:", StringComparison.Ordinal))
                 yield return JsonSerializer.Deserialize<JsonElement>(line.AsSpan(5));
         }
     }
 
     /// <summary>Прерывает запросы при завершении работы.</summary>
-    public void Dispose() => client.Dispose();
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        client.Dispose();
+    }
 
     /// <summary>Передаёт оригинал через защищённый IPC без буферизации в памяти.</summary>
     internal async Task DownloadAsync(string path, Stream destination, CancellationToken token)
@@ -157,7 +204,7 @@ internal sealed class LocalApi : IDisposable
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMinutes(15));
         using var response = await client.GetAsync(Endpoint(path), HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-        if (!response.IsSuccessStatusCode) throw new ApiException((int)response.StatusCode, default);
+        if (!response.IsSuccessStatusCode) await ParseResponseAsync(response, deadline.Token);
         await response.Content.CopyToAsync(destination, deadline.Token);
     }
 }

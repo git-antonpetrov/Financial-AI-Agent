@@ -64,6 +64,9 @@
     <Compile Include="..\..\tests\admin_client\ipc\test_startup.py">
       <Link>Admin Client\IPC\test_startup.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_client\ipc\test_state.py">
+      <Link>Admin Client\IPC\test_state.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_client\ipc\test_wpf.py">
       <Link>Admin Client\IPC\test_wpf.py</Link>
     </Compile>
@@ -456,6 +459,9 @@
     </Compile>
     <Compile Include="..\..\tests\security\test_zero_trust_infrastructure.py">
       <Link>Security\test_zero_trust_infrastructure.py</Link>
+    </Compile>
+    <Compile Include="..\..\tests\smoke\isolated_backend.py">
+      <Link>Smoke\isolated_backend.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_chroma_storage.py">
       <Link>Smoke\smoke_chroma_storage.py</Link>
