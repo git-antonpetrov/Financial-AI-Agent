@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from src.admin.client.backend.workstation import run
+from src.admin.client.backend.workstation.processor import run
 from src.admin.document_processing import read_artifact
 
 

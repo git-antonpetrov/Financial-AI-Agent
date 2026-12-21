@@ -1,14 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import argparse
 from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--with-processor', action='store_true')
+options = parser.parse_args()
 
 
 a = Analysis(
     ['main.py'],
     pathex=[str(Path(SPECPATH).resolve().parents[3])],
     binaries=[],
-    datas=[('dist/processor.json', '.')],
-    hiddenimports=['src.admin.client.backend.document_artifact', 'src.admin.document_processing.contracts.primitives'],
+    datas=[('dist/processor.json', '.')] if options.with_processor else [],
+    hiddenimports=[],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

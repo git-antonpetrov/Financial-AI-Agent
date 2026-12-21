@@ -15,7 +15,7 @@ from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 import pytest
 
-from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
+from src.admin.client.backend.security.signing.signer import ZeroTrustClientSigner
 from src.admin.document_processing.contracts.upload import MAX_BODY, SIGNATURE_PREFIX, UPLOAD_PATH
 from tests.admin_server.test_admin_mtls_and_rag import (  # noqa: F401
     app,
@@ -31,9 +31,10 @@ def signed_upload(client_keypair, client_x509_cert, root_ca_fixture, monkeypatch
     """Использует тестовую цепочку сертификатов и запрещает побочные эффекты отклонённых запросов."""
     from src.admin.servers.app.routers import document_upload
 
-    signer = ZeroTrustClientSigner(
-        mode="software", key_pem=client_keypair[1], cert_pem=client_x509_cert[1], ca_cert_pem=root_ca_fixture[2]
-    )
+    from tests.helpers.crypto_material import bind_windows_certificate
+
+    identity = bind_windows_certificate(monkeypatch, client_x509_cert[1], root_ca_fixture[2], client_keypair[0])
+    signer = ZeroTrustClientSigner(mode="windows_store", windows_identity=identity)
     client = TestClient(app)
     dispatch = Mock()
     monkeypatch.setattr(document_upload, "dispatch", dispatch)

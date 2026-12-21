@@ -151,13 +151,30 @@ os.environ["MINIO_SSE_ENABLED"] = "false"
 os.environ["STRICT_SECURITY"] = "false"
 os.environ["AUTH_FAIL_CLOSED"] = "false"
 os.environ["REDIS_CONNECT_TIMEOUT"] = "0.3"
-os.environ["FINANCIAL_AI_ALLOW_TEST_BRIDGES"] = "true"
 os.environ["PROXY_RAG_SECRET"] = "test-unit-rag-proxy-secret-32b!"
 os.environ["PROXY_APP_SECRET"] = "test-unit-proxy-secret-32b!"
 os.environ["SSL_CERT_FILE"] = str(_certs_dir / "ca.crt")
 os.environ["REDIS_HOST"] = "127.0.0.1"
 os.environ["REDIS_SSL"] = "false"
 os.environ["POSTGRES_SSLMODE"] = "verify-full"
+
+
+@pytest.fixture(autouse=True)
+def isolate_workstation_keys(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Останавливает тест до вызова инструментов регистрации Windows или открытия ключа TPM."""
+    # Изолированные серверные тесты могут запускаться без исходников клиента.
+    if "src.admin.client.backend" not in sys.modules and "admin_client" not in request.path.parts:
+        return
+
+    from src.admin.client.backend.security.identity import windows_keys
+    from src.admin.client.backend.security.signing.tpm import HardwareSigningBridge
+
+    def reject(*args: object, **kwargs: object) -> None:
+        """Требует явной изоляции операций с ключами в проверяемом сценарии."""
+        pytest.fail("Тест попытался обратиться к ключам рабочего профиля Windows")
+
+    monkeypatch.setattr(windows_keys, "windows_system_binary", reject)
+    monkeypatch.setattr(HardwareSigningBridge, "_init_tpm_key", reject)
 
 
 @pytest.fixture(autouse=True)

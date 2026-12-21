@@ -1,6 +1,6 @@
 # Общий формат обработки документов
 
-[Пакет](../../src/admin/document_processing) поддерживает Python 3.11 и Pydantic 2.12.5. Он не зависит от WPF, FastAPI и БД. [Адаптер sidecar](../../src/admin/client/backend/document_artifact.py) и общий формат доступны в сборке PyInstaller. Административный API и векторный воркер получают пакет при сборке Docker. Парсеры требуют отдельного набора зависимостей. Рабочая станция отправляет подписанные запросы загрузки v2. При обработке на устройстве передаются оригинал и проверенный JSONL, при серверной обработке — оригинал.
+[Пакет](../../src/admin/document_processing) поддерживает Python 3.11 и Pydantic 2.12.5. Он не зависит от WPF, FastAPI и БД. [Локальный сервис](../../src/admin/client/backend/documents/processing.py) читает и проверяет результат обработки через общий интерфейс пакета. Административный API и векторный воркер получают пакет при сборке Docker. Парсеры требуют отдельного набора зависимостей. Рабочая станция отправляет подписанные запросы загрузки v2. При обработке на устройстве передаются оригинал и проверенный JSONL, при серверной обработке — оригинал.
 
 ## Извлечение исходных форматов
 
@@ -154,8 +154,7 @@ python -m scripts.workstation.build_signed_package qwen3-4b --destination .cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.admin.client.backend.document_artifact import save_artifact
-from src.admin.document_processing import Block, Document, Result, Stage, read_artifact, source_sha256
+from src.admin.document_processing import Block, Document, Result, Stage, read_artifact, source_sha256, write_artifact
 
 with TemporaryDirectory() as directory:
     original = Path(directory) / "source.txt"
@@ -168,7 +167,8 @@ with TemporaryDirectory() as directory:
         )
     block = Block(block_id="b1", reading_order=0, source_address="line:1", raw_text="Строка 1")
     result = Result(stages=(Stage(name="extraction", status="completed"),))
-    checkpoint = save_artifact(original, target, document, iter([block]), result)
+    with target.open("xb") as stream, original.open("rb") as source:
+        checkpoint = write_artifact(stream, source, document, iter([block]), result)
     received = []
     with target.open("rb") as stream, original.open("rb") as source:
         assert read_artifact(stream, source, received.append) == (document, result, checkpoint)
@@ -188,7 +188,7 @@ with TemporaryDirectory() as directory:
 
 ## Проверка и возобновление
 
-`write_artifact` принимает новый пустой выходной поток и итерируемый источник блоков. Для возобновления используют отдельный рабочий файл. Через `on_checkpoint` вызывающий код после flush сохраняет контрольную точку с полями document_id, original_sha256, next_order и prefix_sha256. За долговременное сохранение файла и точки отвечает вызывающий процесс. При продолжении нужно открыть рабочий файл в режиме `r+b`, передать точку через `resume`, тот же заголовок, оригинал с начала и блоки начиная с next_order. Перед удалением неподтверждённого хвоста проверяются заголовок и весь сохранённый префикс. Одновременно писать файл может только один процесс. Адаптер `save_artifact` предназначен для полной атомарной замены результата через временный файл.
+`write_artifact` принимает новый пустой выходной поток и итерируемый источник блоков. Для возобновления используют отдельный рабочий файл. Через `on_checkpoint` вызывающий код после flush сохраняет контрольную точку с полями document_id, original_sha256, next_order и prefix_sha256. За долговременное сохранение файла и точки отвечает вызывающий процесс. При продолжении нужно открыть рабочий файл в режиме `r+b`, передать точку через `resume`, тот же заголовок, оригинал с начала и блоки начиная с next_order. Перед удалением неподтверждённого хвоста проверяются заголовок и весь сохранённый префикс. Одновременно писать файл может только один процесс.
 
 `read_artifact` проверяет хеш оригинала, структуру, журнал правок, контрольные суммы и конец потока до первого вызова consume. Он сохраняет проверенные строки блоков в приватной временной копии и закрывает её при выходе, включая сбой потребителя. Нужен запас диска под эту копию. В памяти остаются реестр страниц, идентификаторы и текущая запись. Для чувствительных материалов каталог временных файлов должен находиться в защищённом хранилище. Контрольные суммы обнаруживают повреждение, подлинность отправителя проверяет транспорт.
 
@@ -256,7 +256,7 @@ PostgreSQL определяет допустимые поколения до з�
 
 ## Подписанная загрузка v2
 
-Рабочая станция передаёт один документ через `POST /api/v2/rag/uploads` по HTTPS с mTLS. [Схемы сообщений](../../src/admin/document_processing/contracts/upload.py) общие для [клиента](../../src/admin/client/backend/document_upload.py) и [API](../../src/admin/servers/app/routers/document_upload.py). Версия протокола загрузки 2, формат результата JSONL остаётся версии 1. WPF использует v2 через локальный сервис. Прежний маршрут v1 продолжает принимать старые заявки в отдельный каталог. См. [переход на новый реестр](../architecture/admin-api.md#администрирование-реестра-документов).
+Рабочая станция передаёт один документ через `POST /api/v2/rag/uploads` по HTTPS с mTLS. [Схемы сообщений](../../src/admin/document_processing/contracts/upload.py) общие для [клиента](../../src/admin/client/backend/documents/upload.py) и [API](../../src/admin/servers/app/routers/document_upload.py). Версия протокола загрузки 2, формат результата JSONL остаётся версии 1. WPF использует v2 через локальный сервис. Прежний маршрут v1 продолжает принимать старые заявки в отдельный каталог. См. [переход на новый реестр](../architecture/admin-api.md#администрирование-реестра-документов).
 
 Пример для настроенного экземпляра `DocumentPipeline`. Сохрани отдельный UUID каждой загрузки до первой попытки. При повторе передай прежний UUID и те же файлы.
 

@@ -1,6 +1,12 @@
 """Тестовый выпуск корневого сертификата и клиентского сертификата."""
 
 import datetime
+import base64
+from typing import TYPE_CHECKING
+from cryptography.hazmat.primitives.asymmetric import padding
+if TYPE_CHECKING:
+    from pytest import MonkeyPatch
+    from src.admin.client.backend.security.identity import WindowsIdentity
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -68,3 +74,22 @@ def create_test_ca_and_client_cert(
     ca_pem = ca_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
     cli_pem = cli_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
     return ca_pem, cli_pem, cli_key
+
+
+def bind_windows_certificate(
+    monkeypatch: "MonkeyPatch", certificate: str, ca: str, key: rsa.RSAPrivateKey
+) -> "WindowsIdentity":
+    """Изолирует вызов хранилища ОС на время проверки протокола с ключом выпущенного сертификата."""
+    from src.admin.client.backend.security.identity import WindowsIdentity, windows_keys
+
+    cert = x509.load_pem_x509_certificate(certificate.encode("ascii"))
+    thumbprint = cert.fingerprint(hashes.SHA1()).hex().upper()
+
+    def key_operation(selected: str, message: bytes) -> bytes:
+        """Проверяет выбор сертификата и возвращает ответ системной операции в Base64."""
+        assert selected == thumbprint
+        scheme = padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH)
+        return base64.b64encode(key.sign(message, scheme, hashes.SHA256()))
+
+    monkeypatch.setattr(windows_keys, "_store_key_operation", key_operation)
+    return WindowsIdentity(thumbprint, certificate, ca, cert.not_valid_after_utc.isoformat())

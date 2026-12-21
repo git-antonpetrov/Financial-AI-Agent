@@ -1,0 +1,159 @@
+"""Проверяет вход и обновление сессии."""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from src.admin.client.backend.remote.errors import AuthenticationError, SessionExpiredError
+from src.admin.client.backend.remote.session import RemoteAdminClient
+
+
+def test_remote_admin_client_login_success():
+    """Проверяет успешную авторизацию RemoteAdminClient и сохранение сессии в оперативной памяти."""
+    client = RemoteAdminClient()
+    assert client.is_authenticated() is False
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "access_token": "header.access_jwt.signature",
+        "refresh_token": "header.refresh_jwt.signature",
+        "role": "admin",
+    }
+
+    with patch.object(client.session, "post", return_value=mock_resp) as mock_post:
+        res = client.login(
+            server_url="https://admin.fin-ai-agent.ru",
+            username="admin",
+            password="StrongPassword123!",
+            otp_code="654321",
+        )
+        assert res["status"] == "ok"
+        assert res["username"] == "admin"
+        assert res["role"] == "admin"
+        assert client.is_authenticated() is True
+        assert client.access_token == "header.access_jwt.signature"
+        assert client.refresh_token == "header.refresh_jwt.signature"
+        assert client.server_url == "https://admin.fin-ai-agent.ru"
+
+        mock_post.assert_called_once()
+        call_kwargs = mock_post.call_args[1]
+        assert call_kwargs["data"]["otp_code"] == "654321"
+        assert call_kwargs["headers"]["X-OTP-Code"] == "654321"
+
+
+def test_remote_admin_client_login_errors():
+    """Проверяет обработку различных сценариев ошибок аутентификации."""
+    client = RemoteAdminClient()
+
+    # 1. Пустой сервер или пароль
+    with pytest.raises(AuthenticationError) as exc_info:
+        client.login(server_url="", password="pwd")
+    assert "Не указан адрес сервера" in str(exc_info.value)
+
+    with pytest.raises(AuthenticationError) as exc_info:
+        client.login(server_url="https://admin.bank.ru", password="")
+    assert "Пароль не может быть пустым" in str(exc_info.value)
+
+    # 2. Ошибка сервера: требуется 2FA
+    mock_401_2fa = MagicMock()
+    mock_401_2fa.status_code = 401
+    mock_401_2fa.json.return_value = {"detail": "2FA code required"}
+
+    with patch.object(client.session, "post", return_value=mock_401_2fa):
+        with pytest.raises(AuthenticationError) as exc_info:
+            client.login(server_url="https://admin.bank.ru", password="pwd")
+        assert "errorEmptyOtp" in str(exc_info.value)
+
+    # 3. Ошибка сервера: неверный код TOTP
+    mock_401_bad_otp = MagicMock()
+    mock_401_bad_otp.status_code = 401
+    mock_401_bad_otp.json.return_value = {"detail": "Invalid 2FA TOTP code"}
+
+    with patch.object(client.session, "post", return_value=mock_401_bad_otp):
+        with pytest.raises(AuthenticationError) as exc_info:
+            client.login(server_url="https://admin.bank.ru", password="pwd", otp_code="000000")
+        assert "errorBadOtp" in str(exc_info.value)
+
+    # 4. Ошибка сервера: код TOTP уже использован (anti-replay)
+    mock_401_reused = MagicMock()
+    mock_401_reused.status_code = 401
+    mock_401_reused.json.return_value = {"detail": "OTP code has already been used"}
+
+    with patch.object(client.session, "post", return_value=mock_401_reused):
+        with pytest.raises(AuthenticationError) as exc_info:
+            client.login(server_url="https://admin.bank.ru", password="pwd", otp_code="123456")
+        assert "errorOtpReused" in str(exc_info.value)
+
+
+def test_remote_admin_client_transparent_rtr():
+    """Проверяет прозрачную ротацию токена доступа (RTR) при получении статуса 401."""
+    client = RemoteAdminClient(server_url="https://admin.bank.ru")
+    client._authenticated_server_url = client.server_url
+    client.access_token = "expired_access_token"
+    client.refresh_token = "valid_refresh_token"
+
+    # Ответ на первый запрос (401)
+    mock_resp_401 = MagicMock()
+    mock_resp_401.status_code = 401
+
+    # Ответ на повторный запрос (200)
+    mock_resp_200 = MagicMock()
+    mock_resp_200.status_code = 200
+    mock_resp_200.json.return_value = [{"name": "bank", "status": "active"}]
+
+    # Ответ от /api/auth/refresh (200)
+    mock_refresh_resp = MagicMock()
+    mock_refresh_resp.status_code = 200
+    mock_refresh_resp.json.return_value = {
+        "access_token": "new_fresh_access_token",
+        "refresh_token": "new_fresh_refresh_token",
+    }
+
+    call_count = 0
+
+    def mock_request(method, url, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if "/api/auth/refresh" in url:
+            return mock_refresh_resp
+        if call_count == 1:
+            assert kwargs["headers"]["Authorization"] == "Bearer expired_access_token"
+            return mock_resp_401
+        else:
+            assert kwargs["headers"]["Authorization"] == "Bearer new_fresh_access_token"
+            return mock_resp_200
+
+    with patch.object(client.session, "request", side_effect=mock_request):
+        resp = client.request("GET", "/api/agent-requests")
+        assert resp.status_code == 200
+        assert client.access_token == "new_fresh_access_token"
+        assert client.refresh_token == "new_fresh_refresh_token"
+
+
+def test_remote_admin_client_session_expiration():
+    """Проверяет сброс сессии и вызов SessionExpiredError при отказе рефреш-токена."""
+    client = RemoteAdminClient(server_url="https://admin.bank.ru")
+    client._authenticated_server_url = client.server_url
+    client.access_token = "expired_access_token"
+    client.refresh_token = "stale_refresh_token"
+
+    mock_resp_401 = MagicMock()
+    mock_resp_401.status_code = 401
+
+    mock_refresh_fail = MagicMock()
+    mock_refresh_fail.status_code = 401
+
+    def mock_request(method, url, **kwargs):
+        if "/api/auth/refresh" in url:
+            return mock_refresh_fail
+        return mock_resp_401
+
+    with patch.object(client.session, "request", side_effect=mock_request):
+        with pytest.raises(SessionExpiredError):
+            client.request("GET", "/api/agent-requests")
+
+        # Сессия должна быть сброшена
+        assert client.is_authenticated() is False
+        assert client.access_token is None
+        assert client.refresh_token is None

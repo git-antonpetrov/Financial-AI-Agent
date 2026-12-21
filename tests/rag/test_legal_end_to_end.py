@@ -15,7 +15,7 @@ import os
 import chromadb
 import pytest
 
-from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
+from src.admin.client.backend.security.signing.signer import ZeroTrustClientSigner
 from src.admin.servers.rag.workers.shared.document_slots import claim, finish
 from src.admin.servers.rag.workers.vectors.reindex import reindex
 from src.admin.servers.shared.documents.registry import Registry
@@ -48,9 +48,10 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
     monkeypatch.setattr(api, "psycopg2", SimpleNamespace(connect=lambda **kwargs: _db(database, roles["rag_api_app"])))
     monkeypatch.setattr(api, "resolve_encryption_key", lambda: key)
     monkeypatch.setattr(upload, "dispatch", queue.handle)
-    signer = ZeroTrustClientSigner(
-        mode="software", key_pem=client_keypair[1], cert_pem=client_x509_cert[1], ca_cert_pem=root_ca_fixture[2]
-    )
+    from tests.helpers.crypto_material import bind_windows_certificate
+
+    identity = bind_windows_certificate(monkeypatch, client_x509_cert[1], root_ca_fixture[2], client_keypair[0])
+    signer = ZeroTrustClientSigner(mode="windows_store", windows_identity=identity)
     chroma = chromadb.EphemeralClient()
     semantic = import_module("src.admin.servers.rag.engine.semantic")
     # EphemeralClient разделяет хранилище в процессе. Каждой временной PostgreSQL

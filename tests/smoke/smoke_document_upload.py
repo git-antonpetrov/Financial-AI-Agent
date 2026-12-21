@@ -107,12 +107,12 @@ def storage(stack: ExitStack) -> tuple:
     return connect, client, bucket
 
 
-def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -> None:
+def test_upload(root_ca_fixture, client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -> None:
     """Проверяет повтор после обрыва, смену режима и единственность выдачи каждой задачи."""
     from fastapi.testclient import TestClient
     import requests
-    from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
-    from src.admin.client.backend.document_upload import UploadClient
+    from src.admin.client.backend.security.signing.signer import ZeroTrustClientSigner
+    from src.admin.client.backend.documents.upload import UploadClient
     from src.admin.servers.app.app import app
     from src.admin.servers.app.routers import document_upload
     from src.admin.servers.rag.workers.shared.document_slots import candidate, claim, finish
@@ -155,12 +155,10 @@ def test_upload(client_keypair, client_x509_cert, tmp_path: Path, monkeypatch) -
         def get(self, url, **kwargs):
             return api.get(url)
 
-    signer = ZeroTrustClientSigner(
-        mode="software",
-        key_pem=client_keypair[1],
-        cert_pem=client_x509_cert[1],
-        ca_cert_path=os.environ["ROOT_CA_CERT_PATH"],
-    )
+    from tests.helpers.crypto_material import bind_windows_certificate
+
+    identity = bind_windows_certificate(monkeypatch, client_x509_cert[1], root_ca_fixture[2], client_keypair[0])
+    signer = ZeroTrustClientSigner(mode="windows_store", windows_identity=identity)
     transport = Transport()
     uploader = UploadClient("https://testserver", transport, {}, signer)
     with ExitStack() as stack:

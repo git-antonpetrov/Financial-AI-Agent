@@ -10,30 +10,19 @@
 """
 
 import os
-import sys
 import time
 import uuid
 import yaml
 from pathlib import Path
-from unittest.mock import MagicMock
 import pytest
 
 from fastapi import HTTPException, Request
 
-# Моки внешних сервисов
-for mod in ["minio", "litellm", "asyncpg", "chromadb", "psycopg2"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-# Пути
-sys.path.insert(0, os.path.abspath("src/pki"))
-sys.path.insert(0, os.path.abspath("src/admin/client/backend"))
-
 from src.pki.bootstrap_pki import bootstrap_pki
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
-from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
-from src.admin.client.backend.core.crypto.canonical import compute_rag_canonical_digest
+from src.admin.client.backend.security.signing.signer import ZeroTrustClientSigner
+from src.admin.client.backend.security.signing.canonical import compute_rag_canonical_digest
 from src.admin.servers.shared.security.mtls import _revoked_certs_memory
 from src.admin.servers.app.security import (
     settings,
@@ -301,19 +290,15 @@ def test_e2e_rag_signing_and_encrypted_pipeline(tmp_path, monkeypatch):
     )
     issuer.save_cert_and_key(cert, key, client_cert, client_key)
     client_cert_path = str(client_cert)
-    client_key_path = str(client_key)
     server_cert_path = str(export_dir / "admin_server.crt")
     server_key_path = str(export_dir / "admin_server.key")
     ca_cert_path = str(export_dir / "ca.crt")
 
     # 1. Инициализация клиента
-    signer = ZeroTrustClientSigner(
-        mode="software",
-        cert_path=client_cert_path,
-        key_path=client_key_path,
-        ca_cert_path=ca_cert_path,
-        signing_scheme="PSS"
-    )
+    from tests.helpers.crypto_material import bind_windows_certificate
+
+    identity = bind_windows_certificate(monkeypatch, client_cert.read_text(), Path(ca_cert_path).read_text(), key)
+    signer = ZeroTrustClientSigner(mode="windows_store", windows_identity=identity)
 
     body_bytes = b'{"document_title":"Security Policy","collection_name":"main","content":"Zero Trust Banking Spec"}'
     req_headers = signer.create_rag_request_headers(body_bytes=body_bytes)

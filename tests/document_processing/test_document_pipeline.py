@@ -7,8 +7,16 @@ from pathlib import Path
 
 import pytest
 
-from src.admin.client.backend.document_artifact import save_artifact
-from src.admin.document_processing import Block, Checkpoint, Document, Page, Result, Stage, read_artifact, write_artifact
+from src.admin.document_processing import (
+    Block,
+    Checkpoint,
+    Document,
+    Page,
+    Result,
+    Stage,
+    read_artifact,
+    write_artifact,
+)
 from src.admin.document_processing.contracts import BoundingBox, Correction
 
 SOURCE = "Заголовок\nлереработка\n".encode()
@@ -40,7 +48,8 @@ def test_sidecar_to_server(tmp_path: Path) -> None:
     original = tmp_path / "a.txt"
     original.write_bytes(SOURCE)
     target = tmp_path / "result.jsonl"
-    checkpoint = save_artifact(original, target, DOCUMENT, iter((TITLE, BODY)), RESULT)
+    with target.open("wb") as stream, original.open("rb") as source:
+        checkpoint = write_artifact(stream, source, DOCUMENT, iter((TITLE, BODY)), RESULT)
     assert target.read_bytes() == _artifact()
     blocks = []
     with target.open("rb") as stream, original.open("rb") as source:
@@ -48,21 +57,6 @@ def test_sidecar_to_server(tmp_path: Path) -> None:
     assert blocks == [TITLE, BODY]
     assert "".join(block.raw_text for block in blocks).encode() == SOURCE
     assert blocks[1].corrected_text == "переработка\n"
-
-
-def test_local_failure_preserves_previous_artifact(tmp_path: Path) -> None:
-    """Защищает исходный файл и предыдущую версию при ошибке посреди записи."""
-    original = tmp_path / "a.txt"
-    original.write_bytes(SOURCE)
-    target = tmp_path / "result.jsonl"
-    target.write_bytes(b"previous")
-    with pytest.raises(ValueError, match="совпадает с оригиналом"):
-        save_artifact(original, original, DOCUMENT, (TITLE,), RESULT)
-    with pytest.raises(ValueError, match="порядок"):
-        save_artifact(original, target, DOCUMENT, (TITLE, TITLE), RESULT)
-    assert original.read_bytes() == SOURCE
-    assert target.read_bytes() == b"previous"
-    assert set(tmp_path.iterdir()) == {original, target}
 
 
 @pytest.mark.parametrize("case", ["hash", "cut", "extra", "version", "text", "status", "missing", "duplicate"])

@@ -1,0 +1,104 @@
+"""Проверяет запуск и упаковку локального сервиса."""
+
+import os
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+backend_path = Path(__file__).resolve().parents[3] / "src/admin/client/backend"
+IPC_SECRET = "unit-ipc-secret"
+
+
+def test_admin_client_ports_dynamic_configuration():
+    """Проверяет, что родитель получает выбранный ОС порт уже занятого loopback-сокета."""
+    script = """
+import runpy
+import sys
+import uvicorn
+
+def start(self, sockets):
+    host, port = sockets[0].getsockname()
+    assert host == "127.0.0.1"
+    assert port > 0
+    print(f"BOUND={port}")
+
+uvicorn.Server.run = start
+sys.argv = ["main.py", "--port", "0"]
+runpy.run_path("main.py", run_name="__main__")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=backend_path,
+        input="",
+        env={**os.environ, "SIDECAR_IPC_SECRET": IPC_SECRET},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    announcement, actual = result.stdout.splitlines()[-2:]
+    assert announcement.startswith("SIDECAR_PORT=")
+    assert announcement.removeprefix("SIDECAR_PORT=") == actual.removeprefix("BOUND=")
+
+
+@pytest.mark.parametrize("with_processor", [False, True])
+def test_packaging_contract(monkeypatch: pytest.MonkeyPatch, with_processor: bool) -> None:
+    """Проверяет настройки упаковки и включение индекса только в комплект с обработчиком."""
+    spec = backend_path / "admin-backend.spec"
+    analysis, exe = MagicMock(), MagicMock()
+    monkeypatch.setattr(sys, "argv", [str(spec), *(["--with-processor"] if with_processor else [])])
+    runpy.run_path(
+        str(spec),
+        init_globals={"SPECPATH": str(backend_path), "Analysis": analysis, "PYZ": MagicMock(), "EXE": exe},
+    )
+    options = analysis.call_args.kwargs
+    assert analysis.call_args.args[0] == ["main.py"]
+    assert options["datas"] == ([("dist/processor.json", ".")] if with_processor else [])
+    assert options["optimize"] == 2
+    assert {"pdb", "unittest", "tkinter"} <= set(options["excludes"])
+    assert exe.call_args.kwargs["disable_windowed_traceback"] is True
+
+
+@pytest.mark.parametrize("with_secret", [False, True])
+def test_frozen_startup_without_console(with_secret: bool) -> None:
+    """Запускает точку входа без консоли и проверяет IPC gate и логирование Uvicorn."""
+    script = """
+import runpy
+import sys
+import traceback
+
+import uvicorn
+
+diagnostics = sys.stderr
+sys.frozen = True
+sys.stdout = sys.stderr = None
+
+def start(app, *, host, port):
+    assert host == "127.0.0.1"
+    assert port == 8123
+    uvicorn.Config(app, host=host, port=port)
+    raise SystemExit(23)
+
+uvicorn.run = start
+sys.argv = ["main.py", "--port", "8123"]
+try:
+    runpy.run_path("main.py", run_name="__main__")
+except Exception:
+    traceback.print_exc(file=diagnostics)
+    raise SystemExit(2)
+"""
+    environment = {**os.environ, "SIDECAR_IPC_SECRET": IPC_SECRET if with_secret else ""}
+    process = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=backend_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert process.returncode == (23 if with_secret else 1), process.stderr

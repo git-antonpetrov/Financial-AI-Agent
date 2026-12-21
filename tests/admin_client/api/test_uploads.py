@@ -1,0 +1,91 @@
+"""Проверяет загрузку через локальный API и доставку результата."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.admin.client.backend.api import uploads
+from src.admin.client.backend.app import create_app
+from src.admin.client.backend.documents import jobs, temporary_files
+
+IPC_SECRET = "unit-ipc-secret"
+
+
+@pytest.mark.parametrize(
+    ("filename", "saved_name"),
+    [
+        ("reglament.pdf", "reglament.pdf"),
+        ("Тарифы банка.pdf", "Тарифы банка.pdf"),
+        ("../CON.pdf", "_CON.pdf"),
+    ],
+)
+def test_upload_uses_session_and_sanitizes_filename(filename: str, saved_name: str, tmp_path: Path) -> None:
+    """Проверяет безопасное имя, привязку к сессии и доставку результата через SSE."""
+    app = create_app(IPC_SECRET)
+    remote = app.state.remote_client
+    remote._authenticated_server_url = "https://localhost:8000"
+    remote.access_token = "session-token"
+    identity = object()
+
+    def upload(client, path, job_id, progress):
+        """Возвращает наблюдаемые обработчиком данные через канал задания."""
+        return {"filename": path.name, "id": job_id}
+
+    with (
+        patch.object(temporary_files, "_root", return_value=tmp_path),
+        patch.object(uploads, "get_active_windows_identity", return_value=identity),
+        patch.object(uploads, "create_upload_client") as create,
+        patch.object(jobs, "upload", side_effect=upload),
+        TestClient(app, headers={"X-Local-Secret": IPC_SECRET}) as client,
+    ):
+        res = client.post(
+            "/api/local/process",
+            data={
+                "agent_name": "digital",
+                "reason": "Новая редакция",
+                "server_url": "https://other.invalid",
+                "admin_token": "other.token.value",
+            },
+            files={"file": (filename, b"body", "application/pdf")},
+        )
+        assert res.status_code == 200
+        job_id = res.json()["job_id"]
+        create.assert_called_once_with("https://localhost:8000", "session-token", identity)
+        result = client.get(f"/api/local/progress/{job_id}")
+        event = json.loads(result.text.removeprefix("data: "))
+        assert event["result"] == {"filename": saved_name, "id": job_id}
+        assert not (tmp_path / job_id).exists()
+
+
+def test_progress_available_while_opening_key() -> None:
+    """Проверяет доступность IPC, пока Windows готовит ключ загрузки."""
+    app = create_app(IPC_SECRET)
+    entered, release = Event(), Event()
+
+    def open_key(*args: object) -> None:
+        """Задерживает открытие ключа до ответа второго маршрута."""
+        entered.set()
+        assert release.wait(5), "Подготовка подписи заблокировала IPC"
+        raise RuntimeError("Нет ключа")
+
+    with (
+        patch.object(app.state.remote_client, "upload_credentials", return_value=("https://test.invalid", "token")),
+        patch.object(uploads, "get_active_windows_identity", return_value=None),
+        patch.object(uploads, "create_upload_client", side_effect=open_key),
+        TestClient(app, headers={"X-Local-Secret": IPC_SECRET}) as client,
+        ThreadPoolExecutor(max_workers=1) as worker,
+    ):
+        pending = worker.submit(
+            client.post, "/api/local/process", data={"agent_name": "main"}, files={"file": ("doc.txt", b"doc")}
+        )
+        try:
+            assert entered.wait(5)
+            assert client.get("/api/local/workstation/progress?model=qwen3-4b").status_code == 200
+        finally:
+            release.set()
+        assert pending.result(timeout=5).status_code == 422

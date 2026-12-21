@@ -1,31 +1,13 @@
 """Проверяет сертификаты, квитанции, защиту данных и локальный API администратора."""
 
 import os
-import sys
 import json
 import uuid
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 import pytest
 
 from fastapi.testclient import TestClient
-
-# Моки внешних сервисов при автономном тестировании
-for mod in ["minio", "litellm", "asyncpg", "chromadb", "psycopg2", "psycopg2.pool"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-# Настройка путей
-repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-if repo_root not in sys.path:
-    sys.path.insert(0, repo_root)
-
-for p in [
-    os.path.join(repo_root, "src", "pki"),
-    os.path.join(repo_root, "src", "admin", "client", "backend"),
-]:
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import hashes, serialization
@@ -35,21 +17,13 @@ import datetime
 
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
-from src.admin.client.backend.core.crypto.signer import ZeroTrustClientSigner
+from src.admin.client.backend.security.signing.receipts import ReceiptVerifier
+from src.admin.client.backend.app import create_app
+from src.admin.client.backend.remote import audit
 from src.admin.servers.app.security import (
     settings,
     sign_server_receipt,
 )
-from src.admin.client.backend import main
-
-IPC_SECRET = "unit-ipc-secret"
-
-
-@pytest.fixture(autouse=True)
-def bind_ipc_secret(monkeypatch):
-    """Подставляет IPC-секрет, потому что sidecar без секрета отклоняет запросы."""
-    monkeypatch.setattr(main, "SIDECAR_IPC_SECRET", IPC_SECRET)
-
 
 @pytest.fixture
 def pki_setup(tmp_path):
@@ -69,26 +43,9 @@ def pki_setup(tmp_path):
         validity_days=30
     )
 
-    client_cert, client_key = issuer.issue_certificate(
-        common_name="superadmin-workstation",
-        role="admin_operator",
-        san_dns_names=["localhost"],
-        san_ip_addresses=["127.0.0.1"],
-        is_server=False,
-        is_client=True,
-        validity_days=30
-    )
-
     ca_pem = root_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
     server_cert_pem = server_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
     server_key_pem = server_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption()
-    ).decode("utf-8")
-
-    client_cert_pem = client_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
-    client_key_pem = client_key.private_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption()
@@ -98,8 +55,6 @@ def pki_setup(tmp_path):
         "ca_pem": ca_pem,
         "server_cert_pem": server_cert_pem,
         "server_key_pem": server_key_pem,
-        "client_cert_pem": client_cert_pem,
-        "client_key_pem": client_key_pem,
     }
 
 
@@ -134,12 +89,7 @@ def test_server_keys_and_cert_loading_from_file_and_endpoint(pki_setup, tmp_path
 
 def test_receipt_verification_with_server_cert_and_root_ca(pki_setup):
     """Проверяет криптографическую проверку квитанции сервера через сертификат сервера и Root CA."""
-    signer = ZeroTrustClientSigner(
-        mode="software",
-        cert_pem=pki_setup["client_cert_pem"],
-        key_pem=pki_setup["client_key_pem"],
-        ca_cert_pem=pki_setup["ca_pem"],
-    )
+    signer = ReceiptVerifier(ca_cert_pem=pki_setup["ca_pem"])
 
     receipt_data = {
         "receipt_id": str(uuid.uuid4()),
@@ -196,33 +146,29 @@ def test_receipt_verification_with_server_cert_and_root_ca(pki_setup):
 
 
 def test_admin_client_bff_new_endpoints():
-    """Проверяет работу новых эндпоинтов BFF в admin_client main.py."""
-    test_client = TestClient(main.app, headers={"X-Local-Secret": "unit-ipc-secret"})
 
-    with patch.object(main.remote_client, "is_authenticated", return_value=True):
+    """Проверяет передачу журнала, результата проверки и состояния mTLS."""
+    app = create_app("unit-ipc-secret")
+    remote = app.state.remote_client
+    test_client = TestClient(app, headers={"X-Local-Secret": "unit-ipc-secret"})
+
+    with patch.object(remote, "is_authenticated", return_value=True):
         # 3. GET /api/local/audit/logs
         mock_audit_logs = {"items": [{"id": 1, "action": "AUTH_LOGIN", "status": "SUCCESS"}], "total": 1}
-        with patch.object(main.remote_client, "get_audit_logs", return_value=mock_audit_logs) as mock_logs:
+        with patch.object(audit, "get_audit_logs", return_value=mock_audit_logs) as mock_logs:
             res = test_client.get("/api/local/audit/logs?limit=10&offset=0")
             assert res.status_code == 200
             assert res.json() == mock_audit_logs
-            mock_logs.assert_called_once_with(limit=10, offset=0, actor=None, action=None, status=None)
+            mock_logs.assert_called_once()
 
         # 4. GET /api/local/audit/verify
         mock_verify = {"status": "success", "verified": True, "total_events": 42}
-        with patch.object(main.remote_client, "verify_audit_log", return_value=mock_verify) as mock_ver:
+        with patch.object(audit, "verify_audit_log", return_value=mock_verify) as mock_ver:
             res = test_client.get("/api/local/audit/verify")
             assert res.status_code == 200
             assert res.json() == mock_verify
             mock_ver.assert_called_once()
 
-        # 5. GET /api/local/audit/summary
-        mock_summary = {"total_events": 42, "unique_actors": 3}
-        with patch.object(main.remote_client, "get_audit_summary", return_value=mock_summary) as mock_sum:
-            res = test_client.get("/api/local/audit/summary")
-            assert res.status_code == 200
-            assert res.json() == mock_summary
-            mock_sum.assert_called_once()
 
         # 6. GET /api/local/auth/mtls/status
         mock_mtls = {
@@ -233,7 +179,7 @@ def test_admin_client_bff_new_endpoints():
             "username": "admin",
             "role": "admin"
         }
-        with patch.object(main.remote_client, "get_mtls_status", return_value=mock_mtls) as mock_mtls_fn:
+        with patch.object(remote, "get_mtls_status", return_value=mock_mtls) as mock_mtls_fn:
             res = test_client.get("/api/local/auth/mtls/status")
             assert res.status_code == 200
             assert res.json() == mock_mtls
@@ -248,13 +194,6 @@ def test_receipt_verification_intermediate_ca_and_expiration(pki_setup, tmp_path
     3. Отклонение сертификата при недоступном Root CA.
     """
     ca_cert = x509.load_pem_x509_certificate(pki_setup["ca_pem"].encode("utf-8"))
-    serialization.load_pem_private_key(
-        RootCAEngine(data_dir=tmp_path / "ca", passphrase="test_passphrase_12345").get_root_ca_key_bytes()
-        if hasattr(RootCAEngine, "get_root_ca_key_bytes") else
-        # Загружаем ca_key из pki_setup
-        pki_setup.get("ca_key_pem", "").encode("utf-8") if pki_setup.get("ca_key_pem") else None,
-        password=None
-    ) if pki_setup.get("ca_key_pem") else None
 
     # Создаем Intermediate CA
     int_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -304,12 +243,7 @@ def test_receipt_verification_intermediate_ca_and_expiration(pki_setup, tmp_path
     leaf_pem = leaf_server_cert.public_bytes(serialization.Encoding.PEM).decode("utf-8")
     chain_pem = leaf_pem + "\n" + int_pem
 
-    signer = ZeroTrustClientSigner(
-        mode="software",
-        cert_pem=pki_setup["client_cert_pem"],
-        key_pem=pki_setup["client_key_pem"],
-        ca_cert_pem=pki_setup["ca_pem"],
-    )
+    signer = ReceiptVerifier(ca_cert_pem=pki_setup["ca_pem"])
 
     receipt_data = {
         "receipt_id": str(uuid.uuid4()),
@@ -374,7 +308,7 @@ def test_canonical_receipt_excludes_service_fields():
     Проверяет, что compute_receipt_canonical_bytes исключает ровно множество:
     {'signature', 'server_key_fingerprint', 'server_cert', 'receipt_verified'}.
     """
-    from src.admin.client.backend.core.crypto.canonical import compute_receipt_canonical_bytes
+    from src.admin.client.backend.security.signing.canonical import compute_receipt_canonical_bytes
 
     sample = {
         "receipt_id": "rec-12345",

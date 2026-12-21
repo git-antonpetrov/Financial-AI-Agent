@@ -1,0 +1,124 @@
+"""Проверяет локальный выбор, общие места и жизненный цикл обработчика."""
+
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import psutil
+import pytest
+
+from src.admin.client.backend.workstation import concurrency, processor, settings
+from src.admin.client.backend.workstation import diagnostics as ws
+
+
+def test_choice(tmp_path: Path):
+    """Замер на первом запуске не сохраняет выбор вместо пользователя."""
+    assert not settings.load(tmp_path)["configured"]
+    assert settings.load(tmp_path)["limit"] == 1
+    settings.save_benchmark(tmp_path, "qwen3-4b", 9.2, 2 << 30, True)
+    assert not settings.load(tmp_path)["configured"]
+    settings.save(tmp_path, "local", "qwen3-4b", 1)
+    assert settings.load(tmp_path)["measurement"]["stable"]
+    settings.save(tmp_path, "server", "qwen2.5-7b", 2)
+    assert not settings.load(tmp_path)["benchmark"]
+    assert settings.load(tmp_path)["location"] == "server"
+    assert settings.load(tmp_path)["limit"] == 2
+    for invalid in (True, 0, 33):
+        with pytest.raises(ValueError):
+            settings.save(tmp_path, "local", "qwen3-4b", invalid)
+
+
+@pytest.mark.parametrize(
+    "system,arch,cpu,flags",
+    [
+        ("Windows", "AMD64", "AMD Ryzen 7 8845HS", ["avx2"]),
+        ("Linux", "x86_64", "AMD Ryzen 7", ["avx2"]),
+        ("Darwin", "arm64", "Apple M3", ["neon"]),
+        ("Linux", "aarch64", "ARMv8", ["asimd"]),
+        ("Darwin", "x86_64", "Intel", ["avx2"]),
+    ],
+)
+def test_recommendation(tmp_path, monkeypatch, system, arch, cpu, flags):
+    """Проверяет решения на синтетических профилях, включая отказ диагностики."""
+    monkeypatch.setattr(ws.platform, "system", lambda: system)
+    monkeypatch.setattr(ws.platform, "machine", lambda: arch)
+    monkeypatch.setattr(ws, "_cpu", lambda system: (cpu, flags, ""))
+    monkeypatch.setattr(ws, "_sample", lambda: 0.1)
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: 8)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=16 << 30, available=9 << 30))
+    monkeypatch.setattr(ws.shutil, "disk_usage", lambda root: SimpleNamespace(free=100 << 30))
+    assert ws.diagnose(tmp_path)["recommended_model"] == "qwen3-4b"
+    assert ws.diagnose(tmp_path)["recommended_location"] == "local"
+    settings.save(tmp_path, "local", "qwen3-4b", 1)
+    settings.save_benchmark(tmp_path, "qwen3-4b", 200, 4 << 30, True)
+    assert ws.diagnose(tmp_path)["recommended_location"] == "server"
+    settings.save_benchmark(tmp_path, "qwen3-4b", 10, 4 << 30, True)
+    monkeypatch.setattr(ws, "_cpu", lambda system: ("", [], ""))
+    assert ws.diagnose(tmp_path)["recommended_location"] == "server"
+    assert settings.load(tmp_path)["location"] == "local"
+    assert settings.load(tmp_path)["limit"] == 1
+
+
+def test_lighter_probe():
+    assert ws._sample() > 0
+
+
+def test_slot_across_processes(tmp_path):
+    """Второй процесс видит занятое место, аварийное завершение снимает блокировку."""
+    code = """
+import os,sys
+from pathlib import Path
+from src.admin.client.backend.workstation import concurrency
+try:
+    with concurrency.slot(Path(sys.argv[1])):
+        os._exit(0)
+except BlockingIOError:
+    os._exit(42)
+"""
+
+    def check():
+        return subprocess.run([sys.executable, "-c", code, str(tmp_path)], timeout=15).returncode
+
+    with concurrency.slot(tmp_path):
+        assert check() == 42
+        settings.save(tmp_path, "local", "qwen3-1.7b", 2)
+        assert check() == 0
+    assert check() == 0
+    with concurrency.slot(tmp_path):
+        pass
+
+
+def test_reduce_limit(tmp_path):
+    """Учитывает занятое второе место после освобождения первого."""
+    settings.save(tmp_path, "local", "qwen3-4b", 2)
+    first = concurrency.slot(tmp_path)
+    first.__enter__()
+    with concurrency.slot(tmp_path):
+        settings.save(tmp_path, "local", "qwen3-4b", 1)
+        first.__exit__(None, None, None)
+        with pytest.raises(BlockingIOError), concurrency.slot(tmp_path):
+            pytest.fail("Занятое старшее место было пропущено")
+
+
+def test_child_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKSTATION_PRIVATE", "synthetic")
+    code = "import os;assert 'WORKSTATION_PRIVATE' not in os.environ and 'PYTHONPATH' not in os.environ"
+    elapsed, peak = processor.run([sys.executable, "-c", code], 10, tmp_path)
+    assert elapsed > 0 and peak > 0
+    with pytest.raises(RuntimeError):
+        processor.run([sys.executable, "-c", "raise SystemExit(3)"], 10)
+
+
+def test_timeout_cleans_tree(tmp_path):
+    """Убеждается, что дочерняя модель не удерживается после истечения времени."""
+    code = """
+import sys,time,subprocess,pathlib
+p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'])
+pathlib.Path('pid').write_text(str(p.pid))
+time.sleep(60)
+"""
+    with pytest.raises(TimeoutError), concurrency.slot(tmp_path):
+        processor.run([sys.executable, "-c", code], 2, tmp_path)
+    pid = int((tmp_path / "pid").read_text())
+    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE

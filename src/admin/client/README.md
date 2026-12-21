@@ -39,25 +39,60 @@
 
 Перед выбором файлов можно указать общее основание загрузки до 500 символов. Не вводи секреты или персональные данные в основание. Основание относится только к локальной очереди и не отправляется в журнал сервера. Для старых записей причина может отсутствовать. История подтверждает приём задания в очередь. В прежнем каталоге отмена исключает запись из поиска, но не подтверждает физическую очистку хранилища. Для новых загрузок проверяй статус во вкладке «Редакции». См. [инструкцию по обработке и публикации](../../../docs/rag/rag.md).
 
+## Локальный сервис
+
+[Точка входа](backend/main.py) запускает сервис, [фабрика приложения](backend/app.py) создаёт отдельные сессию и очередь заданий для каждого запуска.
+
+| Пакет | Назначение |
+| --- | --- |
+| [ipc](backend/ipc) | Локальный сокет, проверка запросов WPF и остановка вместе с родительским процессом |
+| [api](backend/api) | Маршруты FastAPI, параметры и ответы локального API |
+| [remote](backend/remote) | Адрес административного сервера, авторизация, обновление сессии и запросы к серверу |
+| [documents](backend/documents) | Временные файлы, очередь, события SSE, выбор RAW или PROCESSED и подписанная загрузка |
+| [workstation](backend/workstation) | Настройки, диагностика ресурсов, ограничение параллелизма, модели и запуск обработчика |
+| [security](backend/security) | Удостоверение Windows, сертификаты, mTLS, подпись запросов и проверка квитанций |
+
 ## Сборка из корня репозитория
 
-Нужны Windows x64, PowerShell, Python 3.14 x64, .NET 10 SDK и NSIS 3 с Unicode. Для сборки обработчика нужны JDK 21 в `JAVA_HOME`, Maven 3.9, CMake и инструменты сборки C++ для llama.cpp. [Сборщик](../../../scripts/workstation/build_processor.py) получает переносимый Python 3.11.9 из NuGet, проверяет SHA-256 архива, устанавливает CPU-зависимости и собирает компонент Office. Для повторной сборки можно передать `-ProcessorRuntime` с путём к подготовленному каталогу с python.exe и `-PoiBundle` с путём к комплекту Office с подкаталогами runtime и lib. Используй доверенные компоненты и проверь [условия распространения](../../../docs/rag/document-processing.md#сборка-и-распространение).
+Подготовь окружение для упаковки на Windows x64 с PowerShell и Python 3.14 x64.
 
 ```powershell
-python -m venv src/admin/client/backend/build/pack-env
+py -3.14 -m venv src/admin/client/backend/build/pack-env
 $python = (Resolve-Path src/admin/client/backend/build/pack-env/Scripts/python.exe).Path
 & $python -m pip install -r src/admin/client/backend/requirements.txt pyinstaller==6.22.3
-./src/admin/client/backend/build_all.ps1 -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+```
+
+### Только бэкенд
+
+[Скрипт бэкенда](backend/build.ps1) собирает сервис без WPF и NSIS. Для серверной обработки документов достаточно отдельного исполняемого файла в `backend/dist/standalone/`. Проверка запускает его дважды с временным профилем.
+
+```powershell
+./src/admin/client/backend/build.ps1 -Python $python
+& $python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/standalone/admin-backend.exe
+```
+
+Для локальной обработки добавь `-WithProcessor`. Скрипт создаёт `backend/dist/processor/`, встраивает индекс SHA-256 в `backend/dist/admin-backend.exe` и сохраняет оба компонента рядом. Для проверки этой сборки укажи путь к этому файлу и флаг `--require-processor`.
+
+### Весь клиент
+
+[Общий скрипт](build_all.ps1) вызывает сборку бэкенда с обработчиком, публикует WPF и создаёт установщик. Нужны .NET 10 SDK и NSIS 3 с Unicode.
+
+```powershell
+./src/admin/client/build_all.ps1 -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 Результат лежит в `src/admin/client/backend/dist/FinancialAdmin-Setup-x64.exe`. Скрипт выводит SHA-256. Подпись Authenticode в локальную сборку не входит.
+
+### Локальный обработчик
+
+Для сборки обработчика нужны JDK 21 в `JAVA_HOME`, Maven 3.9, CMake и инструменты сборки C++ для llama.cpp. [Сборщик](../../../scripts/workstation/build_processor.py) получает переносимый Python 3.11.9 из NuGet, проверяет SHA-256 архива, устанавливает CPU-зависимости и собирает компонент Office. Для повторной сборки можно передать `-ProcessorRuntime` с путём к подготовленному каталогу с python.exe и `-PoiBundle` с путём к комплекту Office с подкаталогами runtime и lib. Используй доверенные компоненты и проверь [условия распространения](../../../docs/rag/document-processing.md#сборка-и-распространение).
 
 ## Проверка
 
 ```powershell
 dotnet build src/admin/client/native -c Release
 dotnet run --project tests/native -c Release
-python -m pytest tests/admin_client/test_admin_client_backend.py tests/admin_client/test_admin_client_bff.py tests/admin_client/test_admin_client_windows_enrollment_ipc.py tests/admin_client/test_admin_client_zero_trust.py
+python -m pytest tests/admin_client
 ```
 
 Для pytest используй окружение разработки с корневыми зависимостями. Для проверки IPC запусти `python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/admin-backend.exe --require-processor`. Для ручной проверки без установки скопируй собранный admin-backend.exe в backend/dist/client/backend/FinancialAdmin.exe и весь каталог backend/dist/processor в backend/dist/client/backend/processor. Запусти backend/dist/client/FinancialAdmin.exe. После установки модели командой `python -m tests.smoke.smoke_installed_processor ПУТЬ_К_PROCESSOR ПУТЬ_К_FILES` можно проверить обработку TXT на скачанных весах. Второй путь указывает на каталог files активного поколения из первой строки файла active в `packages/huggingface/<модель>`.
