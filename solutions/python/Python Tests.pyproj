@@ -118,6 +118,9 @@
     <Compile Include="..\..\tests\admin_client\test_architecture.py">
       <Link>Admin Client\test_architecture.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_client\test_packaging.py">
+      <Link>Admin Client\test_packaging.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_client\test_persisted_formats.py">
       <Link>Admin Client\test_persisted_formats.py</Link>
     </Compile>

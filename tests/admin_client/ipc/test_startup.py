@@ -78,7 +78,7 @@ def test_packaging_contract(monkeypatch: pytest.MonkeyPatch, with_processor: boo
     assert options["pathex"] == [str(Path(__file__).resolve().parents[3])]
     assert options["datas"] == ([(str(backend_path / "dist/processor.json"), ".")] if with_processor else [])
     if sys.platform == "win32":
-        assert exe.call_args.kwargs["icon"] == str(backend_path.parent / "frontend/wpf/icon.ico")
+        assert exe.call_args.kwargs["icon"] == str(backend_path.parent / "frontend/desktop/Resources/Icons/icon.ico")
         assert exe.call_args.kwargs["version"] == str(spec.parent / "windows-version.txt")
         collect.assert_not_called()
     else:

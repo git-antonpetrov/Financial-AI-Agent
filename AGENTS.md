@@ -16,7 +16,7 @@
 | Область | Ответственность |
 | --- | --- |
 | `src/admin/servers` | Административный API, аутентификация, RBAC, аудит и индексирование RAG |
-| `src/admin/client` | WPF на .NET 10 и локальный Python sidecar |
+| `src/admin/client` | Оболочка Avalonia и клиент WPF на .NET 10, локальный Python sidecar и скрипты сборки |
 | `src/admin/document_processing` | Извлечение текста, OCR, локальная коррекция и управление пакетами моделей |
 | `src/agent_runtime` | Supervisor, privacy, состояние, доменные модули и подписанный API |
 | `src/connectors` | Изолированные сервисы API, MCP и Browser |
@@ -77,7 +77,7 @@
 
 - Сценарии задают общий минимум. Если встроенный процесс среды принимает только слепой вызов, дополни его проверками критериев задачи и по возможности проведи независимое ревью diff через лида, который принимает контекст. Для аудита без записи используй режим только чтения, если роль по умолчанию может менять файлы. При недоступности нужной роли или режима выполни доступные проверки сам и укажи ограничение.
 - Полный прогон Python запускай из корня через `python -m pytest`, профильный через `python -m pytest tests/<путь>`. В CI используется Python 3.11.
-- Для клиента Windows запускай `dotnet build src/admin/client/frontend/wpf -c Release` и `dotnet run --project tests/native -c Release`. Изменения транспорта проверяй также с собранным Python sidecar.
+- Для настольной оболочки Avalonia запускай `dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release` и `dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release`. Для клиента Windows WPF запускай `dotnet build src/admin/client/frontend/wpf -c Release` и `dotnet run --project tests/native -c Release`. Изменения транспорта проверяй также с собранным Python sidecar.
 - Для проверки CI перед готовностью PR сверяйся с [.github/workflows/ci.yml](.github/workflows/ci.yml). Отчёт отличает пройденные проверки, ошибки и ограничения среды. Успешный запуск отдельных проверок не означает успешный полный прогон.
 
 Подробнее о командах и примерах вызова см. [docs/development/agents.md](docs/development/agents.md).

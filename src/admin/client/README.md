@@ -138,6 +138,66 @@ GET /api/local/documents/registry?limit=20&offset=0&source_type=agent_request&ag
 
 ## Сборка из корня репозитория
 
+### Единая схема артефактов и независимая сборка
+
+Независимые скрипты сборки в [scripts/](scripts) складывают результаты в изолированный каталог по платформе, конфигурации и этапу:
+
+```text
+artifacts/client/<rid>/<configuration>/
+  backend/    # Python sidecar (+ processor/ при --with-processor) и manifest.json
+  frontend/   # автономная публикация Avalonia и manifest.json
+  bundle/     # готовый комплект оболочки и sidecar и manifest.json
+  installer/  # установщик Windows NSIS и manifest.json
+```
+
+Поддерживаемые значения `<rid>`: `win-x64`, `osx-arm64`, `linux-x64`. Поддерживаемые конфигурации: `Release`, `Debug`. Общий модуль [shared/packaging.py](scripts/shared/packaging.py) проверяет чистоту комплекта (отсутствие `.env`, ключей, `.pdb`, `__pycache__`, профилей состояния и тестовых артефактов) и записывает детерминированный `manifest.json` с SHA-256 всех файлов.
+
+- **Только Python-бэкенд** (не требует .NET SDK и NSIS):
+
+```powershell
+python src/admin/client/scripts/backend/build.py --rid win-x64 --configuration Release --python $python
+```
+
+Для включения локального обработчика документов на Windows добавь `--with-processor` (и при необходимости `--processor-runtime`, `--poi-bundle`).
+
+- **Только оболочка Avalonia** (не требует Python-бэкенда и доступа к серверу):
+
+```powershell
+python src/admin/client/scripts/frontend/build.py --rid win-x64 --configuration Release
+```
+
+Для публикации одним файлом добавь `--single-file`, для пропуска восстановления пакетов — `--no-restore`.
+
+- **Комплект и установщик Windows x64**:
+
+```powershell
+# Оболочка WPF (режим по умолчанию для обратной совместимости):
+./src/admin/client/scripts/windows/build.ps1 -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+
+# Оболочка Avalonia (вывод в artifacts/client/win-x64/Release/):
+./src/admin/client/scripts/windows/build.ps1 -Frontend desktop -Configuration Release -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+```
+
+- **Комплект macOS arm64** (`artifacts/client/osx-arm64/<Configuration>/bundle/Finance AI Admin.app`):
+
+```bash
+./src/admin/client/scripts/macos/build.sh --configuration Release
+```
+
+- **Комплект Linux x64** (`artifacts/client/linux-x64/<Configuration>/bundle/` с `finance-ai-admin.desktop` и проверкой `ldd`):
+
+```bash
+./src/admin/client/scripts/linux/build.sh --configuration Release
+```
+
+### Рабочие сценарии и диагностика запуска
+
+- **Выбор места обработки и три лимита**: при первом запуске выбери серверную или локальную обработку. Локальный лимит (`limit`, 1–32) и лимит передачи (`transfer_limit`, 1–32, по умолчанию 3) настраиваются на станции; серверный лимит (`limit`, 1–32) — общий для всех администраторов и меняется после входа при наличии `documents:write`.
+- **Хранение оснований загрузки**: для ручной загрузки указываются `reason`, `reason_language` (`ru`/`en`) и `operator_comment`, для заявок агентов — `request_ids` и `operator_comment`. Основания сохраняются в серверном реестре вместе с редакцией и доступны в карточке документа.
+- **Продление доступа**: монитор сеанса в Python фоново отслеживает mTLS и срок сертификата, передаёт статус и предупреждения в окно через `/ipc/state` и `/ipc/events` и выполняет продление без перезапуска оболочки.
+- **Восстановление очереди**: незавершённые загрузки можно повторить с тем же файлом и `retry_id` или по маркеру частичной загрузки после перезапуска; содержимое файла и основание в журнал восстановления не записываются.
+- **Диагностика запуска**: при сбое старта проверь наличие `backend/FinancialAdmin.exe` (Windows), `Contents/Resources/backend/admin-backend` (macOS) или `backend/admin-backend` (Linux), целостность по `manifest.json`, доступность системной `libicu` на Linux и прохождение `smoke_workstation.py`.
+
 ### Экспериментальная оболочка Avalonia
 
 [Проект Desktop](frontend/desktop/FinancialAdmin.csproj) собирается для `net10.0` отдельно от WPF. Оболочки используют одни исходники запуска процесса и локального API. Установщик Windows поставляет WPF.
@@ -238,15 +298,16 @@ $python = (Resolve-Path src/admin/client/backend/build/pack-env/Scripts/python.e
 
 Для локальной обработки добавь `-WithProcessor`. Скрипт создаёт `backend/dist/processor/`, встраивает индекс SHA-256 в `backend/dist/admin-backend.exe` и сохраняет оба компонента рядом. Для проверки этой сборки укажи путь к этому файлу и флаг `--require-processor`.
 
-### Весь клиент
+### Весь клиент (WPF и Avalonia)
 
-[Общий скрипт](scripts/windows/build.ps1) вызывает сборку бэкенда с обработчиком, публикует WPF и создаёт установщик. Нужны .NET 10 SDK и NSIS 3 с Unicode.
+[Общий скрипт](scripts/windows/build.ps1) по умолчанию (`-Frontend wpf`) собирает бэкенд с обработчиком, публикует WPF и создаёт установщик в `src/admin/client/backend/dist/FinancialAdmin-Setup-x64.exe`. С флагом `-Frontend desktop` скрипт собирает комплект Avalonia и установщик в `artifacts/client/win-x64/<Configuration>/{backend,frontend,bundle,installer}/` с проверкой состава и `manifest.json`. Нужны .NET 10 SDK и NSIS 3 с Unicode.
 
 ```powershell
 ./src/admin/client/scripts/windows/build.ps1 -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+./src/admin/client/scripts/windows/build.ps1 -Frontend desktop -Configuration Release -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
-Результат лежит в `src/admin/client/backend/dist/FinancialAdmin-Setup-x64.exe`. Скрипт выводит SHA-256. Подпись Authenticode в локальную сборку не входит.
+Скрипт выводит SHA-256 установщика. Подпись Authenticode в локальную сборку не входит.
 
 ### Локальный обработчик
 

@@ -111,6 +111,7 @@ jobs:
           tests/admin_client/api/test_registry.py tests/admin_client/documents/test_jobs.py
           tests/admin_client/documents/test_upload.py
           tests/admin_client/test_architecture.py
+          tests/admin_client/test_packaging.py
 
   build-desktop:
     name: Windows desktop client
@@ -146,6 +147,18 @@ jobs:
         run: python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/admin-backend.exe --require-processor
       - name: Run desktop unit tests
         run: dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
+      - name: Publish Avalonia desktop frontend (win-x64)
+        run: |
+          python src/admin/client/scripts/frontend/build.py --rid win-x64 --configuration Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($path in @(
+            "artifacts/client/win-x64/Release/frontend/manifest.json",
+            "artifacts/client/win-x64/Release/frontend/FinancialAdmin.exe"
+          )) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing published frontend artifact: $path"
+            }
+          }
       - name: Run native contract tests
         run: dotnet run --project tests/native -c Release
       - uses: actions/upload-artifact@v4
@@ -153,3 +166,25 @@ jobs:
           name: FinancialAdmin-win-x64
           path: src/admin/client/backend/dist/FinancialAdmin-Setup-x64.exe
           if-no-files-found: error
+
+  build-desktop-linux:
+    name: Linux desktop client
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build Linux desktop project
+        run: dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release
+      - name: Run desktop unit tests
+        run: dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
+      - name: Publish Avalonia desktop frontend (linux-x64)
+        run: |
+          python src/admin/client/scripts/frontend/build.py --rid linux-x64 --configuration Release
+          test -f artifacts/client/linux-x64/Release/frontend/manifest.json
+          test -f artifacts/client/linux-x64/Release/frontend/FinancialAdmin

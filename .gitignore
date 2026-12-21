@@ -254,6 +254,7 @@ dist-ssr
 *.sw?
 
 /CLIENT_REFACTOR_PLAN.md
+/artifacts/
 # Desktop clients
 src/admin/client/frontend/desktop/bin/
 src/admin/client/frontend/desktop/obj/

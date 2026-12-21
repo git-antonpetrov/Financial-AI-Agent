@@ -26,7 +26,7 @@
 | `src/admin/document_processing` | [Общий формат документа](../rag/document-processing.md), проверка блоков и контрольные точки для клиента и сервера |
 | `src/admin/client/backend` | [Локальный API рабочей станции](../../src/admin/client/README.md#локальный-api-и-запуск-без-окна) с самостоятельным и управляемым запуском, состоянием сеанса, загрузкой документов и защищённой связью с сервером |
 | `src/admin/client/frontend/wpf` | [Клиент Windows](../../src/admin/client/README.md) на WPF и .NET 10. Запускает локальный API и управляет его временем жизни |
-| `src/admin/client/frontend/desktop` | Оболочка Avalonia на .NET 10. [Экраны администратора](../../src/admin/client/frontend/desktop/Features) используют общий с WPF локальный API. Установщик Windows пока поставляет WPF. Проверки интерфейса находятся в [tests/desktop](../../tests/desktop) |
+| `src/admin/client/frontend/desktop` | Оболочка Avalonia на .NET 10. [Экраны администратора](../../src/admin/client/frontend/desktop/Features) обращаются только к локальному API (`127.0.0.1`, заголовок `X-Local-Secret`) без прямого доступа к серверу, токенам и TLS-ключам. Независимая сборка и комплекты (`artifacts/client/<rid>/<configuration>/`) описаны в [src/admin/client/README.md](../../src/admin/client/README.md). Установщик Windows по умолчанию пока поставляет WPF. Проверки интерфейса находятся в [tests/desktop](../../tests/desktop) |
 
 ## Связи сервисов
 

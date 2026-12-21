@@ -6,17 +6,23 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--with-processor', action='store_true')
+parser.add_argument('--processor-manifest', type=Path, default=None)
 options = parser.parse_args()
 
 packaging_dir = Path(SPECPATH).resolve()
 client_dir = packaging_dir.parents[1]
 backend_dir = client_dir / 'backend'
+processor_manifest = (
+    options.processor_manifest.resolve()
+    if options.processor_manifest is not None
+    else (backend_dir / 'dist/processor.json')
+)
 
 a = Analysis(
     [str(backend_dir / 'main.py')],
     pathex=[str(client_dir.parents[2])],
     binaries=[],
-    datas=[(str(backend_dir / 'dist/processor.json'), '.')] if options.with_processor else [],
+    datas=[(str(processor_manifest), '.')] if options.with_processor else [],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -44,7 +50,7 @@ exe = EXE(
     [],
     exclude_binaries=not windows,
     name='admin-backend',
-    icon=str(client_dir / 'frontend/wpf/icon.ico') if windows else None,
+    icon=str(client_dir / 'frontend/desktop/Resources/Icons/icon.ico') if windows else None,
     version=str(packaging_dir / 'windows-version.txt') if windows else None,
     debug=False,
     bootloader_ignore_signals=False,

@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64;osx-arm64;linux-x64</RuntimeIdentifiers>
     <Version>0.2.0</Version>
     <AssemblyTitle>Finance AI Admin</AssemblyTitle>
     <Product>Finance AI Admin</Product>

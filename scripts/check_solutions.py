@@ -28,6 +28,7 @@ PYTHON_PROJECT_NAMES = {
     "Admin.Backend": "Local Backend",
     "Admin.Package": "Admin Package",
     "Admin.Shared": "Shared Server Modules",
+    "Client.Scripts": "Client Build Scripts",
     "Common": "Shared Libraries",
     "Connectors": "Service Connectors",
     "Documents": "Document Processing Pipeline",

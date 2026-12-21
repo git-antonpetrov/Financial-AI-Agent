@@ -5,6 +5,7 @@ FinancialAdmin.Tests,tests/desktop,CT,csproj
 FinancialAdmin.Smoke,src/admin/client/frontend/smoke,CT,csproj
 FinancialAdmin.Tests,tests/native,CT,csproj
 Admin.Backend,src/admin/client/backend,CT,pyproj
+Client.Scripts,src/admin/client/scripts,CT,pyproj
 ClientPackaging,src/admin/client,CT,items
 Admin.Api,src/admin/servers/app,ST,pyproj
 Admin.Shared,src/admin/servers,ST,pyproj

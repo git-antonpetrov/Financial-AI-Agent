@@ -6,7 +6,7 @@
 
 | Каталог | Область проверок |
 | --- | --- |
-| `admin_client/` | Локальный Python sidecar, BFF, IPC, Zero-Trust, Windows Store, настройки станции, загрузка и пакеты моделей |
+| `admin_client/` | Локальный Python sidecar, BFF, IPC, Zero-Trust, хранилища ключей, настройки станции, загрузка, пакеты моделей, архитектурные границы и упаковка (`test_architecture.py`, `test_packaging.py`) |
 | `admin_server/` | Административный API, аутентификация, RBAC, CORS, дашборд, выпуск и продление сертификатов устройств |
 | `agent_runtime/` | Рантайм LangGraph, домены (банк, инвестиции, цифровой рубль, аналитика, знания), очередь заданий, смарт-контракты, инструменты и адаптеры |
 | `connectors/` | Коннекторы API/Browser/MCP, протокол обмена, динамический каталог, подпись каталогов и клиент LLM |
@@ -41,15 +41,22 @@ python -m pytest tests/infra/test_deployment_orchestrator.py
 Изолированный прогон без серверных фикстур `tests/conftest.py`:
 
 ```bash
+python -m pytest --noconftest tests/admin_client/test_architecture.py tests/admin_client/test_packaging.py
 python -m pytest --noconftest tests/admin_client tests/document_processing/test_source_formats.py
 ```
 
-Контрактные тесты клиента Windows WPF и тесты оболочки Avalonia (.NET 10):
+Сборка и тесты оболочки Avalonia (.NET 10, Windows/macOS/Linux):
+
+```bash
+dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release
+dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
+```
+
+Клиент Windows WPF и контрактные тесты IPC (.NET 10):
 
 ```powershell
 dotnet build src/admin/client/frontend/wpf -c Release
 dotnet run --project tests/native -c Release
-dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
 ```
 
 Дымовые сценарии и замеры запускаются из корня репозитория:

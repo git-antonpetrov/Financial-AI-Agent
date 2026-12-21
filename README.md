@@ -7,7 +7,7 @@
 - **Финансовый ИИ-агент** — обработка пользовательских запросов через LangGraph с подключаемыми внешними инструментами (API, Browser, MCP) без пересборки ядра.
 - **База знаний (RAG) и документы** — загрузка, распознавание (OCR), локальная коррекция, индексация и версионированный поиск по нормативным и справочным документам.
 - **Безопасность и приватность** — защита персональных данных, шифрование при хранении и передаче, ролевой доступ (RBAC), аудит действий и двухфакторная аутентификация.
-- **Рабочая станция администратора** — настольное приложение для Windows (WPF на `.NET 10`) для управления базой знаний, документами, пользователями, заявками и мониторингом.
+- **Рабочая станция администратора** — настольное приложение на `.NET 10` (оболочка Avalonia и клиент Windows WPF) с локальным Python API для управления базой знаний, документами, пользователями, заявками и мониторингом.
 - **Автоматизация** — локальный запуск через Docker Compose, проверки в `CI Pipeline` и развёртывание на VPS через `CD Pipeline`.
 
 ## Быстрый старт
@@ -44,7 +44,23 @@ docker compose up -d --build
 
 Подробности по локальной среде, пакетам моделей и дополнительным профилям Compose см. в [docs/deploy/local.md](docs/deploy/local.md).
 
-### Настольный клиент (Windows)
+### Настольный клиент (.NET 10 и локальный Python API)
+
+Сборка и тесты оболочки Avalonia (Windows, macOS ARM64, Linux x64):
+
+```bash
+dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release
+dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
+```
+
+Независимая публикация оболочки и Python-бэкенда в `artifacts/client/<rid>/<configuration>/` (подробнее в [src/admin/client/README.md](src/admin/client/README.md)):
+
+```bash
+python src/admin/client/scripts/frontend/build.py --rid win-x64 --configuration Release
+python src/admin/client/scripts/backend/build.py --rid win-x64 --configuration Release
+```
+
+Клиент Windows WPF и контрактные тесты IPC:
 
 ```powershell
 dotnet build src/admin/client/frontend/wpf -c Release
@@ -62,7 +78,7 @@ ruff check src scripts tests
 
 | Каталог | Назначение |
 | --- | --- |
-| [`src/admin`](src/admin) | Административный контур: сервер (`server`), клиент Windows (`client`) и обработка документов (`document_processing`) |
+| [`src/admin`](src/admin) | Административный контур: сервер (`servers`), настольный клиент (`client`) и обработка документов (`document_processing`) |
 | [`src/agent_runtime`](src/agent_runtime) | Ядро финансового агента, защита ПДн и среда запуска |
 | [`src/connectors`](src/connectors) | Сервисы подключения внешних инструментов и источников данных |
 | [`src/common`](src/common) | Общие библиотеки для Python-сервисов |
