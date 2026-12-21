@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -15,12 +16,27 @@ from src.admin.servers.app.routers.document_upload import (
     registry_connection,
     resolve_encryption_key,
 )
-from src.admin.servers.app.security import Permission, require_permission
-from src.admin.servers.app.services.document_admin import details, overview, restart
+from src.admin.servers.app.security import CurrentUser, Permission, require_permission
+from src.admin.servers.app.services.document_admin import OriginFilter, details, overview, restart
 
 
 def _no_cache(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    """Нормализует метку времени фильтра к часовому поясу UTC."""
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _clean_text(value: str | None) -> str | None:
+    """Обрезает пробелы в строковом фильтре и переводит пустое значение в None."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
 
 
 router = APIRouter(prefix="/api/documents", tags=["Реестр"], dependencies=[Depends(_no_cache)])
@@ -62,11 +78,43 @@ def write_limit(body: Limit) -> Limit:
         return Limit(limit=cur.fetchone()[0])
 
 
-@router.get("/registry", dependencies=_READ)
-def page(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0, le=2**31 - 1)) -> dict:
-    """Возвращает страницу редакций без текста."""
+@router.get("/registry")
+def page(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=2**31 - 1),
+    source_type: Literal["manual", "agent_request", "unknown"] | None = Query(default=None),
+    agent_name: str | None = Query(default=None, min_length=1, max_length=100),
+    request_id: int | None = Query(default=None, ge=1),
+    has_justification: bool | None = Query(default=None),
+    uploaded_by: str | None = Query(default=None, min_length=1, max_length=255),
+    uploaded_from: datetime | None = Query(default=None),
+    uploaded_to: datetime | None = Query(default=None),
+    current_user: CurrentUser = Depends(require_permission(Permission.DOCUMENTS_READ)),
+) -> dict:
+    """Возвращает страницу редакций без текста с серверной фильтрацией по основаниям."""
+    start = _utc(uploaded_from)
+    end = _utc(uploaded_to)
+    if start is not None and end is not None and start >= end:
+        raise HTTPException(422, "Дата начала интервала должна быть меньше даты окончания.")
+    filters = OriginFilter(
+        source_type=source_type,
+        agent_name=_clean_text(agent_name),
+        request_id=request_id,
+        has_justification=has_justification,
+        uploaded_by=_clean_text(uploaded_by),
+        uploaded_from=start,
+        uploaded_to=end,
+    )
+    can_read_requests = current_user.has_permission(Permission.REQUESTS_READ)
     with _session() as db:
-        return overview(Registry(db, resolve_encryption_key()), None, limit, offset)
+        return overview(
+            Registry(db, resolve_encryption_key()),
+            None,
+            limit,
+            offset,
+            filters=filters,
+            can_read_requests=can_read_requests,
+        )
 
 
 def _item(db, revision: str, *, preview: bool = False) -> dict:
@@ -83,12 +131,25 @@ def status(revision: UUID) -> dict:
         return _item(db, str(revision))
 
 
-@router.get("/registry/{revision}", dependencies=_READ)
-def card(revision: UUID) -> dict:
+@router.get("/registry/{revision}")
+def card(
+    revision: UUID,
+    origins_limit: int = Query(20, ge=1, le=100),
+    origins_offset: int = Query(0, ge=0),
+    current_user: CurrentUser = Depends(require_permission(Permission.DOCUMENTS_READ)),
+) -> dict:
     """Показывает опубликованный результат, до первой публикации — последний успешный."""
+    can_read_requests = current_user.has_permission(Permission.REQUESTS_READ)
     with _session() as db:
         item = _item(db, str(revision), preview=True)
-        return details(open_registry_store(db), str(revision), item)
+        return details(
+            open_registry_store(db),
+            str(revision),
+            item,
+            can_read_requests=can_read_requests,
+            origins_limit=origins_limit,
+            origins_offset=origins_offset,
+        )
 
 
 @router.get("/registry/{revision}/original", dependencies=_READ)

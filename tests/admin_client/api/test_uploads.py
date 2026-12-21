@@ -126,3 +126,59 @@ def test_logout_while_opening_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         upload.assert_not_called()
         create.return_value.session.close.assert_called_once()
         assert not list(tmp_path.iterdir())
+
+
+def test_upload_origin_fields_and_retry_conflict(tmp_path: Path) -> None:
+    """Передаёт структурированное основание в задание и отклоняет повтор с другим основанием."""
+    app = create_app(IPC_SECRET)
+    remote = app.state.remote_client
+    remote._authenticated_server_url = "https://localhost:8000"
+    remote.access_token = "session-token"
+    received_origins = []
+
+    def fail_upload(client, path, job_id, progress, **kwargs):
+        received_origins.append(kwargs.get("origin"))
+        raise RuntimeError("temporary error")
+
+    with (
+        patch.object(temporary_files, "_root", return_value=tmp_path),
+        patch.object(uploads, "get_active_windows_identity", return_value=object()),
+        patch.object(uploads, "create_upload_client"),
+        patch.object(jobs, "upload", side_effect=fail_upload),
+        TestClient(app, headers={"X-Local-Secret": IPC_SECRET}) as client,
+    ):
+        res = client.post(
+            "/api/local/process",
+            data={
+                "source_type": "agent_request",
+                "request_ids": "[11, 22]",
+                "operator_comment": "Загружено по заявкам",
+            },
+            files={"file": ("norm.pdf", b"same-content", "application/pdf")},
+        )
+        assert res.status_code == 200
+        job_id = res.json()["job_id"]
+        client.get(f"/api/local/progress/{job_id}")
+        assert len(received_origins) == 1
+        assert received_origins[0].source_type == "agent_request"
+        assert received_origins[0].request_ids == (11, 22)
+        assert received_origins[0].operator_comment == "Загружено по заявкам"
+
+        conflict = client.post(
+            "/api/local/process",
+            data={
+                "source_type": "manual",
+                "reason": "Другое основание",
+                "reason_language": "ru",
+                "retry_id": job_id,
+            },
+            files={"file": ("norm.pdf", b"same-content", "application/pdf")},
+        )
+        assert conflict.status_code == 409
+
+        bad_agent_req = client.post(
+            "/api/local/process",
+            data={"source_type": "agent_request", "request_ids": ""},
+            files={"file": ("norm.pdf", b"same-content", "application/pdf")},
+        )
+        assert bad_agent_req.status_code == 422

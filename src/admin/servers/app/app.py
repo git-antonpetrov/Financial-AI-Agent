@@ -13,6 +13,9 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from minio import Minio
+from sqlalchemy import text
+
+from src.admin.document_processing.contracts.upload import ORIGIN_CAPABILITY_HEADER
 
 from src.admin.servers.app.db import crud
 from src.admin.servers.app.db.database import (
@@ -106,6 +109,18 @@ async def lifespan(app: FastAPI):
     # Инициализация таблиц БД
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        if conn.dialect.name == "postgresql":
+            await conn.execute(
+                text(
+                    """ALTER TABLE public.agent_requests
+                       ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1,
+                       ADD COLUMN IF NOT EXISTS approved_by text,
+                       ADD COLUMN IF NOT EXISTS approved_at timestamptz,
+                       ADD COLUMN IF NOT EXISTS rejected_by text,
+                       ADD COLUMN IF NOT EXISTS rejected_at timestamptz,
+                       ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now()"""
+                )
+            )
         await grant_vector_access(conn)
         await grant_rag_api_access(conn)
         log_info("Database", "Database tables created/verified")
@@ -201,6 +216,7 @@ app.add_middleware(
         "x-server-key-fingerprint",
         "x-server-cert",
         "x-ack-nonce",
+        ORIGIN_CAPABILITY_HEADER.lower(),
     ],
 )
 

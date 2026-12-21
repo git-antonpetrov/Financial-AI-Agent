@@ -41,3 +41,85 @@ def test_registry_ipc(monkeypatch):
     remote.document_request.side_effect = requests.HTTPError("private", response=denied)
     response = api_client.post(item + "/reindex")
     assert response.status_code == 403 and "private" not in response.text
+
+
+def test_registry_filters_and_origins_pagination_proxy(monkeypatch):
+    """Проксирует 6 фильтров реестра, пагинацию оснований и отклоняет неверный диапазон дат."""
+    from src.admin.client.backend.app import create_app
+    from src.admin.client.backend.remote import agent_requests, documents
+
+    secret = str(uuid4())
+    remote = Mock()
+    remote.public_identity.return_value = (1, True, "admin", "superadmin")
+    monkeypatch.setattr(documents, "document_request", remote.document_request)
+    api_client = TestClient(create_app(secret, remote_client=remote), headers={"X-Local-Secret": secret})
+
+    remote.document_request.return_value.json.return_value = {"total": 1, "items": []}
+    resp = api_client.get(
+        "/api/local/documents/registry",
+        params={
+            "limit": 10,
+            "offset": 5,
+            "source_type": "agent_request",
+            "agent_name": "bank",
+            "request_id": 42,
+            "has_justification": "true",
+            "uploaded_by": "admin",
+            "uploaded_from": "2026-01-01T00:00:00Z",
+            "uploaded_to": "2026-02-01T00:00:00Z",
+        },
+    )
+    assert resp.status_code == 200
+    remote.document_request.assert_called_once_with(
+        remote,
+        "GET",
+        "/api/documents/registry",
+        params={
+            "limit": 10,
+            "offset": 5,
+            "source_type": "agent_request",
+            "agent_name": "bank",
+            "request_id": 42,
+            "has_justification": "true",
+            "uploaded_by": "admin",
+            "uploaded_from": "2026-01-01T00:00:00+00:00",
+            "uploaded_to": "2026-02-01T00:00:00+00:00",
+        },
+    )
+
+    bad_range = api_client.get(
+        "/api/local/documents/registry",
+        params={
+            "uploaded_from": "2026-02-01T00:00:00Z",
+            "uploaded_to": "2026-02-01T00:00:00Z",
+        },
+    )
+    assert bad_range.status_code == 422
+
+    remote.document_request.reset_mock()
+    revision = uuid4()
+    remote.document_request.return_value.json.return_value = {"revision_id": str(revision), "origins": [], "origins_total": 0}
+    card_resp = api_client.get(
+        f"/api/local/documents/registry/{revision}",
+        params={"origins_limit": 5, "origins_offset": 10},
+    )
+    assert card_resp.status_code == 200
+    remote.document_request.assert_called_once_with(
+        remote,
+        "GET",
+        f"/api/documents/registry/{revision}",
+        params={"origins_limit": 5, "origins_offset": 10},
+    )
+
+    monkeypatch.setattr(
+        agent_requests,
+        "approve_agent_requests",
+        lambda client, ids: {
+            "status": "partial",
+            "results": [{"request_id": ids[0], "status": "approved", "changed": True, "version": 2, "error": None}],
+        },
+    )
+    approve_resp = api_client.post("/api/local/agent-requests/approve", json={"request_ids": [7]})
+    assert approve_resp.status_code == 200
+    assert approve_resp.json()["status"] == "partial"
+    assert approve_resp.json()["results"][0]["request_id"] == 7

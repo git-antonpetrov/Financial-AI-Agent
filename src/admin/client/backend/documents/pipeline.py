@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 
-from src.admin.document_processing.contracts.upload import PIPELINE_VERSION, Receipt
+from src.admin.document_processing.contracts.upload import PIPELINE_VERSION, Receipt, UploadOrigin
 from src.admin.document_processing.pipeline.formats import detect_format
 
 from ..workstation.settings import load, root_path
@@ -25,6 +25,7 @@ def upload(
     retry_id: str | None = None,
     new_upload: bool = False,
     cancelled: Event | None = None,
+    origin: UploadOrigin | None = None,
 ) -> dict:
     """Выбирает RAW только по явному решению обработчика либо настройке станции."""
     if cancelled is not None and cancelled.is_set():
@@ -46,6 +47,7 @@ def upload(
 
         with transfer():
             progress(source.name, "transferring", "Передача результата" if local else "Передача оригинала на сервер")
+            extra = {"origin": origin} if origin is not None else {}
             receipt = client.upload(
                 source,
                 upload_id=job,
@@ -55,6 +57,7 @@ def upload(
                 retry_id=retry_id,
                 new_upload=new_upload,
                 on_receipt=waiting,
+                **extra,
             )
         if receipt.status == "failed":
             raise ValueError("Сервер отклонил обработку документа")

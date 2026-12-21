@@ -8,16 +8,25 @@ namespace FinancialAdmin;
 /// <summary>Сохраняет очередь документов при переключении вкладок до завершения сессии.</summary>
 public sealed partial class MainWindow
 {
+    private const int MaxOriginTextLength = 500;
     private readonly List<Upload> uploads = [];
     private CancellationTokenSource queueLifetime = new();
     private string selectedAgent = "main";
 
-    /// <summary>Хранит назначение документа, фактическое время работы и последнее событие pipeline.</summary>
-    private sealed class Upload(string path, string agent, string reason)
+    /// <summary>Хранит структурированное основание загрузки для передачи в серверный реестр.</summary>
+    internal sealed record UploadOrigin(
+        string SourceType = "manual",
+        long[]? RequestIds = null,
+        string Reason = "",
+        string ReasonLanguage = "",
+        string OperatorComment = "");
+
+    /// <summary>Хранит назначение документа, основание загрузки, фактическое время работы и последнее событие pipeline.</summary>
+    private sealed class Upload(string path, string agent, UploadOrigin origin)
     {
         public string Path { get; set; } = path;
         public string Agent { get; } = agent;
-        public string Reason { get; } = reason;
+        public UploadOrigin Origin { get; } = origin;
         public CancellationTokenSource? Stop { get; set; }
         public string? JobId { get; set; }
         public Guid? RevisionId { get; set; }
@@ -28,6 +37,28 @@ public sealed partial class MainWindow
         public string State { get; set; } = "";
         public Stopwatch Elapsed { get; } = new();
         public Action? Refresh { get; set; }
+    }
+
+    /// <summary>Нормализует текст основания или комментария с ограничением длины до 500 символов.</summary>
+    private static string NormalizeOriginText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        string trimmed = value.Trim();
+        return trimmed.Length <= MaxOriginTextLength ? trimmed : trimmed[..MaxOriginTextLength];
+    }
+
+    /// <summary>Формирует структурированное ручное основание загрузки с языком и комментарием оператора.</summary>
+    private UploadOrigin BuildManualOrigin(string? reason, string? language, string? operatorComment)
+    {
+        string normalizedReason = NormalizeOriginText(reason);
+        string normalizedLanguage = normalizedReason.Length == 0
+            ? ""
+            : (language?.Trim().ToLowerInvariant() is "ru" or "en" ? language.Trim().ToLowerInvariant() : (English ? "en" : "ru"));
+        return new UploadOrigin(
+            SourceType: "manual",
+            Reason: normalizedReason,
+            ReasonLanguage: normalizedLanguage,
+            OperatorComment: NormalizeOriginText(operatorComment));
     }
 
     /// <summary>Показывает название коллекции в очереди и заявках.</summary>
@@ -63,20 +94,48 @@ public sealed partial class MainWindow
             });
         }
 
-        var reasonLabel = T("Основание для локальной очереди (необязательно, без секретов)", "Local queue reason (optional, no secrets)");
-        var reason = new TextBox { MaxLength = 500 };
+        var reasonLabel = T("Основание для реестра редакций (необязательно, до 500 символов, без секретов)",
+            "Revision registry reason (optional, up to 500 characters, no secrets)");
+        var reason = new TextBox { MaxLength = MaxOriginTextLength };
         System.Windows.Automation.AutomationProperties.SetName(reason, reasonLabel);
+        var reasonCounter = LabelText($"0 / {MaxOriginTextLength}", 12, "Muted");
+        reason.TextChanged += (_, _) => reasonCounter.Text = $"{reason.Text.Length} / {MaxOriginTextLength}";
+
+        var languageLabel = T("Язык основания", "Reason language");
+        var reasonLanguage = new ComboBox { Width = 110, HorizontalAlignment = HorizontalAlignment.Left };
+        reasonLanguage.Items.Add(new ComboBoxItem { Content = "RU", Tag = "ru" });
+        reasonLanguage.Items.Add(new ComboBoxItem { Content = "EN", Tag = "en" });
+        reasonLanguage.SelectedIndex = English ? 1 : 0;
+        System.Windows.Automation.AutomationProperties.SetName(reasonLanguage, languageLabel);
+
+        var commentLabel = T("Комментарий оператора (необязательно, до 500 символов, без секретов)",
+            "Operator comment (optional, up to 500 characters, no secrets)");
+        var operatorComment = new TextBox { MaxLength = MaxOriginTextLength };
+        System.Windows.Automation.AutomationProperties.SetName(operatorComment, commentLabel);
+        var commentCounter = LabelText($"0 / {MaxOriginTextLength}", 12, "Muted");
+        operatorComment.TextChanged += (_, _) => commentCounter.Text = $"{operatorComment.Text.Length} / {MaxOriginTextLength}";
+
+        string SelectedLanguage() => reasonLanguage.SelectedItem is ComboBoxItem { Tag: string lang } ? lang : (English ? "en" : "ru");
+
         var choose = Btn(T("Выбрать файлы", "Select files"), () =>
         {
             var picker = new OpenFileDialog { Multiselect = true, Title = T("Документы для RAG", "Documents for RAG") };
             if (picker.ShowDialog(this) == true && Authenticated)
-                QueueFiles(picker.FileNames.Select(path => (path, selectedAgent)), reason.Text.Trim());
+            {
+                var origin = BuildManualOrigin(reason.Text, SelectedLanguage(), operatorComment.Text);
+                QueueFiles(picker.FileNames.Select(path => (path, selectedAgent, origin)));
+            }
             return Task.CompletedTask;
         }, true);
         choose.VerticalAlignment = VerticalAlignment.Center;
         var description = Stack(LabelText(AgentName(selectedAgent), 20, "Text", true),
             LabelText(T("Можно выбрать несколько документов одновременно.", "Select one or more documents."), 14, "Muted"));
-        var fields = Stack(LabelText(reasonLabel, 13, "Muted"), reason);
+        var fields = Stack(
+            DashboardRow(LabelText(reasonLabel, 13, "Muted"), reasonCounter),
+            reason,
+            Row(LabelText(languageLabel, 13, "Muted"), reasonLanguage),
+            DashboardRow(LabelText(commentLabel, 13, "Muted"), commentCounter),
+            operatorComment);
         fields.Visibility = Visibility.Collapsed;
         string add = T("Добавить основание для загрузки", "Add upload reason");
         var toggle = new Button { Content = add, HorizontalAlignment = HorizontalAlignment.Left };
@@ -86,7 +145,11 @@ public sealed partial class MainWindow
             fields.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             toggle.Content = open ? T("Убрать основание", "Remove reason") : add;
             if (open) reason.Focus();
-            else reason.Clear();
+            else
+            {
+                reason.Clear();
+                operatorComment.Clear();
+            }
         };
         var upload = Card(Stack(DashboardRow(description, choose), toggle, fields));
 
@@ -108,8 +171,8 @@ public sealed partial class MainWindow
         };
         queue.Loaded += (_, _) => timer.Start();
         queue.Unloaded += (_, _) => timer.Stop();
-        return Stack(LabelText(T("Группа действует только в локальной очереди и не влияет на выбор коллекции RAG. Основание не передаётся в серверный журнал.",
-            "The group only labels the local queue and does not affect the RAG collection. The reason is not sent to the server log."), 14, "Muted"), tabs, upload, heading, queue);
+        return Stack(LabelText(T("Группа действует только в локальной очереди и не влияет на выбор коллекции RAG. Основание загрузки сохраняется в серверном реестре вместе с редакцией.",
+            "The group only labels the local queue and does not affect the RAG collection. The upload reason is saved in the server registry together with the revision."), 14, "Muted"), tabs, upload, heading, queue);
     }
 
     /// <summary>Отображает данные одного документа без пересоздания списка при каждом событии.</summary>
@@ -175,13 +238,22 @@ public sealed partial class MainWindow
         return row;
     }
 
-    /// <summary>Передаёт выбранные файлы приёмнику. Очерёдность обработки и выдачу ресурсов определяет Python.</summary>
-    internal void QueueFiles(IEnumerable<(string Path, string Agent)> files, string reason = "")
+    /// <summary>Передаёт выбранные файлы приёмнику с ручным основанием. Очерёдность обработки определяет Python.</summary>
+    internal void QueueFiles(IEnumerable<(string Path, string Agent)> files, string reason = "",
+        string reasonLanguage = "", string operatorComment = "")
+    {
+        var origin = BuildManualOrigin(reason, reasonLanguage, operatorComment);
+        QueueFiles(files.Select(file => (file.Path, file.Agent, origin)));
+    }
+
+    /// <summary>Передаёт выбранные файлы приёмнику со структурированным основанием для серверного реестра.</summary>
+    internal void QueueFiles(IEnumerable<(string Path, string Agent, UploadOrigin Origin)> files, bool navigate = true)
     {
         if (!Authenticated) return;
-        var batch = files.Select(file => new Upload(file.Path, file.Agent, reason)).ToList();
+        var batch = files.Select(file => new Upload(file.Path, file.Agent, file.Origin)).ToList();
+        if (batch.Count == 0) return;
         uploads.AddRange(batch);
-        _ = NavigateAsync(Section.Documents);
+        if (navigate) _ = NavigateAsync(Section.Documents);
         foreach (var file in batch) _ = ProcessAsync(file);
     }
 
@@ -236,7 +308,7 @@ public sealed partial class MainWindow
             selectedPath = picker.FileName;
         }
         if (!newUpload) return ProcessAsync(item, path: selectedPath);
-        var copy = new Upload(selectedPath, item.Agent, item.Reason);
+        var copy = new Upload(selectedPath, item.Agent, item.Origin);
         uploads.Add(copy);
         Render();
         return ProcessAsync(copy, true);
@@ -349,7 +421,7 @@ public sealed partial class MainWindow
         if (Guid.TryParse(Field("revision_id"), out var id)) item.RevisionId = id;
     }
 
-    /// <summary>Передаёт файл, коллекцию и основание без секретов сеанса.</summary>
+    /// <summary>Передаёт файл, коллекцию и структурированное основание без секретов сеанса.</summary>
     private async Task<string> UploadAsync(Upload item, string path, string? retry, bool newUpload, CancellationToken token)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
@@ -362,7 +434,27 @@ public sealed partial class MainWindow
         part.Headers.TryAddWithoutValidation("Content-Disposition", $"form-data; name=\"file\"; filename=\"{name}\"");
         body.Add(part);
         body.Add(new StringContent(item.Agent), "agent_name");
-        if (item.Reason.Length > 0) body.Add(new StringContent(item.Reason), "reason");
+        string sourceType = item.Origin.SourceType == "agent_request" ? "agent_request" : "manual";
+        body.Add(new StringContent(sourceType), "source_type");
+        if (sourceType == "agent_request")
+        {
+            if (item.Origin.RequestIds is { Length: > 0 } requestIds)
+                body.Add(new StringContent(string.Join(",", requestIds)), "request_ids");
+        }
+        else
+        {
+            string reason = NormalizeOriginText(item.Origin.Reason);
+            if (reason.Length > 0)
+            {
+                body.Add(new StringContent(reason), "reason");
+                string language = item.Origin.ReasonLanguage is "ru" or "en"
+                    ? item.Origin.ReasonLanguage
+                    : (English ? "en" : "ru");
+                body.Add(new StringContent(language), "reason_language");
+            }
+        }
+        string operatorComment = NormalizeOriginText(item.Origin.OperatorComment);
+        if (operatorComment.Length > 0) body.Add(new StringContent(operatorComment), "operator_comment");
         if (retry is not null) body.Add(new StringContent(retry), "retry_id");
         if (newUpload) body.Add(new StringContent("true"), "new_upload");
         var result = await Api.PostAsync("/api/local/process", body, token);

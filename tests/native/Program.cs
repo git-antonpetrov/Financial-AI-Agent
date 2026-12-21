@@ -189,9 +189,10 @@ internal static partial class Program
         Expect(window, "Активные диалоги");
         Click(window, "Загрузка в RAG");
         Click(window, "Банк");
-        Expect(window, "Группа действует только в локальной очереди и не влияет на выбор коллекции RAG. Основание не передаётся в серверный журнал.");
+        Expect(window, "Группа действует только в локальной очереди и не влияет на выбор коллекции RAG. Основание загрузки сохраняется в серверном реестре вместе с редакцией.");
         Capture(window, output, "documents");
         TestQueue(window, stub, output);
+        TestManualUploadOrigin(window, stub);
         Click(window, "Заявки RAG");
         TestRequestCountAlignment(window, "Выбрано 0");
         Capture(window, output, "requests");
@@ -207,6 +208,7 @@ internal static partial class Program
         Capture(window, output, "narrow");
         window.Width = original;
         stub.LongRequest = false;
+        TestAgentRequestsOriginsAndPartial(window, stub);
         Click(window, "Журнал аудита");
         Expect(window, "Цепочка хешей подтверждена");
         Expect(window, "admin   ·   LOGIN");
@@ -385,10 +387,8 @@ internal static partial class Program
         Expect(window, "Нет записей");
         Click(window, "Редакции");
         Expect(window, "Договор.pdf");
-        Click(window, "Карточка");
-        Expect(window, "Показана только часть документа. Чтобы получить полный файл, нажми «Сохранить оригинал».");
-        if (!Descendants(window).OfType<Expander>().Any(e => e.Header as string == "Замечания"))
-            throw new InvalidOperationException("Missing document details");
+        TestRegistryFilters(window, stub);
+        TestRevisionOrigins(window, stub);
         Click(window, "Повторить обработку");
         Expect(window, "Принято в очередь. Обнови карточку для проверки.");
         Click(window, "Переиндексировать");
@@ -397,6 +397,176 @@ internal static partial class Program
         Expect(window, "Основание   Изменение регламента");
         Capture(window, output, "history");
         window.Width = original;
+    }
+
+    /// <summary>Проверяет форму ручного основания, лимит 500 символов и передачу структурированных полей в /api/local/process.</summary>
+    private static void TestManualUploadOrigin(MainWindow window, ApiStub stub)
+    {
+        Click(window, "Добавить основание для загрузки");
+        var reasonBox = Descendants(window).OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b).StartsWith("Основание для реестра редакций", StringComparison.Ordinal));
+        var commentBox = Descendants(window).OfType<TextBox>()
+            .Single(b => AutomationProperties.GetName(b).StartsWith("Комментарий оператора", StringComparison.Ordinal));
+        var langBox = Descendants(window).OfType<ComboBox>()
+            .Single(b => AutomationProperties.GetName(b) == "Язык основания");
+        if (reasonBox.MaxLength != 500 || commentBox.MaxLength != 500)
+            throw new InvalidOperationException("Upload origin text boxes must enforce 500-character limit");
+        reasonBox.Text = "Обновление тарифов";
+        commentBox.Text = "Проверено юристом";
+        langBox.SelectedIndex = 1;
+        Pump(window);
+        Expect(window, "18 / 500");
+        Expect(window, "17 / 500");
+        Click(window, "Убрать основание");
+        if (reasonBox.Text.Length != 0 || commentBox.Text.Length != 0)
+            throw new InvalidOperationException("Closing origin form did not clear fields");
+
+        var directory = Directory.CreateTempSubdirectory();
+        var filePath = Path.Combine(directory.FullName, "Тариф.pdf");
+        try
+        {
+            File.WriteAllText(filePath, "sample");
+            stub.CompleteImmediate = true;
+            string longReason = new string('R', 550);
+            window.QueueFiles([(filePath, "bank")], longReason, "en", "  Комментарий оператора  ");
+            Pump(window);
+            var form = stub.LastUploadForm;
+            if (!form.TryGetValue("source_type", out var src) || src != "manual"
+                || !form.TryGetValue("reason", out var reason) || reason.Length != 500
+                || !form.TryGetValue("reason_language", out var lang) || lang != "en"
+                || !form.TryGetValue("operator_comment", out var comment) || comment != "Комментарий оператора"
+                || form.ContainsKey("request_ids"))
+                throw new InvalidOperationException("Manual upload origin fields were not sent as expected");
+        }
+        finally
+        {
+            stub.CompleteImmediate = false;
+            File.Delete(filePath);
+            directory.Delete();
+        }
+    }
+
+    /// <summary>Проверяет совместное применение 6 фильтров реестра редакций и кнопку «Сбросить».</summary>
+    private static void TestRegistryFilters(MainWindow window, ApiStub stub)
+    {
+        ComboBox Combo(string name) => Descendants(window).OfType<ComboBox>()
+            .Single(b => b.IsVisible && AutomationProperties.GetName(b) == name);
+        TextBox Input(string name) => Descendants(window).OfType<TextBox>()
+            .Single(b => b.IsVisible && AutomationProperties.GetName(b) == name);
+
+        Combo("Источник загрузки").SelectedIndex = 2; // agent_request
+        Combo("Инициировавший агент").SelectedIndex = 2; // bank
+        Input("Идентификатор заявки").Text = "12";
+        Combo("Наличие основания").SelectedIndex = 1; // true
+        Input("Загрузивший администратор").Text = "admin";
+        Input("Загружено с (UTC)").Text = "2026-12-01T00:00:00Z";
+        Input("Загружено до (UTC)").Text = "2026-12-31T23:59:59Z";
+        Click(window, "Применить");
+
+        var query = stub.LastRegistryQuery;
+        foreach (var expected in new[]
+        {
+            "limit=20", "offset=0", "source_type=agent_request", "agent_name=bank",
+            "request_id=12", "has_justification=true", "uploaded_by=admin",
+            "uploaded_from=2026-12-01T00%3A00%3A00Z", "uploaded_to=2026-12-31T23%3A59%3A59Z"
+        })
+        {
+            if (!query.Contains(expected, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Missing registry filter parameter: {expected} in {query}");
+        }
+
+        Click(window, "Сбросить");
+        if (Combo("Источник загрузки").SelectedIndex != 0
+            || Combo("Инициировавший агент").SelectedIndex != 0
+            || Input("Идентификатор заявки").Text.Length != 0
+            || Combo("Наличие основания").SelectedIndex != 0
+            || Input("Загрузивший администратор").Text.Length != 0
+            || Input("Загружено с (UTC)").Text.Length != 0
+            || Input("Загружено до (UTC)").Text.Length != 0)
+            throw new InvalidOperationException("Reset did not clear all 6 registry filters");
+        if (stub.LastRegistryQuery != "?limit=20&offset=0")
+            throw new InvalidOperationException($"Unexpected query after reset: {stub.LastRegistryQuery}");
+    }
+
+    /// <summary>Проверяет раздел «Основания загрузки» в карточке редакции, пагинацию и пустое историческое состояние.</summary>
+    private static void TestRevisionOrigins(MainWindow window, ApiStub stub)
+    {
+        stub.RevisionOriginsMode = "rich";
+        Click(window, "Карточка");
+        Expect(window, "Показана только часть документа. Чтобы получить полный файл, нажми «Сохранить оригинал».");
+        if (!Descendants(window).OfType<Expander>().Any(e => e.Header as string == "Замечания"))
+            throw new InvalidOperationException("Missing document details");
+        Expect(window, "Ручная загрузка");
+        Expect(window, "Заявка агента");
+        Expect(window, "RU: Нужен регламент по банковским счетам.");
+        Expect(window, "EN: Bank account regulation is required.");
+        Expect(window, "Обновление вручную [RU]");
+        Expect(window, "Комментарий оператора: Согласовано с юристом");
+        Expect(window, "Без текста обоснования");
+        Expect(window, "Комментарий оператора: Только комментарий без текста обоснования");
+        Expect(window, "1–20 / 25");
+
+        Click(window, "Следующая страница оснований");
+        if (!stub.LastRevisionDetailQuery.Contains("origins_limit=20&origins_offset=20", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Origins next page query mismatch: {stub.LastRevisionDetailQuery}");
+        Expect(window, "21–25 / 25");
+        Expect(window, "Страница 2 оснований [EN]");
+
+        Click(window, "Предыдущая страница оснований");
+        if (!stub.LastRevisionDetailQuery.Contains("origins_limit=20&origins_offset=0", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Origins previous page query mismatch: {stub.LastRevisionDetailQuery}");
+
+        stub.RevisionOriginsMode = "empty";
+        Click(window, "Карточка");
+        Expect(window, "Основание не указано");
+        stub.RevisionOriginsMode = "rich";
+    }
+
+    /// <summary>Проверяет отображение linked_revisions, частичное одобрение заявок и передачу request_id в очередь.</summary>
+    private static void TestAgentRequestsOriginsAndPartial(MainWindow window, ApiStub stub)
+    {
+        stub.IncludeProcessedRequests = true;
+        Click(window, "Обновить");
+        Expect(window, "Обработанные заявки");
+        Expect(window, "Редакция 12345678");
+        Expect(window, "Отклонена");
+        if (!Descendants(window).OfType<TextBlock>().Any(t => t.IsVisible && t.Text.Contains("Отклонил: auditor_lead", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Rejected request metadata (rejected_by) not displayed");
+
+        var directory = Directory.CreateTempSubdirectory();
+        var file12 = Path.Combine(directory.FullName, "Заявка12.pdf");
+        var file15 = Path.Combine(directory.FullName, "Заявка15.pdf");
+        try
+        {
+            File.WriteAllText(file12, "sample");
+            File.WriteAllText(file15, "sample");
+            stub.CompleteImmediate = true;
+            stub.PartialApprove = true;
+            int before = stub.UploadCount;
+            window.SubmitApprovedUploadsAsync(
+                [(12, "bank", file12), (15, "invest", file15)],
+                operatorComment: "Согласовано комитетом",
+                navigateOnFullSuccess: false).GetAwaiter().GetResult();
+            Pump(window);
+            if (stub.UploadCount != before + 1)
+                throw new InvalidOperationException($"Partial approval must queue only approved request, got {stub.UploadCount - before}");
+            var form = stub.LastUploadForm;
+            if (!form.TryGetValue("source_type", out var src) || src != "agent_request"
+                || !form.TryGetValue("request_ids", out var reqIds) || reqIds != "12"
+                || !form.TryGetValue("operator_comment", out var comment) || comment != "Согласовано комитетом"
+                || form.ContainsKey("reason"))
+                throw new InvalidOperationException("Agent request upload did not pass structured origin fields");
+            Expect(window, "Заявка #12: одобрена\nЗаявка #15: ошибка (already_processed)");
+        }
+        finally
+        {
+            stub.PartialApprove = false;
+            stub.CompleteImmediate = false;
+            stub.IncludeProcessedRequests = false;
+            File.Delete(file12);
+            File.Delete(file15);
+            directory.Delete();
+        }
     }
 
     /// <summary>Сравнивает вертикальные центры счётчика и кнопок после компоновки окна.</summary>
@@ -702,6 +872,13 @@ internal static partial class Program
         public TaskCompletionSource? RequestsReady { get; set; }
         public HttpStatusCode? RequestError { get; set; }
         public bool LongRequest { get; set; }
+        public bool IncludeProcessedRequests { get; set; }
+        public bool PartialApprove { get; set; }
+        public bool CompleteImmediate { get; set; }
+        public string RevisionOriginsMode { get; set; } = "empty";
+        public string LastRegistryQuery { get; private set; } = "";
+        public string LastRevisionDetailQuery { get; private set; } = "";
+        public Dictionary<string, string> LastUploadForm { get; private set; } = [];
         public string ReportState { get; set; } = "ok";
         public bool HideIngressFromCatalog { get; set; }
         public bool NewUpload { get; private set; }
@@ -756,6 +933,79 @@ internal static partial class Program
                     return new HttpResponseMessage(HttpStatusCode.NotFound);
                 }
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(monitoringJson) };
+            }
+            if (request.Method == HttpMethod.Get && uri.AbsolutePath == "/api/local/documents/registry")
+            {
+                LastRegistryQuery = uri.Query;
+                var revision = new
+                {
+                    revision_id = "12345678-1234-1234-1234-123456789abc", filename = "Договор.pdf",
+                    stage = "publication", publication = "published", legal_status = "applicable"
+                };
+                var payload = JsonSerializer.Serialize(new { total = 1, items = new[] { revision } });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(payload) };
+            }
+            if (request.Method == HttpMethod.Get && uri.AbsolutePath == "/api/local/documents/registry/12345678-1234-1234-1234-123456789abc")
+            {
+                LastRevisionDetailQuery = uri.Query;
+                int originsOffset = int.TryParse(QueryValue(uri.Query, "origins_offset"), out var parsedOff) ? parsedOff : 0;
+                int originsTotal = RevisionOriginsMode == "rich" ? 25 : 0;
+                object[] origins = RevisionOriginsMode != "rich"
+                    ? Array.Empty<object>()
+                    : originsOffset == 0
+                        ? new object[]
+                        {
+                            new
+                            {
+                                origin_id = "orig-1", upload_id = "up-1", source_type = "agent_request",
+                                request_id = 12L, request_status = "approved", request_version = 2,
+                                agent_name = "bank",
+                                document_name_ru = "Регламент счетов", document_name_en = "Account regulation",
+                                justification_ru = "Нужен регламент по банковским счетам.",
+                                justification_en = "Bank account regulation is required.",
+                                operator_comment = "Согласовано с юристом",
+                                has_justification = true, uploaded_by = "admin",
+                                uploaded_at = "2026-12-12T10:00:00Z", approved_by = "lead",
+                                approved_at = "2026-12-12T09:55:00Z"
+                            },
+                            new
+                            {
+                                origin_id = "orig-2", upload_id = "up-2", source_type = "manual",
+                                manual_reason = "Обновление вручную", manual_language = "ru",
+                                has_justification = true, uploaded_by = "admin",
+                                uploaded_at = "2026-12-12T11:00:00Z"
+                            },
+                            new
+                            {
+                                origin_id = "orig-3", upload_id = "up-3", source_type = "manual",
+                                manual_reason = (string?)null, manual_language = (string?)null,
+                                operator_comment = "Только комментарий без текста обоснования",
+                                has_justification = false, uploaded_by = "admin",
+                                uploaded_at = "2026-12-12T11:05:00Z"
+                            }
+                        }.Concat(Enumerable.Range(4, 17).Select(i => (object)new
+                        {
+                            origin_id = $"orig-{i}", upload_id = $"up-{i}", source_type = "manual",
+                            manual_reason = $"Дополнение {i}", manual_language = "ru",
+                            has_justification = true, uploaded_by = "admin",
+                            uploaded_at = "2026-12-12T11:00:00Z"
+                        })).ToArray()
+                        : Enumerable.Range(21, 5).Select(i => (object)new
+                        {
+                            origin_id = $"orig-{i}", upload_id = $"up-{i}", source_type = "manual",
+                            manual_reason = i == 21 ? "Страница 2 оснований" : $"Дополнение {i}",
+                            manual_language = "en",
+                            has_justification = true, uploaded_by = "admin",
+                            uploaded_at = "2026-12-12T12:00:00Z"
+                        }).ToArray();
+                var detail = new
+                {
+                    revision_id = "12345678-1234-1234-1234-123456789abc", filename = "Договор.pdf",
+                    stage = "publication", publication = "published", legal_status = "applicable",
+                    text = "Договор", truncated = true, issues = new[] { "Проверить" },
+                    origins_total = originsTotal, origins
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(detail)) };
             }
             switch ($"{request.Method} {uri.PathAndQuery}")
             {
@@ -897,17 +1147,6 @@ internal static partial class Program
                         InvalidRequest = true;
                     result = """{"total":0,"items":[]}""";
                     break;
-                case "GET /api/local/documents/registry?limit=20&offset=0":
-                case "GET /api/local/documents/registry/12345678-1234-1234-1234-123456789abc":
-                    var revision = new
-                    {
-                        revision_id = "12345678-1234-1234-1234-123456789abc", filename = "Договор.pdf",
-                        stage = "publication", publication = "published", legal_status = "applicable",
-                        text = "Договор", truncated = true, issues = new[] { "Проверить" }
-                    };
-                    result = uri.Query == "" ? JsonSerializer.Serialize(revision)
-                        : JsonSerializer.Serialize(new { total = 1, items = new[] { revision } });
-                    break;
                 case "POST /api/local/documents/registry/12345678-1234-1234-1234-123456789abc/reprocess":
                 case "POST /api/local/documents/registry/12345678-1234-1234-1234-123456789abc/reindex":
                     result = """{"status":"queued"}""";
@@ -927,6 +1166,27 @@ internal static partial class Program
                         result = "[]";
                         break;
                     }
+                    if (IncludeProcessedRequests)
+                    {
+                        result = """
+                            [{"id":5,"agent_name":"bank","status":"pending","version":1,
+                            "document_name_ru":"Тарифы на обслуживание счетов","document_name_en":"Account fees",
+                            "justification_ru":"Нужна актуальная версия документа для обработки обращений клиентов.",
+                            "justification_en":"Requested by the bank agent."},
+                            {"id":12,"agent_name":"bank","status":"approved","version":2,
+                            "approved_by":"admin","approved_at":"2026-12-12T10:00:00Z",
+                            "document_name_ru":"Договор расчётного обслуживания","document_name_en":"Account agreement",
+                            "justification_ru":"Запрос на актуализацию договора.",
+                            "justification_en":"Request to update the agreement.",
+                            "linked_revisions":[{"document_id":"doc-1","revision_id":"12345678-1234-1234-1234-123456789abc","origin_id":"orig-1","uploaded_at":"2026-12-12T10:05:00Z"}]},
+                            {"id":13,"agent_name":"invest","status":"rejected","version":2,
+                            "rejected_by":"auditor_lead","rejected_at":"2026-12-12T10:30:00Z",
+                            "document_name_ru":"Устаревший регламент","document_name_en":"Outdated regulation",
+                            "justification_ru":"Запрос на добавление устаревшего документа.",
+                            "justification_en":"Request to add an outdated document."}]
+                            """;
+                        break;
+                    }
                     result = """
                         [{"id":5,"agent_name":"bank","status":"pending",
                         "document_name_ru":"Тарифы на обслуживание счетов","document_name_en":"Account fees",
@@ -937,6 +1197,24 @@ internal static partial class Program
                         result = result.Replace("Тарифы на обслуживание счетов",
                             "Тарифы на обслуживание расчётных счетов и проведение переводов для юридических лиц и индивидуальных предпринимателей")
                             .Replace("обращений клиентов.", "обращений клиентов. Проверь дату вступления документа в силу и все приложения к тарифам.");
+                    break;
+                case "POST /api/local/agent-requests/approve":
+                    if (PartialApprove)
+                    {
+                        result = """
+                            {"status":"partial","results":[
+                            {"request_id":12,"status":"approved","changed":true,"version":2,"error":null},
+                            {"request_id":15,"status":"rejected","changed":false,"version":2,"error":"already_processed"}
+                            ]}
+                            """;
+                    }
+                    else
+                    {
+                        result = """{"status":"ok"}""";
+                    }
+                    break;
+                case "POST /api/local/agent-requests/reject":
+                    result = """{"status":"ok"}""";
                     break;
                 case "GET /api/local/audit/verify":
                     result = """{"is_valid":true,"total_records":1}""";
@@ -958,6 +1236,14 @@ internal static partial class Program
                 case "POST /api/local/process":
                     var uploadIndex = ++UploadCount;
                     var multipart = (MultipartFormDataContent)request.Content!;
+                    var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var part in multipart)
+                    {
+                        var fieldName = part.Headers.ContentDisposition?.Name?.Trim('"');
+                        if (!string.IsNullOrEmpty(fieldName) && fieldName != "file")
+                            fields[fieldName] = await part.ReadAsStringAsync(token);
+                    }
+                    LastUploadForm = fields;
                     var encoded = System.Text.Encoding.UTF8.GetString(await multipart.ReadAsByteArrayAsync(token));
                     if (CheckRecovery && cancelledJob.Task.IsCompleted)
                     {
@@ -973,15 +1259,17 @@ internal static partial class Program
                         result = """{"job_id":"test-retry"}""";
                         break;
                     }
-                    if (multipart.Count() != 2 || !encoded.Contains("\r\n\r\nbank\r\n")
+                    if (!fields.TryGetValue("source_type", out var srcType) || srcType is not ("manual" or "agent_request")
                         || !encoded.Contains(".pdf\"\r\n") || !encoded.Contains("\r\n\r\nsample\r\n")
                         || encoded.Contains("=?") || !encoded.Any(c => c is >= 'А' and <= 'я')) InvalidRequest = true;
-                    result = CheckRecovery ? """{"job_id":"test-cancel"}""" : uploadIndex switch
-                    {
-                        1 => """{"job_id":"test-raw"}""",
-                        2 => """{"job_id":"test-fallback"}""",
-                        _ => """{"job_id":"test-upload"}"""
-                    };
+                    result = CompleteImmediate
+                        ? """{"job_id":"test-new"}"""
+                        : CheckRecovery ? """{"job_id":"test-cancel"}""" : uploadIndex switch
+                        {
+                            1 => """{"job_id":"test-raw"}""",
+                            2 => """{"job_id":"test-fallback"}""",
+                            _ => """{"job_id":"test-upload"}"""
+                        };
                     break;
                 case "POST /api/local/jobs/test-cancel/cancel":
                     cancelledJob.SetResult();

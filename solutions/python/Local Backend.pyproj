@@ -82,6 +82,9 @@
     <Compile Include="..\..\src\admin\client\backend\documents\progress.py">
       <Link>Documents\progress.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\client\backend\documents\provenance.py">
+      <Link>Documents\provenance.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\queue\__init__.py">
       <Link>Documents\Queue\__init__.py</Link>
     </Compile>

@@ -40,6 +40,12 @@ class AgentRequest(Base):
     justification_ru = Column(Text, nullable=False)
     justification_en = Column(Text, nullable=False)
     status = Column(String, default="pending", nullable=False)
+    version = Column(Integer, default=1, nullable=False)
+    approved_by = Column(String, nullable=True)
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+    rejected_by = Column(String, nullable=True)
+    rejected_at = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -110,8 +110,8 @@ CREATE TABLE IF NOT EXISTS document_registry.uploads (
     receipt_id uuid NOT NULL UNIQUE,
     owner_hash text NOT NULL,
     encrypted_manifest bytea NOT NULL,
-    document_id uuid NOT NULL UNIQUE,
-    revision_id uuid NOT NULL UNIQUE,
+    document_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
     result_id uuid,
     original_offset bigint NOT NULL DEFAULT 0 CHECK (original_offset >= 0),
     artifact_offset bigint NOT NULL DEFAULT 0 CHECK (artifact_offset >= 0),
@@ -240,14 +240,53 @@ CREATE TABLE IF NOT EXISTS document_registry.worker_settings (
 );
 INSERT INTO document_registry.worker_settings DEFAULT VALUES ON CONFLICT DO NOTHING;
 ALTER TABLE document_registry.uploads
+    DROP CONSTRAINT IF EXISTS uploads_document_id_key,
+    DROP CONSTRAINT IF EXISTS uploads_revision_id_key,
     ADD COLUMN IF NOT EXISTS progress text,
     ADD COLUMN IF NOT EXISTS slot integer CHECK (slot BETWEEN 1 AND 32),
     ADD COLUMN IF NOT EXISTS index_result uuid,
     ADD COLUMN IF NOT EXISTS pending_result uuid,
     ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+    ADD COLUMN IF NOT EXISTS retry_at timestamptz,
+    ADD COLUMN IF NOT EXISTS uploaded_by text,
+    ADD COLUMN IF NOT EXISTS request_snapshots bytea;
 CREATE UNIQUE INDEX IF NOT EXISTS reserved_document_slot ON document_registry.uploads(slot)
     WHERE slot IS NOT NULL AND status='running';
+
+CREATE TABLE IF NOT EXISTS document_registry.document_origins (
+    origin_id uuid PRIMARY KEY,
+    revision_id uuid NOT NULL REFERENCES document_registry.revisions,
+    upload_id uuid NOT NULL REFERENCES document_registry.uploads,
+    source_type text NOT NULL CHECK (source_type IN ('manual', 'agent_request')),
+    request_id integer,
+    agent_name text,
+    has_justification boolean NOT NULL DEFAULT false,
+    encrypted_payload bytea NOT NULL,
+    uploaded_by text NOT NULL,
+    uploaded_at timestamptz NOT NULL DEFAULT now(),
+    request_version integer,
+    request_status_snapshot text,
+    request_approved_by text,
+    request_approved_at timestamptz,
+    CHECK ((source_type = 'agent_request') = (request_id IS NOT NULL)),
+    CHECK ((source_type = 'agent_request') = (agent_name IS NOT NULL)),
+    CHECK (request_id IS NULL OR request_id > 0),
+    CHECK (
+        source_type <> 'manual' OR (
+            request_version IS NULL
+            AND request_status_snapshot IS NULL
+            AND request_approved_by IS NULL
+            AND request_approved_at IS NULL
+        )
+    ),
+    UNIQUE NULLS NOT DISTINCT (upload_id, source_type, request_id)
+);
+CREATE INDEX IF NOT EXISTS document_origins_revision_idx
+    ON document_registry.document_origins(revision_id, uploaded_at DESC, origin_id);
+CREATE INDEX IF NOT EXISTS document_origins_request_idx
+    ON document_registry.document_origins(request_id) WHERE request_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS document_origins_filter_idx
+    ON document_registry.document_origins(source_type, agent_name, has_justification, uploaded_by, uploaded_at);
 
 REVOKE ALL ON ALL TABLES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app, document_app, rag_api_app;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA document_registry FROM PUBLIC, admin_app, vector_app, runtime_app, rag_api_app;
@@ -266,8 +305,11 @@ GRANT INSERT ON document_registry.documents, document_registry.revisions, docume
 GRANT INSERT (generation_id, revision_id, result_id), UPDATE (status)
     ON document_registry.index_generations TO vector_app;
 GRANT INSERT (generation_id, revision_id) ON document_registry.publications TO vector_app;
-GRANT SELECT, INSERT, UPDATE (original_offset, artifact_offset, status, queued_at, result_id, lease_until, lease_token)
-    ON document_registry.uploads TO admin_app;
+GRANT SELECT, INSERT, UPDATE (
+    document_id, revision_id, original_offset, artifact_offset, status, queued_at,
+    result_id, lease_until, lease_token, uploaded_by, request_snapshots
+) ON document_registry.uploads TO admin_app;
+GRANT SELECT, INSERT ON document_registry.document_origins TO admin_app;
 GRANT SELECT, INSERT, UPDATE (encrypted_data) ON document_registry.upload_chunks TO admin_app;
 GRANT SELECT ON document_registry.worker_settings TO vector_app, document_app;
 GRANT SELECT, UPDATE (file_limit) ON document_registry.worker_settings TO admin_app;

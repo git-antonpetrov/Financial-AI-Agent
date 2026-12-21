@@ -1,10 +1,12 @@
 """Принимает подписанные части загрузки и передаёт проверенный комплект в очередь PostgreSQL."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
+import json
 import os
 from tempfile import TemporaryFile
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from uuid import UUID, uuid4, uuid5
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -24,6 +26,24 @@ class UploadConflict(ValueError):
 
 class UploadNotFound(ValueError):
     """Скрывает чужую загрузку наравне с отсутствующей."""
+
+
+class UploadUnauthorized(ValueError):
+    """Сообщает об отсутствии обязательной пользовательской аутентификации."""
+
+
+class UploadForbidden(ValueError):
+    """Сообщает о недостаточных правах пользователя для операции загрузки."""
+
+
+@dataclass(frozen=True)
+class UploadActor:
+    """Передаёт подтверждённый контекст аутентификации и прав RBAC."""
+
+    username: str
+    is_authenticated: bool = False
+    can_write_documents: bool = False
+    can_read_requests: bool = False
 
 
 @dataclass(frozen=True)
@@ -124,18 +144,24 @@ class UploadQueue(_Parts):
         self.db = connection
         self.store = store
         self.cipher = AESGCM(key)
+        self.last_origins_created: bool = False
+        self.last_uploaded_by: str | None = None
 
     def _seal(self, data: bytes, context: str) -> bytes:
         """Привязывает зашифрованный фрагмент к загрузке и его назначению."""
         nonce = os.urandom(12)
         return nonce + self.cipher.encrypt(nonce, data, context.encode())
 
-    def _receipt(self, row: DictRow) -> Receipt:
+    def _receipt(self, row: DictRow, origin_ids: tuple[str, ...] | None = None) -> Receipt:
         """Возвращает неизменяемые идентификаторы и подтверждённые смещения."""
         manifest = self._manifest(row)
         processed = manifest.processing_state == "PROCESSED"
         result_id = row["result_id"] or row["pending_result"]
-        fallback = processed and (not manifest.compatible() if row["status"] == "uploading" else result_id is None)
+        obsolete = processed and not manifest.compatible()
+        if row["status"] == "uploading":
+            route = "metadata" if processed and not obsolete else "extraction"
+        else:
+            route = "metadata" if processed and result_id is not None else "extraction"
         return Receipt(
             upload_id=str(row["upload_id"]),
             receipt_id=str(row["receipt_id"]),
@@ -143,30 +169,250 @@ class UploadQueue(_Parts):
             status=row["status"],
             original_offset=row["original_offset"],
             artifact_offset=row["artifact_offset"],
-            route="metadata" if processed and not fallback else "extraction",
-            reason="obsolete_pipeline" if fallback else None,
+            route=route,
+            reason="obsolete_pipeline" if obsolete else None,
             document_id=str(row["document_id"]),
             revision_id=str(row["revision_id"]),
             result_id=str(result_id) if result_id else None,
+            origin_ids=origin_ids,
         )
 
-    def handle(self, owner: str, request: Request) -> Receipt:
+    def _origin_ids(self, cur: DictCursor, upload_id: str) -> tuple[str, ...] | None:
+        """Читает идентификаторы сохранённых оснований для конкретной загрузки."""
+        cur.execute(
+            """SELECT origin_id FROM document_registry.document_origins
+               WHERE upload_id=%s ORDER BY uploaded_at ASC, origin_id ASC""",
+            (upload_id,),
+        )
+        rows = cur.fetchall()
+        return tuple(str(item[0]) for item in rows) if rows else None
+
+    def _load_approved_requests(
+        self, cur: DictCursor, request_ids: tuple[int, ...]
+    ) -> dict[str, dict[str, Any]]:
+        """Проверяет существование и одобренный статус каждой заявки и снимает доверенный слепок."""
+        cur.execute(
+            """SELECT id, agent_name, document_name_ru, document_name_en,
+                      justification_ru, justification_en, status, version,
+                      approved_by, approved_at
+               FROM public.agent_requests
+               WHERE id = ANY(%s)
+               ORDER BY id""",
+            (list(request_ids),),
+        )
+        found = {int(item["id"]): item for item in cur.fetchall()}
+        snapshots: dict[str, dict[str, Any]] = {}
+        for req_id in request_ids:
+            record = found.get(req_id)
+            if record is None:
+                raise UploadConflict(f"Заявка #{req_id} не найдена.")
+            if record["status"] != "approved":
+                raise UploadConflict(f"Заявка #{req_id} не одобрена (текущий статус: {record['status']}).")
+            approved_at = record["approved_at"]
+            snapshots[str(req_id)] = {
+                "request_id": req_id,
+                "agent_name": str(record["agent_name"]),
+                "document_name_ru": str(record["document_name_ru"]),
+                "document_name_en": str(record["document_name_en"]),
+                "justification_ru": str(record["justification_ru"]),
+                "justification_en": str(record["justification_en"]),
+                "status": str(record["status"]),
+                "version": int(record["version"] if record["version"] is not None else 1),
+                "approved_by": record["approved_by"],
+                "approved_at": approved_at.isoformat() if isinstance(approved_at, datetime) else approved_at,
+            }
+        return snapshots
+
+    def _verify_request_snapshots(self, cur: DictCursor, row: DictRow) -> dict[str, dict[str, Any]]:
+        """Сверяет текущие версии и статусы привязанных заявок со снимком на момент begin."""
+        encrypted = row.get("request_snapshots")
+        if encrypted is None:
+            raise UploadConflict("Отсутствует снимок одобренных заявок для загрузки.")
+        aad = f"snapshots:{row['upload_id']}:{row['owner_hash']}"
+        snapshots = json.loads(self._open(encrypted, aad).decode("utf-8"))
+        request_ids = sorted(int(key) for key in snapshots)
+        cur.execute(
+            """SELECT id, status, version, approved_by
+               FROM public.agent_requests
+               WHERE id = ANY(%s)
+               ORDER BY id FOR SHARE""",
+            (request_ids,),
+        )
+        current = {int(item["id"]): item for item in cur.fetchall()}
+        for key, snap in snapshots.items():
+            req_id = int(key)
+            record = current.get(req_id)
+            if record is None:
+                raise UploadConflict(f"Заявка #{req_id} была удалена до завершения загрузки.")
+            current_version = int(record["version"] if record["version"] is not None else 1)
+            if (
+                record["status"] != "approved"
+                or current_version != int(snap["version"])
+                or record["approved_by"] != snap["approved_by"]
+            ):
+                raise UploadConflict(f"Статус или версия заявки #{req_id} изменились.")
+        return snapshots
+
+    def _authorize_actor(
+        self,
+        actor: UploadActor | None,
+        manifest: Manifest,
+        *,
+        stored_uploaded_by: str | None = None,
+        is_finish: bool = False,
+    ) -> None:
+        """Проверяет пользовательскую аутентификацию и права RBAC для begin и finish."""
+        if actor is None:
+            return
+        if actor.is_authenticated and not actor.can_write_documents:
+            raise UploadForbidden("Недостаточно прав для загрузки документов")
+        origin = manifest.origin
+        if origin is not None and origin.source_type == "agent_request":
+            if not actor.is_authenticated:
+                raise UploadUnauthorized("Для загрузки по заявке агента требуется авторизация пользователя")
+            if not actor.can_write_documents:
+                raise UploadForbidden("Недостаточно прав для загрузки документов")
+            if not actor.can_read_requests:
+                raise UploadForbidden("Недостаточно прав для привязки заявок агента")
+        if is_finish and not actor.is_authenticated and stored_uploaded_by:
+            if stored_uploaded_by != actor.username:
+                raise UploadUnauthorized("Для завершения загрузки требуется авторизация пользователя")
+
+    def _record_origins(
+        self,
+        cur: DictCursor,
+        upload_id: str,
+        revision_id: str,
+        manifest: Manifest,
+        uploaded_by: str,
+        snapshots: dict[str, dict[str, Any]] | None,
+    ) -> bool:
+        """Сохраняет зашифрованные основания загрузки и возвращает True при создании новых записей."""
+        origin = manifest.origin
+        if origin is None:
+            return False
+        created = False
+        if origin.source_type == "manual":
+            origin_id = str(uuid5(UUID(upload_id), "origin:manual"))
+            payload = {
+                "justification_ru": None,
+                "justification_en": None,
+                "manual_reason": origin.reason,
+                "manual_language": origin.reason_language,
+                "operator_comment": origin.operator_comment,
+                "document_name_ru": None,
+                "document_name_en": None,
+            }
+            has_justification = bool(origin.reason)
+            encrypted = self._seal(
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                f"origin:{origin_id}:{revision_id}:{upload_id}",
+            )
+            cur.execute(
+                """INSERT INTO document_registry.document_origins
+                   (origin_id, revision_id, upload_id, source_type, request_id, agent_name,
+                    has_justification, encrypted_payload, uploaded_by,
+                    request_version, request_status_snapshot, request_approved_by, request_approved_at)
+                   VALUES (%s,%s,%s,'manual',NULL,NULL,%s,%s,%s,NULL,NULL,NULL,NULL)
+                   ON CONFLICT (upload_id, source_type, request_id) DO NOTHING""",
+                (origin_id, revision_id, upload_id, has_justification, encrypted, uploaded_by),
+            )
+            return cur.rowcount > 0
+
+        assert snapshots is not None
+        for req_id in origin.request_ids:
+            snap = snapshots[str(req_id)]
+            origin_id = str(uuid5(UUID(upload_id), f"origin:agent_request:{req_id}"))
+            payload = {
+                "justification_ru": snap["justification_ru"],
+                "justification_en": snap["justification_en"],
+                "manual_reason": None,
+                "manual_language": None,
+                "operator_comment": origin.operator_comment,
+                "document_name_ru": snap["document_name_ru"],
+                "document_name_en": snap["document_name_en"],
+            }
+            has_justification = bool(
+                (snap["justification_ru"] or "").strip() or (snap["justification_en"] or "").strip()
+            )
+            encrypted = self._seal(
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                f"origin:{origin_id}:{revision_id}:{upload_id}",
+            )
+            approved_at = (
+                datetime.fromisoformat(snap["approved_at"])
+                if isinstance(snap.get("approved_at"), str)
+                else snap.get("approved_at")
+            )
+            cur.execute(
+                """INSERT INTO document_registry.document_origins
+                   (origin_id, revision_id, upload_id, source_type, request_id, agent_name,
+                    has_justification, encrypted_payload, uploaded_by,
+                    request_version, request_status_snapshot, request_approved_by, request_approved_at)
+                   VALUES (%s,%s,%s,'agent_request',%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT (upload_id, source_type, request_id) DO NOTHING""",
+                (
+                    origin_id,
+                    revision_id,
+                    upload_id,
+                    req_id,
+                    snap["agent_name"],
+                    has_justification,
+                    encrypted,
+                    uploaded_by,
+                    snap["version"],
+                    snap["status"],
+                    snap["approved_by"],
+                    approved_at,
+                ),
+            )
+            if cur.rowcount > 0:
+                created = True
+        return created
+
+    def handle(
+        self,
+        owner: str,
+        request: Request,
+        *,
+        uploaded_by: str | None = None,
+        actor: UploadActor | None = None,
+    ) -> Receipt:
         """Сериализует вызовы одной загрузки и подтверждает их после фиксации транзакции."""
         if not owner.strip():
             raise ValueError("Не указан владелец загрузки")
+        self.last_origins_created = False
+        self.last_uploaded_by = None
         identifier = str(UUID(request.upload_id))
         owner_hash = sha256(owner.encode()).hexdigest()
+        effective_user = (actor.username if actor is not None else (uploaded_by or owner)).strip()
         with self.db, self.db.cursor(cursor_factory=DictCursor) as cur:
             cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 2))", (identifier,))
             cur.execute("SELECT * FROM document_registry.uploads WHERE upload_id=%s FOR UPDATE", (identifier,))
             row = cur.fetchone()
             if row is None and request.operation == "begin" and request.manifest is not None:
                 manifest = request.manifest
+                self._authorize_actor(actor, manifest, is_finish=False)
+                if manifest.document_id is not None:
+                    cur.execute(
+                        "SELECT 1 FROM document_registry.uploads WHERE document_id=%s LIMIT 1",
+                        (str(UUID(manifest.document_id)),),
+                    )
+                    if cur.fetchone() is not None:
+                        raise UploadConflict("Этот идентификатор документа уже занят")
+                encrypted_snapshots = None
+                if manifest.origin is not None and manifest.origin.source_type == "agent_request":
+                    snapshots = self._load_approved_requests(cur, manifest.origin.request_ids)
+                    encrypted_snapshots = self._seal(
+                        json.dumps(snapshots, ensure_ascii=False).encode("utf-8"),
+                        f"snapshots:{identifier}:{owner_hash}",
+                    )
                 encrypted = self._seal(manifest.model_dump_json().encode(), f"upload:{identifier}:{owner_hash}")
                 cur.execute(
                     """INSERT INTO document_registry.uploads
-                       (upload_id,receipt_id,owner_hash,encrypted_manifest,document_id,revision_id)
-                       VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
+                       (upload_id,receipt_id,owner_hash,encrypted_manifest,document_id,revision_id,
+                        uploaded_by,request_snapshots)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (upload_id) DO NOTHING RETURNING *""",
                     (
                         identifier,
                         str(uuid4()),
@@ -174,6 +420,8 @@ class UploadQueue(_Parts):
                         encrypted,
                         manifest.document_id or str(uuid4()),
                         str(uuid4()),
+                        effective_user,
+                        encrypted_snapshots,
                     ),
                 )
                 row = cur.fetchone()
@@ -186,10 +434,19 @@ class UploadQueue(_Parts):
                 raise UploadConflict("Параметры загрузки изменились")
             if request.operation == "chunk":
                 self._append(cur, row, stored, request)
-            elif request.operation == "finish" and row["status"] == "uploading":
-                self._finish(cur, row, stored)
+            elif request.operation == "finish":
+                self._authorize_actor(
+                    actor,
+                    stored,
+                    stored_uploaded_by=row.get("uploaded_by"),
+                    is_finish=True,
+                )
+                self.last_uploaded_by = (row.get("uploaded_by") or effective_user).strip()
+                if row["status"] == "uploading":
+                    self.last_origins_created = self._finish(cur, row, stored, self.last_uploaded_by)
             cur.execute("SELECT * FROM document_registry.uploads WHERE upload_id=%s", (identifier,))
-            return self._receipt(cur.fetchone())
+            final_row = cur.fetchone()
+            return self._receipt(final_row, self._origin_ids(cur, identifier))
 
     def _append(self, cur: DictCursor, row: DictRow, manifest: Manifest, request: Request) -> None:
         """Принимает только следующую часть либо её точный повтор, включая повтор после завершения."""
@@ -229,17 +486,62 @@ class UploadQueue(_Parts):
             (len(data) if kind == "original" else 0, len(data) if kind == "artifact" else 0, identifier),
         )
 
-    def _finish(self, cur: DictCursor, row: DictRow, manifest: Manifest) -> None:
-        """Проверяет обе части и атомарно ставит задачу в очередь с очисткой временных данных."""
+    def _finish(self, cur: DictCursor, row: DictRow, manifest: Manifest, actor: str) -> bool:
+        """Проверяет обе части, дедуплицирует содержимое, пишет основания и ставит задачу в очередь."""
         identifier, revision = str(row["upload_id"]), str(row["revision_id"])
+        row_doc = str(row["document_id"])
         if row["original_offset"] != manifest.original_size or row["artifact_offset"] != (manifest.artifact_size or 0):
             raise UploadConflict("Загрузка ещё не завершена")
+        snapshots = None
+        if manifest.origin is not None and manifest.origin.source_type == "agent_request":
+            snapshots = self._verify_request_snapshots(cur, row)
         document = Document(
-            document_id=str(row["document_id"]),
+            document_id=row_doc,
             filename=manifest.filename,
             actual_format=manifest.actual_format,
             original_sha256=manifest.original_sha256,
         )
+        uploaded_by = (row.get("uploaded_by") or actor).strip()
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 3))", (manifest.original_sha256,))
+        # Проверяем, не завершила ли именно эта загрузка store.register() до предыдущего сбоя коммита.
+        cur.execute(
+            """SELECT r.document_id, a.sha256
+               FROM document_registry.revisions r
+               JOIN document_registry.artifacts a USING (revision_id)
+               WHERE r.revision_id=%s AND a.kind='original'""",
+            (revision,),
+        )
+        own_reg = cur.fetchone()
+        already_own = (
+            own_reg is not None
+            and str(own_reg["document_id"]) == row_doc
+            and own_reg["sha256"] == manifest.original_sha256
+        )
+        if already_own:
+            cur.execute(
+                "SELECT 1 FROM document_registry.uploads WHERE document_id=%s AND upload_id<>%s LIMIT 1",
+                (row_doc, identifier),
+            )
+            if cur.fetchone() is not None:
+                already_own = False
+        existing = None
+        if not already_own:
+            if manifest.document_id is not None:
+                cur.execute(
+                    "SELECT 1 FROM document_registry.documents WHERE document_id=%s LIMIT 1",
+                    (str(UUID(manifest.document_id)),),
+                )
+                if cur.fetchone() is not None:
+                    raise UploadConflict("Этот идентификатор документа уже занят")
+            cur.execute(
+                """SELECT r.document_id, r.revision_id
+                   FROM document_registry.artifacts a
+                   JOIN document_registry.revisions r USING (revision_id)
+                   WHERE a.kind='original' AND a.sha256=%s
+                   ORDER BY r.created_at ASC, r.revision_id ASC LIMIT 1""",
+                (manifest.original_sha256,),
+            )
+            existing = cur.fetchone()
         result_id = None
         with TemporaryFile() as original, TemporaryFile() as artifact:
             self._assemble(identifier, "original", original, manifest.original_size, manifest.original_sha256)
@@ -247,12 +549,71 @@ class UploadQueue(_Parts):
                 self._assemble(identifier, "artifact", artifact, manifest.artifact_size, manifest.artifact_sha256)
                 self.store.validate(document, original, artifact, manifest.quality_report, obsolete=True)
                 original.seek(0)
+            if existing is not None:
+                target_doc = str(existing["document_id"])
+                target_rev = str(existing["revision_id"])
+                cur.execute(
+                    """SELECT result_id FROM document_registry.processing_results
+                       WHERE revision_id=%s AND successful ORDER BY ordinal DESC LIMIT 1""",
+                    (target_rev,),
+                )
+                done_row = cur.fetchone()
+                if done_row is not None:
+                    cur.execute(
+                        """UPDATE document_registry.uploads
+                           SET document_id=%s, revision_id=%s, status='completed',
+                               queued_at=clock_timestamp(), result_id=%s, pending_result=NULL
+                           WHERE upload_id=%s""",
+                        (target_doc, target_rev, str(done_row["result_id"]), identifier),
+                    )
+                    clear_all = True
+                else:
+                    cur.execute(
+                        """SELECT 1 FROM document_registry.uploads
+                           WHERE revision_id=%s AND upload_id<>%s AND status IN ('queued', 'running') LIMIT 1""",
+                        (target_rev, identifier),
+                    )
+                    has_active = cur.fetchone() is not None
+                    if has_active:
+                        cur.execute(
+                            """UPDATE document_registry.uploads
+                               SET document_id=%s, revision_id=%s, status='completed',
+                                   queued_at=clock_timestamp(), pending_result=NULL
+                               WHERE upload_id=%s""",
+                            (target_doc, target_rev, identifier),
+                        )
+                        clear_all = True
+                    else:
+                        # Клиентский артефакт PROCESSED совместим с materialize() только при совпадении document_id.
+                        same_doc = (
+                            manifest.document_id is not None
+                            and target_doc == str(UUID(manifest.document_id))
+                        )
+                        if manifest.processing_state == "PROCESSED" and manifest.compatible() and same_doc:
+                            result_id = str(uuid5(UUID(target_rev), "result"))
+                        cur.execute(
+                            """UPDATE document_registry.uploads
+                               SET document_id=%s, revision_id=%s, status='queued',
+                                   queued_at=clock_timestamp(), pending_result=%s
+                               WHERE upload_id=%s""",
+                            (target_doc, target_rev, result_id, identifier),
+                        )
+                        clear_all = result_id is None
+                created = self._record_origins(cur, identifier, target_rev, manifest, uploaded_by, snapshots)
+                cur.execute(
+                    """UPDATE document_registry.upload_chunks SET encrypted_data=NULL
+                       WHERE upload_id=%s AND (kind='original' OR %s)""",
+                    (identifier, clear_all),
+                )
+                return created
+
             try:
-                self.store.register(document, revision, original, new_document=True)
+                self.store.register(document, revision, original, new_document=not already_own)
             except DocumentConflict as error:
                 raise UploadConflict(str(error)) from error
             if manifest.processing_state == "PROCESSED" and manifest.compatible():
                 result_id = str(uuid5(UUID(revision), "result"))
+        created = self._record_origins(cur, identifier, revision, manifest, uploaded_by, snapshots)
         cur.execute(
             """UPDATE document_registry.uploads SET status='queued', queued_at=clock_timestamp(), pending_result=%s
                WHERE upload_id=%s""",
@@ -263,6 +624,7 @@ class UploadQueue(_Parts):
                     WHERE upload_id=%s AND (kind='original' OR %s)""",
             (identifier, result_id is None),
         )
+        return created
 
     def claim(self, *, lease_seconds: int = 300) -> Claim | None:
         """Передаёт одну задачу обработчику, включая повтор после истечения аренды."""
@@ -283,7 +645,7 @@ class UploadQueue(_Parts):
                 (token, lease_seconds),
             )
             row = cur.fetchone()
-            return Claim(self._receipt(row), token) if row else None
+            return Claim(self._receipt(row, self._origin_ids(cur, str(row["upload_id"]))), token) if row else None
 
     def complete(self, claim: Claim, *, success: bool) -> Receipt:
         """Фиксирует завершение только по действующей аренде конкретной задачи."""
@@ -297,4 +659,4 @@ class UploadQueue(_Parts):
             row = cur.fetchone()
             if not row:
                 raise UploadConflict("Аренда задания недействительна")
-            return self._receipt(row)
+            return self._receipt(row, self._origin_ids(cur, str(row["upload_id"])))

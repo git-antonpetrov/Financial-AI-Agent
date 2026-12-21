@@ -37,10 +37,34 @@ class UploadResponse(BaseModel):
     action: str | None = Field(default=None, description="Действие над документом")
 
 
+class LinkedRevisionResponse(BaseModel):
+    """Описывает привязку заявки агента к загруженной редакции документа."""
+
+    document_id: str
+    origin_id: str
+    revision_id: str
+    upload_id: str
+    uploaded_by: str
+    uploaded_at: datetime
+
+
+class AgentRequestActionResult(BaseModel):
+    """Содержит итог обработки одной заявки в пакетной операции."""
+
+    request_id: int
+    status: str
+    changed: bool
+    version: int | None = None
+    error: str | None = None
+
+
 class BatchActionResponse(BaseModel):
     """Схема ответа при пакетном изменении статуса заявок RAG."""
 
-    status: str = Field(default="ok", description="Статус выполнения операции")
+    status: str = Field(default="ok", description="Статус выполнения операции: ok, partial или error")
+    results: list[AgentRequestActionResult] = Field(
+        default_factory=list, description="Детальный результат по каждой переданной заявке"
+    )
 
 
 class AgentRequestResponse(BaseModel):
@@ -54,6 +78,12 @@ class AgentRequestResponse(BaseModel):
     justification_en: str
     status: str
     created_at: datetime
+    version: int = 1
+    approved_by: str | None = None
+    approved_at: datetime | None = None
+    rejected_by: str | None = None
+    rejected_at: datetime | None = None
+    linked_revisions: list[LinkedRevisionResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -61,7 +91,7 @@ class AgentRequestResponse(BaseModel):
 class AgentRequestBatchAction(BaseModel):
     """Схема пакетного действия над заявками RAG."""
 
-    request_ids: list[int] = Field(..., min_length=1, description="Список идентификаторов заявок")
+    request_ids: list[int] = Field(..., min_length=1, max_length=100, description="Список идентификаторов заявок")
 
 
 class CertificateRevokeRequest(BaseModel):

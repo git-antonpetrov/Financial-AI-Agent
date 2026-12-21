@@ -9,14 +9,18 @@ from urllib.parse import urlsplit
 import requests
 
 from src.admin.document_processing.contracts.upload import (
+    ORIGIN_CAPABILITY_HEADER,
+    ORIGIN_CAPABILITY_VERSION,
     SIGNATURE_PREFIX,
     UPLOAD_PATH,
     Envelope,
     Manifest,
     Receipt,
     Request,
+    UploadOrigin,
 )
 
+from .provenance import requires_origin_capability
 from .recovery import _Pending
 
 if TYPE_CHECKING:
@@ -45,10 +49,11 @@ class UploadTransport:
         self.headers = headers
         self.signer = signer
         self._server_key: str | None = None
+        self._origins_version: str | None = None
         self.pending_dir: Path | None = None
 
     def _key(self) -> str:
-        """Получает ключ через доверенный маршрут отдельно от подписанного сообщения."""
+        """Получает ключ и заголовок возможностей через доверенный маршрут."""
         if not self._server_key:
             response = self.session.get(
                 self.origin + "/api/auth/public-key", headers=self.headers, timeout=(5, 10), allow_redirects=False
@@ -56,6 +61,10 @@ class UploadTransport:
             response.raise_for_status()
             if response.status_code != 200:
                 raise ValueError("Не удалось получить ключ сервера.")
+            headers = getattr(response, "headers", None)
+            if headers is not None and hasattr(headers, "get"):
+                version = headers.get(ORIGIN_CAPABILITY_HEADER)
+                self._origins_version = version.strip() if isinstance(version, str) else None
             keys = response.json()
             key = keys.get("public_key") or keys.get("certificate")
             if not isinstance(key, str) or not key.strip():
@@ -63,9 +72,26 @@ class UploadTransport:
             self._server_key = key
         return self._server_key
 
+    def supports_origins(self) -> bool:
+        """Проверяет, объявил ли сервер поддержку сохранения оснований загрузки."""
+        self._key()
+        return self._origins_version == ORIGIN_CAPABILITY_VERSION
+
+    def ensure_origin_supported(self, origin: UploadOrigin | None) -> None:
+        """Проверяет поддержку сохранения оснований сервером до отправки документа."""
+        if not requires_origin_capability(origin):
+            return
+        if not self.supports_origins():
+            raise ValueError(
+                "Сервер не поддерживает сохранение основания загрузки. Обнови сервер до отправки."
+            )
+
     def _send(self, manifest: Manifest | _Pending, request: Request) -> Receipt:
         """Проверяет подпись ответа и привязку к текущему запросу до чтения смещений."""
-        body = request.model_dump_json().encode()
+        if request.manifest is not None and request.manifest.origin is None:
+            body = request.model_dump_json(exclude={"manifest": {"origin"}}).encode()
+        else:
+            body = request.model_dump_json().encode()
         auth = self.signer.create_rag_request_headers(SIGNATURE_PREFIX + body)
         response = self.session.post(
             self.origin + UPLOAD_PATH,
@@ -86,7 +112,11 @@ class UploadTransport:
             or abs(time.time() - signed.timestamp) > 300
             or receipt.upload_id != manifest.upload_id
             or receipt.manifest_sha256 != manifest.digest()
-            or (manifest.document_id is not None and receipt.document_id != manifest.document_id)
+            or (
+                manifest.document_id is not None
+                and receipt.status == "uploading"
+                and receipt.document_id != manifest.document_id
+            )
             or not self.signer.verify_server_receipt(
                 signed.model_dump(mode="json"), envelope.signature, trusted_server_cert_or_pubkey=self._key()
             )

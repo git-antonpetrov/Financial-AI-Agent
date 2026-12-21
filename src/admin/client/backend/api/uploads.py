@@ -11,10 +11,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from src.admin.document_processing.contracts.upload import UploadOrigin
+
 from ..documents import temporary_files
 from ..documents.client import create_upload_client
 from ..documents.jobs import DocumentJobs, QueueFull
 from ..documents.progress import progress_events
+from ..documents.provenance import build_upload_origin, origin_digest
 from ..documents.queue.state import DocumentJob
 from ..documents.upload import UploadClient
 from ..remote.errors import SessionExpiredError
@@ -41,18 +44,47 @@ async def _stream(request: Request, jobs: DocumentJobs, job_id: str, job: Docume
         yield chunk
 
 
-def _validate(form: FormData) -> UploadFile:
+def _validate(form: FormData) -> tuple[UploadFile, UploadOrigin]:
+    """Проверяет файл, совместимые поля формы и структурированное основание загрузки."""
     file = form.get("file")
-    if not isinstance(file, UploadFile) or "agent_name" not in form or len(form.get("reason", "")) > 500:
+    if not isinstance(file, UploadFile):
         raise HTTPException(422, "Invalid upload form")
-    if form["agent_name"] not in {"main", "bank", "invest", "digital"}:
-        raise HTTPException(400, "Invalid agent")
+    if "agent_name" in form:
+        if form["agent_name"] not in {"main", "bank", "invest", "digital"}:
+            raise HTTPException(400, "Invalid agent")
+    elif "source_type" not in form:
+        raise HTTPException(422, "Invalid upload form")
     if form.get("new_upload", "false") not in ("true", "false"):
         raise HTTPException(422, "Invalid new_upload")
-    return file
+    raw_source_type = form.get("source_type", "manual")
+    raw_reason = form.get("reason")
+    raw_language = form.get("reason_language")
+    raw_comment = form.get("operator_comment")
+    raw_request_ids = form.getlist("request_ids") if "request_ids" in form else None
+    if not isinstance(raw_source_type, str):
+        raise HTTPException(422, "Invalid source_type")
+    if raw_reason is not None and not isinstance(raw_reason, str):
+        raise HTTPException(422, "Invalid reason")
+    if raw_language is not None and not isinstance(raw_language, str):
+        raise HTTPException(422, "Invalid reason_language")
+    if raw_comment is not None and not isinstance(raw_comment, str):
+        raise HTTPException(422, "Invalid operator_comment")
+    try:
+        origin = build_upload_origin(
+            source_type=raw_source_type,
+            request_ids=raw_request_ids,
+            reason=raw_reason,
+            reason_language=raw_language,
+            operator_comment=raw_comment,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return file, origin
 
 
-def _retry(job: DocumentJob, jobs: DocumentJobs, form: FormData) -> None:
+def _retry(job: DocumentJob, jobs: DocumentJobs, form: FormData, origin: UploadOrigin) -> None:
+    """Фиксирует основание и проверяет неизменность файла и основания при повторе."""
+    job.origin = origin
     job.new_upload = form.get("new_upload") == "true"
     retry_id = form.get("retry_id")
     if not retry_id:
@@ -69,6 +101,8 @@ def _retry(job: DocumentJob, jobs: DocumentJobs, form: FormData) -> None:
             raise HTTPException(409, "Check existing revision")
         if (job.digest, job.filename) != (previous.digest, previous.filename):
             raise HTTPException(409, "Select the original file")
+        if origin_digest(job.origin) != origin_digest(previous.origin):
+            raise HTTPException(409, "Origin changed for retry")
         job.retry_id = previous.retry_id or (job.retry_id if previous.transmitted else None)
 
 
@@ -87,11 +121,11 @@ async def process_document(request: Request) -> dict[str, str | None]:
             raise HTTPException(401, "Session changed")
         job = jobs.reserve(job_id)
         parser = MultiPartParser(
-            request.headers, _stream(request, jobs, job_id, job), max_files=1, max_fields=8, max_part_size=8192
+            request.headers, _stream(request, jobs, job_id, job), max_files=1, max_fields=16, max_part_size=8192
         )
         form = await parser.parse()
         try:
-            file = _validate(form)
+            file, origin = _validate(form)
             if request.state.session_id != monitor.snapshot()["session_id"]:
                 raise HTTPException(401, "Session changed")
             url, token = request.app.state.remote_client.upload_credentials()
@@ -104,7 +138,7 @@ async def process_document(request: Request) -> dict[str, str | None]:
             path = await temporary_files.save(file, job_id)
             job.digest = await run_in_threadpool(_digest, path)
             job.filename = path.name
-            _retry(job, jobs, form)
+            _retry(job, jobs, form, origin)
         finally:
             await form.close()
         if await request.is_disconnected():

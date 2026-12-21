@@ -7,6 +7,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from time import monotonic
 
+from src.admin.document_processing.contracts.upload import UploadOrigin
+
 
 @dataclass(eq=False)
 class DocumentJob:
@@ -23,6 +25,7 @@ class DocumentJob:
     filename: str = ""
     retry_id: str | None = None
     new_upload: bool = False
+    origin: UploadOrigin | None = None
     finished_at: float | None = None
 
     @property

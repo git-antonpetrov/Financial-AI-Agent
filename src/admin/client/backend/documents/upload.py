@@ -8,8 +8,16 @@ from typing import BinaryIO
 import requests
 
 from src.admin.document_processing import read_artifact, source_sha256
-from src.admin.document_processing.contracts.upload import CHUNK_SIZE, PIPELINE_VERSION, Manifest, Receipt, Request
+from src.admin.document_processing.contracts.upload import (
+    CHUNK_SIZE,
+    PIPELINE_VERSION,
+    Manifest,
+    Receipt,
+    Request,
+    UploadOrigin,
+)
 
+from .provenance import origin_digest, requires_origin_capability
 from .recovery import _Pending, reserve_marker
 from .transport import UploadTransport
 
@@ -53,6 +61,10 @@ class UploadClient(UploadTransport):
         on_receipt: Callable[[], None] | None,
     ) -> Receipt:
         """Сначала узнаёт состояние предыдущей операции, затем досылает недостающие части."""
+        self.ensure_origin_supported(manifest.origin)
+        if manifest.origin is not None and not requires_origin_capability(manifest.origin):
+            if not self.supports_origins():
+                manifest = manifest.model_copy(update={"origin": None})
         certificate = self.signer.get_certificate_pem() if self.pending_dir else ""
         with reserve_marker(self.pending_dir, self.origin, certificate, manifest, retry_id, new_upload) as record:
             return self._resume(manifest, original, artifact, *record, on_receipt)
@@ -85,7 +97,7 @@ class UploadClient(UploadTransport):
                     if on_receipt:
                         on_receipt()
                     return self._finish(pending, marker)
-            if manifest.digest() != pending.digest():
+            if manifest.digest() != pending.digest() or origin_digest(manifest.origin) != pending.origin_checksum:
                 raise ValueError("Для продолжения нужен исходный комплект файлов.")
         elif marker:
             _Pending(
@@ -94,6 +106,7 @@ class UploadClient(UploadTransport):
                 manifest.original_size,
                 manifest.artifact_size,
                 manifest.digest(),
+                origin_digest(manifest.origin),
             ).save(marker)
         self.active_upload_id = manifest.upload_id
         if receipt is None:
@@ -144,6 +157,7 @@ class UploadClient(UploadTransport):
         retry_id: str | None = None,
         new_upload: bool = False,
         on_receipt: Callable[[], None] | None = None,
+        origin: UploadOrigin | None = None,
     ) -> Receipt:
         """Связывает манифест с открытыми файлами и проверяет артефакт перед первым запросом."""
         self.active_upload_id = None
@@ -153,6 +167,7 @@ class UploadClient(UploadTransport):
                 upload_id=upload_id,
                 filename=original.name,
                 actual_format=actual_format,
+                origin=origin,
             )
             if artifact is None:
                 if pipeline_version is not None:

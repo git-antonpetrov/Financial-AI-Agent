@@ -8,13 +8,16 @@ import time
 from typing import Any
 
 from cryptography.hazmat.primitives import hashes
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from cryptography.x509.oid import NameOID
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 import psycopg2
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from src.admin.document_processing.contracts.upload import (
     MAX_BODY,
+    ORIGIN_CAPABILITY_HEADER,
+    ORIGIN_CAPABILITY_VERSION,
     SIGNATURE_PREFIX,
     UPLOAD_PATH,
     Envelope,
@@ -26,9 +29,12 @@ from src.admin.document_processing.contracts.upload import (
 from src.admin.servers.app.db import database
 from src.admin.servers.app.routers.device_renewal import get_rag_workstation_issuer
 from src.admin.servers.app.security import (
+    CurrentUser,
+    Permission,
     ReplayStoreUnavailable,
     config,
     compute_rag_canonical_digest,
+    get_current_admin,
     rag_client_fingerprint,
     record_admin_nonce_if_new,
     resolve_encryption_key,
@@ -38,11 +44,19 @@ from src.admin.servers.app.security import (
     verify_digital_signature,
     verify_mtls_client_identity,
 )
+from src.admin.servers.shared.db import audit
 from src.common.logging import log_error, log_warning
 from src.common.security.crl import parse_serial_number
 from src.admin.servers.shared.documents.registry import Registry
 from src.admin.servers.shared.documents.store import DocumentStore
-from src.admin.servers.shared.documents.uploads import UploadConflict, UploadNotFound, UploadQueue
+from src.admin.servers.shared.documents.uploads import (
+    UploadActor,
+    UploadConflict,
+    UploadForbidden,
+    UploadNotFound,
+    UploadQueue,
+    UploadUnauthorized,
+)
 
 UPLOAD_BUCKET = "document-registry"
 router = APIRouter(tags=["Загрузка документов"])
@@ -214,10 +228,22 @@ def open_registry_store(db) -> DocumentStore:
     return DocumentStore(Registry(db, resolve_encryption_key()), client, UPLOAD_BUCKET, sse)
 
 
-def dispatch(owner: str, request: UploadRequest) -> Receipt:
+def dispatch(
+    owner: str,
+    request: UploadRequest,
+    *,
+    uploaded_by: str | None = None,
+    actor: UploadActor | None = None,
+    meta: dict[str, Any] | None = None,
+) -> Receipt:
     """Изолирует транзакции загрузки и постоянного реестра на время одной операции."""
     with registry_connection() as db, registry_connection() as registry_db:
-        return UploadQueue(db, resolve_encryption_key(), open_registry_store(registry_db)).handle(owner, request)
+        queue = UploadQueue(db, resolve_encryption_key(), open_registry_store(registry_db))
+        receipt = queue.handle(owner, request, uploaded_by=uploaded_by, actor=actor)
+        if meta is not None:
+            meta["origins_created"] = queue.last_origins_created
+            meta["uploaded_by"] = queue.last_uploaded_by
+        return receipt
 
 
 async def _body(request: Request) -> bytes:
@@ -230,7 +256,76 @@ async def _body(request: Request) -> bytes:
     return bytes(body)
 
 
-def _submit(request: Request, identity: dict, timestamp: int, nonce: str, signature: str, body: bytes) -> Envelope:
+def _extract_bearer_token(request: Request) -> str | None:
+    """Извлекает Bearer-токен из заголовка Authorization, если он передан."""
+    raw = (request.headers.get("authorization") or "").strip()
+    if not raw:
+        return None
+    scheme, _, token = raw.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Некорректный заголовок Authorization",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return token.strip()
+
+
+def _cert_actor(leaf_cert: Any) -> str:
+    """Возвращает CN клиентского сертификата для legacy-загрузок без JWT."""
+    cns = [attr.value for attr in leaf_cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
+    return str(cns[0]).strip() if cns and str(cns[0]).strip() else leaf_cert.subject.rfc4514_string()
+
+
+async def _resolve_upload_user(request: Request) -> CurrentUser | None:
+    """Проверяет переданный JWT-токен и базовое право записи документов."""
+    token = _extract_bearer_token(request)
+    if token is None:
+        return None
+    user = await get_current_admin(token)
+    if not user.has_permission(Permission.DOCUMENTS_WRITE):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Недостаточно прав для загрузки документов",
+        )
+    return user
+
+
+async def _audit_finish_origins(
+    actor: str,
+    receipt: Receipt,
+) -> None:
+    """Записывает в журнал аудита факт фиксации оснований только с идентификаторами."""
+    if not receipt.origin_ids:
+        return
+    try:
+        async with database.async_session() as db:
+            await audit.log_audit_event(
+                db,
+                actor=actor,
+                action="DOCUMENT_UPLOAD_ORIGINS_RECORDED",
+                status="SUCCESS",
+                resource=f"revision:{receipt.revision_id}",
+                details={
+                    "upload_id": receipt.upload_id,
+                    "revision_id": receipt.revision_id,
+                    "document_id": receipt.document_id,
+                    "origin_ids": list(receipt.origin_ids),
+                },
+            )
+    except Exception as exc:
+        log_warning("Audit", f"Не удалось записать аудит оснований загрузки: {exc}")
+
+
+def _submit(
+    request: Request,
+    identity: dict,
+    timestamp: int,
+    nonce: str,
+    signature: str,
+    body: bytes,
+    current_user: CurrentUser | None,
+) -> tuple[Envelope, str, UploadRequest, bool]:
     """Проверяет полномочия и подпись до декодирования частей и обращения к очереди."""
     if abs(time.time() - timestamp) > _TIMESTAMP_WINDOW_SECONDS:
         raise HTTPException(401, "Истекло время действия подписи.")
@@ -260,8 +355,45 @@ def _submit(request: Request, identity: dict, timestamp: int, nonce: str, signat
         raise HTTPException(
             422, "Проверь upload_id, processing_state, размеры, SHA-256 и состав результата PROCESSED."
         ) from None
+    origin = operation.manifest.origin if operation.manifest is not None else None
+    if origin is not None and origin.source_type == "agent_request":
+        if current_user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Для загрузки по заявке агента требуется авторизация пользователя",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not current_user.has_permission(Permission.REQUESTS_READ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Недостаточно прав для привязки заявок агента",
+            )
+    if current_user is not None:
+        actor = UploadActor(
+            username=current_user.username,
+            is_authenticated=True,
+            can_write_documents=current_user.has_permission(Permission.DOCUMENTS_WRITE),
+            can_read_requests=current_user.has_permission(Permission.REQUESTS_READ),
+        )
+    else:
+        actor = UploadActor(username=_cert_actor(leaf), is_authenticated=False)
+    meta: dict[str, Any] = {}
     try:
-        receipt = dispatch(leaf.fingerprint(hashes.SHA256()).hex(), operation)
+        receipt = dispatch(
+            leaf.fingerprint(hashes.SHA256()).hex(),
+            operation,
+            uploaded_by=actor.username,
+            actor=actor,
+            meta=meta,
+        )
+    except UploadUnauthorized as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
+    except UploadForbidden as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
     except UploadNotFound:
         raise HTTPException(404, "Загрузка не найдена.") from None
     except UploadConflict as exc:
@@ -275,21 +407,33 @@ def _submit(request: Request, identity: dict, timestamp: int, nonce: str, signat
     )
     server_signature, fingerprint = _sign_receipt_strict(signed.model_dump(mode="json"))
     cert = settings.SERVER_CERT or ""
-    return Envelope(
+    envelope = Envelope(
         receipt=signed,
         signature=server_signature,
         server_key_fingerprint=fingerprint,
         server_cert=cert if cert.strip().startswith("-----BEGIN CERTIFICATE-----") else None,
     )
+    audit_actor = meta.get("uploaded_by") or actor.username
+    origins_created = bool(meta.get("origins_created", True))
+    return envelope, audit_actor, operation, origins_created
 
 
 @router.post(UPLOAD_PATH)
 async def upload_document(
     request: Request,
+    response: Response,
     x_signature: str = Header(min_length=1, max_length=8192),
     x_nonce: str = Header(pattern=r"^[a-zA-Z0-9._:-]{1,256}$"),
     x_timestamp: int = Header(gt=0, le=9999999999),
     identity: dict = Depends(verify_mtls_client_identity),
 ) -> Envelope:
     """Принимает одну подписанную операцию и подтверждает зафиксированное состояние."""
-    return await run_in_threadpool(_submit, request, identity, x_timestamp, x_nonce, x_signature, await _body(request))
+    response.headers[ORIGIN_CAPABILITY_HEADER] = ORIGIN_CAPABILITY_VERSION
+    current_user = await _resolve_upload_user(request)
+    body = await _body(request)
+    envelope, audit_actor, operation, origins_created = await run_in_threadpool(
+        _submit, request, identity, x_timestamp, x_nonce, x_signature, body, current_user
+    )
+    if operation.operation == "finish" and origins_created and envelope.receipt.receipt.origin_ids:
+        await _audit_finish_origins(audit_actor, envelope.receipt.receipt)
+    return envelope

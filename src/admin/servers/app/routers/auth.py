@@ -8,9 +8,11 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, Form, Header, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, Form, Header, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.admin.document_processing.contracts.upload import ORIGIN_CAPABILITY_HEADER, ORIGIN_CAPABILITY_VERSION
 
 from src.admin.servers.app.db import crud, schemas
 from src.admin.servers.shared.db import audit
@@ -59,8 +61,9 @@ def _get_redis_client() -> Any | None:
 
 
 @router.get("/api/auth/public-key")
-async def get_server_public_key():
+async def get_server_public_key(response: Response):
     """Возвращает публичный ключ и сертификат сервера для проверки подписей квитанций."""
+    response.headers[ORIGIN_CAPABILITY_HEADER] = ORIGIN_CAPABILITY_VERSION
     return {
         "algorithm": settings.ALGORITHM,
         "public_key": settings.PUBLIC_KEY,

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows.Automation;
 using System.Windows.Input;
 
@@ -22,6 +23,8 @@ public sealed partial class MainWindow
         int offset = 0;
         bool events = false, registry = false;
         string status = "", query = "";
+        string regSourceType = "", regAgentName = "", regRequestId = "", regHasJustification = "",
+            regUploadedBy = "", regUploadedFrom = "", regUploadedTo = "";
         int session = SessionId;
         var notice = LabelText("");
         var rows = new Border();
@@ -37,7 +40,69 @@ public sealed partial class MainWindow
             "These events confirm queue acceptance. Check the catalog for final status. Repealed documents are excluded from search."), 13, "Muted");
         var states = new Border();
         var form = Stack(LabelText(criteria, 13, "Muted"), DashboardRow(search, find), states);
+
+        var sourceBox = new ComboBox { Width = 180 };
+        sourceBox.Items.Add(new ComboBoxItem { Content = T("Все источники", "All sources"), Tag = "" });
+        sourceBox.Items.Add(new ComboBoxItem { Content = T("Ручная загрузка", "Manual upload"), Tag = "manual" });
+        sourceBox.Items.Add(new ComboBoxItem { Content = T("Заявка агента", "Agent request"), Tag = "agent_request" });
+        sourceBox.Items.Add(new ComboBoxItem { Content = T("Неизвестно", "Unknown"), Tag = "unknown" });
+        sourceBox.SelectedIndex = 0;
+        AutomationProperties.SetName(sourceBox, T("Источник загрузки", "Upload source"));
+
+        var agentBox = new ComboBox { Width = 170 };
+        agentBox.Items.Add(new ComboBoxItem { Content = T("Все агенты", "All agents"), Tag = "" });
+        foreach (string key in new[] { "main", "bank", "invest", "digital" })
+            agentBox.Items.Add(new ComboBoxItem { Content = AgentName(key), Tag = key });
+        agentBox.SelectedIndex = 0;
+        AutomationProperties.SetName(agentBox, T("Инициировавший агент", "Initiating agent"));
+
+        var requestIdBox = new TextBox { Width = 140, MaxLength = 20 };
+        AutomationProperties.SetName(requestIdBox, T("Идентификатор заявки", "Request ID"));
+
+        var justificationBox = new ComboBox { Width = 160 };
+        justificationBox.Items.Add(new ComboBoxItem { Content = T("Любое", "Any"), Tag = "" });
+        justificationBox.Items.Add(new ComboBoxItem { Content = T("Есть", "Present"), Tag = "true" });
+        justificationBox.Items.Add(new ComboBoxItem { Content = T("Нет", "Missing"), Tag = "false" });
+        justificationBox.SelectedIndex = 0;
+        AutomationProperties.SetName(justificationBox, T("Наличие основания", "Has reason"));
+
+        var uploadedByBox = new TextBox { Width = 180, MaxLength = 100 };
+        AutomationProperties.SetName(uploadedByBox, T("Загрузивший администратор", "Uploaded by"));
+
+        var uploadedFromBox = new TextBox { Width = 190, MaxLength = 40, ToolTip = "2026-12-01T00:00:00Z" };
+        AutomationProperties.SetName(uploadedFromBox, T("Загружено с (UTC)", "Uploaded from (UTC)"));
+
+        var uploadedToBox = new TextBox { Width = 190, MaxLength = 40, ToolTip = "2026-12-31T23:59:59Z" };
+        AutomationProperties.SetName(uploadedToBox, T("Загружено до (UTC)", "Uploaded to (UTC)"));
+
+        static StackPanel FilterField(string caption, UIElement control)
+        {
+            var group = new StackPanel();
+            var label = LabelText(caption, 12, "Muted");
+            label.Margin = new Thickness(0, 0, 0, 4);
+            group.Children.Add(label);
+            group.Children.Add(control);
+            return group;
+        }
+
+        var registryActions = new Border();
+        var registryForm = Card(Stack(
+            Row(
+                FilterField(T("Источник загрузки", "Upload source"), sourceBox),
+                FilterField(T("Инициировавший агент", "Initiating agent"), agentBox),
+                FilterField(T("Идентификатор заявки", "Request ID"), requestIdBox),
+                FilterField(T("Наличие основания", "Has reason"), justificationBox)),
+            Row(
+                FilterField(T("Загрузивший администратор", "Uploaded by"), uploadedByBox),
+                FilterField(T("Загружено с (UTC)", "Uploaded from (UTC)"), uploadedFromBox),
+                FilterField(T("Загружено до (UTC)", "Uploaded to (UTC)"), uploadedToBox)),
+            registryActions));
+        registryForm.Padding = new Thickness(18, 14, 18, 14);
+
         var panel = Stack(tabs, filters, pages, notice, rows);
+        registryActions.Child = Row(
+            Btn(T("Применить", "Apply"), ApplyRegistryFilters, true),
+            Btn(T("Сбросить", "Reset"), ResetRegistryFilters));
         find.Child = Btn(T("Найти", "Search"), Find);
         search.KeyDown += async (_, e) =>
         {
@@ -47,6 +112,80 @@ public sealed partial class MainWindow
         };
         panel.Loaded += async (_, _) => await Load();
         return panel;
+
+        // Читает выбранное строковое значение из ComboBox фильтров.
+        static string SelectedTag(ComboBox box) => box.SelectedItem is ComboBoxItem { Tag: string tag } ? tag : "";
+
+        // Проверяет и применяет 6 фильтров реестра редакций со сбросом смещения на первую страницу.
+        Task ApplyRegistryFilters()
+        {
+            string rawRequestId = requestIdBox.Text.Trim();
+            if (rawRequestId.Length > 0 && (!long.TryParse(rawRequestId, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedId) || parsedId <= 0))
+            {
+                notice.Text = T("Идентификатор заявки должен быть целым положительным числом.", "Request ID must be a positive integer.");
+                notice.Foreground = Ink("Error");
+                notice.Visibility = Visibility.Visible;
+                return Task.CompletedTask;
+            }
+            if (!TryParseUtcFilter(uploadedFromBox.Text.Trim(), out var fromUtc, out var fromNormalized)
+                || !TryParseUtcFilter(uploadedToBox.Text.Trim(), out var toUtc, out var toNormalized))
+            {
+                notice.Text = T("Укажи дату и время в формате ISO 8601 UTC, например 2026-12-01T00:00:00Z.",
+                    "Enter date and time in ISO 8601 UTC format, for example 2026-12-01T00:00:00Z.");
+                notice.Foreground = Ink("Error");
+                notice.Visibility = Visibility.Visible;
+                return Task.CompletedTask;
+            }
+            if (fromUtc.HasValue && toUtc.HasValue && fromUtc.Value >= toUtc.Value)
+            {
+                notice.Text = T("Начало периода должно быть раньше конца периода.", "Period start must be earlier than period end.");
+                notice.Foreground = Ink("Error");
+                notice.Visibility = Visibility.Visible;
+                return Task.CompletedTask;
+            }
+            regSourceType = SelectedTag(sourceBox);
+            regAgentName = SelectedTag(agentBox);
+            regRequestId = rawRequestId;
+            regHasJustification = SelectedTag(justificationBox);
+            regUploadedBy = uploadedByBox.Text.Trim();
+            regUploadedFrom = fromNormalized;
+            regUploadedTo = toNormalized;
+            offset = 0;
+            return Load();
+        }
+
+        // Очищает все 6 фильтров реестра редакций и перезагружает первую страницу.
+        Task ResetRegistryFilters()
+        {
+            sourceBox.SelectedIndex = 0;
+            agentBox.SelectedIndex = 0;
+            requestIdBox.Clear();
+            justificationBox.SelectedIndex = 0;
+            uploadedByBox.Clear();
+            uploadedFromBox.Clear();
+            uploadedToBox.Clear();
+            regSourceType = regAgentName = regRequestId = regHasJustification = regUploadedBy = regUploadedFrom = regUploadedTo = "";
+            offset = 0;
+            return Load();
+        }
+
+        // Формирует маршрут реестра редакций с активными фильтрами.
+        string BuildRegistryRoute()
+        {
+            var queryParts = new List<string> { $"limit={limit}", $"offset={offset}" };
+            void AddParam(string key, string value)
+            {
+                if (value.Length > 0) queryParts.Add($"{key}={Uri.EscapeDataString(value)}");
+            }
+            AddParam("source_type", regSourceType);
+            AddParam("agent_name", regAgentName);
+            AddParam("request_id", regRequestId);
+            AddParam("has_justification", regHasJustification);
+            AddParam("uploaded_by", regUploadedBy);
+            AddParam("uploaded_from", regUploadedFrom);
+            AddParam("uploaded_to", regUploadedTo);
+            return $"{RegistryRoute}?{string.Join("&", queryParts)}";
+        }
 
         // Фиксирует запрос только при явном поиске, чтобы ввод не менял текущую страницу.
         Task Find()
@@ -77,7 +216,7 @@ public sealed partial class MainWindow
                     Btn(T("Редакции", "Revisions"), () => ShowEvents(false, true), registry),
                     Btn(T("История RAG", "RAG history"), () => ShowEvents(true), events)),
                     Btn(T("Обновить", "Refresh"), Load));
-                filters.Child = registry ? null : events ? explanation : form;
+                filters.Child = registry ? registryForm : events ? explanation : form;
                 states.Child = Row(new[] { "", "checking", "processing", "completed", "error", "repealed", "old_version" }
                     .Select(value => Btn(DocumentStatus(value), () => { status = value; return Find(); }, status == value))
                     .ToArray());
@@ -87,9 +226,8 @@ public sealed partial class MainWindow
                     string route = $"/api/local/documents{suffix}?limit={limit}&offset={offset}";
                     if (registry)
                     {
-                        var data = await ReadDashboardAsync<CatalogResults<Revision>>(
-                            $"{RegistryRoute}?limit={limit}&offset={offset}");
-                        Display(data, RevisionCard);
+                        var data = await ReadDashboardAsync<CatalogResults<Revision>>(BuildRegistryRoute());
+                        Display(data, item => RevisionCard(item));
                     }
                     else if (events)
                     {
@@ -123,6 +261,27 @@ public sealed partial class MainWindow
             string range = count == 0 ? "0" : $"{offset + 1}–{offset + count}";
             pages.Child = DashboardRow(LabelText($"{range} / {result.Total}", 14, "Muted"), Row(prev, next));
         }
+    }
+
+    /// <summary>Разбирает дату/время фильтра реестра в UTC ISO 8601, допуская пустое значение.</summary>
+    private static bool TryParseUtcFilter(string value, out DateTimeOffset? parsed, out string normalized)
+    {
+        if (value.Length == 0)
+        {
+            parsed = null;
+            normalized = "";
+            return true;
+        }
+        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt))
+        {
+            parsed = null;
+            normalized = "";
+            return false;
+        }
+        parsed = dt.ToUniversalTime();
+        normalized = parsed.Value.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        return true;
     }
 
     /// <summary>Переводит состояния индексации без замены неизвестных кодов.</summary>

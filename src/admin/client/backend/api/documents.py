@@ -1,5 +1,7 @@
 """Предоставляет каталог и реестр документов."""
 
+from datetime import UTC, datetime
+from typing import Literal
 import uuid
 
 import requests
@@ -53,16 +55,61 @@ def set_processing_limit(client: Client, value: ServerLimit) -> dict:
     return _limit(client, _registry_request(client, "PUT", "processing-limit", json=value.model_dump()).json())
 
 
+def _utc(value: datetime | None) -> datetime | None:
+    """Нормализует дату фильтра к UTC перед проверкой и передачей серверу."""
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 @router.get("/api/local/documents/registry")
-def registry_page(client: Client, limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0)) -> dict:
-    """Запрашивает страницу редакций."""
-    return _registry_request(client, "GET", "registry", params={"limit": limit, "offset": offset}).json()
+def registry_page(
+    client: Client,
+    limit: int = Query(20, ge=1, le=50),
+    offset: int = Query(0, ge=0),
+    source_type: Literal["manual", "agent_request", "unknown"] | None = Query(default=None),
+    agent_name: str | None = Query(default=None, min_length=1, max_length=100),
+    request_id: int | None = Query(default=None, ge=1),
+    has_justification: bool | None = Query(default=None),
+    uploaded_by: str | None = Query(default=None, min_length=1, max_length=255),
+    uploaded_from: datetime | None = Query(default=None),
+    uploaded_to: datetime | None = Query(default=None),
+) -> dict:
+    """Запрашивает страницу редакций с серверной фильтрацией по основаниям."""
+    start = _utc(uploaded_from)
+    end = _utc(uploaded_to)
+    if start is not None and end is not None and start >= end:
+        raise HTTPException(422, "Дата начала интервала должна быть меньше даты окончания.")
+    params: dict[str, object] = {"limit": limit, "offset": offset}
+    if source_type is not None:
+        params["source_type"] = source_type
+    clean_agent = agent_name.strip() if agent_name is not None else ""
+    if clean_agent:
+        params["agent_name"] = clean_agent
+    if request_id is not None:
+        params["request_id"] = request_id
+    if has_justification is not None:
+        params["has_justification"] = str(has_justification).lower()
+    clean_uploader = uploaded_by.strip() if uploaded_by is not None else ""
+    if clean_uploader:
+        params["uploaded_by"] = clean_uploader
+    if start is not None:
+        params["uploaded_from"] = start.isoformat()
+    if end is not None:
+        params["uploaded_to"] = end.isoformat()
+    return _registry_request(client, "GET", "registry", params=params).json()
 
 
 @router.get("/api/local/documents/registry/{revision}")
-def registry_entry(client: Client, revision: uuid.UUID) -> dict:
-    """Получает карточку редакции."""
-    return _registry_request(client, "GET", f"registry/{revision}").json()
+def registry_entry(
+    client: Client,
+    revision: uuid.UUID,
+    origins_limit: int = Query(20, ge=1, le=100),
+    origins_offset: int = Query(0, ge=0),
+) -> dict:
+    """Получает карточку редакции вместе со страницей оснований загрузки."""
+    params = {"origins_limit": origins_limit, "origins_offset": origins_offset}
+    return _registry_request(client, "GET", f"registry/{revision}", params=params).json()
 
 
 @router.get("/api/local/documents/registry/{revision}/status")

@@ -132,7 +132,7 @@ def test_retries_validate_original_and_keep_remote_identifier(queue, monkeypatch
     ipc, _ = queue
     calls = []
 
-    def upload(client, source, job_id, progress, *, transfer, retry_id, new_upload, cancelled):
+    def upload(client, source, job_id, progress, *, transfer, retry_id, new_upload, cancelled, origin=None):
         calls.append((job_id, retry_id))
         if len(calls) == 1:
             raise ValueError("local failure")

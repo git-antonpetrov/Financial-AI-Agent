@@ -52,6 +52,9 @@
     <Compile Include="..\..\tests\admin_client\documents\test_pipeline.py">
       <Link>Admin Client\Documents\test_pipeline.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_client\documents\test_provenance.py">
+      <Link>Admin Client\Documents\test_provenance.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_client\documents\test_queue.py">
       <Link>Admin Client\Documents\test_queue.py</Link>
     </Compile>
@@ -237,6 +240,9 @@
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_contracts.py">
       <Link>Document Processing\test_document_contracts.py</Link>
+    </Compile>
+    <Compile Include="..\..\tests\document_processing\test_document_origins_pg.py">
+      <Link>Document Processing\test_document_origins_pg.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_pipeline.py">
       <Link>Document Processing\test_document_pipeline.py</Link>

@@ -16,7 +16,15 @@ from fastapi.testclient import TestClient
 import pytest
 
 from src.admin.client.backend.security.signing.signer import ZeroTrustClientSigner
-from src.admin.document_processing.contracts.upload import MAX_BODY, SIGNATURE_PREFIX, UPLOAD_PATH
+from src.admin.document_processing.contracts.upload import (
+    MAX_BODY,
+    ORIGIN_CAPABILITY_HEADER,
+    ORIGIN_CAPABILITY_VERSION,
+    SIGNATURE_PREFIX,
+    UPLOAD_PATH,
+    Receipt,
+)
+from src.admin.servers.app.security import Permission, Role, create_access_token
 from tests.admin_server.test_admin_mtls_and_rag import (  # noqa: F401
     app,
     clean_test_state,
@@ -124,3 +132,192 @@ def test_v2_limits_and_replay(signed_upload):
     assert signed_upload(json.dumps(request).encode()).status_code == 422
     manifest.update(processing_state="PROCESSED")
     assert signed_upload(json.dumps(request).encode()).status_code == 422
+
+
+def test_v2_origins_capability_header_and_rbac(
+    client_keypair, client_x509_cert, root_ca_fixture, monkeypatch  # noqa: F811
+):
+    """Проверяет заголовок X-Document-Origins-Version и RBAC для загрузок с основаниями."""
+    from src.admin.servers.app.routers import document_upload
+    from tests.helpers.crypto_material import bind_windows_certificate
+
+    identity = bind_windows_certificate(monkeypatch, client_x509_cert[1], root_ca_fixture[2], client_keypair[0])
+    signer = ZeroTrustClientSigner(mode="windows_store", windows_identity=identity)
+    client = TestClient(app)
+
+    pub = client.get("/api/auth/public-key")
+    assert pub.status_code == 200
+    assert pub.headers.get(ORIGIN_CAPABILITY_HEADER) == ORIGIN_CAPABILITY_VERSION
+
+    uid = str(uuid4())
+    doc_id = str(uuid4())
+    rev_id = str(uuid4())
+    manifest = {
+        "schema_version": 2,
+        "upload_id": uid,
+        "processing_state": "RAW",
+        "original_size": 12,
+        "original_sha256": "a" * 64,
+        "filename": "norm.pdf",
+        "actual_format": "pdf",
+        "origin": {"source_type": "agent_request", "request_ids": [5]},
+    }
+    body = json.dumps({"operation": "begin", "upload_id": uid, "manifest": manifest}).encode()
+
+    def post(payload: bytes, *, auth_token: str | None = None):
+        headers = signer.create_rag_request_headers(SIGNATURE_PREFIX + payload)
+        headers.update(
+            {
+                "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
+                "X-Client-Cert-Verify": "SUCCESS",
+                "X-Client-Cert-Subject": "CN=superadmin-workstation,O=FinancialAI",
+                "X-Client-Cert-Serial": "100500",
+            }
+        )
+        if auth_token is not None:
+            headers["Authorization"] = f"Bearer {auth_token}"
+        return client.post(UPLOAD_PATH, content=payload, headers=headers)
+
+    dispatch_mock = Mock(
+        return_value=Receipt(
+            upload_id=uid,
+            receipt_id=str(uuid4()),
+            manifest_sha256="a" * 64,
+            status="uploading",
+            original_offset=0,
+            artifact_offset=0,
+            route="extraction",
+            document_id=doc_id,
+            revision_id=rev_id,
+        )
+    )
+    monkeypatch.setattr(document_upload, "dispatch", dispatch_mock)
+
+    # Без JWT загрузка по agent_request отклоняется (401).
+    no_jwt = post(body)
+    assert no_jwt.status_code == 401
+
+    # С ролью auditor (нет DOCUMENTS_WRITE) -> 403.
+    auditor_token = create_access_token({"sub": "auditor"}, role=Role.AUDITOR)
+    assert post(body, auth_token=auditor_token).status_code == 403
+
+    # С токеном без REQUESTS_READ -> 403.
+    import jwt as pyjwt
+    from src.admin.servers.app.security import settings as auth_settings
+
+    write_only_token = pyjwt.encode(
+        {
+            "sub": "operator",
+            "role": Role.OPERATOR.value,
+            "permissions": [Permission.DOCUMENTS_WRITE.value],
+            "type": "access",
+            "exp": int(time.time()) + 300,
+        },
+        auth_settings.PRIVATE_KEY,
+        algorithm=auth_settings.ALGORITHM,
+    )
+    assert post(body, auth_token=write_only_token).status_code == 403
+    dispatch_mock.assert_not_called()
+
+    # С ролью operator (есть DOCUMENTS_WRITE и REQUESTS_READ) -> 200 и передан uploaded_by="operator".
+    operator_token = create_access_token({"sub": "operator"}, role=Role.OPERATOR)
+    ok = post(body, auth_token=operator_token)
+    assert ok.status_code == 200
+    assert ok.headers.get(ORIGIN_CAPABILITY_HEADER) == ORIGIN_CAPABILITY_VERSION
+    assert dispatch_mock.call_args.kwargs["uploaded_by"] == "operator"
+
+
+def test_v2_finish_rbac_and_audit_dedup(
+    client_keypair, client_x509_cert, root_ca_fixture, monkeypatch  # noqa: F811
+):
+    """Проверяет RBAC на finish, корректного actor в аудите и отсутствие дублей при повторе."""
+    import jwt as pyjwt
+
+    from src.admin.servers.app.routers import document_upload
+    from src.admin.servers.app.security import settings as auth_settings
+    from src.admin.servers.shared.documents.uploads import UploadForbidden, UploadUnauthorized
+    from tests.helpers.crypto_material import bind_windows_certificate
+
+    identity = bind_windows_certificate(monkeypatch, client_x509_cert[1], root_ca_fixture[2], client_keypair[0])
+    signer = ZeroTrustClientSigner(mode="windows_store", windows_identity=identity)
+    client = TestClient(app)
+
+    uid = str(uuid4())
+    doc_id = str(uuid4())
+    rev_id = str(uuid4())
+    oid = str(uuid4())
+    finish_body = json.dumps({"operation": "finish", "upload_id": uid}).encode()
+    finished_once = {"done": False}
+
+    def fake_dispatch(owner, operation, *, uploaded_by=None, actor=None, meta=None):
+        assert operation.operation == "finish"
+        if actor is None or not actor.is_authenticated:
+            raise UploadUnauthorized("Для загрузки по заявке агента требуется авторизация пользователя")
+        if not actor.can_read_requests:
+            raise UploadForbidden("Недостаточно прав для привязки заявок агента")
+        created = not finished_once["done"]
+        finished_once["done"] = True
+        if meta is not None:
+            meta["origins_created"] = created
+            meta["uploaded_by"] = "operator"
+        return Receipt(
+            upload_id=uid,
+            receipt_id=str(uuid4()),
+            manifest_sha256="a" * 64,
+            status="queued",
+            original_offset=12,
+            artifact_offset=0,
+            route="extraction",
+            document_id=doc_id,
+            revision_id=rev_id,
+            origin_ids=(oid,),
+        )
+
+    audit_calls: list[tuple[str, Receipt]] = []
+
+    async def fake_audit(actor: str, receipt: Receipt) -> None:
+        audit_calls.append((actor, receipt))
+
+    monkeypatch.setattr(document_upload, "dispatch", fake_dispatch)
+    monkeypatch.setattr(document_upload, "_audit_finish_origins", fake_audit)
+
+    def post(auth_token: str | None = None):
+        headers = signer.create_rag_request_headers(SIGNATURE_PREFIX + finish_body)
+        headers.update(
+            {
+                "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
+                "X-Client-Cert-Verify": "SUCCESS",
+                "X-Client-Cert-Subject": "CN=superadmin-workstation,O=FinancialAI",
+                "X-Client-Cert-Serial": "100500",
+            }
+        )
+        if auth_token is not None:
+            headers["Authorization"] = f"Bearer {auth_token}"
+        return client.post(UPLOAD_PATH, content=finish_body, headers=headers)
+
+    # Без JWT -> 401
+    assert post().status_code == 401
+    # Без REQUESTS_READ -> 403
+    write_only = pyjwt.encode(
+        {
+            "sub": "operator",
+            "role": Role.OPERATOR.value,
+            "permissions": [Permission.DOCUMENTS_WRITE.value],
+            "type": "access",
+            "exp": int(time.time()) + 300,
+        },
+        auth_settings.PRIVATE_KEY,
+        algorithm=auth_settings.ALGORITHM,
+    )
+    assert post(write_only).status_code == 403
+    assert audit_calls == []
+
+    # Валидный JWT -> 200, аудит записан 1 раз с actor="operator" (не CN сертификата).
+    operator_token = create_access_token({"sub": "operator"}, role=Role.OPERATOR)
+    assert post(operator_token).status_code == 200
+    assert len(audit_calls) == 1
+    assert audit_calls[0][0] == "operator"
+
+    # Повторный finish идемпотентен и не создаёт дубль события в AuditLog.
+    assert post(operator_token).status_code == 200
+    assert len(audit_calls) == 1

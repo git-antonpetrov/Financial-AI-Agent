@@ -146,6 +146,12 @@ class DocumentJobs:
         except JobCancelled:
             job.finish({"status": "cancelled", "message": "Отменено"})
             return
+        except ValueError as exc:
+            message = str(exc) if "Сервер не поддерживает сохранение основания" in str(exc) else (
+                "Не удалось передать документ. Повторно выбери тот же файл."
+            )
+            job.finish({"status": "error", "message": message})
+            return
         except Exception:
             job.finish({"status": "error", "message": "Не удалось передать документ. Повторно выбери тот же файл."})
             return
@@ -166,15 +172,20 @@ class DocumentJobs:
                 while True:
                     self.scheduler.begin(job)
                     try:
+                        kwargs = {
+                            "transfer": lambda: self.scheduler.transfer(job, publish),
+                            "retry_id": job.retry_id,
+                            "new_upload": job.new_upload,
+                            "cancelled": job.cancelled,
+                        }
+                        if job.origin is not None:
+                            kwargs["origin"] = job.origin
                         return upload(
                             client,
                             path,
                             path.parent.name,
                             progress,
-                            transfer=lambda: self.scheduler.transfer(job, publish),
-                            retry_id=job.retry_id,
-                            new_upload=job.new_upload,
-                            cancelled=job.cancelled,
+                            **kwargs,
                         )
                     except BlockingIOError:
                         if job.transmitted:

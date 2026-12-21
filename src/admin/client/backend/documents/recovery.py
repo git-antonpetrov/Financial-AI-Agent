@@ -13,6 +13,7 @@ from tempfile import NamedTemporaryFile
 from src.admin.document_processing.contracts.upload import Manifest
 
 from ..workstation.settings import _lock
+from .provenance import origin_digest
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,7 @@ class _Pending:
     original_size: int
     artifact_size: int | None
     checksum: str
+    origin_checksum: str = ""
 
     def digest(self) -> str:
         """Возвращает контрольную сумму исходного манифеста."""
@@ -31,10 +33,13 @@ class _Pending:
 
     def save(self, path: Path) -> None:
         """Атомарно создаёт запись, исключая перезапись параллельной передачи."""
+        payload = asdict(self)
+        if not self.origin_checksum:
+            payload.pop("origin_checksum", None)
         file = NamedTemporaryFile(dir=path.parent, delete=False)
         try:
             with file:
-                file.write(json.dumps(asdict(self)).encode())
+                file.write(json.dumps(payload).encode())
                 file.flush()
                 os.fsync(file.fileno())
             os.link(file.name, path)
@@ -56,6 +61,9 @@ def reserve_marker(
     leaf = certificate.split("-----BEGIN CERTIFICATE-----", 1)[1].split("-----END CERTIFICATE-----", 1)[0]
     fingerprint = hashlib.sha256(base64.b64decode("".join(leaf.split()), validate=True)).hexdigest()
     identity = [origin, fingerprint, manifest.filename, manifest.original_sha256]
+    origin_hash = origin_digest(manifest.origin)
+    if origin_hash:
+        identity.append(origin_hash)
     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     # Короткая общая блокировка исключает открытие файла между закрытием и удалением.
     guard = f".{directory.name}.lock"

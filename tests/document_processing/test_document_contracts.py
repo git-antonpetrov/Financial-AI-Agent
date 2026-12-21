@@ -1,5 +1,9 @@
 """Проверяет ограничения формата документа независимо от способа доставки."""
 
+import hashlib
+import json
+from uuid import uuid4
+
 import pytest
 from pydantic import ValidationError
 
@@ -16,6 +20,12 @@ from src.admin.document_processing.contracts import (
     Retry,
     Stage,
     Table,
+)
+from src.admin.document_processing.contracts.upload import (
+    MAX_MANUAL_REASON_LENGTH,
+    Manifest,
+    Receipt,
+    UploadOrigin,
 )
 
 
@@ -133,3 +143,103 @@ def test_repeated_stage_status() -> None:
     """Исключает два статуса одного этапа в итоговой записи."""
     with pytest.raises(ValidationError, match="Повторный статус"):
         Result(stages=(Stage(name="ocr", status="completed"), Stage(name="ocr", status="failed")))
+
+
+def test_manifest_digest_backward_compatible_without_origin() -> None:
+    """Гарантирует неизменность SHA-256 манифеста при отсутствии origin."""
+    uid = str(uuid4())
+    manifest = Manifest(
+        upload_id=uid,
+        schema_version=2,
+        processing_state="RAW",
+        filename="law.pdf",
+        actual_format="pdf",
+        original_sha256="a" * 64,
+        original_size=128,
+    )
+    legacy_payload = json.loads(manifest.model_dump_json(exclude={"origin"}))
+    assert "origin" not in legacy_payload
+    legacy_json = manifest.model_dump_json(exclude={"origin"})
+    assert manifest.digest() == hashlib.sha256(legacy_json.encode()).hexdigest()
+
+    restored = Manifest.model_validate_json(legacy_json)
+    assert restored.origin is None
+    assert restored.digest() == manifest.digest()
+
+    with_origin = manifest.model_copy(
+        update={
+            "origin": UploadOrigin(
+                source_type="manual",
+                reason="Плановое обновление",
+                reason_language="ru",
+            )
+        }
+    )
+    assert with_origin.digest() != manifest.digest()
+
+
+def test_upload_origin_normalization_and_validation() -> None:
+    """Проверяет нормализацию пробелов, лимит 500 символов и правила по типам оснований."""
+    empty_manual = UploadOrigin(source_type="manual", reason="   ", operator_comment="\t\n ")
+    assert empty_manual.reason is None
+    assert empty_manual.reason_language is None
+    assert empty_manual.operator_comment is None
+
+    manual = UploadOrigin(
+        source_type="manual",
+        reason="  " + "а" * MAX_MANUAL_REASON_LENGTH + "  ",
+        reason_language="ru",
+        operator_comment="  Комментарий  ",
+    )
+    assert manual.reason == "а" * MAX_MANUAL_REASON_LENGTH
+    assert manual.operator_comment == "Комментарий"
+
+    agent_origin = UploadOrigin(
+        source_type="agent_request",
+        request_ids=(12, 34),
+        operator_comment="Согласовано",
+    )
+    assert agent_origin.request_ids == (12, 34)
+    assert agent_origin.reason is None
+    assert agent_origin.reason_language is None
+
+    invalid_cases = [
+        {"source_type": "manual", "reason": "a" * (MAX_MANUAL_REASON_LENGTH + 1), "reason_language": "ru"},
+        {"source_type": "manual", "operator_comment": "b" * (MAX_MANUAL_REASON_LENGTH + 1)},
+        {"source_type": "manual", "reason": "Текст без языка"},
+        {"source_type": "manual", "reason_language": "ru"},
+        {"source_type": "manual", "request_ids": (1,)},
+        {"source_type": "agent_request", "request_ids": ()},
+        {"source_type": "agent_request", "request_ids": (0,)},
+        {"source_type": "agent_request", "request_ids": (-5,)},
+        {"source_type": "agent_request", "request_ids": (True,)},
+        {"source_type": "agent_request", "request_ids": (7, 7)},
+        {"source_type": "agent_request", "request_ids": (7,), "reason": "Клиентский текст"},
+        {"source_type": "agent_request", "request_ids": (7,), "reason_language": "en"},
+    ]
+    for payload in invalid_cases:
+        with pytest.raises(ValidationError):
+            UploadOrigin.model_validate(payload)
+
+
+def test_receipt_origin_ids_backward_compatible() -> None:
+    """Поддерживает прежние квитанции без origin_ids и новые квитанции с origin_ids."""
+    base = {
+        "upload_id": str(uuid4()),
+        "receipt_id": str(uuid4()),
+        "manifest_sha256": "b" * 64,
+        "status": "queued",
+        "original_offset": 10,
+        "artifact_offset": 0,
+        "route": "extraction",
+        "document_id": str(uuid4()),
+        "revision_id": str(uuid4()),
+    }
+    legacy = Receipt.model_validate(base)
+    assert legacy.origin_ids is None
+
+    oid = str(uuid4())
+    modern = Receipt.model_validate({**base, "origin_ids": (oid,)})
+    assert modern.origin_ids == (oid,)
+    from_json = Receipt.model_validate_json(json.dumps({**base, "origin_ids": [oid]}))
+    assert from_json.origin_ids == (oid,)
