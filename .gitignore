@@ -250,6 +250,7 @@ dist-ssr
 *.sln
 *.sw?
 
+/CLIENT_REFACTOR_PLAN.md
 # Windows desktop client
 src/admin/client/native/bin/
 src/admin/client/native/obj/
