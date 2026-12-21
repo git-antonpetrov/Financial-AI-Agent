@@ -5,22 +5,6 @@ RequestExecutionLevel user
 !include "x64.nsh"
 !define PRODUCT "Finance AI Admin"
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\FinancialAIAdmin"
-!cd "..\..\.."
-!ifndef FRONTEND_EXE
-  !define FRONTEND_EXE "backend\dist\client\FinancialAdmin.exe"
-!endif
-!ifndef BACKEND_EXE
-  !define BACKEND_EXE "backend\dist\admin-backend.exe"
-!endif
-!ifndef PROCESSOR_DIR
-  !define PROCESSOR_DIR "backend\dist\processor"
-!endif
-!ifndef OUT_FILE
-  !define OUT_FILE "backend\dist\FinancialAdmin-Setup-x64.exe"
-!endif
-!ifndef ICON_PATH
-  !define ICON_PATH "frontend\wpf\icon.ico"
-!endif
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
 Name "${PRODUCT}"
@@ -80,7 +64,9 @@ Section
     SetOutPath "$INSTDIR\backend"
     File /oname=FinancialAdmin.exe "${BACKEND_EXE}"
     ClearErrors
-    RMDir /r "$INSTDIR\backend\processor"
+    ${If} ${FileExists} "$INSTDIR\backend\processor\*.*"
+        RMDir /r "$INSTDIR\backend\processor"
+    ${EndIf}
     SetOutPath "$INSTDIR\backend\processor"
     File /r "${PROCESSOR_DIR}\*"
     ${If} ${Errors}

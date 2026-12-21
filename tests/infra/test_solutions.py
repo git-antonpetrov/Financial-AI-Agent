@@ -155,27 +155,27 @@ def test_profile_preserves_source_hierarchy_and_acronyms() -> None:
 @pytest.mark.parametrize(
     "files",
     [
-        {"src/admin/client/frontend/wpf/FinancialAdmin.csproj", "new/tool.py"},
+        {"src/admin/client/frontend/sample/FinancialAdmin.csproj", "new/tool.py"},
         {"src/admin/client/desktop/FinancialAdmin.csproj"},
-        {"src/admin/client/frontend/wpf/FinancialAdmin.csproj", "src/admin/client/frontend/wpf/Extra.csproj"},
+        {"src/admin/client/frontend/sample/FinancialAdmin.csproj", "src/admin/client/frontend/sample/Extra.csproj"},
     ],
 )
 def test_unassigned_or_moved_project_is_rejected(files: set[str]) -> None:
     """Обнаруживает утрату старой точки входа и появление новых без профиля."""
     with pytest.raises(ValueError):
-        assign([Group("FinancialAdmin", "src/admin/client/frontend/wpf", "CT", "csproj")], files)
+        assign([Group("FinancialAdmin", "src/admin/client/frontend/sample", "CT", "csproj")], files)
 
 
 def test_desktop_projects_keep_separate_resources() -> None:
     """Проверяет раздельные узлы одноимённых проектов и принадлежность ресурсов проекту."""
     desktop = Group("FinancialAdmin", "src/admin/client/frontend/desktop", "CT", "csproj")
-    wpf = Group("FinancialAdmin", "src/admin/client/frontend/wpf", "CT", "csproj")
-    files = {desktop.project, wpf.project, f"{desktop.source}/Shell.axaml", f"{desktop.source}/packages.lock.json"}
-    outputs = generate(assign([desktop, wpf], files))
+    sample = Group("FinancialAdmin", "src/admin/client/frontend/sample", "CT", "csproj")
+    files = {desktop.project, sample.project, f"{desktop.source}/Shell.axaml", f"{desktop.source}/packages.lock.json"}
+    outputs = generate(assign([desktop, sample], files))
     for solution in ("Financial-AI-Agent.slnx", "solutions/Admin.Client.slnx", "solutions/Tests.slnx"):
         root = ET.fromstring(outputs[solution])
         prefix = "../" if solution.startswith("solutions/") else ""
-        for name, group in (("Desktop", desktop), ("WPF", wpf)):
+        for name, group in (("Desktop", desktop), ("Sample", sample)):
             folder = root.find(f"Folder[@Name='/Source Code/Admin/Client/Frontend/{name}/']")
             assert [item.get("Path") for item in folder] == [prefix + group.project]
 
@@ -183,7 +183,7 @@ def test_desktop_projects_keep_separate_resources() -> None:
 @pytest.mark.parametrize("filename", ["Reader.java", "tool.rs", "build.sh", "Dockerfile", "settings.json"])
 def test_dotnet_project_rejects_unregistered_file_types(filename: str) -> None:
     """Исключает молчаливую потерю файлов других языков в каталоге проекта .NET."""
-    group = Group("FinancialAdmin", "src/admin/client/frontend/wpf", "CT", "csproj")
+    group = Group("FinancialAdmin", "src/admin/client/frontend/sample", "CT", "csproj")
     with pytest.raises(ValueError, match="Не определён способ подключения"):
         assign([group], {group.project, f"{group.source}/{filename}"})
 

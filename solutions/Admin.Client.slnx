@@ -50,6 +50,7 @@
   </Folder>
   <Folder Name="/Documentation/Development/">
     <File Path="../docs/development/agents.md" />
+    <File Path="../docs/development/client-acceptance.md" />
     <File Path="../docs/development/visual-studio.md" />
   </Folder>
   <Folder Name="/Documentation/Development/Client Baseline/">
@@ -146,6 +147,7 @@
     <File Path="../src/admin/client/README.md" />
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Backend/">
+    <File Path="../src/admin/client/backend/README.md" />
     <File Path="../src/admin/client/backend/requirements.txt" />
     <Project Path="python/Local Backend.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="6e01e1b2-5276-5588-bb08-0f148d877ec2">
       <Build Project="false" />
@@ -158,9 +160,6 @@
   <Folder Name="/Source Code/Admin/Client/Frontend/Smoke/">
     <Project Path="../src/admin/client/frontend/smoke/FinancialAdmin.Smoke.csproj" />
   </Folder>
-  <Folder Name="/Source Code/Admin/Client/Frontend/WPF/">
-    <Project Path="../src/admin/client/frontend/wpf/FinancialAdmin.csproj" />
-  </Folder>
   <Folder Name="/Source Code/Admin/Client/Scripts/">
     <Project Path="python/Client Build Scripts.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="b5b29419-3356-5c55-a4c8-5da18e10e748">
       <Build Project="false" />
@@ -168,11 +167,7 @@
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Scripts/Backend/">
     <File Path="../src/admin/client/scripts/backend/admin-backend.spec" />
-    <File Path="../src/admin/client/scripts/backend/build.ps1" />
     <File Path="../src/admin/client/scripts/backend/windows-version.txt" />
-  </Folder>
-  <Folder Name="/Source Code/Admin/Client/Scripts/Frontend/">
-    <File Path="../src/admin/client/scripts/frontend/build.ps1" />
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Scripts/Linux/">
     <File Path="../src/admin/client/scripts/linux/build.sh" />
@@ -211,8 +206,5 @@
   </Folder>
   <Folder Name="/Tests/Desktop/">
     <Project Path="../tests/desktop/FinancialAdmin.Tests.csproj" />
-  </Folder>
-  <Folder Name="/Tests/Native/">
-    <Project Path="../tests/native/FinancialAdmin.Tests.csproj" />
   </Folder>
 </Solution>

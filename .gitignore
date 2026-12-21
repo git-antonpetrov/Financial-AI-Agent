@@ -256,16 +256,10 @@ dist-ssr
 /CLIENT_REFACTOR_PLAN.md
 /artifacts/
 # Desktop clients
-src/admin/client/frontend/desktop/bin/
-src/admin/client/frontend/desktop/obj/
-tests/desktop/bin/
-tests/desktop/obj/
-src/admin/client/frontend/wpf/bin/
-src/admin/client/frontend/wpf/obj/
-src/admin/client/frontend/smoke/bin/
-src/admin/client/frontend/smoke/obj/
-tests/native/bin/
-tests/native/obj/
+src/admin/client/frontend/*/bin/
+src/admin/client/frontend/*/obj/
+tests/*/bin/
+tests/*/obj/
 
 src/admin/client/backend/build/
 src/admin/client/backend/dist/

@@ -16,8 +16,6 @@
     <AvaloniaResource Include="Resources/Icons/icon.ico" />
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
-    <Compile Include="../wpf/Infrastructure/BackendHost/*.cs" Link="BackendHost/%(Filename)%(Extension)" />
-    <Compile Include="../wpf/LocalApi.cs" Link="LocalApi.cs" />
     <InternalsVisibleTo Include="FinancialAdmin.Tests" />
   </ItemGroup>
 </Project>

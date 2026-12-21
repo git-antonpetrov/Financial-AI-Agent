@@ -88,6 +88,13 @@ internal sealed record DesktopText(bool English)
     public string Check => English ? "Verify" : "Проверить";
     public string Setup => English ? "First launch. Choose where to process documents and save your preferences." : "Первый запуск. Выбери место обработки и сохрани настройки.";
     public string Installed => English ? "Installed" : "Установлено";
+    public string HubDownload => English
+        ? "Download from Hugging Face with SHA-256 verification for each file."
+        : "Загрузка с Hugging Face с проверкой SHA-256 каждого файла.";
+    public string TestingPackage => English ? "Testing and verifying the package…" : "Контрольный прогон и проверка пакета…";
+    public string FileRange(int min, int max) => English
+        ? $"Enter a file count from {min} to {max}."
+        : $"Укажи число файлов от {min} до {max}.";
     public string Saved => English ? "Saved" : "Сохранено";
     public string Verify => English ? "mTLS verification" : "Проверка mTLS";
     public string Legend => English ? "Connection shows the last Python check. Refresh stale results." : "Подключение отражает последнюю проверку Python. Устаревшее состояние требует повторной проверки.";

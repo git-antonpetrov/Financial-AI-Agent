@@ -8,7 +8,6 @@
 
 В общем решении и в [Admin.Client](../../solutions/Admin.Client.slnx) открой **Source Code → Admin → Client**. Дальше выбери нужную ветку.
 
-- **Frontend → WPF → FinancialAdmin** открывает проект оболочки из `src/admin/client/frontend/wpf`.
 - **Frontend → Desktop → FinancialAdmin** открывает оболочку Avalonia. Для проверки без рабочего профиля выбери **Tests → Desktop → FinancialAdmin.Tests**.
 - **Backend → Local Backend → API → auth.py** ведёт к `src/admin/client/backend/api/auth.py`. Внутри проекта Python путь начинается с каталога модуля. Элемент `Link` в проекте задаёт отображаемый путь, а `Include` указывает на исходный файл.
 - **Scripts → Windows → Installer → installer.nsi** ведёт к сценарию установщика в `src/admin/client/scripts/windows/installer`.
@@ -64,7 +63,7 @@ Visual Studio показывает имя файла без расширения
 
 ## Проверка среды
 
-В Visual Studio Enterprise 18.13.2 команда `devenv.com /Build` для Admin.Client возвращает код 0 даже при ошибках загрузки проектов Python с кодом `0x8000FFFF`. Открой решение через **Open a project or solution** и проверь, что в **Solution Explorer** доступны исходники каждого проекта. При таком открытии проекты Python загружаются. Сборку клиента проверь отдельно командой `dotnet build src/admin/client/frontend/wpf -c Release`.
+В Visual Studio Enterprise 18.13.2 команда `devenv.com /Build` для Admin.Client возвращает код 0 даже при ошибках загрузки проектов Python с кодом `0x8000FFFF`. Открой решение через **Open a project or solution** и проверь, что в **Solution Explorer** доступны исходники каждого проекта. При таком открытии проекты Python загружаются. Сборку клиента проверь отдельно командой `dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release`.
 
 В терминале Visual Studio перейди в корень репозитория и активируй окружение выбранного сервиса. Проверь путь к интерпретатору командой `python -c "import sys; print(sys.executable)"` и сравни его с выбранным в **Python Environments**. Команда `python -m pip check` проверяет совместимость установленных зависимостей. Если в окружении нет pip, используй `uv pip check --python <путь-к-интерпретатору>`. Для проверки поиска модулей выполни `python -c "from importlib.util import find_spec; assert find_spec('src.common')"`. Она не запускает сервер.
 
@@ -80,11 +79,9 @@ Visual Studio показывает имя файла без расширения
 
 | Проект | Исходник | Язык | Профили | Рабочий каталог | Проверка | Зависимости и запуск |
 |---|---|---|---|---|---|---|
-| `FinancialAdmin` | `src/admin/client/frontend/wpf` | C#, XAML, ICO | C T | `.` | `dotnet build src/admin/client/frontend/wpf -c Release` | .NET 10 SDK, Windows x64. Точка входа App.xaml. Для отладки с IPC нужен комплект с backend/FinancialAdmin.exe. |
 | `FinancialAdmin.Smoke` | `src/admin/client/frontend/smoke` | C# | C T | `.` | `dotnet build src/admin/client/frontend/smoke -c Release` | Диагностика запуска локального API, .NET 10 SDK. |
 | `FinancialAdmin` | `src/admin/client/frontend/desktop` | C#, AXAML | C T | `.` | `dotnet build src/admin/client/frontend/desktop -c Release` | .NET 10 SDK, Avalonia. [Запуск с локальным API](../../src/admin/client/README.md). |
 | `FinancialAdmin.Tests` | `tests/desktop` | C# | C T | `.` | `dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release` | .NET 10 SDK, xUnit, Avalonia.Headless. |
-| `FinancialAdmin.Tests` | `tests/native` | C# | C T | `.` | `dotnet run --project tests/native -c Release` | Консольный стенд WPF и IPC на Windows. Параметры снимков описаны в [эталонах](client-baseline/screens/README.md). |
 | `Admin.Backend` | `src/admin/client/backend` | Python | C T | `.` | `python -m pytest tests/admin_client` | main.py --port 0 запускает самостоятельный локальный API. Нужны зависимости backend и одноразовый секрет из родительского процесса. Для управления через stdin укажи --mode managed. Прямой запуск без секрета завершается. |
 | `Client.Scripts` | `src/admin/client/scripts` | Python, PowerShell, Bash, NSIS, PyInstaller | C T | `.` | `python -m pytest tests/admin_client/test_packaging.py` | Независимые точки входа `backend/build.py`, `frontend/build.py`, `windows/build.ps1`, `macos/build.sh`, `linux/build.sh`, общие функции `shared/packaging.py`, `admin-backend.spec` и `installer.nsi`. |
 | `ClientPackaging` | `src/admin/client` | Markdown | C T | `.` | `python -m pytest tests/admin_client` | Документация и общие материалы рабочей станции в `src/admin/client/README.md`. |
@@ -159,6 +156,6 @@ Visual Studio показывает имя файла без расширения
 
 ## Дополнительные сценарии
 
-- [Сборка клиента](../../src/admin/client/README.md) требует отдельного окружения Python для Windows. Переменная PowerShell `$python` обозначает путь к его интерпретатору. Собранный самостоятельный процесс проверяется командой `python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/standalone/admin-backend.exe` с временным профилем и учебными сертификатами. Сборка установщика из [CI](../../.github/workflows/ci.yml) вызывает `./src/admin/client/scripts/windows/build.ps1 -MakeNSIS $makensis`, где `$makensis` указывает на исполняемый файл NSIS. Для полного комплекта используются зависимости сборки обработчика и внешние источники пакетов.
+- [Сборка клиента](../../src/admin/client/README.md) требует отдельного окружения Python для Windows. Переменная PowerShell `$python` обозначает путь к его интерпретатору. Собранный самостоятельный процесс проверяется командой `python tests/smoke/smoke_workstation.py artifacts/client/win-x64/Release/backend/admin-backend.exe` с временным профилем и учебными сертификатами. Сборка установщика из [CI](../../.github/workflows/ci.yml) вызывает `./src/admin/client/scripts/windows/build.ps1 -MakeNSIS $makensis`, где `$makensis` указывает на исполняемый файл NSIS. Для полного комплекта используются зависимости сборки обработчика и внешние источники пакетов.
 - [Дымовые проверки](../../tests/smoke/) запускаются отдельно как модули `python -m tests.smoke.<имя>` с параметрами конкретного стенда. К сервисам относятся smoke_storage, smoke_chroma_storage, smoke_document_storage, smoke_document_services, smoke_document_upload, smoke_core, smoke_dynamic и smoke_vertex_egress. Для этих сценариев проверь наличие Docker, учебных данных и доступность требуемых сервисов. smoke_workstation и smoke_installed_processor требуют собранного приложения или обработчика. smoke_ocr и smoke_correction требуют соответствующих моделей. Проверяй точку входа файла перед запуском, некоторые модули предоставляют функции для других сценариев.
 - Для [настроек репозитория](../../solutions/coverage.csv) используются папки Configuration, Documentation и Automation. При изменении границ проектов сверь реестр, таблицу охвата и [обновление решений](#изменения-при-открытом-решении). Сверь изменения в XML, не добавляя локальные параметры IDE. Новый язык требует явного выбора проекта или папки, команды проверки и среды выполнения.

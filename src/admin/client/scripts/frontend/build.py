@@ -140,6 +140,8 @@ def build_publish_command(
     if single_file:
         cmd.extend(
             [
+                # Анализатор добавляет зависимость ILLink.Tasks от версии SDK вне packages.lock.json.
+                "-p:EnableSingleFileAnalyzer=false",
                 "-p:PublishSingleFile=true",
                 "-p:IncludeNativeLibrariesForSelfExtract=true",
             ]

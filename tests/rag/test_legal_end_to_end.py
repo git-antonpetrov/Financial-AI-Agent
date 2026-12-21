@@ -47,7 +47,15 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
     monkeypatch.setitem(rag_server.app.dependency_overrides, shared_db.get_db, lambda: session)
     monkeypatch.setattr(api, "psycopg2", SimpleNamespace(connect=lambda **kwargs: _db(database, roles["rag_api_app"])))
     monkeypatch.setattr(api, "resolve_encryption_key", lambda: key)
-    monkeypatch.setattr(upload, "dispatch", queue.handle)
+
+    def dispatch(owner, request, *, uploaded_by=None, actor=None, meta=None):
+        """Сохраняет метаданные маршрута при использовании тестовой очереди."""
+        receipt = queue.handle(owner, request, uploaded_by=uploaded_by, actor=actor)
+        if meta is not None:
+            meta.update(origins_created=queue.last_origins_created, uploaded_by=queue.last_uploaded_by)
+        return receipt
+
+    monkeypatch.setattr(upload, "dispatch", dispatch)
     from tests.helpers.crypto_material import bind_windows_certificate
 
     identity = bind_windows_certificate(monkeypatch, client_x509_cert[1], root_ca_fixture[2], client_keypair[0])
@@ -84,8 +92,9 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
             patch.setattr("src.admin.servers.shared.security.x509._trusted_root_ca_cache", root_ca_fixture[1])
             response = admin_client.post(UPLOAD_PATH, content=body, headers=headers)
         assert response.status_code == 200, response.text
+        return response.json()["receipt"]["receipt"]
 
-    def publish(lines, *, embed=None, fail=False, excluded=False, table=None):
+    def publish(lines, *, embed=None, fail=False, excluded=False, table=None, duplicate_of=None):
         """Загружает комплект, повторяет finish и проверяет результат выдачи задания."""
         data = "\n".join(lines).encode()
         document = Document(
@@ -118,10 +127,17 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
         post(Request(operation="begin", upload_id=uid, manifest=m))
         post(_chunk(uid, data))
         post(_chunk(uid, artifact, kind="artifact"))
-        for _ in range(2):
-            post(Request(operation="finish", upload_id=uid))
+        complete = Request(operation="finish", upload_id=uid)
+        receipt = post(complete)
+        assert post(complete) == receipt
         with closing(_db(database, roles["document_app"])) as worker:
             task = claim(worker, uid)
+            if duplicate_of is not None:
+                assert receipt["status"] == "completed"
+                assert receipt["revision_id"] == duplicate_of
+                assert task is None
+                return duplicate_of
+            assert task is not None and task.revision == receipt["revision_id"]
             materialize(
                 DocumentStore(Registry(sessions[3], key), queue.store.client, "uploads"), task.revision, task.result
             )
@@ -141,6 +157,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
             else:
                 reindex(chroma, store, task.revision, embed or (lambda texts: [[1.0, 0.0] for _ in texts]))
                 finish(indexer, job, "completed")
+        return task.revision
 
     def fetch(query, day=None, status=200, *, category=None, full=False, operation=None):
         """Проверяет ответ поиска или повторного чтения через подписанный канал."""
@@ -197,8 +214,8 @@ def test_changes_respect_full_identity(legal_api):
         "Статья 7.7. Депозит.",
         "Вступает в силу с 01.01.2002.",
     ]
-    publish(act)
-    publish(act)
+    revision = publish(act)
+    publish(act, duplicate_of=revision)
     publish(["Федеральный закон от 25.07.2002 № 115-ФЗ", act[1], "Вступает в силу с 01.01.2003."])
     for day, count in [("2025-04-30", 2), ("2025-05-01", 1), ("2025-05-31", 1), ("2025-06-01", 2)]:
         assert len(fetch("Кредитование", day)) == count

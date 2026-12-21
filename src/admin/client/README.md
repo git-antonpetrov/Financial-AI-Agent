@@ -1,6 +1,6 @@
-# Finance AI Admin для Windows x64
+# Finance AI Admin
 
-Клиент использует WPF на .NET 10. Установщик содержит интерфейс и локальный Python-сервис. На компьютере пользователя не требуются WebView, Node.js, .NET SDK или отдельный Python. Для входа требуется доступ к административному API и установленным согласно правилам проекта сертификатам.
+Клиент использует Avalonia на .NET 10. Установщик содержит интерфейс и локальный Python-сервис. На компьютере пользователя не требуются WebView, Node.js, .NET SDK или отдельный Python. Для входа требуется доступ к административному API и установленным согласно правилам проекта сертификатам.
 
 При первом запуске выбери обработку документов на сервере или на этом компьютере. Изменить выбор, повторить диагностику и настроить число одновременно обрабатываемых файлов можно в разделе обработки документов. «Одновременно на этом компьютере» сохраняется локально кнопкой «Сохранить выбор». После входа «Одновременно на сервере» показывает общий лимит для всех администраторов. Нажми «Сохранить на сервере», чтобы изменить его при наличии прав записи. Оба лимита обработки изначально равны 1. Для передачи на сервер установлен отдельный предел в 3 файла на процесс. Все три значения можно задавать независимо от 1 до 32 файлов.
 
@@ -20,13 +20,13 @@
 
 | Сценарий | Windows x64 | macOS arm64 | Linux x64 |
 |---|---|---|---|
-| Запуск и завершение | WPF и Job Object | Диагностический .app, группа Unix | Консольная диагностика, группа Unix |
+| Запуск и завершение | Avalonia и Job Object | Avalonia .app, группа Unix | Avalonia, группа Unix |
 | Регистрация и продление | CNG, TPM 2.0, CurrentUser\My | Нет подтверждения RSA-PSS с ключом Secure Enclave в Keychain | Проверка устройства TPM и прав, нет интеграции ключа с TLS |
 | Вход и mTLS | Schannel с зарегистрированным ключом TPM. Файловая пара PEM для входа не принимается | Заблокированы | Заблокированы |
 | Подпись загрузки | RSA-PSS в TPM | Заблокирована | Заблокирована |
 | Проверка квитанции | Общая проверка подписи сервера | Сквозная проверка недоступна | Сквозная проверка недоступна |
 | Локальная обработка | Комплект установщика или подписанный пакет | Нет проверенного комплекта | Нет проверенного комплекта |
-| Установка | Установщик Windows | Диагностический архив без UI | Диагностический архив без UI |
+| Установка | Установщик Windows | Комплект .app, установка не подтверждена | Каталог с .desktop, установка не подтверждена |
 
 Для подписанных пакетов выбор платформы и интерпретатора задаёт [адаптер среды](../document_processing/packages/runtime.py). В Windows запускается `runtime/python.exe`, в Unix — `runtime/bin/python3`. Подписанный манифест должен совпасть с платформой и архитектурой станции. Доступность локальной обработки зависит от проверки пакета и контрольного прогона.
 
@@ -38,7 +38,7 @@
 
 ```powershell
 dotnet build src/admin/client/frontend/smoke -c Release
-python tests/smoke/parent_exit.py --windows-sidecar src/admin/client/backend/dist/standalone/admin-backend.exe
+python tests/smoke/parent_exit.py --windows-sidecar artifacts/client/win-x64/Release/backend/admin-backend.exe
 ```
 
 ## Обзор и состояние
@@ -109,11 +109,13 @@ GET /api/local/documents/registry?limit=20&offset=0&source_type=agent_request&ag
 
 ## Локальный сервис
 
+[Карта модулей и потребителей](backend/README.md)
+
 [Точка входа](backend/main.py) запускает сервис, [фабрика приложения](backend/app.py) создаёт отдельные сессию и очередь заданий для каждого запуска.
 
 | Пакет | Назначение |
 | --- | --- |
-| [ipc](backend/ipc) | Локальный сокет, проверка запросов WPF и остановка вместе с родительским процессом |
+| [ipc](backend/ipc) | Локальный сокет, проверка запросов оболочки и остановка вместе с родительским процессом |
 | [api](backend/api) | Маршруты FastAPI, параметры и ответы локального API |
 | [session](backend/session) | Фоновый мониторинг подключения mTLS, автопродление сертификата, коалесцирование и поток событий IPC |
 | [monitoring](backend/monitoring) | Валидация отчётов, классификация отказов, топология сети, фильтрация журналов и кэширование |
@@ -134,7 +136,7 @@ GET /api/local/documents/registry?limit=20&offset=0&source_type=agent_request&ag
 | `LocalProcessingLimit` | От 1 до 32 одновременных обработок на станции. Целое поле `limit` в [настройках станции](backend/workstation/settings.py). |
 | `ServerProcessingLimit` | От 1 до 32 одновременно обрабатываемых файлов на сервере суммарно для всех администраторов. Целое поле `limit` в [маршруте processing-limit](backend/api/documents.py). |
 
-В новых именах различай владельца процесса (`BackendHost`, в WPF это `Sidecar`), клиент IPC (`LocalApiClient`, в WPF это `LocalApi`), сеанс сервера (`RemoteSession`, в Python это `RemoteAdminClient`) и планирование проверок (`SessionMonitor`). Указывай, какое соединение проверяется. Для разметки используй `View`, для состояния экрана — `ViewModel`, для повторно используемого элемента — `Control`. Код представления отвечает за поведение интерфейса. Создавай классы только при наличии реализации.
+Для разметки используй `View`, для состояния экрана — `ViewModel`, для повторно используемого элемента — `Control`. Код представления отвечает за поведение интерфейса. Создавай классы только при наличии реализации.
 
 ## Сборка из корня репозитория
 
@@ -171,11 +173,8 @@ python src/admin/client/scripts/frontend/build.py --rid win-x64 --configuration 
 - **Комплект и установщик Windows x64**:
 
 ```powershell
-# Оболочка WPF (режим по умолчанию для обратной совместимости):
-./src/admin/client/scripts/windows/build.ps1 -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
-
 # Оболочка Avalonia (вывод в artifacts/client/win-x64/Release/):
-./src/admin/client/scripts/windows/build.ps1 -Frontend desktop -Configuration Release -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+./src/admin/client/scripts/windows/build.ps1 -Configuration Release -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 - **Комплект macOS arm64** (`artifacts/client/osx-arm64/<Configuration>/bundle/Finance AI Admin.app`):
@@ -198,9 +197,9 @@ python src/admin/client/scripts/frontend/build.py --rid win-x64 --configuration 
 - **Восстановление очереди**: незавершённые загрузки можно повторить с тем же файлом и `retry_id` или по маркеру частичной загрузки после перезапуска; содержимое файла и основание в журнал восстановления не записываются.
 - **Диагностика запуска**: при сбое старта проверь наличие `backend/FinancialAdmin.exe` (Windows), `Contents/Resources/backend/admin-backend` (macOS) или `backend/admin-backend` (Linux), целостность по `manifest.json`, доступность системной `libicu` на Linux и прохождение `smoke_workstation.py`.
 
-### Экспериментальная оболочка Avalonia
+### Оболочка Avalonia
 
-[Проект Desktop](frontend/desktop/FinancialAdmin.csproj) собирается для `net10.0` отдельно от WPF. Оболочки используют одни исходники запуска процесса и локального API. Установщик Windows поставляет WPF.
+[Проект Desktop](frontend/desktop/FinancialAdmin.csproj) собирается для `net10.0` независимо от бэкенда.
 
 Для сборки нужны .NET 10 SDK и доступ к NuGet.org. Восстановление проверяет версии и хеши из `packages.lock.json` обоих проектов. При намеренном обновлении пакетов пересоздай оба файла через `dotnet restore tests/desktop --force-evaluate` и проверь изменения.
 
@@ -215,7 +214,7 @@ dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release --no-restore
 ```powershell
 dotnet build src/admin/client/frontend/desktop -c Release -o .cache/desktop/app
 New-Item -ItemType Directory -Force .cache/desktop/app/backend
-Copy-Item src/admin/client/backend/dist/standalone/admin-backend.exe .cache/desktop/app/backend/FinancialAdmin.exe
+Copy-Item artifacts/client/win-x64/Release/backend/admin-backend.exe .cache/desktop/app/backend/FinancialAdmin.exe
 & .cache/desktop/app/FinancialAdmin.exe
 ```
 
@@ -231,7 +230,7 @@ Copy-Item src/admin/client/backend/dist/standalone/admin-backend.exe .cache/desk
 - В «Заявках» выбери записи, сопоставь файлы и проверь результат для каждой заявки. Пока клиент передаёт пакет, переключение раздела, смена языка и выход временно недоступны. Если сеанс истёк, отправка оставшихся файлов прекращается. В «Базе знаний» доступны каталог, реестр, карточки редакций, основания, история и повторная обработка. События действий администратора находятся в «Аудите».
 - В мониторинге выбери отчёт о ядре, ресурсах, службах, журналах, проверках, сертификатах или анклаве. На карте колесо меняет масштаб вокруг указателя, перетаскивание и стрелки сдвигают обзор, Home возвращает всю карту в окно. Щелчок открывает подробности. Enter перебирает узлы и связи, Esc снимает выбор.
 
-[Оболочка](frontend/desktop/Shell.axaml.cs) управляет одной подпиской IPC. При переходе закрывается модель предыдущего раздела, а новый экран получает актуальный снимок. [Представления и модели](frontend/desktop/Features) используют типизированные привязки. Обе оболочки собираются с общими исходниками [локального транспорта](frontend/wpf/LocalApi.cs) и [управления процессом](frontend/wpf/Infrastructure/BackendHost).
+[Оболочка](frontend/desktop/Shell.axaml.cs) управляет одной подпиской IPC. При переходе закрывается модель предыдущего раздела, а новый экран получает актуальный снимок. [Представления и модели](frontend/desktop/Features) используют типизированные привязки. Диагностический стенд использует те же исходники [локального транспорта](frontend/desktop/LocalApi.cs) и [управления процессом](frontend/desktop/Infrastructure/BackendHost).
 
 #### Воспроизводимые проверки
 
@@ -240,7 +239,7 @@ Copy-Item src/admin/client/backend/dist/standalone/admin-backend.exe .cache/desk
 ```powershell
 dotnet build tests/desktop -c Release -o .cache/desktop/real
 New-Item -ItemType Directory -Force .cache/desktop/real/backend
-Copy-Item src/admin/client/backend/dist/standalone/admin-backend.exe .cache/desktop/real/backend/FinancialAdmin.exe
+Copy-Item artifacts/client/win-x64/Release/backend/admin-backend.exe .cache/desktop/real/backend/FinancialAdmin.exe
 dotnet .cache/desktop/real/FinancialAdmin.Tests.dll --backend
 
 & $python -m PyInstaller --noconfirm --paths . --distpath .cache/desktop/dist --workpath .cache/desktop/build --specpath .cache/desktop --onedir tests/smoke/isolated_backend.py
@@ -271,40 +270,32 @@ dotnet .cache/desktop/mock/FinancialAdmin.Tests.dll --window
 
 При распространении включи уведомления об авторских правах и тексты лицензий MIT. Для ANGLE сохрани условия, уведомления и отказ от гарантий в материалах комплекта, не используй имена участников для продвижения. Сверь уведомления встроенных нативных компонентов с конкретными бинарными файлами перед упаковкой. Оболочка использует системные шрифты. Отдельные наборы иконок, файлы шрифтов и платные инструменты Avalonia в проект не включены.
 
-### Только оболочка WPF
-
-[Скрипт публикации](scripts/frontend/build.ps1) требует .NET 10 SDK на Windows x64. Он создаёт `backend/dist/client/FinancialAdmin.exe` без упаковки Python и запуска NSIS. Для запуска приложения нужен локальный сервис.
-
-```powershell
-./src/admin/client/scripts/frontend/build.ps1
-```
-
 ### Только бэкенд
 
 Подготовь окружение для упаковки на Windows x64 с PowerShell и Python 3.14 x64.
 
 ```powershell
+$env:PYTHONUTF8 = '1'
 py -3.14 -m venv src/admin/client/backend/build/pack-env
 $python = (Resolve-Path src/admin/client/backend/build/pack-env/Scripts/python.exe).Path
 & $python -m pip install -r src/admin/client/backend/requirements.txt pyinstaller==6.22.3
 ```
 
-[Скрипт бэкенда](scripts/backend/build.ps1) собирает сервис без WPF и NSIS. Для серверной обработки документов достаточно отдельного исполняемого файла в `backend/dist/standalone/`. Проверка запускает его в обоих режимах с временным профилем.
+[Скрипт бэкенда](scripts/backend/build.py) собирает сервис без оболочки и NSIS. Для серверной обработки документов достаточно отдельного исполняемого файла в `artifacts/client/win-x64/Release/backend/`. Проверка запускает его в обоих режимах с временным профилем.
 
 ```powershell
-./src/admin/client/scripts/backend/build.ps1 -Python $python
-& $python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/standalone/admin-backend.exe
+& $python src/admin/client/scripts/backend/build.py --rid win-x64
+& $python tests/smoke/smoke_workstation.py artifacts/client/win-x64/Release/backend/admin-backend.exe
 ```
 
-Для локальной обработки добавь `-WithProcessor`. Скрипт создаёт `backend/dist/processor/`, встраивает индекс SHA-256 в `backend/dist/admin-backend.exe` и сохраняет оба компонента рядом. Для проверки этой сборки укажи путь к этому файлу и флаг `--require-processor`.
+Для локальной обработки добавь `--with-processor`. Скрипт создаёт `artifacts/client/win-x64/Release/backend/processor/`, встраивает индекс SHA-256 в `artifacts/client/win-x64/Release/backend/admin-backend.exe` и сохраняет оба компонента рядом. Для проверки этой сборки укажи путь к этому файлу и флаг `--require-processor`.
 
-### Весь клиент (WPF и Avalonia)
+### Весь клиент
 
-[Общий скрипт](scripts/windows/build.ps1) по умолчанию (`-Frontend wpf`) собирает бэкенд с обработчиком, публикует WPF и создаёт установщик в `src/admin/client/backend/dist/FinancialAdmin-Setup-x64.exe`. С флагом `-Frontend desktop` скрипт собирает комплект Avalonia и установщик в `artifacts/client/win-x64/<Configuration>/{backend,frontend,bundle,installer}/` с проверкой состава и `manifest.json`. Нужны .NET 10 SDK и NSIS 3 с Unicode.
+[Общий скрипт](scripts/windows/build.ps1) собирает комплект Avalonia и установщик в `artifacts/client/win-x64/<Configuration>/{backend,frontend,bundle,installer}/` с проверкой состава и `manifest.json`. Нужны .NET 10 SDK и NSIS 3 с Unicode.
 
 ```powershell
-./src/admin/client/scripts/windows/build.ps1 -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
-./src/admin/client/scripts/windows/build.ps1 -Frontend desktop -Configuration Release -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+./src/admin/client/scripts/windows/build.ps1 -Configuration Release -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
 ```
 
 Скрипт выводит SHA-256 установщика. Подпись Authenticode в локальную сборку не входит.
@@ -316,23 +307,22 @@ $python = (Resolve-Path src/admin/client/backend/build/pack-env/Scripts/python.e
 ## Проверка
 
 ```powershell
-dotnet build src/admin/client/frontend/wpf -c Release
-dotnet run --project tests/native -c Release
+dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release
 dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
 python -m pytest tests/admin_client
 ```
 
-Для pytest используй окружение разработки с корневыми зависимостями. Для проверки IPC запусти `python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/admin-backend.exe --require-processor`. Для ручной проверки без установки скопируй собранный admin-backend.exe в backend/dist/client/backend/FinancialAdmin.exe и весь каталог backend/dist/processor в backend/dist/client/backend/processor. Запусти backend/dist/client/FinancialAdmin.exe. После установки модели командой `python -m tests.smoke.smoke_installed_processor ПУТЬ_К_PROCESSOR ПУТЬ_К_FILES` можно проверить обработку TXT на скачанных весах. Второй путь указывает на каталог files активного поколения из первой строки файла active в `packages/huggingface/<модель>`.
+Для pytest используй окружение разработки с корневыми зависимостями. Для проверки IPC запусти `python tests/smoke/smoke_workstation.py artifacts/client/win-x64/Release/backend/admin-backend.exe --require-processor`. Для ручной проверки без установки запусти `artifacts/client/win-x64/Release/bundle/FinancialAdmin.exe`. После установки модели командой `python -m tests.smoke.smoke_installed_processor ПУТЬ_К_PROCESSOR ПУТЬ_К_FILES` можно проверить обработку TXT на скачанных весах. Второй путь указывает на каталог files активного поколения из первой строки файла active в `packages/huggingface/<модель>`.
 
 ## Локальный API и запуск без окна
 
-Владелец запускает один бэкенд на экземпляр интерфейса. Для запуска из исходников используй команду `python -m src.admin.client.backend.main --mode standalone --port 0` из корня проекта. Для отдельной сборки замени `python -m src.admin.client.backend.main` на `src/admin/client/backend/dist/standalone/admin-backend.exe`. Графическая среда для этих команд не требуется.
+Владелец запускает один бэкенд на экземпляр интерфейса. Для запуска из исходников используй команду `python -m src.admin.client.backend.main --mode standalone --port 0` из корня проекта. Для отдельной сборки замени `python -m src.admin.client.backend.main` на `artifacts/client/win-x64/Release/backend/admin-backend.exe`. Графическая среда для этих команд не требуется.
 
 - До запуска создай новый секрет, например через `secrets.token_hex(32)`, и передай его только в окружении дочернего процесса под именем `SIDECAR_IPC_SECRET`. Не передавай его через параметры команды. Бэкенд извлекает переменную из окружения при старте. Без секрета он завершится до открытия порта.
 - Сервис слушает только `127.0.0.1`. Порт 0 выбирает ОС. Для заданного порта используй число от 1 до 65535. Прочитай из stdout строку `SIDECAR_PORT=<порт>`, проверь диапазон, соответствие запрошенному порту и принадлежность соединения запущенному процессу. Объявление порта подтверждает только привязку сокета.
 - Отключи прокси, перенаправления и cookie. Для каждого запроса передавай секрет только в заголовке `X-Local-Secret`, включая файлы и SSE. Проверь `GET /ipc/ready` и прочитай `GET /ipc/state` до отправки команд. Токены удалённого API и подпись остаются в Python.
 - В режиме `standalone` (по умолчанию) закрытие stdin или HTTP-соединения не останавливает сервис. Для штатной остановки передай Ctrl+Break группе процесса на Windows или SIGTERM на Unix. Сервис закрывает подписки, прекращает приём заданий и ждёт завершения обработчиков. Маршрута остановки нет.
-- В режиме `managed` владелец держит stdin открытым и закрывает его для остановки. WPF запускает соседний `backend\FinancialAdmin.exe --mode managed --port 0` и проверяет принадлежность соединения своему Windows Job Object. На запуск и согласование версии отведено 60 секунд. При аварийном закрытии оболочки Windows завершает дерево процессов.
+- В режиме `managed` владелец держит stdin открытым и закрывает его для остановки. В Windows Avalonia запускает соседний `backend\FinancialAdmin.exe --mode managed --port 0` и проверяет принадлежность соединения своему Windows Job Object. На запуск и согласование версии отведено 60 секунд. При аварийном закрытии оболочки Windows завершает дерево процессов.
 
 ### Совместимость IPC версии 1
 
@@ -352,5 +342,5 @@ python -m pytest tests/admin_client
 
 ```powershell
 & $python -m PyInstaller --noconfirm --paths . --distpath .cache/ipc-dist --workpath .cache/ipc-build --specpath .cache --onedir tests/smoke/isolated_backend.py
-& $python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/standalone/admin-backend.exe --isolated-backend .cache/ipc-dist/isolated_backend/isolated_backend.exe
+& $python tests/smoke/smoke_workstation.py artifacts/client/win-x64/Release/backend/admin-backend.exe --isolated-backend .cache/ipc-dist/isolated_backend/isolated_backend.exe
 ```

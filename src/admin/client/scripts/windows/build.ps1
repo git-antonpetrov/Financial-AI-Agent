@@ -5,24 +5,12 @@ param(
     [string]$MakeNSIS = 'makensis.exe',
     [string]$ProcessorRuntime,
     [string]$PoiBundle,
-    [ValidateSet('wpf', 'desktop')]
-    [string]$Frontend = 'wpf',
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release'
 )
 
 $ErrorActionPreference = 'Stop'
 $MakeNSIS = (Get-Command $MakeNSIS -CommandType Application | Select-Object -First 1).Source
-
-if ($Frontend -eq 'wpf') {
-    & "$PSScriptRoot/../backend/build.ps1" -Python $Python -WithProcessor -ProcessorRuntime $ProcessorRuntime -PoiBundle $PoiBundle
-    & "$PSScriptRoot/../frontend/build.ps1"
-
-    & $MakeNSIS /INPUTCHARSET UTF8 "$PSScriptRoot/installer/installer.nsi"
-    if ($LASTEXITCODE -ne 0) { throw 'NSIS failed' }
-    Get-FileHash -Algorithm SHA256 "$PSScriptRoot/../../backend/dist/FinancialAdmin-Setup-x64.exe"
-    return
-}
 
 $PythonExe = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
 $repoRoot = (Resolve-Path "$PSScriptRoot/../../../../..").Path
@@ -48,10 +36,10 @@ $backendArgs = @(
 if ($ProcessorRuntime) { $backendArgs += @('--processor-runtime', (Resolve-Path -LiteralPath $ProcessorRuntime).Path) }
 if ($PoiBundle) { $backendArgs += @('--poi-bundle', (Resolve-Path -LiteralPath $PoiBundle).Path) }
 
-& $PythonExe @backendArgs
+& $PythonExe -X utf8 @backendArgs
 if ($LASTEXITCODE -ne 0) { throw 'Backend build failed' }
 
-& $PythonExe $frontendScript --rid win-x64 --configuration $Configuration --single-file --output $frontendDir
+& $PythonExe -X utf8 $frontendScript --rid win-x64 --configuration $Configuration --single-file --output $frontendDir
 if ($LASTEXITCODE -ne 0) { throw 'Frontend publish failed' }
 
 if (Test-Path -LiteralPath $bundleDir) { Remove-Item -LiteralPath $bundleDir -Recurse -Force }
@@ -62,11 +50,9 @@ $backendExe = Join-Path $backendDir 'admin-backend.exe'
 $processorDir = Join-Path $backendDir 'processor'
 Copy-Item -LiteralPath $frontendExe -Destination (Join-Path $bundleDir 'FinancialAdmin.exe')
 Copy-Item -LiteralPath $backendExe -Destination (Join-Path $bundleDir 'backend/FinancialAdmin.exe')
-if (Test-Path -LiteralPath $processorDir) {
-    Copy-Item -LiteralPath $processorDir -Destination (Join-Path $bundleDir 'backend/processor') -Recurse
-}
+Copy-Item -LiteralPath $processorDir -Destination (Join-Path $bundleDir 'backend/processor') -Recurse
 
-& $PythonExe $packagingScript verify-and-manifest --root $bundleDir --manifest (Join-Path $bundleDir 'manifest.json') --rid win-x64 --configuration $Configuration --stage bundle
+& $PythonExe -X utf8 $packagingScript verify-and-manifest --root $bundleDir --manifest (Join-Path $bundleDir 'manifest.json') --rid win-x64 --configuration $Configuration --stage bundle
 if ($LASTEXITCODE -ne 0) { throw 'Bundle verification failed' }
 
 if (Test-Path -LiteralPath $installerDir) { Remove-Item -LiteralPath $installerDir -Recurse -Force }
@@ -76,15 +62,15 @@ $setupExe = Join-Path $installerDir 'FinancialAdmin-Setup-x64.exe'
 $iconPath = (Resolve-Path "$PSScriptRoot/../../frontend/desktop/Resources/Icons/icon.ico").Path
 
 & $MakeNSIS /INPUTCHARSET UTF8 `
-    "/DFRONTEND_EXE=$frontendExe" `
-    "/DBACKEND_EXE=$backendExe" `
-    "/DPROCESSOR_DIR=$processorDir" `
+    "/DFRONTEND_EXE=$bundleDir\FinancialAdmin.exe" `
+    "/DBACKEND_EXE=$bundleDir\backend\FinancialAdmin.exe" `
+    "/DPROCESSOR_DIR=$bundleDir\backend\processor" `
     "/DOUT_FILE=$setupExe" `
     "/DICON_PATH=$iconPath" `
     "$PSScriptRoot/installer/installer.nsi"
 if ($LASTEXITCODE -ne 0) { throw 'NSIS failed' }
 
-& $PythonExe $packagingScript verify-and-manifest --root $installerDir --manifest (Join-Path $installerDir 'manifest.json') --rid win-x64 --configuration $Configuration --stage installer
+& $PythonExe -X utf8 $packagingScript verify-and-manifest --root $installerDir --manifest (Join-Path $installerDir 'manifest.json') --rid win-x64 --configuration $Configuration --stage installer
 if ($LASTEXITCODE -ne 0) { throw 'Installer manifest failed' }
 
 Get-FileHash -Algorithm SHA256 $setupExe

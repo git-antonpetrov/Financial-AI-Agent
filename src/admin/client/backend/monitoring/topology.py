@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from .validation import parse_iso_datetime
+from .validation import is_int, parse_iso_datetime
 
 OUTSIDE_NETWORK = "_outside"
 NETWORK_PRIORITY = (
@@ -17,11 +17,6 @@ NETWORK_PRIORITY = (
     "pki_net",
 )
 _PRIORITY_INDEX = {name: index for index, name in enumerate(NETWORK_PRIORITY)}
-
-
-def _is_int(value: Any) -> bool:
-    """Проверяет, что значение является целым числом, исключая булевы значения."""
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def is_service_fault(service: dict[str, Any]) -> bool:
@@ -56,7 +51,7 @@ def read_network_catalog(value: Any) -> list[dict[str, Any]] | None:
             return None
         if network is not None and not isinstance(network, str):
             return None
-        if port is not None and (not _is_int(port) or not 1 <= port <= 65535):
+        if port is not None and (not is_int(port) or not 1 <= port <= 65535):
             return None
         if boundary is not None and boundary not in {"ingress", "egress"}:
             return None

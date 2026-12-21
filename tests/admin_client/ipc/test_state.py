@@ -54,7 +54,10 @@ def test_contract_and_reset() -> None:
         assert denied.status_code == 422 and "private" not in denied.text
         assert denied.json()["operation_id"] and not denied.json()["retryable"]
         app.state.jobs.register("previous").finish({"status": "done"})
+        active = [app.state.jobs.register(f"transfer-{i}") for i in range(4)]
+        assert all(not job.cancelled.is_set() and not job.revoked for job in active)
         assert client.post("/api/local/auth/logout").status_code == 200
+        assert all(job.cancelled.is_set() and job.revoked for job in active)
         assert client.get("/api/local/progress/previous").status_code == 404
         current = client.get("/ipc/state").json()
         assert not current["authenticated"] and not current["jobs"]

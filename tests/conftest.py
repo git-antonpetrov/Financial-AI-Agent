@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import datetime
+from functools import lru_cache
 import chromadb  # noqa: F401  # Интеграция публикации использует настоящий EphemeralClient до установки заглушек.
 import fastapi  # noqa: F401  # Гарантируем предзагрузку реального пакета FastAPI из site-packages
 import litellm  # noqa: F401  # Гарантируем предзагрузку реального пакета LiteLLM
@@ -177,19 +178,22 @@ def isolate_workstation_keys(request: pytest.FixtureRequest, monkeypatch: pytest
     monkeypatch.setattr(HardwareSigningBridge, "_init_tpm_key", reject)
 
 
+_SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
+
+
+@lru_cache(maxsize=None)
+def _is_source_module(filename: str) -> bool:
+    """Определяет принадлежность модуля исходникам этой рабочей копии."""
+    return Path(filename).is_relative_to(_SOURCE_ROOT)
+
+
 @pytest.fixture(autouse=True)
 def disable_live_redis(monkeypatch):
     """Подменяет живые клиенты Redis, чтобы тесты не ждали молчащий порт."""
-    import sys
-
     client = MemoryRedis()
     for module in list(sys.modules.values()):
-        if module is None:
-            continue
-        module_file = str(getattr(module, "__file__", "") or "").replace("\\", "/")
-        if "Financial-AI-Agent" not in module_file or "site-packages" in module_file:
-            continue
-        if "/tests/" in module_file:
+        module_file = getattr(module, "__file__", None)
+        if not module_file or not _is_source_module(str(module_file)):
             continue
         if hasattr(module, "redis_blacklist"):
             monkeypatch.setattr(module, "redis_blacklist", client, raising=False)

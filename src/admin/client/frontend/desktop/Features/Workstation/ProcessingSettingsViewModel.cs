@@ -9,8 +9,8 @@ internal sealed class FileCount
     public bool Editable { get; init; }
     public string? Unit { get; init; }
 
-    internal int Read() => Value is decimal count && count >= Min && count <= Max && decimal.IsInteger(count)
-        ? (int)count : throw new FormatException();
+    internal int? Read() => Value is decimal count && count >= Min && count <= Max && decimal.IsInteger(count)
+        ? (int)count : null;
 
     internal static FileCount Parse(JsonElement data, string key) =>
         data.GetProperty("limits").GetProperty(key).Deserialize<FileCount>(new JsonSerializerOptions(JsonSerializerDefaults.Web))
@@ -82,7 +82,11 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
             var item = models[Index];
             string status = !item.GetProperty("compatible").GetBoolean() ? Text.Unavailable
                 : item.GetProperty("installed").GetBoolean() ? Text.Installed : "";
-            return $"{item.GetProperty("size_bytes").GetInt64() / 1073741824d:N2} GiB · {status}";
+            string size = $"{item.GetProperty("size_bytes").GetInt64() / 1073741824d:N2} GiB";
+            if (status.Length > 0) size += $" · {status}";
+            if (Local && item.TryGetProperty("provider", out var provider) && provider.GetString() == "huggingface")
+                size += $" · {Text.HubDownload}";
+            return size;
         }
     }
 
@@ -123,7 +127,8 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
     internal Task SaveServerAsync() => RunAsync(async () =>
     {
         if (!SignedIn || !Server.Editable) return;
-        Server = FileCount.Parse(await Api.PostAsync(ServerEndpoint, new { limit = Server.Read() }, Token), "server");
+        if (Server.Read() is not int limit) { Message = Text.FileRange(Server.Min, Server.Max); return; }
+        Server = FileCount.Parse(await Api.PostAsync(ServerEndpoint, new { limit }, Token), "server");
         Changed(nameof(Server));
         Message = Text.Saved;
     });
@@ -132,7 +137,9 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
     {
         if (Model is not { } model || action == "remove" && !Confirm
             || action is not ("save" or "diagnose") && !Allowed(action)) return;
-        var settings = new { action, model, location = Local ? "local" : "server", limit = Files.Read(), transfer_limit = Transfers.Read() };
+        if (Files.Read() is not int limit) { Message = Text.FileRange(Files.Min, Files.Max); return; }
+        if (Transfers.Read() is not int transfers) { Message = Text.FileRange(Transfers.Min, Transfers.Max); return; }
+        var settings = new { action, model, location = Local ? "local" : "server", limit, transfer_limit = transfers };
         bool first = Initial;
         JsonElement result;
         if (action is "install" or "repair")
@@ -168,8 +175,17 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
                 try
                 {
                     var report = await Api.TransferAsync(model);
-                    if (report.TryGetProperty("file", out var file) && report.TryGetProperty("received", out var bytes))
-                        Message = $"{file} · {bytes} B";
+                    if (operation.IsCompleted || Token.IsCancellationRequested || !report.TryGetProperty("file", out var file)) continue;
+                    if (string.IsNullOrEmpty(file.GetString()))
+                    {
+                        Message = Text.TestingPackage;
+                        continue;
+                    }
+                    if (!report.TryGetProperty("received", out var bytes) || !bytes.TryGetInt64(out long received)) continue;
+                    string amount = $"{received / 1048576d:N1}";
+                    if (report.TryGetProperty("total", out var size) && size.TryGetInt64(out long total) && total > 0)
+                        amount += $" / {total / 1048576d:N1}";
+                    Message = $"{model} · {file.GetString()} · {amount} {(English ? "MiB" : "МиБ")}";
                 }
                 catch (Exception error) when (error is HttpRequestException or ApiException or OperationCanceledException
                     or JsonException or IOException or InvalidOperationException)

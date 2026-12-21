@@ -7,7 +7,7 @@
 - **Финансовый ИИ-агент** — обработка пользовательских запросов через LangGraph с подключаемыми внешними инструментами (API, Browser, MCP) без пересборки ядра.
 - **База знаний (RAG) и документы** — загрузка, распознавание (OCR), локальная коррекция, индексация и версионированный поиск по нормативным и справочным документам.
 - **Безопасность и приватность** — защита персональных данных, шифрование при хранении и передаче, ролевой доступ (RBAC), аудит действий и двухфакторная аутентификация.
-- **Рабочая станция администратора** — настольное приложение на `.NET 10` (оболочка Avalonia и клиент Windows WPF) с локальным Python API для управления базой знаний, документами, пользователями, заявками и мониторингом.
+- **Рабочая станция администратора** — настольное приложение на `.NET 10` (Avalonia) с локальным Python API для управления базой знаний, документами, пользователями, заявками и мониторингом.
 - **Автоматизация** — локальный запуск через Docker Compose, проверки в `CI Pipeline` и развёртывание на VPS через `CD Pipeline`.
 
 ## Быстрый старт
@@ -58,13 +58,6 @@ dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
 ```bash
 python src/admin/client/scripts/frontend/build.py --rid win-x64 --configuration Release
 python src/admin/client/scripts/backend/build.py --rid win-x64 --configuration Release
-```
-
-Клиент Windows WPF и контрактные тесты IPC:
-
-```powershell
-dotnet build src/admin/client/frontend/wpf -c Release
-dotnet run --project tests/native -c Release
 ```
 
 ### Тесты и проверки

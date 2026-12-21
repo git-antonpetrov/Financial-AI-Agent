@@ -76,9 +76,6 @@
     <Compile Include="..\..\tests\admin_client\ipc\test_state.py">
       <Link>Admin Client\IPC\test_state.py</Link>
     </Compile>
-    <Compile Include="..\..\tests\admin_client\ipc\test_wpf.py">
-      <Link>Admin Client\IPC\test_wpf.py</Link>
-    </Compile>
     <Compile Include="..\..\tests\admin_client\monitoring\__init__.py">
       <Link>Admin Client\Monitoring\__init__.py</Link>
     </Compile>

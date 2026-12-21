@@ -127,6 +127,61 @@ def test_ten_jobs_with_independent_limits(queue, monkeypatch, location):
     assert sum(c.upload.call_count for c in clients) == 9
 
 
+def test_logout_revokes_four_transfers_without_starting_next(queue, monkeypatch) -> None:
+    """Отзывает задания при выходе и не передаёт пятый файл после завершения активных запросов."""
+    ipc, clients = queue
+    settings.save(settings.root_path(), "server", "qwen3-1.7b", 1, transfer_limit=4)
+    remote = ipc.app.state.remote_client
+    saturated, release = Event(), Event()
+    lock = Lock()
+    started = []
+    original = uploads._prepare_upload_client
+
+    def logout(*, expected_generation: int) -> None:
+        """Меняет поколение сеанса при успешном выходе."""
+        remote.public_identity.return_value = (expected_generation + 1, False, None, None)
+
+    def send(source, *, upload_id, **kwargs):
+        """Удерживает занятый слот до ответа сервера после выхода."""
+        with lock:
+            started.append(upload_id)
+            if len(started) == 4:
+                saturated.set()
+        if not release.wait(10):
+            raise requests.Timeout
+        return SimpleNamespace(status="accepted", revision_id=str(uuid4()), upload_id=upload_id, route="RAW")
+
+    def prepare(*args):
+        """Подменяет сетевой запрос каждого клиента передачи."""
+        client = original(*args)
+        client.upload.side_effect = send
+        return client
+
+    remote.logout.side_effect = logout
+    monkeypatch.setattr(uploads, "_prepare_upload_client", prepare)
+    try:
+        ids = [_submit(ipc).json()["job_id"] for _ in range(4)]
+        assert saturated.wait(5)
+        ids.append(_submit(ipc).json()["job_id"])
+        pending = [ipc.app.state.jobs.get(key) for key in ids]
+        assert all(not job.cancelled.is_set() for job in pending)
+        assert not pending[-1].transmitted
+        assert ipc.post("/api/local/auth/logout").status_code == 200
+        assert not ipc.get("/ipc/state").json()["jobs"]
+        assert all(job.revoked and job.cancelled.is_set() for job in pending)
+    finally:
+        release.set()
+
+    async def drain() -> None:
+        """Дожидается освобождения слотов и закрытия всех сетевых сессий."""
+        await asyncio.wait_for(asyncio.gather(*ipc.app.state.jobs._tasks), timeout=5)
+
+    ipc.portal.call(drain)
+    assert sorted(started) == sorted(ids[:4])
+    assert all(client.session.close.called for client in clients)
+    assert not ipc.get("/ipc/state").json()["jobs"]
+
+
 def test_retries_validate_original_and_keep_remote_identifier(queue, monkeypatch):
     """До отправки маркер не нужен, при потере ответов сохраняется первый удалённый ID."""
     ipc, _ = queue

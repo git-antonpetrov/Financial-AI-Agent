@@ -19,7 +19,6 @@ BACKEND_SPEC_PATH = SCRIPTS_ROOT / "backend" / "admin-backend.spec"
 FRONTEND_BUILD_PATH = SCRIPTS_ROOT / "frontend" / "build.py"
 MACOS_BUILD_PATH = SCRIPTS_ROOT / "macos" / "build.sh"
 LINUX_BUILD_PATH = SCRIPTS_ROOT / "linux" / "build.sh"
-INSTALLER_NSI_PATH = SCRIPTS_ROOT / "windows" / "installer" / "installer.nsi"
 
 
 def _load_module(module_name: str, path: Path) -> ModuleType:
@@ -276,6 +275,7 @@ def test_backend_and_frontend_build_cli_parsers_and_publish_command(tmp_path: Pa
     assert "-p:DebugSymbols=false" in cmd
     assert "--no-restore" in cmd
     assert "-p:RestoreLockedMode=true" not in cmd
+    assert "-p:EnableSingleFileAnalyzer=false" in cmd
     assert "-p:PublishSingleFile=true" in cmd
     assert "-p:IncludeNativeLibrariesForSelfExtract=true" in cmd
 
@@ -298,15 +298,3 @@ def test_unix_build_scripts_have_lf_and_no_windows_references(script_path: Path)
     lowered = text.lower()
     for forbidden in ("makensis", "win-x64", ".exe"):
         assert forbidden not in lowered, f"Запрещённое упоминание '{forbidden}' в {script_path}"
-
-
-def test_installer_nsi_preserves_wpf_defaults_with_ifndef() -> None:
-    """Проверяет параметризацию `installer.nsi` через `!ifndef` с сохранением дефолтов WPF."""
-    nsi_text = INSTALLER_NSI_PATH.read_text(encoding="utf-8")
-    for macro_name in ("FRONTEND_EXE", "BACKEND_EXE", "PROCESSOR_DIR", "OUT_FILE", "ICON_PATH"):
-        assert f"!ifndef {macro_name}" in nsi_text
-    assert r'backend\dist\client\FinancialAdmin.exe' in nsi_text
-    assert r'backend\dist\admin-backend.exe' in nsi_text
-    assert r'backend\dist\processor' in nsi_text
-    assert r'backend\dist\FinancialAdmin-Setup-x64.exe' in nsi_text
-    assert r'frontend\wpf\icon.ico' in nsi_text

@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../wpf/Infrastructure/BackendHost/*.cs" Link="BackendHost/%(Filename)%(Extension)" />
-    <Compile Include="../wpf/LocalApi.cs" Link="LocalApi.cs" />
+    <Compile Include="../desktop/Infrastructure/BackendHost/*.cs" Link="BackendHost/%(Filename)%(Extension)" />
+    <Compile Include="../desktop/LocalApi.cs" Link="LocalApi.cs" />
   </ItemGroup>
 </Project>

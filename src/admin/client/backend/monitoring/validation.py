@@ -24,7 +24,7 @@ def parse_iso_datetime(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _is_int(value: Any) -> bool:
+def is_int(value: Any) -> bool:
     """Проверяет, что значение является целым числом, исключая булевы значения."""
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -95,7 +95,7 @@ def validate_report(report: Any) -> dict[str, Any]:
     if tcp_status == "unavailable":
         if len(links) != 0 or unattributed_tcp is not None:
             raise MonitoringValidationError("При tcp_status=unavailable связи и unattributed_tcp должны отсутствовать.")
-    elif not _is_int(unattributed_tcp) or unattributed_tcp < 0:
+    elif not is_int(unattributed_tcp) or unattributed_tcp < 0:
         raise MonitoringValidationError("Поле unattributed_tcp должно быть неотрицательным целым числом.")
 
     for list_field in ("services", "networks", "events", "history"):
@@ -115,9 +115,9 @@ def validate_report(report: Any) -> dict[str, Any]:
         port = link.get("port")
         connections = link.get("connections")
         if (
-            not _is_int(port)
+            not is_int(port)
             or not 1 <= port <= 65535
-            or not _is_int(connections)
+            or not is_int(connections)
             or not 1 <= connections <= 65535
             or link.get("source") not in running
             or link.get("target") not in running

@@ -59,6 +59,7 @@
   </Folder>
   <Folder Name="/Documentation/Development/">
     <File Path="../docs/development/agents.md" />
+    <File Path="../docs/development/client-acceptance.md" />
     <File Path="../docs/development/visual-studio.md" />
   </Folder>
   <Folder Name="/Documentation/Development/Client Baseline/">

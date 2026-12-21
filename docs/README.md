@@ -45,6 +45,7 @@
 | --- | --- |
 | [Visual Studio](development/visual-studio.md) | Состав решений, зависимости, рабочие каталоги и проверки проектов |
 | [Агентская разработка](development/agents.md) | Проектные навыки, команды разработки и QA в Antigravity, Codex и Cursor |
+| [Приёмка клиента](development/client-acceptance.md) | Проверки комплектов, совместимость данных и откат |
 | [Сценарии клиента Windows](development/client-baseline/README.md) | Состав WPF-клиента, пользовательские операции и границы проверок |
 | [Экраны и измерения WPF](development/client-baseline/screens/README.md) | Снимки RU и EN, запуск, память, карта и очередь |
 | [Профиль и сеанс](development/client-baseline/lifecycle.md) | Готовность, выбор сертификата, смена пользователя и восстановление загрузки |

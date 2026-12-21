@@ -1,4 +1,4 @@
-"""Принимает документы из очереди WPF и транслирует прогресс."""
+"""Принимает документы из очереди Avalonia и транслирует прогресс."""
 
 import hashlib
 from collections.abc import AsyncIterator

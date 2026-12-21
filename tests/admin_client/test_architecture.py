@@ -629,15 +629,15 @@ def test_python_architecture_allows_moving_module_to_neighbor_folder(tmp_path: P
 def _write_minimal_csharp_project(root: Path, *, ipc_body: str | None = None) -> Path:
     """Создаёт изолированный минимальный C#-проект с валидным слоем IPC для тестов правил."""
     desktop = root / "desktop"
-    wpf = root / "wpf"
+    shared = root / "shared"
     (desktop / "Features" / "Overview").mkdir(parents=True)
-    wpf.mkdir(parents=True)
+    shared.mkdir(parents=True)
     csproj = desktop / "FinancialAdmin.csproj"
     csproj.write_text(
         (
             '<Project Sdk="Microsoft.NET.Sdk">\n'
             "  <ItemGroup>\n"
-            '    <Compile Include="../wpf/LocalApi.cs" Link="LocalApi.cs" />\n'
+            '    <Compile Include="../shared/LocalApi.cs" Link="LocalApi.cs" />\n'
             "  </ItemGroup>\n"
             "</Project>\n"
         ),
@@ -653,7 +653,7 @@ def _write_minimal_csharp_project(root: Path, *, ipc_body: str | None = None) ->
         "  public LocalApi(string secret) { client.DefaultRequestHeaders.Add(\"X-Local-Secret\", secret); }\n"
         "}\n"
     )
-    (wpf / "LocalApi.cs").write_text(ipc_body if ipc_body is not None else default_ipc, encoding="utf-8")
+    (shared / "LocalApi.cs").write_text(ipc_body if ipc_body is not None else default_ipc, encoding="utf-8")
     (desktop / "Features" / "Overview" / "OverviewViewModel.cs").write_text(
         "namespace FinancialAdmin;\ninternal sealed class OverviewViewModel {}\n",
         encoding="utf-8",

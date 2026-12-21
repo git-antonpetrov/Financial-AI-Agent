@@ -94,13 +94,6 @@ class SessionMonitor:
         self.snapshot()
         self._publish(reason)
 
-    def probe(self, session_id: str, verified: bool | None) -> None:
-        """Принимает результат внешней проверки подключения только в исходном сеансе."""
-        if self.snapshot()["session_id"] != session_id:
-            return
-        self._apply_probe_result(verified)
-        self._publish("mtls")
-
     def mtls_status(
         self,
         client: RemoteAdminClient | None = None,

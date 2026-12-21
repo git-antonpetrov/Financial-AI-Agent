@@ -18,7 +18,6 @@
 | `infra/` | Docker Compose, Caddy, роли PostgreSQL, Redis, оркестратор выпуска, сборщик мониторинга и согласованность зависимостей |
 | `e2e/` | Сквозные сценарии уровней `tier1`–`tier3` |
 | `desktop/` | Модульные, интерфейсные и интеграционные тесты оболочки Avalonia на .NET 10 (`FinancialAdmin.Tests`, xUnit, Avalonia.Headless) |
-| `native/` | Контрактные тесты клиента WPF и IPC на .NET 10 |
 | `smoke/` | Дымовые сценарии с одноразовыми контейнерами Docker, собранным sidecar и весами моделей |
 | `benchmarks/` | Контрольные замеры модуля `privacy` и финансовых инструментов |
 | `helpers/` | Общие тестовые модули (`pg_support`, `memory_redis`, `crypto_material`, `pdf_sample`, `core_scenario`, `core_vertex`, `worker_stub`) |
@@ -50,13 +49,6 @@ python -m pytest --noconftest tests/admin_client tests/document_processing/test_
 ```bash
 dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release
 dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
-```
-
-Клиент Windows WPF и контрактные тесты IPC (.NET 10):
-
-```powershell
-dotnet build src/admin/client/frontend/wpf -c Release
-dotnet run --project tests/native -c Release
 ```
 
 Дымовые сценарии и замеры запускаются из корня репозитория:

@@ -202,6 +202,117 @@ public sealed class AccessTests
         Assert.Equal(station.Text.Cancelled, station.Message);
     });
 
+    [Fact]
+    public Task WorkstationValidatesInstallsAndRestoresIndependentLimits() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new StationHandler();
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        int saved = 0;
+        using (var station = new ProcessingSettingsViewModel(false, api, () => saved++))
+        {
+            await station.RefreshAsync();
+            Assert.True(station.Initial);
+            Assert.False(station.Local);
+            Assert.Equal(1m, station.Files.Value);
+            Assert.DoesNotContain("Hugging Face", station.Description);
+            station.Local = true;
+            station.Index = 1;
+            Assert.Contains("Hugging Face", station.Description);
+            Assert.Contains("SHA-256", station.Description);
+            station.Files.Value = 0;
+            await station.SubmitAsync("save");
+            Assert.Equal(station.Text.FileRange(1, 32), station.Message);
+            Assert.Empty(handler.Actions);
+            station.Files.Value = 2;
+            station.Transfers.Value = 5;
+            var progress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            station.PropertyChanged += (_, _) =>
+            {
+                if (station.Message == $"qwen2.5-7b · qwen.gguf · {1d:N1} / {2d:N1} МиБ") progress.TrySetResult();
+            };
+            Task install = station.SubmitAsync("install");
+            try { await progress.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+            finally { handler.Finish.TrySetResult(); }
+            await install;
+            Assert.True(station.CanVerify);
+            await station.SubmitAsync("verify");
+            station.Local = false;
+            await station.SubmitAsync("save");
+            Assert.Equal(1, saved);
+            Assert.Equal(new[] { "install", "verify", "save" }, handler.Actions);
+        }
+        using var reopened = new ProcessingSettingsViewModel(false, api, () => saved++);
+        reopened.UpdateState(new ApplicationState("instance", "session", 1, DateTimeOffset.UtcNow, true,
+            null, null, null, null, null, []));
+        await reopened.RefreshAsync();
+        Assert.False(reopened.Initial);
+        Assert.False(reopened.Local);
+        Assert.Equal(1, reopened.Index);
+        Assert.Equal(2m, reopened.Files.Value);
+        Assert.Equal(5m, reopened.Transfers.Value);
+        Assert.Equal(4m, reopened.Server.Value);
+        reopened.Server.Value = 33;
+        await reopened.SaveServerAsync();
+        Assert.Equal(reopened.Text.FileRange(1, 32), reopened.Message);
+        reopened.Server.Value = 3;
+        await reopened.SaveServerAsync();
+        Assert.Equal(3m, reopened.Server.Value);
+        Assert.Equal(5m, reopened.Transfers.Value);
+        Assert.Equal(2m, reopened.Files.Value);
+    });
+
+    private sealed class StationHandler : HttpMessageHandler
+    {
+        internal List<string> Actions { get; } = [];
+        internal TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private JsonElement? saved;
+
+        private static object Count(int value) => new { unit = "files", min = 1, max = 32, value, editable = true };
+        private static HttpResponseMessage Ok(object body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/local/workstation/progress")
+                return Ok(new { file = "qwen.gguf", received = 1048576, total = 2097152 });
+            if (path == "/api/local/documents/processing-limit")
+            {
+                int count = request.Method == HttpMethod.Get ? 4 :
+                    (await request.Content!.ReadFromJsonAsync<JsonElement>(token)).GetProperty("limit").GetInt32();
+                return Ok(new { limits = new { server = Count(count) } });
+            }
+            Assert.Equal("/api/local/workstation", path);
+            if (request.Method == HttpMethod.Post)
+            {
+                var data = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                Assert.Equal("qwen2.5-7b", data.GetProperty("model").GetString());
+                string action = data.GetProperty("action").GetString()!;
+                Actions.Add(action);
+                if (action == "install") await Finish.Task.WaitAsync(token);
+                if (action == "save") saved = data;
+            }
+            bool installed = Finish.Task.IsCompleted;
+            return Ok(new
+            {
+                configured = saved.HasValue,
+                effective_location = saved?.GetProperty("location").GetString() ?? "server",
+                effective_model = saved?.GetProperty("model").GetString() ?? "qwen3-1.7b",
+                recommended_location = "server", summary = "", benchmark = "", message = "",
+                limits = new
+                {
+                    local = Count(saved?.GetProperty("limit").GetInt32() ?? 1),
+                    transfer = Count(saved?.GetProperty("transfer_limit").GetInt32() ?? 1)
+                },
+                models = new[] { "qwen3-1.7b", "qwen2.5-7b" }.Select(id => new
+                {
+                    id, name = id, compatible = true, installed, provider = "huggingface", size_bytes = 2097152,
+                    actions_local = new[] { installed ? "verify" : "install" }, actions_server = Array.Empty<string>(),
+                    cancellable = false
+                })
+            });
+        }
+    }
+
     /// <summary>Проверяет блокировку навигации во время пакетного одобрения и отзыв доступа при 401 или истечении сеанса.</summary>
     private static Task CheckBatchAsync(bool expire) => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(async () =>
     {

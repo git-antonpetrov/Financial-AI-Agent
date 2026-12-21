@@ -146,7 +146,7 @@ def xml(root: ET.Element) -> str:
 
 
 LABELS = {
-    **{key.lower(): key for key in "AI API DB EN IPC LLM MCP OCR PDF PKI RAG RU TLS WPF".split()},
+    **{key.lower(): key for key in "AI API DB EN IPC LLM MCP OCR PDF PKI RAG RU TLS".split()},
     "src": "Source Code", "docs": "Documentation", "infra": "Infrastructure", "app": "Application",
     "deploy": "Deployment", "e2e": "End-to-End", "postgres": "PostgreSQL", "minio": "MinIO",
     "poi": "Apache POI", "lib": "Libraries", "db": "Database",
