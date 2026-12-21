@@ -92,7 +92,7 @@ def _exercise(client: requests.Session, base: str, root: Path) -> None:
     assert receipt["publication_status"] == "unpublished"
     revision = receipt["revision_id"]
     card = client.get(api + "/documents/registry/" + revision, timeout=15).json()
-    assert card == {"revision_id": revision, "filename": "sample.txt"}
+    assert card == {"revision_id": revision, "filename": "sample.txt", "origins": [], "origins_total": 0}
     assert client.post(api + "/auth/logout", timeout=15).json()["status"] == "ok"
     assert not client.get(base + "/ipc/state", timeout=15).json()["authenticated"]
     assert client.get(progress, timeout=15).status_code == 404

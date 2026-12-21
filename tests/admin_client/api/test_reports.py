@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from src.admin.client.backend.app import create_app
 from src.admin.client.backend.remote import audit, documents
+from src.admin.client.backend.security.identity import WindowsIdentity
 
 IPC_SECRET = "unit-ipc-secret"
 
@@ -44,8 +45,7 @@ def test_mtls_probe(status: int, body: dict, error: Exception | None, expected: 
         patch.object(remote, "access_token", "test-token"),
         patch.object(remote, "_authenticated_server_url", "https://login.example"),
         patch.object(remote, "server_url", "https://other.example"),
-        patch.object(remote, "_get_windows_identity_status", return_value=None),
-        patch.object(remote.session, "cert", ("client.crt", "client.key")),
+        patch.object(remote, "_get_windows_identity_status", return_value=WindowsIdentity("A" * 40, "", "", "")),
         patch.object(remote.session, "send", return_value=response, side_effect=error) as send,
     ):
         local = client.get("/api/local/auth/mtls/status").json()
@@ -247,8 +247,7 @@ def test_mtls_probe_requires_authenticated_https() -> None:
     with (
         patch.object(remote, "access_token", None),
         patch.object(remote, "_authenticated_server_url", "http://insecure.example"),
-        patch.object(remote, "_get_windows_identity_status", return_value=None),
-        patch.object(remote.session, "cert", ("client.crt", "client.key")),
+        patch.object(remote, "_get_windows_identity_status", return_value=WindowsIdentity("A" * 40, "", "", "")),
         patch.object(remote.session, "send") as send,
     ):
         assert client.post(url).status_code == 403

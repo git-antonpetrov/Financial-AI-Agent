@@ -11,7 +11,7 @@ namespace FinancialAdmin;
 /// <summary>Запускает рабочую станцию администратора.</summary>
 public partial class App : Application
 {
-    internal const string ApplicationId = "FinancialAI.Admin";
+    internal const string ApplicationId = Sidecar.ApplicationId;
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int SetCurrentProcessExplicitAppUserModelID(string applicationId);

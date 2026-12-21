@@ -21,10 +21,11 @@ def direct(tmp_path, monkeypatch):
     monkeypatch.delenv("FAA_MODELS_SOURCE", raising=False)
     monkeypatch.delenv("FAA_MODELS_PUBLIC_KEY", raising=False)
     processor = tmp_path / "processor"
-    (processor / "runtime").mkdir(parents=True)
+    interpreter = packages.runtime.interpreter(packages.target())
+    (processor / interpreter).parent.mkdir(parents=True)
     index = tmp_path / "processor.json"
     hashes = {}
-    for name in ("runtime/python.exe", "processor.py", "sample.png"):
+    for name in (interpreter, "processor.py", "sample.png"):
         (processor / name).write_bytes(b"known")
         hashes[name] = sha256(b"known").hexdigest()
     index.write_text(json.dumps(hashes), encoding="utf8")
@@ -333,3 +334,17 @@ def test_target(monkeypatch, system, arch, expected):
     monkeypatch.setattr(packages.platform, "system", lambda: system)
     monkeypatch.setattr(packages.platform, "machine", lambda: arch)
     assert packages.target() == expected
+
+    monkeypatch.setenv("FAA_MODELS_SOURCE", "local")
+    command = packages.processor_command(Path("installed"))
+    expected_runtime = "runtime/python.exe" if system == "Windows" else "runtime/bin/python3"
+    assert Path(command[0]).as_posix().endswith("/" + expected_runtime)
+    assert command[1:3] == ["-I", "-B"]
+
+
+def test_unknown_target_rejected(monkeypatch):
+    """Неподдерживаемая архитектура не получает интерпретатор соседней платформы."""
+    monkeypatch.setenv("FAA_MODELS_SOURCE", "local")
+    monkeypatch.setattr(packages, "target", lambda: "linux-unknown")
+    with pytest.raises(ValueError, match="обработчик"):
+        packages.processor_command(Path("installed"))

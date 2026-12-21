@@ -10,13 +10,13 @@ using Microsoft.Win32.SafeHandles;
 namespace FinancialAdmin;
 
 /// <summary>До отправки HTTP-заголовков проверяет принадлежность серверного сокета дереву запуска.</summary>
-internal sealed class LoopbackOwner(SafeFileHandle job, ushort port)
+internal sealed class LoopbackOwner(SafeFileHandle job, ushort port) : ILoopbackOwner
 {
     private int owner;
-    internal int ProcessId => Volatile.Read(ref owner);
+    public int ProcessId => Volatile.Read(ref owner);
 
     /// <summary>Разрешает повторные соединения только с тем же процессом внутри Job Object.</summary>
-    internal async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken token)
+    public async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken token)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         try

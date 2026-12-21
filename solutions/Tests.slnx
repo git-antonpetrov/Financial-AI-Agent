@@ -3,6 +3,7 @@
   <Folder Name="/Automation/GitHub Actions/">
     <File Path="../.github/workflows/cd.yml" />
     <File Path="../.github/workflows/ci.yml" />
+    <File Path="../.github/workflows/client-platforms.yml" />
   </Folder>
   <Folder Name="/Automation/GitHub/">
     <File Path="../.github/dependabot.yml" />
@@ -187,6 +188,9 @@
     </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Frontend/" />
+  <Folder Name="/Source Code/Admin/Client/Frontend/Smoke/">
+    <Project Path="../src/admin/client/frontend/smoke/FinancialAdmin.Smoke.csproj" />
+  </Folder>
   <Folder Name="/Source Code/Admin/Client/Frontend/WPF/">
     <Project Path="../src/admin/client/frontend/wpf/FinancialAdmin.csproj" />
   </Folder>

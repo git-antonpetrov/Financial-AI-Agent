@@ -43,7 +43,7 @@ internal sealed partial class LocalApi : IDisposable
 
     /// <summary>Создаёт клиент без внешних прокси, перенаправлений и хранения cookie.</summary>
     internal LocalApi(ushort port, string secret, Func<bool> running, HttpMessageHandler? handler = null,
-        LoopbackOwner? owner = null)
+        ILoopbackOwner? owner = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(secret);
         this.running = running;

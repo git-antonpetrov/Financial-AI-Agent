@@ -103,9 +103,13 @@ public sealed partial class MainWindow
             var details = new List<UIElement>();
             bool active = state.GetProperty("active").GetBoolean();
             bool due = state.TryGetProperty("renewal_due", out var renewalDue) && renewalDue.GetBoolean();
-            if (!state.GetProperty("supported").GetBoolean())
-                details.Add(LabelText(T("Подключение доступно в Windows.", "Enrollment is available on Windows.")));
-            else
+            bool supported = state.GetProperty("supported").GetBoolean();
+            if (state.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(reason.GetString()))
+                details.Add(LabelText(reason.GetString()!, 14, "Error"));
+            else if (!supported)
+                details.Add(LabelText(T("Регистрация устройства недоступна.", "Device enrollment is unavailable.")));
+            if (supported)
             {
                 if (active && state.TryGetProperty("expires_at", out var expires) &&
                     DateTimeOffset.TryParse(expires.GetString(), out var date))

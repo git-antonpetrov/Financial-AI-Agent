@@ -13,11 +13,22 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from src.admin.client.backend.platforms import security as platform
+from src.admin.client.backend.platforms.windows import certificate_store, keys, schannel
+from src.admin.client.backend.platforms.windows import signing_key_resolver as windows_store
+from src.admin.client.backend.remote.session import RemoteAdminClient
 from src.admin.client.backend.security import mtls
-from src.admin.client.backend.security.identity import EnrollmentError, WindowsIdentity, enrollment, policy
+from src.admin.client.backend.security.identity import EnrollmentError, WindowsIdentity, enrollment
 from src.admin.client.backend.security.identity import state as storage
 from src.admin.client.backend.security.signing import signer as client_signer
-from src.admin.client.backend.security.signing import windows_store
+
+
+@pytest.fixture(autouse=True)
+def windows_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Выбирает тестируемый адаптер независимо от ОС запуска."""
+    monkeypatch.setattr(platform, "is_windows", lambda: True)
+    monkeypatch.setattr(platform, "capabilities", lambda: {"supported": True})
+
 
 
 @pytest.fixture
@@ -89,7 +100,7 @@ def _test_enrollment_store(
     monkeypatch.setattr(storage, "_state_path", lambda: tmp_path / "enrollment" / "state.json")
     monkeypatch.setattr(enrollment, "_mutation_lock", nullcontext)
     ca_der = authority[1].public_bytes(serialization.Encoding.DER)
-    monkeypatch.setattr(policy.ssl, "enum_certificates", lambda _: [(ca_der, "x509_asn", True)], raising=False)
+    monkeypatch.setattr(certificate_store.ssl, "enum_certificates", lambda _: [(ca_der, "x509_asn", True)], raising=False)
 
 
 def test_pending_request_reuses_windows_public_csr(
@@ -99,6 +110,7 @@ def test_pending_request_reuses_windows_public_csr(
 ) -> None:
     """Сохраняет один подписанный запрос и требует неэкспортируемый ключ Windows."""
     _test_enrollment_store(monkeypatch, tmp_path, authority)
+    monkeypatch.setattr(keys, "rsa_bits", lambda: 2048)
     csr = _device_csr()
     generated = []
 
@@ -106,13 +118,14 @@ def test_pending_request_reuses_windows_public_csr(
         """Имитирует создание открытого файла средствами certreq."""
         assert tool == "certreq.exe" and args[:3] == ["-q", "-new", "-user"]
         policy = Path(args[-2]).read_text(encoding="ascii")
-        assert 'ProviderName = "Microsoft Software Key Storage Provider"' in policy
+        assert 'ProviderName = "Microsoft Platform Crypto Provider"' in policy
         assert "Exportable = FALSE" in policy
+        assert "KeyLength = 2048" in policy
         Path(args[-1]).write_bytes(csr.public_bytes(serialization.Encoding.PEM))
         generated.append(tool)
         return b""
 
-    monkeypatch.setattr(enrollment, "_run_windows_tool", execute)
+    monkeypatch.setattr(keys, "_run_windows_tool", execute)
     pending = enrollment.prepare_request()
     assert pending["csr_sha256"] == sha256(csr.public_bytes(serialization.Encoding.DER)).hexdigest()
     assert enrollment.prepare_request() == pending
@@ -151,8 +164,8 @@ def test_install_rejects_wrong_key_and_profile_then_switches_identity(
         installed.append(tool)
         return b""
 
-    monkeypatch.setattr(enrollment, "_store_key_operation", key_operation)
-    monkeypatch.setattr(enrollment, "_run_windows_tool", execute)
+    monkeypatch.setattr(keys, "_store_key_operation", key_operation)
+    monkeypatch.setattr(keys, "_run_windows_tool", execute)
     wrong_key = _leaf(authority, _device_csr())
     wrong_profile = _leaf(authority, csr, only_client_auth=False)
     for rejected in (wrong_key, wrong_profile):
@@ -174,7 +187,8 @@ def test_curl_checks_exact_ca_and_preserves_large_utf8_body(
     key_id = "C" * 40
     ca_pem = authority[1].public_bytes(serialization.Encoding.PEM).decode("ascii")
     identity = WindowsIdentity(key_id, "", ca_pem, "")
-    monkeypatch.setattr(mtls, "windows_system_binary", Path)
+    monkeypatch.setattr(schannel, "windows_system_binary", Path)
+    monkeypatch.setattr(schannel, "check_key", lambda thumbprint: None)
     monkeypatch.setenv("UNRELATED_TEST_SECRET", "TEST_SHOULD_NOT_REACH_CURL")
     json_item = '{"name":"пример","text":"строка"}'.encode("utf-8")
     body = b"[" + b",\r\n".join([json_item] * 240_000) + b"]"
@@ -186,7 +200,7 @@ def test_curl_checks_exact_ca_and_preserves_large_utf8_body(
         data=body,
     ).prepare()
 
-    def run(command: list[str], **kwargs: object) -> mtls.subprocess.CompletedProcess[bytes]:
+    def run(command: list[str], **kwargs: object) -> schannel.subprocess.CompletedProcess[bytes]:
         """Проверяет контракт нативного вызова и возвращает имитированный HTTP-ответ."""
         argument = command[command.index("--cert") + 1]
         assert argument == rf"CurrentUser\MY\{key_id}"
@@ -198,13 +212,13 @@ def test_curl_checks_exact_ca_and_preserves_large_utf8_body(
         environment = kwargs["env"]
         assert isinstance(environment, dict)
         assert environment["FIAA_REQUEST_HEADER_0"] == "Authorization: Bearer TEST_CREDENTIAL"
-        assert not mtls.os.environ.get("FIAA_REQUEST_HEADER_0")
+        assert not schannel.os.environ.get("FIAA_REQUEST_HEADER_0")
         assert "UNRELATED_TEST_SECRET" not in environment
         response = b'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"ok":true}'
-        return mtls.subprocess.CompletedProcess(command, 0, stdout=response)
+        return schannel.subprocess.CompletedProcess(command, 0, stdout=response)
 
-    monkeypatch.setattr(mtls.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
-    monkeypatch.setattr(mtls.subprocess, "run", run)
+    monkeypatch.setattr(schannel.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(schannel.subprocess, "run", run)
     with mtls.WindowsMtlsSession(lambda: identity) as session:
         response = session.send(request, timeout=(3, 10))
     response.raise_for_status()
@@ -217,7 +231,7 @@ def test_windows_curl_rejects_unsafe_header(invalid: str) -> None:
     request = requests.Request("GET", "https://admin.example.test/").prepare()
     request.headers["Authorization"] = invalid
     with pytest.raises(requests.RequestException, match="заголовок"):
-        mtls._request_data(request)
+        schannel._request_data(request)
 
 
 def test_legacy_curl_has_an_actionable_version_error(
@@ -228,19 +242,20 @@ def test_legacy_curl_has_an_actionable_version_error(
     ca_pem = authority[1].public_bytes(serialization.Encoding.PEM).decode("ascii")
     identity = WindowsIdentity("C" * 40, "", ca_pem, "")
     request = requests.Request("GET", "https://admin.example.test/").prepare()
-    monkeypatch.setattr(mtls, "windows_system_binary", Path)
-    monkeypatch.setattr(mtls.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(schannel, "windows_system_binary", Path)
+    monkeypatch.setattr(schannel, "check_key", lambda thumbprint: None)
+    monkeypatch.setattr(schannel.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
     monkeypatch.setattr(
-        mtls.subprocess,
+        schannel.subprocess,
         "run",
-        lambda *args, **kwargs: mtls.subprocess.CompletedProcess(
+        lambda *args, **kwargs: schannel.subprocess.CompletedProcess(
             args[0],
             2,
             stderr=b"curl: option --variable: is unknown",
         ),
     )
     with pytest.raises(requests.ConnectionError, match=r"8\.3\.0"):
-        mtls._curl_request(request, identity, 1.0)
+        schannel.send(request, identity, 1.0)
 
 
 def test_windows_signer_binds_public_certificate_to_rag_header(
@@ -302,8 +317,49 @@ def test_windows_mtls_session_rejects_disabled_tls_verify() -> None:
             session.send(request)
 
 
-def test_windows_mtls_session_allows_https_with_pem_cert_and_verify(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Пропускает HTTPS-запрос с PEM-сертификатом и включённой проверкой TLS в базовый Session."""
+def test_legacy_paths_do_not_configure_mtls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сохраняет пути старого профиля без назначения ключа сессии и ложной готовности mTLS."""
+    paths = [tmp_path / name for name in ("ca.crt", "client.crt", "client.key")]
+    for path in paths:
+        path.touch()
+    remote = RemoteAdminClient("https://admin.example.test", *(str(path) for path in paths))
+    monkeypatch.setattr(remote, "_get_windows_identity_status", lambda: None)
+    with remote.session:
+        assert remote.session.cert is None
+        assert remote.get_mtls_status()["client_key_path"] == str(paths[2])
+        remote.session.cert = (str(paths[1]), str(paths[2]))
+        assert remote.get_mtls_status()["mtls_configured"] is False
+
+
+def test_windows_mtls_session_rejects_pem_even_with_tpm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Наличие TPM не превращает файловый ключ в зарегистрированное удостоверение."""
+    monkeypatch.setattr(mtls.platform, "capabilities", lambda: {"supported": True})
+    monkeypatch.setattr(requests.Session, "send", lambda *args, **kwargs: pytest.fail("Запрос вышел в сеть"))
+    with mtls.WindowsMtlsSession(lambda: None) as session:
+        session.cert = ("client.crt", "client.key")
+        with pytest.raises(requests.exceptions.SSLError, match="аппаратным ключом"):
+            session.get("https://admin.example.test/api/auth/mtls/status")
+
+
+def test_mtls_status_checks_registered_key_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Одна запись профиля без подходящего ключа не означает готовность mTLS."""
+    identity = WindowsIdentity("A" * 40, "", "", "")
+    monkeypatch.setattr("src.admin.client.backend.remote.session.get_active_windows_identity", lambda: identity)
+
+    def unavailable(thumbprint: str) -> None:
+        assert thumbprint == identity.thumbprint
+        raise EnrollmentError("Нет аппаратного ключа")
+
+    remote = RemoteAdminClient()
+    with remote.session:
+        monkeypatch.setattr(keys, "check_key", unavailable)
+        assert remote.get_mtls_status()["mtls_configured"] is False
+        monkeypatch.setattr(keys, "check_key", lambda thumbprint: None)
+        assert remote.get_mtls_status()["mtls_configured"] is True
+
+
+def test_public_https_omits_pem_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Обычный HTTPS проверяет сервер без передачи унаследованной файловой пары."""
     request = requests.Request("GET", "https://admin.example.test/api/auth/mtls/status").prepare()
     expected = requests.Response()
     expected.status_code = 200
@@ -313,11 +369,11 @@ def test_windows_mtls_session_allows_https_with_pem_cert_and_verify(monkeypatch:
         """Фиксирует вызов родительского метода отправки requests."""
         called["url"] = req.url
         called["verify"] = self.verify
-        called["cert"] = self.cert
+        called["cert"] = kwargs["cert"]
         return expected
 
     monkeypatch.setattr(requests.Session, "send", fake_send)
-    with mtls.WindowsMtlsSession(lambda: None) as session:
+    with mtls.WindowsMtlsSession(lambda: None, require_mtls=False) as session:
         session.verify = "ca.crt"
         session.cert = ("client.crt", "client.key")
         response = session.send(request)
@@ -326,7 +382,7 @@ def test_windows_mtls_session_allows_https_with_pem_cert_and_verify(monkeypatch:
     assert called == {
         "url": "https://admin.example.test/api/auth/mtls/status",
         "verify": "ca.crt",
-        "cert": ("client.crt", "client.key"),
+        "cert": None,
     }
 
 

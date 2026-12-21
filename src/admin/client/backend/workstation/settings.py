@@ -70,13 +70,9 @@ def _lock(root: Path, name: str, wait: bool = False) -> Iterator[int]:
     """Закрытие дескриптора освобождает блокировку и при аварии процесса."""
     with (root / name).open("a+b") as stream:
         if os.name == "nt":
-            import msvcrt
+            from ..platforms.windows.workstation import lock
 
-            stream.seek(0)
-            try:
-                msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
-            except PermissionError as exc:
-                raise BlockingIOError("Ресурс занят") from exc
+            lock(stream, wait)
         else:
             import fcntl
 

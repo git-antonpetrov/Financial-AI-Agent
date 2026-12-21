@@ -112,6 +112,9 @@
     <Compile Include="..\..\src\admin\client\backend\ipc\middleware.py">
       <Link>IPC\middleware.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\client\backend\ipc\peer.py">
+      <Link>IPC\peer.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\client\backend\ipc\server.py">
       <Link>IPC\server.py</Link>
     </Compile>
@@ -132,6 +135,63 @@
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\monitoring\views.py">
       <Link>Monitoring\views.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\__init__.py">
+      <Link>Platforms\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\linux\__init__.py">
+      <Link>Platforms\Linux\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\linux\hardware.py">
+      <Link>Platforms\Linux\hardware.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\linux\security.py">
+      <Link>Platforms\Linux\security.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\macos\__init__.py">
+      <Link>Platforms\Macos\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\macos\hardware.py">
+      <Link>Platforms\Macos\hardware.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\macos\security.py">
+      <Link>Platforms\Macos\security.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\posix_processor.py">
+      <Link>Platforms\posix_processor.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\security.py">
+      <Link>Platforms\security.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\__init__.py">
+      <Link>Platforms\Windows\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\certificate_store.py">
+      <Link>Platforms\Windows\certificate_store.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\hardware.py">
+      <Link>Platforms\Windows\hardware.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\keys.py">
+      <Link>Platforms\Windows\keys.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\processor.py">
+      <Link>Platforms\Windows\processor.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\profile.py">
+      <Link>Platforms\Windows\profile.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\schannel.py">
+      <Link>Platforms\Windows\schannel.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\signing_key_resolver.py">
+      <Link>Platforms\Windows\signing_key_resolver.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\tpm.py">
+      <Link>Platforms\Windows\tpm.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\platforms\windows\workstation.py">
+      <Link>Platforms\Windows\workstation.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\__init__.py">
       <Link>Remote\__init__.py</Link>
@@ -169,11 +229,14 @@
     <Compile Include="..\..\src\admin\client\backend\security\certificates\resolver.py">
       <Link>Security\Certificates\resolver.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\client\backend\security\certificates\store.py">
+      <Link>Security\Certificates\store.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\certificates\validation.py">
       <Link>Security\Certificates\validation.py</Link>
     </Compile>
-    <Compile Include="..\..\src\admin\client\backend\security\certificates\windows_store.py">
-      <Link>Security\Certificates\windows_store.py</Link>
+    <Compile Include="..\..\src\admin\client\backend\security\credentials.py">
+      <Link>Security\credentials.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\identity\__init__.py">
       <Link>Security\Identity\__init__.py</Link>
@@ -190,9 +253,6 @@
     <Compile Include="..\..\src\admin\client\backend\security\identity\state.py">
       <Link>Security\Identity\state.py</Link>
     </Compile>
-    <Compile Include="..\..\src\admin\client\backend\security\identity\windows_keys.py">
-      <Link>Security\Identity\windows_keys.py</Link>
-    </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\mtls.py">
       <Link>Security\mtls.py</Link>
     </Compile>
@@ -207,12 +267,6 @@
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\signing\signer.py">
       <Link>Security\Signing\signer.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\client\backend\security\signing\tpm.py">
-      <Link>Security\Signing\tpm.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\client\backend\security\signing\windows_store.py">
-      <Link>Security\Signing\windows_store.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\session\__init__.py">
       <Link>Session\__init__.py</Link>
@@ -254,6 +308,10 @@
     <Folder Include="Documents\Queue\" />
     <Folder Include="IPC\" />
     <Folder Include="Monitoring\" />
+    <Folder Include="Platforms\" />
+    <Folder Include="Platforms\Linux\" />
+    <Folder Include="Platforms\Macos\" />
+    <Folder Include="Platforms\Windows\" />
     <Folder Include="Remote\" />
     <Folder Include="Security\" />
     <Folder Include="Security\Certificates\" />

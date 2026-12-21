@@ -1,15 +1,13 @@
 """Продлевает действующий сертификат устройства."""
 
-import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from hashlib import sha256
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 
+from ...platforms import security as platform
 from .enrollment import _active_identity, _create_request
 from .policy import (
     _RENEWAL_PROOF_PREFIX,
@@ -21,34 +19,13 @@ from .policy import (
     _verify_renewed_certificate,
 )
 from .state import EnrollmentError, WindowsIdentity, _mutation_lock, _read_state, _write_state
-from .windows_keys import _run_windows_tool, _store_key_operation, sign_with_windows_identity
-
-
-def _link_renewed_certificate(certificate: x509.Certificate, thumbprint: str) -> None:
-    """Связывает проверенный открытый сертификат с существующим неэкспортируемым ключом CNG."""
-    try:
-        _store_key_operation(thumbprint)
-        return
-    except EnrollmentError:
-        pass
-    message = "Windows не смогла связать продлённый сертификат с новым ключом."
-    try:
-        with TemporaryDirectory() as temp:
-            path = Path(temp) / "workstation.cer"
-            path.write_bytes(certificate.public_bytes(serialization.Encoding.DER))
-            _run_windows_tool("certutil.exe", ["-user", "-f", "-addstore", "My", str(path)], message)
-            _run_windows_tool("certutil.exe", ["-user", "-repairstore", "My", thumbprint], message)
-    except OSError as exc:
-        raise EnrollmentError(message) from exc
-    _store_key_operation(thumbprint)
 
 
 def renew_windows_identity(
     issue: Callable[[WindowsIdentity, str, str], tuple[str, str]],
 ) -> dict[str, str]:
     """Продлевает действующее удостоверение через закреплённый TLS-канал и сохраняет CSR для повторов."""
-    if sys.platform != "win32":
-        return {"status": "not_due"}
+    platform.require_windows()
     with _mutation_lock():
         state = _read_state()
         identity = _active_identity(state)
@@ -58,7 +35,7 @@ def renew_windows_identity(
         previous_pin = previous.fingerprint(hashes.SHA256()).hex()
         pending = state.get("renewal")
         if not pending or pending.get("previous_sha256") != previous_pin:
-            _store_key_operation(identity.thumbprint)
+            platform.keys().check_key(identity.thumbprint)
             pending = {**_create_request(), "previous_sha256": previous_pin}
             _write_state({**state, "renewal": pending})
         issuer_pin = state["active"].get("renewal_issuer_sha256")
@@ -71,7 +48,8 @@ def renew_windows_identity(
     if csr_pin != pending.get("csr_sha256") or csr.public_key() == previous.public_key():
         raise EnrollmentError("Сохранённый запрос продления недействителен.")
     message = _RENEWAL_PROOF_PREFIX + f"{previous_pin}\n{csr_pin}".encode("ascii")
-    certificate_pem, issuer_pem = issue(identity, csr_pem, sign_with_windows_identity(identity, message))
+    proof = platform.keys().sign_with_windows_identity(identity, message)
+    certificate_pem, issuer_pem = issue(identity, csr_pem, proof)
     issuer = _validate_renewal_issuer(issuer_pem, issuer_pin)
     certificate = _validate_response(certificate_pem, csr)
     _verify_renewed_certificate(certificate, issuer)
@@ -100,7 +78,7 @@ def _activate_renewed_certificate(
         root = x509.load_pem_x509_certificate(identity.ca_pem.encode("ascii"))
         server_ca_sha256 = root.fingerprint(hashes.SHA256()).hex()
         _find_trusted_root(fingerprint=server_ca_sha256)
-        _link_renewed_certificate(certificate, thumbprint)
+        platform.keys().link_renewed_certificate(certificate, thumbprint)
         state["active"] = {
             "thumbprint": thumbprint,
             "expires_at": expiry,

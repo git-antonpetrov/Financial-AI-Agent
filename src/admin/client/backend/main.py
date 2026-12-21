@@ -1,20 +1,9 @@
-"""Запускает локальный API администратора из исходников или сборки Windows."""
+"""Запускает локальный API администратора из исходников или сборки PyInstaller."""
 
 import argparse
 import os
 import sys
 from pathlib import Path
-
-
-def _set_windows_app_id() -> None:
-    """Привязывает локальный процесс к идентификатору клиентского приложения Windows."""
-    app_id = os.environ.pop("FINANCIAL_ADMIN_APP_ID", "")
-    if sys.platform != "win32" or not app_id:
-        return
-
-    import ctypes
-
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p(app_id))
 
 
 def main() -> None:
@@ -31,13 +20,20 @@ def main() -> None:
     from src.admin.client.backend.app import create_app
     from src.admin.client.backend.ipc.server import serve
 
-    _set_windows_app_id()
+    app_id = os.environ.pop("FINANCIAL_ADMIN_APP_ID", "")
+    if sys.platform == "win32" and app_id:
+        from src.admin.client.backend.platforms.windows.workstation import set_app_id
+
+        set_app_id(app_id)
+
     parser = argparse.ArgumentParser(description="Financial Admin Client Sidecar")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--mode", choices=("managed", "standalone"), default="standalone")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("Port must be between 0 and 65535")
+    if args.mode == "managed" and os.name == "posix":
+        os.setsid()
     serve(create_app(secret), args.port, managed=args.mode == "managed")
 
 

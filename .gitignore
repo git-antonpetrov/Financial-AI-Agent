@@ -257,6 +257,8 @@ dist-ssr
 # Windows desktop client
 src/admin/client/frontend/wpf/bin/
 src/admin/client/frontend/wpf/obj/
+src/admin/client/frontend/smoke/bin/
+src/admin/client/frontend/smoke/obj/
 tests/native/bin/
 tests/native/obj/
 

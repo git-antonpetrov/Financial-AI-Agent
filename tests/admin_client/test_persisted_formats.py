@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from src.admin.client.backend.documents.upload import _Pending
+from src.admin.client.backend.platforms import security
+from src.admin.client.backend.platforms.windows import profile as windows_profile
 from src.admin.client.backend.security.identity import state
 from src.admin.client.backend.workstation import settings
 
@@ -34,7 +36,8 @@ def test_workstation_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 def test_enrollment_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Проверяет только формат хранилища, без разбора сертификатов или вызовов Windows."""
-    monkeypatch.setattr(state, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(security, "is_windows", lambda: True)
+    monkeypatch.setattr(windows_profile, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     active = {"thumbprint": "A" * 40, "expires_at": "2030-01-01T00:00:00+00:00", "certificate_pem": "example"}
     request = {"request_id": "1" * 32, "csr_pem": "example", "csr_sha256": "2" * 64}

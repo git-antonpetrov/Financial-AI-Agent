@@ -8,10 +8,10 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from src.admin.client.backend.platforms.windows.tpm import HardwareSigningBridge
 from src.admin.client.backend.security.signing.canonical import compute_receipt_canonical_bytes
 from src.admin.client.backend.security.signing.receipts import ReceiptVerifier
 from src.admin.client.backend.security.signing.signer import ZeroTrustClientSigner
-from src.admin.client.backend.security.signing.tpm import HardwareSigningBridge
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def test_hardware_signing_bridge_tpm_detection(monkeypatch: pytest.MonkeyPatch) 
     """Проверяет отказ без TPM до инициализации ключа пользователя."""
     assert isinstance(HardwareSigningBridge.is_tpm_available(), bool)
     monkeypatch.setattr(HardwareSigningBridge, "is_tpm_available", lambda: False)
-    with pytest.raises(RuntimeError, match="TPM"):
+    with pytest.raises(RuntimeError, match="TPM|Secure Enclave|Keychain"):
         ZeroTrustClientSigner(mode="hardware")
 
 

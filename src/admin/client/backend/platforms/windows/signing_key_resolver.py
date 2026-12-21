@@ -1,6 +1,7 @@
 """Подписывает запросы зарегистрированным ключом Windows."""
 
-from ..identity import WindowsIdentity, sign_with_windows_identity
+from ...security.credentials import WindowsIdentity
+from .keys import sign_with_windows_identity
 
 
 class WindowsStoreSigningBridge:

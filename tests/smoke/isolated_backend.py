@@ -57,8 +57,10 @@ class Registry:
                 "stage": "indexing" if self.polls == 1 else "publication",
                 "publication": "unpublished",
             }
-        elif self.revision and url == f"https://localhost/api/documents/registry/{self.revision}":
-            payload = {"revision_id": self.revision, "filename": "sample.txt"}
+        elif self.revision and url == (
+            f"https://localhost/api/documents/registry/{self.revision}?origins_limit=20&origins_offset=0"
+        ):
+            payload = {"revision_id": self.revision, "filename": "sample.txt", "origins": [], "origins_total": 0}
         else:
             raise requests.ConnectionError("Неизвестная операция учебного сервера")
         response = requests.Response()

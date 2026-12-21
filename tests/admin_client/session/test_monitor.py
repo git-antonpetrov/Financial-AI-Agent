@@ -10,7 +10,7 @@ import pytest
 from src.admin.client.backend.documents.jobs import DocumentJobs
 from src.admin.client.backend.remote.errors import RemoteClientError, SessionExpiredError
 from src.admin.client.backend.remote.session import RemoteAdminClient
-from src.admin.client.backend.security.identity import EnrollmentError
+from src.admin.client.backend.security.identity import EnrollmentError, WindowsIdentity
 from src.admin.client.backend.session.monitor import SessionMonitor
 from src.admin.client.backend.session.state import (
     PROBE_INTERVAL_SECONDS,
@@ -51,11 +51,8 @@ def _make_client(*, authenticated: bool = False, mtls_configured: bool = True) -
         client._authenticated_server_url = "https://admin.example.test"
         client.username = "admin"
         client.role = "admin"
-    if mtls_configured:
-        client.session.cert = ("client.crt", "client.key")
-    else:
-        client.session.cert = None
-    client._get_windows_identity_status = staticmethod(lambda: None)  # type: ignore[method-assign]
+    identity = WindowsIdentity("A" * 40, "", "", "") if mtls_configured else None
+    client._get_windows_identity_status = staticmethod(lambda: identity)  # type: ignore[method-assign]
     return client
 
 
@@ -147,7 +144,8 @@ def test_probe_enrollment_required_and_session_expired() -> None:
         client.probe_mtls.assert_not_called()  # type: ignore[attr-defined]
 
         # Включаем сертификат и моделируем истечение сессии на сервере.
-        client.session.cert = ("client.crt", "client.key")
+        identity = WindowsIdentity("A" * 40, "", "", "")
+        client._get_windows_identity_status = staticmethod(lambda: identity)  # type: ignore[method-assign]
         with pytest.raises(SessionExpiredError):
             await monitor.trigger_probe()
         expired = monitor.snapshot()

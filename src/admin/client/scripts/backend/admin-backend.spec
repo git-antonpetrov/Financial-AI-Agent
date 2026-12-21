@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import argparse
+import sys
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -34,15 +35,17 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+windows = sys.platform == "win32"
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
+    a.binaries if windows else [],
+    a.datas if windows else [],
     [],
+    exclude_binaries=not windows,
     name='admin-backend',
-    icon=str(client_dir / 'frontend/wpf/icon.ico'),
-    version=str(packaging_dir / 'windows-version.txt'),
+    icon=str(client_dir / 'frontend/wpf/icon.ico') if windows else None,
+    version=str(packaging_dir / 'windows-version.txt') if windows else None,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -56,3 +59,6 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
 )
+
+if not windows:
+    bundle = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='backend')

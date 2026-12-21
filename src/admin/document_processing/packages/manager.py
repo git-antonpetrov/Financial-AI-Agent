@@ -11,7 +11,6 @@ import platform
 import re
 import shutil
 import stat
-import sys
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
@@ -20,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 import psutil
 import requests
 
-from . import hub_download
+from . import hub_download, runtime
 from ..correction.models import QWEN_MODELS
 
 _MAX_MANIFEST = 16 << 20
@@ -34,11 +33,7 @@ class TransferCancelledError(Exception):
 
 def target() -> str:
     """Возвращает идентификатор платформы пакета."""
-    system = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}.get(platform.system(), "unknown")
-    arch = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(
-        platform.machine().lower(), "unknown"
-    )
-    return f"{system}-{arch}"
+    return runtime.target(platform.system(), platform.machine())
 
 
 def _direct() -> bool:
@@ -48,16 +43,14 @@ def _direct() -> bool:
 
 def _processor() -> tuple[Path, Path]:
     """Находит установленный обработчик и встроенный в sidecar индекс SHA-256."""
-    if not getattr(sys, "frozen", False) or target() != "windows-x64":
-        raise ValueError("Нужна сборка клиента с локальным обработчиком")
-    return Path(sys.executable).parent / "processor", Path(sys._MEIPASS) / "processor.json"
+    return runtime.bundled(target())
 
 
 def processor_command(directory: Path) -> list[str]:
     """Запускает изолированный интерпретатор пакета без пользовательских библиотек."""
     processor = _processor()[0] if _direct() else directory
-    runtime = processor / ("runtime/python.exe" if os.name == "nt" else "runtime/bin/python3")
-    command = [str(runtime.resolve()), "-I", "-B", str((processor / "processor.py").resolve())]
+    interpreter = processor / runtime.interpreter(target())
+    command = [str(interpreter.resolve()), "-I", "-B", str((processor / "processor.py").resolve())]
     if _direct():
         command.extend(["--weights", str(directory.resolve())])
     return command
@@ -132,7 +125,7 @@ def _verify_processor() -> None:
     """Проверяет установленную среду до запуска контрольного скана или обработки."""
     directory, index = _processor()
     hashes = json.loads(index.read_bytes())
-    if not {"runtime/python.exe", "processor.py", "sample.png"} <= hashes.keys():
+    if not {runtime.interpreter(target()), "processor.py", "sample.png"} <= hashes.keys():
         raise ValueError("Неполный индекс обработчика")
     _verify_tree(directory, hashes)
 
@@ -175,7 +168,7 @@ def _validate(data: bytes, key: str, model: str) -> dict:
                 raise ValueError("Некорректная запись пакета")
             seen.add(name.casefold())
             total += size
-        interpreter = "runtime/python.exe" if os.name == "nt" else "runtime/bin/python3"
+        interpreter = runtime.interpreter(target())
         if not {interpreter, "processor.py", "correction/qwen.gguf"} <= seen or not 0 < total <= 24 << 30:
             raise ValueError("Неполный пакет")
         return dict(manifest, size=total)
@@ -199,15 +192,7 @@ def _lock(folder: Path) -> Iterator[None]:
         raise ValueError("Каталог пакетов доступен для посторонней записи")
     _plain(folder / "lock")
     with (folder / "lock").open("a+b") as lock:
-        lock.seek(0)
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        runtime.lock(lock)
         yield
 
 
@@ -258,7 +243,7 @@ class PackageManager:
                 size = info[1] + _COMMON_WEIGHTS_SIZE
                 try:
                     processor, index = _processor()
-                    available = index.is_file() and (processor / "runtime/python.exe").is_file()
+                    available = index.is_file() and (processor / runtime.interpreter(target())).is_file()
                 except ValueError:
                     available = False
             elif Path(self.source).is_absolute():

@@ -152,6 +152,9 @@
     </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Frontend/" />
+  <Folder Name="/Source Code/Admin/Client/Frontend/Smoke/">
+    <Project Path="../src/admin/client/frontend/smoke/FinancialAdmin.Smoke.csproj" />
+  </Folder>
   <Folder Name="/Source Code/Admin/Client/Frontend/WPF/">
     <Project Path="../src/admin/client/frontend/wpf/FinancialAdmin.csproj" />
   </Folder>

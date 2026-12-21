@@ -67,6 +67,9 @@
     <Compile Include="..\..\tests\admin_client\ipc\test_access.py">
       <Link>Admin Client\IPC\test_access.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_client\ipc\test_peer.py">
+      <Link>Admin Client\IPC\test_peer.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_client\ipc\test_startup.py">
       <Link>Admin Client\IPC\test_startup.py</Link>
     </Compile>
@@ -96,6 +99,9 @@
     </Compile>
     <Compile Include="..\..\tests\admin_client\security\test_certificates.py">
       <Link>Admin Client\Security\test_certificates.py</Link>
+    </Compile>
+    <Compile Include="..\..\tests\admin_client\security\test_platforms.py">
+      <Link>Admin Client\Security\test_platforms.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\security\test_signing.py">
       <Link>Admin Client\Security\test_signing.py</Link>
@@ -483,6 +489,9 @@
     </Compile>
     <Compile Include="..\..\tests\smoke\isolated_backend.py">
       <Link>Smoke\isolated_backend.py</Link>
+    </Compile>
+    <Compile Include="..\..\tests\smoke\parent_exit.py">
+      <Link>Smoke\parent_exit.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_chroma_storage.py">
       <Link>Smoke\smoke_chroma_storage.py</Link>

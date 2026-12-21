@@ -179,10 +179,33 @@ def test_admin_client_bff_new_endpoints():
             "username": "admin",
             "role": "admin"
         }
-        with patch.object(remote, "get_mtls_status", return_value=mock_mtls) as mock_mtls_fn:
+        with (
+            patch.object(remote, "get_mtls_status", return_value=mock_mtls) as mock_mtls_fn,
+            patch.object(remote, "public_identity", return_value=(1, True, "admin", "admin")),
+            patch.object(app.state.monitor.clock, "monotonic", return_value=1000.0),
+        ):
             res = test_client.get("/api/local/auth/mtls/status")
             assert res.status_code == 200
-            assert res.json() == mock_mtls
+            initial = {"last_success_at": None, "last_attempt_at": None, "consecutive_failures": 0}
+            assert res.json() == {
+                **mock_mtls,
+                "connected": False,
+                "certificate_verified": None,
+                "connection_state": "unknown",
+                "reason": "initial",
+                "stale": False,
+                "checking": False,
+                "last_success_at": None,
+                "last_attempt_at": None,
+                "connection": {
+                    **initial, "state": "unknown", "checking": False, "stale": False,
+                    "reason": "initial", "next_check_in_seconds": 0.0,
+                },
+                "renewal": {
+                    **initial, "state": "idle", "in_progress": False,
+                    "next_check_in_seconds": 5.0, "warning": None,
+                },
+            }
             mock_mtls_fn.assert_called_once()
 
 

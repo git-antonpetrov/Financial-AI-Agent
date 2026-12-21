@@ -1,11 +1,9 @@
 """Получает сертификаты из Windows."""
 
-import ctypes
 import datetime
 import os
 import sys
 import tempfile
-from collections.abc import Generator
 from contextlib import closing
 from typing import Any
 
@@ -13,6 +11,8 @@ from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
+
+from ...platforms import security as platform
 
 
 def public_key_der(key: Any) -> bytes:
@@ -26,72 +26,6 @@ def public_key_der(key: Any) -> bytes:
     if not hasattr(key, "public_bytes"):
         raise TypeError("Неизвестный формат открытого ключа.")
     return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-
-
-def _crypto_api() -> Any:
-    """Настраивает сигнатуры системных функций с учётом размера указателей."""
-    from ctypes import wintypes
-
-    crypt32 = ctypes.windll.crypt32
-    crypt32.CertOpenStore.argtypes = [
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        wintypes.LPCWSTR,
-    ]
-    crypt32.CertOpenStore.restype = ctypes.c_void_p
-
-    crypt32.CertEnumCertificatesInStore.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-    ]
-    crypt32.CertEnumCertificatesInStore.restype = ctypes.c_void_p
-
-    crypt32.CertCloseStore.argtypes = [ctypes.c_void_p, wintypes.DWORD]
-    crypt32.CertCloseStore.restype = wintypes.BOOL
-
-    crypt32.CertFreeCertificateContext.argtypes = [ctypes.c_void_p]
-    crypt32.CertFreeCertificateContext.restype = wintypes.BOOL
-
-    return crypt32
-
-
-class _CertificateContext(ctypes.Structure):
-    """Описывает системный буфер DER в структуре CERT_CONTEXT."""
-
-    _fields_ = [
-        ("dwCertEncodingType", ctypes.c_uint32),
-        ("pbCertEncoded", ctypes.c_void_p),
-        ("cbCertEncoded", ctypes.c_uint32),
-        ("pCertInfo", ctypes.c_void_p),
-        ("hCertStore", ctypes.c_void_p),
-    ]
-
-
-def _store_records(store_name: str) -> Generator[bytes, None, None]:
-    """Читает хранилища пользователя и компьютера, закрывая дескрипторы при первом совпадении."""
-    api = _crypto_api()
-    provider_system_w = 10
-    readonly = 0x00008000
-    current_user, local_machine = 0x00010000, 0x00020000
-    for location in (current_user, local_machine):
-        store = api.CertOpenStore(provider_system_w, 0, None, location | readonly, store_name)
-        if not store:
-            continue
-        pointer = None
-        try:
-            while True:
-                # Системная функция освобождает предыдущий контекст при переходе к следующему.
-                pointer = api.CertEnumCertificatesInStore(store, pointer)
-                if not pointer:
-                    break
-                context = _CertificateContext.from_address(pointer)
-                yield ctypes.string_at(context.pbCertEncoded, context.cbCertEncoded)
-        finally:
-            if pointer:
-                api.CertFreeCertificateContext(pointer)
-            api.CertCloseStore(store, 0)
 
 
 def _matches_name(name: x509.Name, expected: str | None) -> bool:
@@ -117,12 +51,12 @@ def find_cert_in_windows_store(
     is_ca: bool | None = None,
 ) -> tuple[str, x509.Certificate] | None:
     """Находит первый действующий сертификат с заданными именами, ролью и ключом."""
-    if sys.platform != "win32":
+    if not platform.is_windows():
         return None
     now = datetime.datetime.now(datetime.UTC)
     expected = public_key_der(expected_public_key) if expected_public_key is not None else None
     try:
-        with closing(_store_records(store_name)) as records:
+        with closing(platform.certificate_store().records(store_name)) as records:
             for data in records:
                 try:
                     cert = x509.load_der_x509_certificate(data)
@@ -136,7 +70,7 @@ def find_cert_in_windows_store(
                         return cert.public_bytes(serialization.Encoding.PEM).decode("ascii"), cert
                 except (ValueError, UnsupportedAlgorithm, x509.DuplicateExtension):
                     continue
-    except (OSError, AttributeError, ctypes.ArgumentError):
+    except (OSError, AttributeError):
         return None
     return None
 

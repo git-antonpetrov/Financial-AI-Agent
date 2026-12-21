@@ -8,10 +8,48 @@ import sys
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from ..certificates import (
+from ...security.certificates import (
     find_client_cert_in_windows_store,
     resolve_and_validate_client_certificate,
 )
+from ...security.credentials import EnrollmentError
+
+
+def _choose_rsa_bits(minimum: int, maximum: int, increment: int) -> int:
+    """Выбирает длину RSA в пределах профиля устройства и возможностей TPM."""
+    for bits in (3072, 2048, 4096):
+        if minimum <= bits <= maximum and (bits == minimum or increment and (bits - minimum) % increment == 0):
+            return bits
+    raise EnrollmentError("TPM не поддерживает требуемую длину RSA для сертификата устройства.")
+
+
+def rsa_bits() -> int:
+    """Запрашивает Lengths у временного дескриптора без имени и финализации ключа."""
+    import ctypes
+    from ctypes import wintypes
+
+    if not HardwareSigningBridge.is_tpm_available():
+        raise EnrollmentError("Недоступен провайдер TPM 2.0 (CNG).")
+    ncrypt = ctypes.windll.ncrypt
+    provider = wintypes.HANDLE()
+    key = wintypes.HANDLE()
+    try:
+        name = HardwareSigningBridge.MS_PLATFORM_CRYPTO_PROVIDER
+        if ncrypt.NCryptOpenStorageProvider(ctypes.byref(provider), name, 0):
+            raise EnrollmentError("Не удалось открыть провайдер TPM.")
+        if ncrypt.NCryptCreatePersistedKey(provider, ctypes.byref(key), "RSA", None, 0, 0):
+            raise EnrollmentError("Недоступен аппаратный RSA в TPM.")
+        sizes = (wintypes.DWORD * 4)()
+        count = wintypes.DWORD()
+        status = ncrypt.NCryptGetProperty(key, "Lengths", sizes, ctypes.sizeof(sizes), ctypes.byref(count), 0)
+        if status or count.value != ctypes.sizeof(sizes):
+            raise EnrollmentError("Не удалось проверить допустимые длины ключей RSA в TPM.")
+        return _choose_rsa_bits(sizes[0], sizes[1], sizes[2])
+    finally:
+        if key.value:
+            ncrypt.NCryptFreeObject(key)
+        if provider.value:
+            ncrypt.NCryptFreeObject(provider)
 
 
 class HardwareSigningBridge:
@@ -22,7 +60,6 @@ class HardwareSigningBridge:
     """
 
     MS_PLATFORM_CRYPTO_PROVIDER = "Microsoft Platform Crypto Provider"
-    MS_KEY_STORAGE_PROVIDER = "Microsoft Software Key Storage Provider"
 
     # Флаги Windows CNG
     NCRYPT_SILENT_FLAG = 0x00000040
@@ -64,6 +101,9 @@ class HardwareSigningBridge:
             import ctypes
             from ctypes import wintypes
 
+            device = (wintypes.DWORD * 4)()
+            if ctypes.windll.tbs.Tbsi_GetDeviceInfo(ctypes.sizeof(device), device) or device[1] != 2:
+                return False
             ncrypt = ctypes.windll.ncrypt
             h_prov = wintypes.HANDLE()
             status = ncrypt.NCryptOpenStorageProvider(ctypes.byref(h_prov), cls.MS_PLATFORM_CRYPTO_PROVIDER, 0)
@@ -98,7 +138,8 @@ class HardwareSigningBridge:
             self._key_handle = h_key
             return
 
-        if not self.auto_create_key:
+        # Только NTE_BAD_KEYSET означает отсутствие сохранённого ключа.
+        if not self.auto_create_key or (open_status & 0xFFFFFFFF) != 0x80090016:
             err_code = hex(open_status if open_status >= 0 else (1 << 32) + open_status)
             raise RuntimeError(f"Аппаратный ключ '{self.key_name}' не найден в TPM 2.0, код: {err_code}")
 
@@ -111,17 +152,21 @@ class HardwareSigningBridge:
 
         # Установка длины ключа: 2048 бит
         key_length = ctypes.c_ulong(2048)
-        ncrypt.NCryptSetProperty(h_key, "Length", ctypes.byref(key_length), ctypes.sizeof(key_length), 0)
+        if ncrypt.NCryptSetProperty(h_key, "Length", ctypes.byref(key_length), ctypes.sizeof(key_length), 0):
+            ncrypt.NCryptFreeObject(h_key)
+            raise RuntimeError("Провайдер TPM не принял длину ключа RSA.")
 
         # Политика экспорта: 0 (NCRYPT_ALLOW_EXPORT_NONE — закрытый ключ аппаратный и неэкспортируемый)
         export_policy = ctypes.c_ulong(0)
-        ncrypt.NCryptSetProperty(
+        if ncrypt.NCryptSetProperty(
             h_key,
             "Export Policy",
             ctypes.byref(export_policy),
             ctypes.sizeof(export_policy),
             0,
-        )
+        ):
+            ncrypt.NCryptFreeObject(h_key)
+            raise RuntimeError("Провайдер TPM не подтвердил запрет экспорта ключа.")
 
         # Финализация ключа внутри TPM
         fin_status = ncrypt.NCryptFinalizeKey(h_key, 0)

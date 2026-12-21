@@ -8,11 +8,10 @@ from typing import Any
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
+from ...platforms import security as platform
 from ..identity import WindowsIdentity
 from .canonical import compute_rag_canonical_digest
 from .receipts import ReceiptVerifier
-from .tpm import HardwareSigningBridge
-from .windows_store import WindowsStoreSigningBridge
 
 
 class ZeroTrustClientSigner:
@@ -37,15 +36,13 @@ class ZeroTrustClientSigner:
         """Выбирает ключ и доверенный корень текущей операции."""
         self.mode = mode
         self.signing_scheme = signing_scheme
-        self._active_bridge: HardwareSigningBridge | WindowsStoreSigningBridge
+        self._active_bridge: platform.SigningKey
         if mode == "windows_store":
             if windows_identity is None:
                 raise ValueError("Для выбранного режима требуется удостоверение Windows.")
-            self._active_bridge = WindowsStoreSigningBridge(windows_identity)
+            self._active_bridge = platform.registered_key(windows_identity)
         elif mode == "hardware":
-            if not HardwareSigningBridge.is_tpm_available():
-                raise RuntimeError("Аппаратный криптомодуль TPM 2.0 недоступен на данном хосте")
-            self._active_bridge = HardwareSigningBridge(
+            self._active_bridge = platform.hardware_key(
                 key_name=hardware_key_name,
                 require_biometrics=require_biometrics,
                 cert_path=cert_path,

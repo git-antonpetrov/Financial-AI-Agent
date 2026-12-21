@@ -1,17 +1,15 @@
 """Регистрирует устройство и разрешает активное удостоверение."""
 
 import re
-import sys
 from datetime import UTC, datetime
 from hashlib import sha256
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 
+from ...platforms import security as platform
 from .policy import (
     _RENEWAL_WINDOW,
     _WORKSTATION_NAME,
@@ -22,28 +20,13 @@ from .policy import (
     _verify_renewed_certificate,
 )
 from .state import _LOCK, EnrollmentError, WindowsIdentity, _mutation_lock, _read_state, _write_state
-from .windows_keys import _run_windows_tool, _store_key_operation
-
-_CSR_POLICY = f"""[Version]
-Signature="$Windows NT$"
-
-[NewRequest]
-Subject = "CN={_WORKSTATION_NAME}"
-RequestType = PKCS10
-ProviderName = "Microsoft Software Key Storage Provider"
-KeyAlgorithm = RSA
-KeyLength = 3072
-HashAlgorithm = SHA256
-KeyUsage = 0x80
-MachineKeySet = FALSE
-Exportable = FALSE
-"""
 
 
 def get_enrollment_status() -> dict[str, object]:
     """Возвращает состояние Windows и открытый запрос для продолжения регистрации."""
-    if sys.platform != "win32":
-        return {"supported": False, "active": False, "pending": None}
+    info = platform.capabilities()
+    if not info["supported"]:
+        return {**info, "active": False, "pending": None}
     with _LOCK:
         state = _read_state()
         try:
@@ -53,6 +36,10 @@ def get_enrollment_status() -> dict[str, object]:
         pending = state.get("pending")
         result: dict[str, object] = {"supported": True, "active": identity is not None, "pending": pending}
         if identity is not None:
+            try:
+                platform.keys().check_key(identity.thumbprint)
+            except EnrollmentError as exc:
+                return {"supported": True, "active": False, "pending": pending, "reason": str(exc)}
             renewal_due = datetime.fromisoformat(identity.expires_at) - datetime.now(UTC) <= _RENEWAL_WINDOW
             result.update(thumbprint=identity.thumbprint, expires_at=identity.expires_at, renewal_due=renewal_due)
         return result
@@ -60,18 +47,7 @@ def get_enrollment_status() -> dict[str, object]:
 
 def _create_request() -> dict[str, str]:
     """Создаёт отдельный ключ Windows и возвращает только публичные данные CSR."""
-    with TemporaryDirectory() as temp:
-        config, request = Path(temp) / "workstation.inf", Path(temp) / "workstation.req"
-        try:
-            config.write_text(_CSR_POLICY, encoding="ascii")
-            _run_windows_tool(
-                "certreq.exe",
-                ["-q", "-new", "-user", str(config), str(request)],
-                "Windows не смогла создать запрос на клиентский сертификат.",
-            )
-            csr = _load_csr(request.read_text(encoding="utf-8-sig"))
-        except OSError as exc:
-            raise EnrollmentError("Не удалось подготовить запрос на клиентский сертификат.") from exc
+    csr = _load_csr(platform.keys().create_request(_WORKSTATION_NAME))
     return {
         "request_id": uuid4().hex,
         "csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode("ascii"),
@@ -101,21 +77,7 @@ def install_response(request_id: str, certificate_pem: str) -> dict[str, str]:
         _find_trusted_root(certificate)
         thumbprint = certificate.fingerprint(hashes.SHA1()).hex().upper()
         pem = certificate.public_bytes(serialization.Encoding.PEM).decode("ascii")
-        try:
-            _store_key_operation(thumbprint)
-        except EnrollmentError:
-            try:
-                with TemporaryDirectory() as temp:
-                    response = Path(temp) / "workstation.cer"
-                    response.write_bytes(certificate.public_bytes(serialization.Encoding.DER))
-                    _run_windows_tool(
-                        "certreq.exe",
-                        ["-q", "-accept", "-user", str(response)],
-                        "Windows не смогла связать сертификат с ранее созданным ключом.",
-                    )
-            except OSError as exc:
-                raise EnrollmentError("Не удалось подготовить сертификат для установки.") from exc
-            _store_key_operation(thumbprint)
+        platform.keys().install_certificate(certificate, thumbprint)
         active = {
             "thumbprint": thumbprint,
             "expires_at": certificate.not_valid_after_utc.isoformat(),
@@ -126,9 +88,8 @@ def install_response(request_id: str, certificate_pem: str) -> dict[str, str]:
 
 
 def get_active_windows_identity() -> WindowsIdentity | None:
-    """Получает активный сертификат с корнем проекта либо сохраняет прежний режим PEM."""
-    if sys.platform != "win32":
-        return None
+    """Возвращает активный сертификат с корнем проекта при наличии регистрации."""
+    platform.require_windows()
     with _LOCK:
         return _active_identity(_read_state())
 

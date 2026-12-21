@@ -1,25 +1,27 @@
 """Проверяет продление от действующего ключа Windows до выпуска и повторной установки."""
 
 import base64
+import json
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-import json
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
-import pytest
-import requests
 
-from src.admin.client.backend.security.identity import enrollment, renewal, state as storage, policy, windows_keys
-from src.admin.client.backend.security import mtls
-from src.admin.client.backend.remote.session import RemoteAdminClient
+from src.admin.client.backend.platforms import security as platform
+from src.admin.client.backend.platforms.windows import certificate_store
+from src.admin.client.backend.platforms.windows import keys as windows_keys
 from src.admin.client.backend.remote.errors import SessionExpiredError
+from src.admin.client.backend.remote.session import RemoteAdminClient
+from src.admin.client.backend.security.identity import enrollment, renewal
+from src.admin.client.backend.security.identity import state as storage
 from src.pki.core.cert_issuer import sign_admin_device_certificate
 from src.pki.renew_admin_device import RenewalIssuer
 
@@ -67,12 +69,14 @@ def profile(
     issuer_dir = tmp_path / "issuer"
     issuer_dir.mkdir()
     issuer = RenewalIssuer(issuer_dir, tmp_path / "renewal-ca.crt", root_path)
+    monkeypatch.setattr(windows_keys, "check_key", lambda thumbprint: None)
+    monkeypatch.setattr(platform, "is_windows", lambda: True)
+    monkeypatch.setattr(platform, "capabilities", lambda: {"supported": True})
     for module in (enrollment, renewal):
-        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
         monkeypatch.setattr(module, "_mutation_lock", nullcontext)
     monkeypatch.setattr(storage, "_state_path", lambda: tmp_path / "state.json")
     monkeypatch.setattr(
-        policy.ssl,
+        certificate_store.ssl,
         "enum_certificates",
         lambda _: [
             (root.public_bytes(serialization.Encoding.DER), "x509_asn", True),
@@ -126,7 +130,7 @@ def test_renewal_reuses_csr_after_lost_response_and_keeps_server_root(
     monkeypatch.setattr(renewal, "_create_request", generate)
     monkeypatch.setattr(enrollment, "_create_request", generate)
     linked = Mock()
-    monkeypatch.setattr(renewal, "_link_renewed_certificate", linked)
+    monkeypatch.setattr(windows_keys, "link_renewed_certificate", linked)
 
     def key_operation(thumbprint: str, message: bytes | None = None) -> bytes:
         """Подписывает доказательство тестовым ключом прежнего удостоверения."""
@@ -141,8 +145,7 @@ def test_renewal_reuses_csr_after_lost_response_and_keeps_server_root(
             )
         )
 
-    for module in (renewal, windows_keys):
-        monkeypatch.setattr(module, "_store_key_operation", key_operation)
+    monkeypatch.setattr(windows_keys, "_store_key_operation", key_operation)
     replies = []
 
     def send(identity: enrollment.WindowsIdentity, csr_pem: str, proof: str) -> tuple[str, str]:
@@ -245,7 +248,7 @@ def test_remote_renewal_uses_authenticated_origin_and_fixed_native_identity(monk
                 response._content = b'{"certificate_pem":"renewed","issuer_pem":"issuer"}'
         return response
 
-    monkeypatch.setattr(mtls, "_curl_request", transmit)
+    monkeypatch.setattr(platform, "send", transmit)
     assert client.renew_device_certificate(identity, **body) == ("renewed", "issuer")
     assert len(calls) == 3 and client.refresh_token == "new-refresh"
 
@@ -259,7 +262,16 @@ def test_non_totp_session_has_actionable_renewal_rejection(monkeypatch: pytest.M
     rejected = requests.Response()
     rejected.status_code = 403
     rejected._content = b'{"detail":"device_renewal_relogin_required"}'
-    monkeypatch.setattr(mtls, "_curl_request", lambda *_args: rejected)
+    monkeypatch.setattr(platform, "send", lambda *_args: rejected)
     with pytest.raises(SessionExpiredError, match="2FA"):
         client.renew_device_certificate(identity, "test-CSR", "test-proof")
     assert client.is_authenticated()
+
+
+def test_unusable_provider_preserves_identity(monkeypatch: pytest.MonkeyPatch, profile: tuple) -> None:
+    """Несовместимый ключ блокирует вход без смены сохранённого удостоверения."""
+    initial = storage._read_state()
+    monkeypatch.setattr(windows_keys, "check_key", Mock(side_effect=enrollment.EnrollmentError("TPM required")))
+    status = enrollment.get_enrollment_status()
+    assert not status["active"] and status["reason"] == "TPM required"
+    assert storage._read_state() == initial

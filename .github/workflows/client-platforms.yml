@@ -1,0 +1,84 @@
+name: Admin client platform checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            rid: osx-arm64
+          - runner: ubuntu-24.04
+            rid: linux-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      RID: ${{ matrix.rid }}
+      CLIENT: src/admin/client
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: src/admin/client/backend/requirements.txt
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ matrix.rid }}-${{ hashFiles('src/admin/client/frontend/smoke/*.csproj') }}
+      - name: Check adapters and IPC
+        run: |
+          uname -sm
+          if [[ "$RID" == osx-arm64 ]]; then test "$(uname -m)" = arm64; fi
+          python -m pip install -r "$CLIENT/backend/requirements.txt" pyinstaller==6.22.3 pytest "$(grep '^httpx==' requirements.txt)" httpx2==2.16.2
+          python -m pytest --noconftest tests/admin_client/security/test_platforms.py \
+            tests/admin_client/ipc/test_peer.py tests/admin_client/ipc/test_startup.py \
+            tests/admin_client/workstation/test_model_packages.py tests/admin_client/workstation/test_workstation.py
+      - name: Publish native host and sidecar
+        run: |
+          dotnet publish "$CLIENT/frontend/smoke" -c Release -r "$RID" --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o dist
+          python -m PyInstaller --noconfirm "$CLIENT/scripts/backend/admin-backend.spec"
+      - name: Assemble and sign the diagnostic app
+        if: runner.os == 'macOS'
+        run: |
+          app=FinancialAdmin.app
+          mkdir -p "$app/Contents"/{MacOS,Resources}
+          mv dist/FinancialAdmin.Smoke "$app/Contents/MacOS/"
+          mv dist/backend "$app/Contents/Resources/"
+          plist="$app/Contents/Info.plist"
+          plutil -create xml1 "$plist"
+          plutil -insert CFBundleExecutable -string FinancialAdmin.Smoke "$plist"
+          plutil -insert CFBundleIdentifier -string org.financialai.admin.smoke "$plist"
+          plutil -insert CFBundlePackageType -string APPL "$plist"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --strict --deep "$app"
+          ditto -c -k --keepParent "$app" "$RID.zip"
+      - name: Exercise authenticated IPC and parent loss
+        run: |
+          export FAA_WORKSTATION_ROOT="$RUNNER_TEMP/station"
+          if [[ "$RID" == osx-arm64 ]]; then
+            ditto -x -k "$RID.zip" "$RUNNER_TEMP/unpacked"
+            host="$RUNNER_TEMP/unpacked/FinancialAdmin.app/Contents/MacOS/FinancialAdmin.Smoke"
+          else
+            host=dist/FinancialAdmin.Smoke
+            tar czf "$RID.tar.gz" dist
+          fi
+          "$host"
+          python tests/smoke/parent_exit.py "$host"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-smoke-${{ matrix.rid }}
+          path: ${{ matrix.rid }}.*
+          if-no-files-found: error

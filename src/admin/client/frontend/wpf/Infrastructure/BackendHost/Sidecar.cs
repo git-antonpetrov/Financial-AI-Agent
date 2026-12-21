@@ -2,34 +2,34 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using Microsoft.Win32.SafeHandles;
 
 namespace FinancialAdmin;
 
 /// <summary>Связывает время жизни sidecar и его дочерних процессов с окном клиента.</summary>
 internal sealed class Sidecar : IDisposable
 {
-    private readonly SafeFileHandle job;
+    internal const string ApplicationId = "FinancialAI.Admin";
+    private readonly WindowsJob? job;
+    internal int ProcessId => process.Id;
     private readonly Process process;
     private readonly string secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 
-    /// <summary>Запускает только установленный рядом с клиентом файл в отдельном Windows Job Object.</summary>
+    /// <summary>Запускает только исполняемый файл из каталога установленного комплекта.</summary>
     internal Sidecar()
     {
-        job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+        var directory = OperatingSystem.IsMacOS()
+            ? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Resources"))
+            : AppContext.BaseDirectory;
+        var backend = Path.Combine(directory, "backend");
+        var executable = Path.Combine(backend, OperatingSystem.IsWindows() ? "FinancialAdmin.exe" : "admin-backend");
+        if (!File.Exists(executable) || new[] { directory, backend, executable }.Any(
+            path => File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)))
+            throw new FileNotFoundException();
+        if (OperatingSystem.IsWindows()) job = new WindowsJob();
+        else if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         try
         {
-            var limits = new ExtendedLimits { Flags = KillOnJobClose };
-            if (job.IsInvalid || !SetInformationJobObject(job, ExtendedLimitInformation, ref limits, Marshal.SizeOf<ExtendedLimits>()))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-
-            var executable = Path.Combine(AppContext.BaseDirectory, "backend", "FinancialAdmin.exe");
-            if (!File.Exists(executable)
-                || File.GetAttributes(Path.GetDirectoryName(executable)!).HasFlag(FileAttributes.ReparsePoint)
-                || File.GetAttributes(executable).HasFlag(FileAttributes.ReparsePoint))
-                throw new FileNotFoundException();
             var start = new ProcessStartInfo(executable, "--mode managed --port 0")
             {
                 WorkingDirectory = AppContext.BaseDirectory,
@@ -41,20 +41,24 @@ internal sealed class Sidecar : IDisposable
             };
             start.Environment["SIDECAR_IPC_SECRET"] = secret;
             start.Environment["PYTHONIOENCODING"] = "utf-8";
-            start.Environment["FINANCIAL_ADMIN_APP_ID"] = App.ApplicationId;
+            if (job is not null) start.Environment["FINANCIAL_ADMIN_APP_ID"] = ApplicationId;
+            else start.Environment["SIDECAR_VERIFY_PEER"] = "1";
             process = Process.Start(start) ?? throw new InvalidOperationException();
-            if (!AssignProcessToJobObject(job, process.SafeHandle))
+            try
             {
-                var error = new Win32Exception(Marshal.GetLastWin32Error());
-                process.Kill(entireProcessTree: true);
-                process.Dispose();
-                throw error;
+                job?.Attach(process);
+                process.BeginErrorReadLine();
             }
-            process.BeginErrorReadLine();
+            catch
+            {
+                try { process.Kill(entireProcessTree: true); }
+                finally { process.Dispose(); }
+                throw;
+            }
         }
         catch
         {
-            job.Dispose();
+            job?.Dispose();
             throw;
         }
     }
@@ -69,8 +73,8 @@ internal sealed class Sidecar : IDisposable
             if (!line.StartsWith(prefix, StringComparison.Ordinal)) continue;
             if (!ushort.TryParse(line.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port == 0)
                 throw new InvalidDataException();
-            _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-            var owner = new LoopbackOwner(job, port);
+            if (job is not null) _ = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+            var owner = job?.Owner(port) ?? new UnixLoopbackOwner(process, port);
             var api = new LocalApi(port, secret, () => !process.HasExited, owner: owner);
             try
             {
@@ -92,36 +96,11 @@ internal sealed class Sidecar : IDisposable
         try
         {
             process.StandardInput.Close();
-            process.WaitForExit(6000);
+            if (!process.WaitForExit(6000) && job is null)
+                process.Kill(entireProcessTree: true);
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or Win32Exception) { }
-        job.Dispose();
+        job?.Dispose();
         process.Dispose();
     }
-
-    private const int ExtendedLimitInformation = 9;
-    private const uint KillOnJobClose = 0x2000;
-
-    /// <summary>Описывает поля JOBOBJECT_EXTENDED_LIMIT_INFORMATION в порядке Win32 ABI.</summary>
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ExtendedLimits
-    {
-        public long ProcessTime, JobTime;
-        public uint Flags;
-        public nuint MinimumWorkingSet, MaximumWorkingSet;
-        public uint ActiveProcessLimit;
-        public nuint Affinity;
-        public uint PriorityClass, SchedulingClass;
-        public ulong Reads, Writes, Other, ReadBytes, WriteBytes, OtherBytes;
-        public nuint ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, IntPtr name);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetInformationJobObject(SafeFileHandle job, int type, ref ExtendedLimits limits, int length);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
 }

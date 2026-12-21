@@ -3,6 +3,7 @@
   <Folder Name="/Automation/GitHub Actions/">
     <File Path="../.github/workflows/cd.yml" />
     <File Path="../.github/workflows/ci.yml" />
+    <File Path="../.github/workflows/client-platforms.yml" />
   </Folder>
   <Folder Name="/Automation/GitHub/">
     <File Path="../.github/dependabot.yml" />

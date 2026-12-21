@@ -9,7 +9,7 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.x509.oid import NameOID
 
 from .resolver import find_certificate_file
-from .windows_store import find_client_cert_in_windows_store, find_root_ca_in_windows_store, public_key_der
+from .store import find_client_cert_in_windows_store, find_root_ca_in_windows_store, public_key_der
 
 
 class CertificateMissingError(RuntimeError):

@@ -139,6 +139,9 @@
     <Compile Include="..\..\src\admin\document_processing\packages\manager.py">
       <Link>Packages\manager.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\document_processing\packages\runtime.py">
+      <Link>Packages\runtime.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\document_processing\pipeline\__init__.py">
       <Link>Pipeline\__init__.py</Link>
     </Compile>

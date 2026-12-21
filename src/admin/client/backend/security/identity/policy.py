@@ -1,6 +1,5 @@
 """Проверяет доверенные центры и профиль удостоверения."""
 
-import ssl
 from datetime import UTC, datetime, timedelta
 
 from cryptography import x509
@@ -9,6 +8,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, ExtensionOID, NameOID
 
+from ...platforms import security as platform
 from .state import EnrollmentError
 
 _ROOT_NAME = "Financial AI Agent Root Authority"
@@ -58,7 +58,7 @@ def _find_trusted_root(
     """Находит корень проекта Windows по подписи первичного сертификата или закреплённому SHA-256."""
     now = datetime.now(UTC)
     try:
-        roots = ssl.enum_certificates("ROOT")
+        roots = platform.certificate_store().trusted_roots()
     except OSError as exc:
         raise EnrollmentError("Не удалось открыть доверенные корневые центры Windows.") from exc
     for encoded, encoding, trust in roots:

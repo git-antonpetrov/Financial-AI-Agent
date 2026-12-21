@@ -1,5 +1,6 @@
 """Привязывает сервер к loopback независимо от способа управления процессом."""
 
+import os
 import signal
 import socket
 import sys
@@ -19,12 +20,25 @@ class LocalServer(uvicorn.Server):
         await super().shutdown(sockets=sockets)
 
 
-def _watch_parent(server: uvicorn.Server) -> None:
+def _watch_parent(server: uvicorn.Server, port: int) -> None:
     """Запрашивает штатный выход при закрытии родительского канала."""
     try:
-        if sys.stdin is not None:
+        if os.name == "posix" and os.environ.pop("SIDECAR_VERIFY_PEER", "") == "1":
+            from .peer import verify_connections
+
+            verify_connections(port)
+        elif sys.stdin is not None:
             sys.stdin.buffer.read(1)
     finally:
+        if os.name == "posix":
+            from ..platforms.posix_processor import shutdown
+
+            # При аварии оболочки некому остановить зависший процесс после льготного срока.
+            if os.getpgrp() == os.getpid():
+                deadline = threading.Timer(5, os.killpg, (os.getpid(), signal.SIGKILL))
+                deadline.daemon = True
+                deadline.start()
+            shutdown()
         server.should_exit = True
 
 
@@ -39,7 +53,7 @@ def serve(app: FastAPI, port: int, *, managed: bool) -> None:
         server = LocalServer(uvicorn.Config(app, host=host, port=port, access_log=False, proxy_headers=False))
         print(f"SIDECAR_PORT={listener.getsockname()[1]}", flush=True)
         if managed:
-            threading.Thread(target=_watch_parent, args=(server,), daemon=True).start()
+            threading.Thread(target=_watch_parent, args=(server, listener.getsockname()[1]), daemon=True).start()
         # Uvicorn повторно посылает сигнал после штатной остановки и восстановления обработчиков.
         signals = [signal.SIGINT, signal.SIGTERM]
         if sys.platform == "win32":

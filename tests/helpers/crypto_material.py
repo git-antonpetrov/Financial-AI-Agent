@@ -80,7 +80,11 @@ def bind_windows_certificate(
     monkeypatch: "MonkeyPatch", certificate: str, ca: str, key: rsa.RSAPrivateKey
 ) -> "WindowsIdentity":
     """Изолирует вызов хранилища ОС на время проверки протокола с ключом выпущенного сертификата."""
-    from src.admin.client.backend.security.identity import WindowsIdentity, windows_keys
+    from src.admin.client.backend.security.identity import WindowsIdentity
+    from src.admin.client.backend.platforms import security as platform
+    from src.admin.client.backend.platforms.windows import keys as windows_keys
+
+    monkeypatch.setattr(platform, "is_windows", lambda: True)
 
     cert = x509.load_pem_x509_certificate(certificate.encode("ascii"))
     thumbprint = cert.fingerprint(hashes.SHA1()).hex().upper()

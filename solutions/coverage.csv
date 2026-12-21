@@ -1,5 +1,6 @@
 name,source,profiles,kind
 FinancialAdmin,src/admin/client/frontend/wpf,CT,csproj
+FinancialAdmin.Smoke,src/admin/client/frontend/smoke,CT,csproj
 FinancialAdmin.Tests,tests/native,CT,csproj
 Admin.Backend,src/admin/client/backend,CT,pyproj
 ClientPackaging,src/admin/client,CT,items

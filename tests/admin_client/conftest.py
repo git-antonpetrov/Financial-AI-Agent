@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from src.admin.client.backend.security.certificates import windows_store
+from src.admin.client.backend.platforms.windows import certificate_store as windows_store
 
 
 @pytest.fixture(autouse=True)

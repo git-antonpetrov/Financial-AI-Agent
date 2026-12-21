@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from ..platforms import security as platform
 from ..security.identity import EnrollmentError, WindowsIdentity, get_active_windows_identity
 from ..security.mtls import WindowsMtlsSession
 from .errors import AuthenticationError, RemoteClientError, SessionExpiredError
@@ -236,7 +237,7 @@ class RemoteAdminClient(RemoteTransport):
                 return None
             if address.query or address.fragment:
                 return None
-            # Использует прежний транспорт Schannel/PEM без Bearer, cookie, netrc и обновления токенов.
+            # Проверяет Schannel без Bearer, cookie, netrc и обновления токенов.
             request = requests.Request("GET", f"{server_url}/api/auth/mtls/status").prepare()
             with self.session.send(request, timeout=4.0, allow_redirects=False) as response:
                 if response.status_code in {401, 403}:
@@ -258,7 +259,7 @@ class RemoteAdminClient(RemoteTransport):
         windows_identity = self._get_windows_identity_status()
         return {
             "server_url": self.server_url,
-            "mtls_configured": bool(windows_identity or self.session.cert),
+            "mtls_configured": windows_identity is not None,
             "ca_configured": bool(windows_identity or (self.session.verify and self.session.verify is not True)),
             "ca_cert_path": None if windows_identity else self.ca_cert_path,
             "client_cert_path": None if windows_identity else self.client_cert_path,
@@ -273,6 +274,9 @@ class RemoteAdminClient(RemoteTransport):
     def _get_windows_identity_status() -> WindowsIdentity | None:
         """Читает удостоверение для диагностики интерфейса, сохраняя отказ в транспорте."""
         try:
-            return get_active_windows_identity()
+            identity = get_active_windows_identity()
+            if identity is not None:
+                platform.keys().check_key(identity.thumbprint)
+            return identity
         except EnrollmentError:
             return None

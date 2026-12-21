@@ -131,6 +131,7 @@ internal static partial class Program
     {
         Pump(window);
         TestWorkstation(window, stub);
+        TestEnrollmentFailures(window, stub);
         Capture(window, output, "login");
         if (Descendants(window).OfType<TextBox>().Any(field => field.IsVisible && field.Text.Length > 0))
             throw new InvalidOperationException("Unexpected sign-in defaults");
@@ -803,6 +804,31 @@ internal static partial class Program
         return false;
     }
 
+    /// <summary>Проверяет причину отказа и доступность нового запроса в диалоге регистрации.</summary>
+    private static void TestEnrollmentFailures(MainWindow window, ApiStub stub)
+    {
+        foreach (bool supported in new[] { false, true })
+        {
+            string reason = supported ? "Нужен аппаратный ключ сертификата." : "Недоступен TPM.";
+            stub.Enrollment = JsonSerializer.Serialize(new { supported, active = false, reason });
+            var inspection = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = window.OwnedWindows.OfType<Window>().Single();
+                try
+                {
+                    Pump(dialog);
+                    Expect(dialog, reason);
+                    bool canRequest = Descendants(dialog).OfType<Button>().Any(button =>
+                        button.IsVisible && button.IsEnabled && button.Content as string == "Создать запрос на сертификат");
+                    if (canRequest != supported) throw new InvalidOperationException("Unexpected enrollment action");
+                }
+                finally { dialog.Close(); }
+            }, DispatcherPriority.ApplicationIdle);
+            Click(window, "Сертификат устройства");
+            inspection.Task.GetAwaiter().GetResult();
+        }
+    }
+
     /// <summary>Завершает отложенную компоновку после замены содержимого страницы.</summary>
     private static void Pump(Window window)
     {
@@ -865,6 +891,7 @@ internal static partial class Program
     /// <summary>Имитирует только локальный HTTP-контракт штатного клиента.</summary>
     private sealed class ApiStub : HttpMessageHandler
     {
+        public string Enrollment { get; set; } = """{"supported":false,"active":false}""";
         public bool LoggedIn { get; private set; }
         public bool Renewed { get; private set; }
         public bool InvalidRequest { get; private set; }
@@ -1110,6 +1137,9 @@ internal static partial class Program
                         && data.GetProperty("server_url").GetString() == "https://admin.finance-ai.site"
                         && data.GetProperty("password").GetString() == "example";
                     result = """{"status":"ok"}""";
+                    break;
+                case "GET /api/local/security/enrollment":
+                    result = Enrollment;
                     break;
                 case "POST /api/local/security/enrollment/renew":
                     Renewed = LoggedIn;

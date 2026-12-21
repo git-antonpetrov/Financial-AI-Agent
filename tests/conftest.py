@@ -166,8 +166,8 @@ def isolate_workstation_keys(request: pytest.FixtureRequest, monkeypatch: pytest
     if "src.admin.client.backend" not in sys.modules and "admin_client" not in request.path.parts:
         return
 
-    from src.admin.client.backend.security.identity import windows_keys
-    from src.admin.client.backend.security.signing.tpm import HardwareSigningBridge
+    from src.admin.client.backend.platforms.windows import keys as windows_keys
+    from src.admin.client.backend.platforms.windows.tpm import HardwareSigningBridge
 
     def reject(*args: object, **kwargs: object) -> None:
         """Требует явной изоляции операций с ключами в проверяемом сценарии."""

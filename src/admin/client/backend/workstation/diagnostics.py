@@ -3,7 +3,6 @@
 import platform
 import shutil
 import subprocess
-from contextlib import suppress
 from pathlib import Path
 from time import perf_counter
 
@@ -13,47 +12,17 @@ from .settings import _GIB, _MODELS, load
 def _cpu(system: str) -> tuple[str, list[str], str]:
     """Читает модель и набор команд без идентификаторов устройств."""
     if system == "Windows":
-        import ctypes
-        import winreg
+        from ..platforms.windows.hardware import hardware
 
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
-            cpu = winreg.QueryValueEx(key, "ProcessorNameString")[0]
-        present = ctypes.windll.kernel32.IsProcessorFeaturePresent
-        flags = [name for code, name in ((10, "sse2"), (39, "avx"), (40, "avx2"), (19, "neon")) if present(code)]
-        gpu = ""
-        with (
-            suppress(OSError),
-            winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE,
-                r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000",
-            ) as key,
-        ):
-            gpu = winreg.QueryValueEx(key, "DriverDesc")[0]
-        return cpu.strip(), flags, gpu
+        return hardware()
     if system == "Darwin":
+        from ..platforms.macos.hardware import hardware
 
-        def sysctl(key: str) -> str:
-            """Получает один параметр оборудования macOS."""
-            return subprocess.check_output(["/usr/sbin/sysctl", "-n", key], timeout=2, text=True).strip()
-
-        cpu = sysctl("machdep.cpu.brand_string")
-        flags = (
-            ["neon"]
-            if platform.machine() == "arm64" and sysctl("hw.optional.neon") == "1"
-            else sysctl("machdep.cpu.leaf7_features").lower().split()
-        )
-        return cpu, flags, "Apple Silicon" if cpu.startswith("Apple M") else ""
+        return hardware()
     if system == "Linux":
-        fields = {}
-        for line in Path("/proc/cpuinfo").read_text().splitlines():
-            key, _, value = line.partition(":")
-            fields.setdefault(key.strip(), value.strip())
-        cpu = fields.get("model name", fields.get("Hardware", platform.processor()))
-        flags = fields.get("flags", fields.get("Features", "")).split()
-        gpu = ""
-        with suppress(OSError):
-            gpu = Path("/sys/class/drm/card0/device/driver").resolve(strict=True).name
-        return cpu, flags, gpu
+        from ..platforms.linux.hardware import hardware
+
+        return hardware()
     return "", [], ""
 
 
