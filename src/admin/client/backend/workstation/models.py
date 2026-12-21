@@ -5,13 +5,16 @@ from threading import Lock
 
 from src.admin.document_processing.packages.manager import PackageManager
 
+from ..documents.limits import descriptor, transfers as transfer_count
 from . import concurrency, diagnostics, settings
 from .benchmark import benchmark as run_benchmark
 
 
 def state(root: Path, manager: PackageManager, message: str = "") -> dict:
     """Объединяет настройки, рекомендации и каталог моделей."""
-    return {**settings.load(root), **diagnostics.diagnose(root), "models": manager.catalog(), "message": message}
+    profile = settings.load(root)
+    limits = {"local": descriptor(profile["limit"]), "transfer": descriptor(transfer_count(profile))}
+    return {**profile, "limits": limits, **diagnostics.diagnose(root), "models": manager.catalog(), "message": message}
 
 
 class ModelTransfers:
@@ -53,11 +56,18 @@ class ModelTransfers:
 
 
 def change(
-    transfers: ModelTransfers, root: Path, manager: PackageManager, action: str, model: str, location: str, limit: int
+    transfers: ModelTransfers,
+    root: Path,
+    manager: PackageManager,
+    action: str,
+    model: str,
+    location: str,
+    limit: int,
+    transfer_limit: int | None = None,
 ) -> dict:
     """Публикует изменения только после проверки целостности и контрольного прогона."""
     if action == "save":
-        settings.save(root, location, model, limit)
+        settings.save(root, location, model, limit, transfer_limit=transfer_limit)
     elif action in {"install", "repair", "rollback"}:
         with concurrency.slot(root):
             if action == "rollback":

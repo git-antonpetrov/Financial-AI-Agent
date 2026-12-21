@@ -109,6 +109,7 @@ jobs:
           tests/document_processing/test_source_formats.py tests/document_processing/test_visual_formats.py tests/document_processing/test_office_formats.py
           tests/admin_client/workstation tests/admin_client/documents/test_pipeline.py
           tests/admin_client/api/test_registry.py tests/admin_client/documents/test_jobs.py
+          tests/admin_client/documents/test_upload.py
 
   build-desktop:
     name: Windows desktop client
@@ -135,7 +136,9 @@ jobs:
       - name: Build and verify the standalone backend
         run: |
           ./src/admin/client/scripts/backend/build.ps1
-          python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/standalone/admin-backend.exe
+          python -m PyInstaller --noconfirm --paths . --distpath .cache/ipc-dist --workpath .cache/ipc-build --specpath .cache --onedir tests/smoke/isolated_backend.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/smoke/smoke_workstation.py src/admin/client/backend/dist/standalone/admin-backend.exe --isolated-backend .cache/ipc-dist/isolated_backend/isolated_backend.exe
       - name: Package the application
         run: ./src/admin/client/scripts/windows/build.ps1 -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
       - name: Verify bundled processor discovery and sidecar restart

@@ -1,55 +1,46 @@
 """Владеет очередями, пулом и временем жизни заданий одного приложения."""
 
 import asyncio
-from collections import deque
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 
+import requests
+
+from ..remote import documents
+from ..remote.errors import RemoteClientError, SessionExpiredError
 from . import temporary_files
 from .pipeline import upload
+from .queue.scheduler import Scheduler
+from .queue.state import DocumentJob
 from .upload import UploadClient
 
+MAX_QUEUE_BYTES = 2 * 1024**3
 
-@dataclass
-class DocumentJob:
-    """Сохраняет последние этапы и результат для повторного подключения окон."""
 
-    changed: Callable[[str], None]
-    events: deque[dict] = field(default_factory=lambda: deque(maxlen=64))
-    updated: asyncio.Event = field(default_factory=asyncio.Event)
-    sequence: int = 0
-    revoked: bool = False
-    finished_at: float | None = None
+class QueueFull(Exception):
+    """Нет свободного места в очереди или в бюджете временного хранения."""
 
-    def publish(self, event: dict) -> None:
-        """Будит все окна без ожидания чтения события."""
-        if self.revoked:
-            return
-        self.sequence += 1
-        self.events.append(event)
-        self.updated.set()
-        self.updated = asyncio.Event()
-        self.changed("jobs")
 
-    def finish(self, event: dict) -> None:
-        """Публикует итог и начинает отсчёт срока хранения."""
-        self.finished_at = monotonic()
-        self.publish(event)
+class JobCancelled(Exception):
+    """Отмена до передачи не является ошибкой обработки."""
 
 
 class DocumentJobs:
     """Меняет реестр только из цикла событий FastAPI."""
 
-    def __init__(self) -> None:
+    def __init__(self, remote=None) -> None:
         """Создаёт изолированное состояние приложения."""
         self.changed: Callable[[str], None] = lambda reason: None
+        self.remote = remote
+        self.scheduler = Scheduler()
+        self._tasks: set[asyncio.Task] = set()
+        self.reservations: dict[str, int] = {}
         self._stopped = False
         self._jobs: dict[str, DocumentJob] = {}
-        self._executor = ThreadPoolExecutor(max_workers=32, thread_name_prefix="document")
+        self._executor = ThreadPoolExecutor(max_workers=64, thread_name_prefix="document")
         self._cleanup: asyncio.Task | None = None
 
     async def start(self) -> None:
@@ -64,6 +55,7 @@ class DocumentJobs:
             self._cleanup.cancel()
             with suppress(asyncio.CancelledError):
                 await self._cleanup
+        await asyncio.gather(*self._tasks, return_exceptions=True)
         await asyncio.to_thread(self._executor.shutdown, wait=True)
 
     def stop(self) -> None:
@@ -72,18 +64,17 @@ class DocumentJobs:
         self.revoke()
 
     def revoke(self) -> None:
-        """Удаляет историю прежнего пользователя без прерывания обработки файлов."""
+        """Удаляет историю прежнего пользователя и отменяет задания до отправки."""
         for job in self._jobs.values():
+            job.cancelled.set()
             job.revoked = True
             job.updated.set()
         self._jobs.clear()
+        self.scheduler.wake()
 
     def snapshot(self) -> list[dict]:
         """Возвращает статусы доступных заданий без имён и содержимого файлов."""
-        return [
-            {"job_id": key, "status": job.events[-1]["status"] if job.events else "pending"}
-            for key, job in self._jobs.items()
-        ]
+        return [{"job_id": key, "status": job.status} for key, job in self._jobs.items()]
 
     async def _expire(self) -> None:
         """Удаляет невостребованные результаты через час после завершения."""
@@ -102,6 +93,7 @@ class DocumentJobs:
         """Удаляет прочитанное или просроченное задание."""
         job = self._jobs.pop(job_id, None)
         if job:
+            job.cancelled.set()
             job.revoked = True
             job.updated.set()
             self.changed("jobs")
@@ -113,37 +105,140 @@ class DocumentJobs:
         self.changed("jobs")
         return job
 
-    def submit(self, path: Path, client: UploadClient) -> str:
-        """Передаёт обработчику временный файл и выделенную сессию."""
-        if self._stopped:
-            temporary_files.remove(path)
-            raise RuntimeError("Server stopping")
-        job_id = path.parent.name
+    def reserve(self, job_id: str) -> DocumentJob:
+        """Ограничивает приём и число операций, ещё не подтверждённых сервером."""
+        if (
+            self._stopped
+            or len(self.reservations) >= 128
+            or sum(job.finished_at is None for job in self._jobs.values()) >= 128
+        ):
+            raise QueueFull
+        self.reservations[job_id] = 0
         job = self.register(job_id)
+        job.publish({"status": "receiving", "message": "Приём файла"})
+        return job
+
+    def account(self, job_id: str, size: int) -> None:
+        """Учитывает одновременно multipart и оригинал, затем только сохранённый файл."""
+        if sum(self.reservations.values()) - self.reservations[job_id] + size > MAX_QUEUE_BYTES:
+            raise QueueFull
+        self.reservations[job_id] = size
+
+    def cancel(self, job: DocumentJob) -> None:
+        """Отменяет только до отправки. После передачи сохраняет наблюдение за результатом."""
+        if not job.transmitted and job.finished_at is None:
+            job.cancelled.set()
+            self.scheduler.wake()
+
+    def submit(self, path: Path, client: UploadClient, generation: int) -> None:
+        """После регистрации передаёт владение файлом и сессией диспетчеру."""
+        job = self._jobs[path.parent.name]
+        job.publish({"status": "waiting", "message": "Ожидание обработки"})
+        self.scheduler.enqueue(job)
+        task = asyncio.create_task(self._execute(job, client, path, generation))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _execute(self, job: DocumentJob, client: UploadClient, path: Path, generation: int) -> None:
+        loop = asyncio.get_running_loop()
         try:
-            self._executor.submit(_run, asyncio.get_running_loop(), job, client, path)
-        except BaseException:
-            self.discard(job_id)
+            result = await loop.run_in_executor(self._executor, self._run, loop, job, client, path)
+        except JobCancelled:
+            job.finish({"status": "cancelled", "message": "Отменено"})
+            return
+        except Exception:
+            job.finish({"status": "error", "message": "Не удалось передать документ. Повторно выбери тот же файл."})
+            return
+        finally:
+            self.reservations.pop(path.parent.name, None)
+        if not job.revoked:
+            await self._watch(job, result, generation)
+
+    def _run(self, loop: asyncio.AbstractEventLoop, job: DocumentJob, client: UploadClient, path: Path) -> dict:
+        def publish(status: str, message: str) -> None:
+            loop.call_soon_threadsafe(job.publish, {"status": status, "message": message, "filename": path.name})
+
+        def progress(filename: str, status: str, message: str) -> None:
+            publish(status, message)
+
+        try:
+            with client.session:
+                while True:
+                    self.scheduler.begin(job)
+                    try:
+                        return upload(
+                            client,
+                            path,
+                            path.parent.name,
+                            progress,
+                            transfer=lambda: self.scheduler.transfer(job, publish),
+                            retry_id=job.retry_id,
+                            new_upload=job.new_upload,
+                            cancelled=job.cancelled,
+                        )
+                    except BlockingIOError:
+                        if job.transmitted:
+                            raise
+                        publish("waiting", "Обработчик занят")
+                        self.scheduler.busy(job)
+        except CancelledError as exc:
+            raise JobCancelled from exc
+        finally:
+            active_id = getattr(client, "active_upload_id", None)
+            if isinstance(active_id, str):
+                job.retry_id = active_id
+            elif active_id is None:
+                job.transmitted = False
+            self.scheduler.release(job)
             temporary_files.remove(path)
-            raise
-        return job_id
 
+    def _revision(self, revision: str, generation: int) -> dict:
+        with documents.document_request(
+            self.remote, "GET", f"/api/documents/registry/{revision}/status", expected_generation=generation
+        ) as response:
+            return response.json()
 
-def _run(loop: asyncio.AbstractEventLoop, job: DocumentJob, client: UploadClient, path: Path) -> None:
-    """Отправляет события из рабочего потока и удаляет оригинал при любом исходе."""
-
-    def progress(filename: str, status: str, message: str) -> None:
-        """Публикует этап обработки в основном цикле."""
-        event = {"status": status, "message": message, "filename": filename}
-        loop.call_soon_threadsafe(job.publish, event)
-
-    try:
-        with client.session:
-            result = upload(client, path, path.parent.name, progress)
-        event = {"status": "done", "message": "Pipeline finished.", "result": result}
-    except Exception:
-        event = {"status": "error", "message": "Не удалось передать документ."}
-    finally:
-        temporary_files.remove(path)
-    with suppress(RuntimeError):
-        loop.call_soon_threadsafe(job.finish, event)
+    async def _watch(self, job: DocumentJob, result: dict, generation: int) -> None:
+        """Отслеживает обработку в реестре независимо от подписок и сетевого слота."""
+        revision = result.get("revision_id")
+        if not revision:
+            job.finish({"status": "done", "message": "Передача завершена", "result": result})
+            return
+        job.publish({"status": "server_processing", "message": "Принято сервером", "result": result})
+        for attempt in range(720):
+            if job.revoked:
+                return
+            try:
+                data = await asyncio.to_thread(self._revision, revision, generation)
+                if not isinstance(data, dict) or not isinstance(data.get("status"), str):
+                    break
+                status = data["status"]
+                result = {
+                    **result,
+                    "server_status": status,
+                    "stage": data.get("stage"),
+                    "publication_status": data.get("publication", data.get("publication_status")),
+                }
+                if status in ("completed", "failed"):
+                    job.finish(
+                        {
+                            "status": "error" if status == "failed" else "completed",
+                            "message": "Ошибка обработки" if status == "failed" else "Обработка завершена",
+                            "result": result,
+                        }
+                    )
+                    return
+                if job.events[-1].get("result") != result:
+                    job.publish({"status": "server_processing", "message": "Обработка на сервере", "result": result})
+            except SessionExpiredError:
+                break
+            except requests.HTTPError as exc:
+                if exc.response is not None and exc.response.status_code in (401, 403, 404):
+                    break
+            except (RemoteClientError, requests.RequestException, ValueError):
+                pass
+            if job.revoked:
+                return
+            with suppress(TimeoutError):
+                await asyncio.wait_for(job.updated.wait(), 2 if attempt < 10 else 10)
+        job.finish({"status": "unknown", "message": "Проверь статус в редакциях", "result": result})

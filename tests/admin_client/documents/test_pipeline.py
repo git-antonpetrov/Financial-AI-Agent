@@ -1,12 +1,16 @@
 """Проверяет выбор обработки документа и однократную передачу."""
 
-from contextlib import nullcontext
+import sys
+from concurrent.futures import CancelledError
+from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
+import psutil
 import pytest
 
 from src.admin.client.backend.documents import pipeline as documents
@@ -15,6 +19,7 @@ from src.admin.client.backend.workstation import concurrency, processor
 from src.admin.client.backend.workstation import resources as capacity
 from src.admin.client.backend.workstation import settings as profile
 from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
+from src.admin.document_processing.contracts.upload import Receipt
 
 _MODEL = "qwen3-4b"
 
@@ -30,7 +35,7 @@ def test_upload_route(tmp_path, monkeypatch, scenario):
     job = str(uuid4())
     local = scenario in {"success", "network", "rejected"}
 
-    def run(command, *, timeout, cwd):
+    def run(command, *, timeout, cwd, cancelled=None):
         assert command[1] == str(source)
         Path(command[-1] + ".progress").write_text("extraction\nstructure\ntables\nquality\n", encoding="ascii")
         if scenario == "crash":
@@ -46,7 +51,9 @@ def test_upload_route(tmp_path, monkeypatch, scenario):
         with source.open("rb") as original, Path(command[-1]).open("wb") as stream:
             write_artifact(stream, original, document, [block], result)
 
-    def send(original, *, upload_id, actual_format, artifact, pipeline_version):
+    def send(original, *, upload_id, actual_format, artifact, pipeline_version, retry_id, new_upload, on_receipt):
+        assert retry_id is None and not new_upload
+        on_receipt()
         assert original == source and upload_id == job and actual_format == "txt"
         assert (artifact is not None and artifact.is_file()) == local
         assert pipeline_version == (documents.PIPELINE_VERSION if local else None)
@@ -69,21 +76,38 @@ def test_upload_route(tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(processor, "run", runner)
     pipeline = Mock()
     pipeline.upload.side_effect = send
-    with concurrency.slot(tmp_path) if scenario == "busy" else nullcontext():
-        if scenario in {"network", "rejected"}:
-            with pytest.raises(ConnectionError if scenario == "network" else ValueError):
-                documents.upload(pipeline, source, job, Mock())
-        else:
-            progress = Mock()
-            response = documents.upload(pipeline, source, job, progress)
-            stages = [event.args[-1] for event in progress.call_args_list]
-            assert stages[0] == "validation"
-            if scenario == "success":
-                assert stages[1:] == ["extraction", "structure", "tables", "quality", "Передача результата"]
-            elif scenario == "server":
-                assert stages[1:] == ["Передача оригинала на сервер"]
-            assert response["processing_state"] == ("PROCESSED" if local else "RAW")
-            assert response["fallback"] == (scenario != "server" and not local)
+
+    @contextmanager
+    def transfer():
+        with concurrency.slot(tmp_path):
+            # Проверяем отсутствие конкуренции за последний слот во время ожидания сети.
+            pass
+        yield
+
+    if scenario == "busy":
+        with concurrency.slot(tmp_path), pytest.raises(BlockingIOError):
+            documents.upload(pipeline, source, job, Mock())
+        resources.assert_not_called()
+        pipeline.upload.assert_not_called()
+        return
+    if scenario in {"network", "rejected"}:
+        with pytest.raises(ConnectionError if scenario == "network" else ValueError):
+            documents.upload(pipeline, source, job, Mock())
+    else:
+        progress = Mock()
+        response = documents.upload(pipeline, source, job, progress, transfer=transfer)
+        stages = [event.args[-1] for event in progress.call_args_list]
+        assert stages[0] == "validation"
+        assert stages.pop() == "Ожидание квитанции"
+        assert response["fallback_reason"] == {
+            "overload": "resources", "crash": "timeout", "mismatch": "mismatch", "pending": "incomplete",
+        }.get(scenario)
+        if scenario == "success":
+            assert stages[1:] == ["extraction", "structure", "tables", "quality", "Передача результата"]
+        elif scenario == "server":
+            assert stages[1:] == ["Передача оригинала на сервер"]
+        assert response["processing_state"] == ("PROCESSED" if local else "RAW")
+        assert response["fallback"] == (scenario != "server" and not local)
     assert resources.call_count == int(scenario not in {"server", "busy"})
     assert runner.call_count == int(scenario not in {"server", "busy", "overload"})
     pipeline.upload.assert_called_once()
@@ -93,3 +117,89 @@ def test_upload_route(tmp_path, monkeypatch, scenario):
         job = str(uuid4())
         local = True
         assert documents.upload(pipeline, source, job, Mock())["processing_state"] == "PROCESSED"
+
+
+@pytest.mark.parametrize("error", [CancelledError(), PermissionError(), OSError(28, "disk"), RuntimeError()])
+def test_no_silent_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """Отмена, запрет доступа, ошибка диска и неизвестный сбой исключают передачу оригинала."""
+    monkeypatch.setenv("FAA_WORKSTATION_ROOT", str(tmp_path))
+    profile.save(tmp_path, "local", _MODEL, 1)
+    source = tmp_path / "test.txt"
+    source.write_bytes(b"sample")
+    client = Mock()
+    monkeypatch.setattr(documents, "process", Mock(side_effect=error))
+    with pytest.raises(type(error)):
+        documents.upload(client, source, str(uuid4()), Mock())
+    client.upload.assert_not_called()
+
+
+def test_low_disk_rejects_raw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Даже при нехватке памяти малый остаток диска не разрешает переход на сервер."""
+    monkeypatch.setenv("FAA_WORKSTATION_ROOT", str(tmp_path))
+    profile.save(tmp_path, "local", _MODEL, 1)
+    source = tmp_path / "test.txt"
+    source.write_bytes(b"sample")
+    client = Mock()
+    monkeypatch.setattr(capacity.shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+    with pytest.raises(OSError) as caught:
+        documents.upload(client, source, str(uuid4()), Mock())
+    assert caught.value.errno == 28
+    client.upload.assert_not_called()
+
+
+def test_recovered_receipt_uses_original_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не приписывает старой квитанции текущее место обработки после смены настроек."""
+    monkeypatch.setenv("FAA_WORKSTATION_ROOT", str(tmp_path))
+    source = tmp_path / "test.txt"
+    source.write_bytes(b"sample")
+    client = Mock()
+    first = str(uuid4())
+    client.upload.return_value = Receipt(
+        upload_id=first,
+        receipt_id=str(uuid4()),
+        manifest_sha256="a" * 64,
+        status="queued",
+        route="extraction",
+        reason="obsolete_pipeline",
+        document_id=str(uuid4()),
+        revision_id=str(uuid4()),
+        original_offset=6,
+        artifact_offset=30,
+    )
+    result = documents.upload(client, source, str(uuid4()), Mock(), retry_id=first)
+    assert result["processing_state"] == "PROCESSED"
+    assert result["fallback_reason"] == "obsolete_pipeline"
+    assert result["upload_id"] == first
+    assert client.upload.call_args.kwargs["retry_id"] == first
+
+
+def test_cancel_ocr_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """При отмене OCR завершает обработчик и его потомка, освобождает слот и не передаёт RAW."""
+    monkeypatch.setenv("FAA_WORKSTATION_ROOT", str(tmp_path))
+    profile.save(tmp_path, "local", _MODEL, 1)
+    source = tmp_path / "test.txt"
+    source.write_bytes(b"sample")
+    client = Mock()
+    cancelled = Event()
+    code = """
+import os, pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+pathlib.Path("pids").write_text(f"{os.getpid()} {child.pid}")
+pathlib.Path(sys.argv[-1] + ".progress").write_text("ocr")
+time.sleep(15)
+"""
+    monkeypatch.setattr(capacity, "resources_available", lambda *_: True)
+    monkeypatch.setattr(processing.PackageManager, "lease", lambda self, model: nullcontext(tmp_path))
+    monkeypatch.setattr(processing, "processor_command", lambda _: [sys.executable, "-c", code])
+
+    def progress(filename: str, status: str, message: str) -> None:
+        if message == "ocr":
+            cancelled.set()
+
+    with pytest.raises(CancelledError):
+        documents.upload(client, source, str(uuid4()), progress, cancelled=cancelled)
+    client.upload.assert_not_called()
+    for pid in map(int, (tmp_path / "pids").read_text().split()):
+        assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    with concurrency.slot(tmp_path):
+        assert cancelled.is_set()

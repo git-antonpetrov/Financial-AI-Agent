@@ -52,6 +52,9 @@
     <Compile Include="..\..\tests\admin_client\documents\test_pipeline.py">
       <Link>Admin Client\Documents\test_pipeline.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_client\documents\test_queue.py">
+      <Link>Admin Client\Documents\test_queue.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_client\documents\test_upload.py">
       <Link>Admin Client\Documents\test_upload.py</Link>
     </Compile>

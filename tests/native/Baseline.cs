@@ -127,7 +127,7 @@ internal static partial class Program
         return 0;
     }
 
-    /// <summary>Проверяет ограничение двух одновременных загрузок, число ожидающих и отмену при выходе.</summary>
+    /// <summary>Проверяет передачу всей пачки локальному приёмнику и отмену подписок при выходе.</summary>
     private static void MeasureQueue(MainWindow window, ApiStub stub, Stopwatch timer, bool english)
     {
         const int count = 100;
@@ -142,15 +142,15 @@ internal static partial class Program
             timer.Stop();
             int pending = Descendants(window).OfType<TextBlock>().Count(t => t.Text == (english ? "Pending" : "В ожидании"));
             Console.WriteLine($"Queue {timer.ElapsedMilliseconds} ms, started {stub.UploadCount}, pending {pending}");
-            if (stub.UploadCount != 2 || pending != count - 2) throw new InvalidOperationException("Unexpected queue state");
+            if (stub.UploadCount != count || pending != count) throw new InvalidOperationException("Unexpected queue state");
             timer.Restart();
-            while (stub.StreamsStarted < 2)
+            while (stub.StreamsStarted < count)
             {
                 if (timer.Elapsed > TimeSpan.FromSeconds(5)) throw new TimeoutException("Streams did not start");
                 Pump(window);
             }
             Click(window, english ? "Sign out" : "Выйти");
-            if (stub.Cancelled != 2 || stub.UploadCount != 2) throw new InvalidOperationException($"Cancelled {stub.Cancelled}, started {stub.UploadCount}");
+            if (stub.Cancelled != count || stub.UploadCount != count) throw new InvalidOperationException($"Cancelled {stub.Cancelled}, started {stub.UploadCount}");
         }
         finally
         {

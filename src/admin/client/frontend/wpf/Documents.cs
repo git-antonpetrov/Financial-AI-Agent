@@ -8,20 +8,20 @@ namespace FinancialAdmin;
 /// <summary>Сохраняет очередь документов при переключении вкладок до завершения сессии.</summary>
 public sealed partial class MainWindow
 {
-    private const int ServerUploads = 3;
     private readonly List<Upload> uploads = [];
-    private readonly Queue<Upload> waiting = new();
-    private int activeUploads;
-    private int uploadLimit = 1;
     private CancellationTokenSource queueLifetime = new();
     private string selectedAgent = "main";
 
     /// <summary>Хранит назначение документа, фактическое время работы и последнее событие pipeline.</summary>
     private sealed class Upload(string path, string agent, string reason)
     {
-        public string Path { get; } = path;
+        public string Path { get; set; } = path;
         public string Agent { get; } = agent;
         public string Reason { get; } = reason;
+        public CancellationTokenSource? Stop { get; set; }
+        public string? JobId { get; set; }
+        public Guid? RevisionId { get; set; }
+        public bool Terminal => Status is "completed" or "done" or "cancelled" or "error" or "skipped" or "unknown";
         public string Status { get; set; } = "pending";
         public string Message { get; set; } = "В очереди...";
         public List<string> Stages { get; } = [];
@@ -128,13 +128,38 @@ public sealed partial class MainWindow
         var stages = LabelText("", 13, "Muted");
         var details = new StackPanel { Children = { title, agent } };
         var header = DashboardRow(details, Row(statusBadge, elapsedBadge));
-        var row = Card(new StackPanel { Children = { header, message, stages } });
+        var cancel = Btn(T("Отменить", "Cancel"), () => CancelUploadAsync(item));
+        var retry = Btn(T("Повторить", "Retry"), () => RepeatUploadAsync(item, false));
+        var again = Btn(T("Загрузить заново", "Upload as new"), () => RepeatUploadAsync(item, true));
+        var revision = new Border();
+        var check = Btn(T("Проверить редакцию", "Check revision"), async () =>
+        {
+            if (item.RevisionId is not { } id) { await NavigateAsync(Section.Catalog); return; }
+            await RunDashboardAsync(message, T("Редакция недоступна", "Revision unavailable"), async () =>
+            {
+                var data = await ReadDashboardAsync<Revision>($"{RegistryRoute}/{id:D}");
+                if (revision.IsLoaded && uploads.Contains(item)) revision.Child = RevisionCard(data);
+            });
+            message.Visibility = Visibility.Visible;
+        });
+        var actions = Row(cancel, retry, again, check);
+        var row = Card(new StackPanel { Children = { header, message, stages, actions, revision } });
         row.Padding = new Thickness(20, 16, 20, 16);
         item.Refresh = () =>
         {
+            cancel.Visibility = !item.Terminal && item.Status != "server_processing" ? Visibility.Visible : Visibility.Collapsed;
+            retry.Visibility = item.Status is "error" or "cancelled" && item.RevisionId is null ? Visibility.Visible : Visibility.Collapsed;
+            again.Visibility = item.Terminal && item.Status != "unknown" ? Visibility.Visible : Visibility.Collapsed;
+            check.Visibility = item.Status == "unknown" || item.RevisionId.HasValue ? Visibility.Visible : Visibility.Collapsed;
             statusBadge.Background = item.Status is "done" or "completed" ? completedBackground : elapsedBadge.Background;
             (status.Text, status.Foreground) = item.Status switch
             {
+                "receiving" => (T("Приём файла", "Receiving file"), Ink("Text")),
+                "transferring" => (T("Передача", "Transferring"), Ink("Text")),
+                "receipt" => (T("Ожидание квитанции", "Awaiting receipt"), Ink("Text")),
+                "server_processing" => (T("Обработка на сервере", "Server processing"), Ink("Text")),
+                "cancelled" => (T("Отменено", "Cancelled"), Ink("Muted")),
+                "unknown" => (T("Статус неизвестен", "Status unknown"), Ink("Muted")),
                 "processing" => (T("В процессе", "Processing"), Ink("Text")),
                 "completed" => (T("Завершено", "Completed"), Ink("Accent")),
                 "done" => (T("Отправлено", "Sent"), Ink("Accent")),
@@ -150,151 +175,198 @@ public sealed partial class MainWindow
         return row;
     }
 
-    /// <summary>Добавляет файлы, выбранные вручную или приложенные к одобренным заявкам.</summary>
+    /// <summary>Передаёт выбранные файлы приёмнику. Очерёдность обработки и выдачу ресурсов определяет Python.</summary>
     internal void QueueFiles(IEnumerable<(string Path, string Agent)> files, string reason = "")
     {
         if (!Authenticated) return;
         var batch = files.Select(file => new Upload(file.Path, file.Agent, reason)).ToList();
         uploads.AddRange(batch);
         _ = NavigateAsync(Section.Documents);
-        foreach (var file in batch) waiting.Enqueue(file);
-        StartWaitingUploads();
+        foreach (var file in batch) _ = ProcessAsync(file);
     }
 
-    /// <summary>Применяет подтверждённый лимит к новым задачам без прерывания запущенных файлов.</summary>
-    private void ApplyUploadLimit(JsonElement state)
-    {
-        uploadLimit = state.GetProperty("location").GetString() == "server"
-            ? ServerUploads : Math.Clamp(state.GetProperty("limit").GetInt32(), 1, 32);
-        StartWaitingUploads();
-    }
-
-    /// <summary>Запускает задачи из очереди на потоке окна, не отправляя лишние файлы на сервер.</summary>
-    private void StartWaitingUploads()
-    {
-        while (Authenticated && !closed && activeUploads < uploadLimit && waiting.TryDequeue(out var file))
-        {
-            activeUploads++;
-            _ = ProcessAsync(file, queueLifetime.Token);
-        }
-    }
-
-    /// <summary>Отменяет ожидание событий и запуск оставшихся задач при смене пользователя.</summary>
+    /// <summary>Отменяет локальные запросы и подписки перед сменой сеанса.</summary>
     private void ResetQueue()
     {
         queueLifetime.Cancel();
         queueLifetime.Dispose();
         if (!closed) queueLifetime = new();
         uploads.Clear();
-        waiting.Clear();
         selectedAgent = "main";
     }
 
-    /// <summary>Загружает файл и удерживает место в очереди до получения терминального статуса SSE.</summary>
-    private async Task ProcessAsync(Upload item, CancellationToken token)
+    /// <summary>До получения номера прерывает передачу, после него ждёт фактического исхода по SSE.</summary>
+    private async Task CancelUploadAsync(Upload item)
     {
-        bool listening = false;
+        if (!uploads.Contains(item) || item.Stop is null) return;
+        if (item.JobId is not { } id)
+        {
+            item.Stop.Cancel();
+            return;
+        }
+        await CancelJobAsync(item, id);
+    }
+
+    /// <summary>Отправляет запрос отмены зарегистрированного задания и сохраняет состояние при отказе.</summary>
+    private async Task CancelJobAsync(Upload item, string id)
+    {
+        var token = queueLifetime.Token;
         try
         {
-            token.ThrowIfCancellationRequested();
-            item.Elapsed.Start();
-            UpdateHealth();
-            item.Status = "processing";
-            item.Message = "Отправка файла...";
-            item.Refresh?.Invoke();
-            var jobId = await UploadAsync(item, token);
-            listening = true;
-            await foreach (var update in Api.ProgressAsync(jobId, token))
-            {
-                item.Status = update.GetProperty("status").GetString() ?? throw new JsonException();
-                item.Message = update.GetProperty("message").GetString() ?? "";
-                if (item.Status == "processing" && !item.Stages.Contains(item.Message))
-                    item.Stages.Add(item.Message);
-                if (item.Status == "done" && update.TryGetProperty("result", out var result)
-                    && result.ValueKind == JsonValueKind.Object && result.TryGetProperty("processing_state", out var state))
-                {
-                    item.Message = state.GetString() switch
-                    {
-                        "RAW" when result.TryGetProperty("fallback", out var fallback)
-                            && fallback.ValueKind == JsonValueKind.True => "Документ передан на сервер для завершения обработки",
-                        "RAW" => "Оригинал отправлен на сервер",
-                        "PROCESSED" => "Результат локальной обработки отправлен",
-                        _ => item.Message
-                    };
-                    if (result.TryGetProperty("revision_id", out var id) && id.TryGetGuid(out Guid revision))
-                        _ = WatchRevisionAsync(item, revision, token);
-                }
-                item.Refresh?.Invoke();
-                if (item.Status is "done" or "completed" or "skipped" or "error") return;
-            }
-            throw new EndOfStreamException();
+            await Api.PostAsync($"/api/local/jobs/{Uri.EscapeDataString(id)}/cancel", token: token);
         }
-        catch (ApiException ex) when (ex.Status == 401 && !token.IsCancellationRequested)
-        {
-            SessionEnded();
-        }
+        catch (ApiException ex) when (ex.Status == 401 && !token.IsCancellationRequested) { SessionEnded(); }
         catch (Exception)
         {
-            item.Status = "error";
-            item.Message = listening ? "Соединение прервано" : "Ошибка загрузки";
-        }
-        finally
-        {
-            activeUploads--;
-            if (!closed && waiting.Count > 0) _ = Dispatcher.InvokeAsync(StartWaitingUploads);
-            item.Elapsed.Stop();
-            if (Authenticated && !closed) UpdateHealth();
-            if (!token.IsCancellationRequested) item.Refresh?.Invoke();
+            if (token.IsCancellationRequested || item.JobId != id || item.Stop is null) return;
+            item.Message = T("Отмена не подтверждена", "Cancellation not confirmed");
+            item.Refresh?.Invoke();
         }
     }
 
-    /// <summary>Передаёт файл, коллекцию и основание без секретов сеанса.</summary>
-    private async Task<string> UploadAsync(Upload item, CancellationToken token)
+    /// <summary>Повторяет прежнюю операцию или создаёт отдельную загрузку по явной команде пользователя.</summary>
+    private Task RepeatUploadAsync(Upload item, bool newUpload)
     {
-        using var file = File.OpenRead(item.Path);
+        if (item.Stop is not null || !uploads.Contains(item)) return Task.CompletedTask;
+        string selectedPath = item.Path;
+        if (!File.Exists(selectedPath))
+        {
+            var picker = new OpenFileDialog { Title = T("Укажи исходный документ", "Select the original document") };
+            if (picker.ShowDialog(this) != true || !uploads.Contains(item)) return Task.CompletedTask;
+            selectedPath = picker.FileName;
+        }
+        if (!newUpload) return ProcessAsync(item, path: selectedPath);
+        var copy = new Upload(selectedPath, item.Agent, item.Reason);
+        uploads.Add(copy);
+        Render();
+        return ProcessAsync(copy, true);
+    }
+
+    /// <summary>Передаёт поток без буферизации всего документа и подписывается до завершения задания.</summary>
+    private async Task ProcessAsync(Upload item, bool newUpload = false, string? path = null)
+    {
+        var session = queueLifetime.Token;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(session);
+        item.Stop = stop;
+        item.Status = "receiving";
+        item.Stages.Clear();
+        item.State = "";
+        item.Message = "Отправка файла...";
+        item.Elapsed.Restart();
+        item.Refresh?.Invoke();
+        UpdateHealth();
+        var selectedPath = path ?? item.Path;
+        var retry = item.JobId;
+        item.JobId = null;
+        try
+        {
+            item.JobId = await UploadAsync(item, selectedPath, retry, newUpload, stop.Token);
+            item.Path = selectedPath;
+            session.ThrowIfCancellationRequested();
+            item.Status = "waiting";
+            item.Message = "В очереди...";
+            item.Refresh?.Invoke();
+            if (stop.IsCancellationRequested)
+                await CancelJobAsync(item, item.JobId);
+            session.ThrowIfCancellationRequested();
+            await foreach (var update in Api.ProgressAsync(item.JobId, session))
+            {
+                session.ThrowIfCancellationRequested();
+                ApplyProgress(item, update);
+                item.Refresh?.Invoke();
+                if (item.Terminal) return;
+            }
+            throw new EndOfStreamException();
+        }
+        catch (ApiException ex) when (ex.Status == 401 && !session.IsCancellationRequested)
+        {
+            SessionEnded();
+        }
+        catch (Exception ex)
+        {
+            if (session.IsCancellationRequested) return;
+            item.Status = "error";
+            item.Message = ex switch
+            {
+                ApiException { Status: 422 } => T("Проверь файл и параметры станции", "Check the file and workstation settings"),
+                ApiException { Status: 413 } => T("Превышен размер файла", "File too large"),
+                ApiException { Status: 507 } => T("Недостаточно места", "Not enough space"),
+                ApiException { Status: 429 } => T("Очередь заполнена", "Queue full"),
+                ApiException { Status: 409 } => T("Проверь исходный файл и статус операции", "Check the file and operation status"),
+                ApiException { Status: 403 } => T("Недостаточно прав", "Permission denied"),
+                _ when stop.IsCancellationRequested && item.JobId is null => T("Передача прервана. Проверь приём файла.", "Transfer interrupted. Check acceptance."),
+                _ => item.JobId is null ? "Ошибка загрузки" : "Соединение прервано"
+            };
+            item.JobId ??= retry;
+        }
+        finally
+        {
+            item.Stop = null;
+            item.Elapsed.Stop();
+            if (!session.IsCancellationRequested)
+            {
+                UpdateHealth();
+                item.Refresh?.Invoke();
+            }
+        }
+    }
+
+    /// <summary>Разделяет передачу результата и состояние публикации редакции в сообщении Python.</summary>
+    private void ApplyProgress(Upload item, JsonElement update)
+    {
+        item.Status = update.GetProperty("status").GetString() ?? throw new JsonException();
+        item.Message = update.TryGetProperty("message", out var message) ? message.GetString() ?? "" : "";
+        if (item.Status == "processing" && item.Message.Length > 0 && !item.Stages.Contains(item.Message))
+            item.Stages.Add(item.Message);
+        if (item.Status == "unknown")
+            item.Message = T("Проверь статус в разделе «Редакции».", "Check the status under Revisions.");
+        if (!update.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object) return;
+        string Field(string name) => result.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
+        if (item.Status is "done" or "server_processing" or "completed")
+            item.Message = Field("processing_state") switch
+            {
+                "RAW" when result.TryGetProperty("fallback", out var fallback) && fallback.ValueKind == JsonValueKind.True
+                    => "Документ передан на сервер для завершения обработки",
+                "RAW" => "Оригинал отправлен на сервер",
+                "PROCESSED" => "Результат локальной обработки отправлен",
+                _ => item.Message
+            };
+        if (Field("stage") is { Length: > 0 } stage && item.Stages.LastOrDefault() != stage) item.Stages.Add(stage);
+        var reason = Field("fallback_reason") switch
+        {
+            "resources" => T("Недостаточно ресурсов", "Insufficient resources"),
+            "timeout" => T("Истекло время обработки", "Processing timed out"),
+            "mismatch" => T("Результат не соответствует документу", "Result mismatch"),
+            "incomplete" => T("Неполный результат", "Incomplete result"),
+            "obsolete_pipeline" => T("Устаревшая версия обработки", "Outdated processing version"),
+            _ => ""
+        };
+        item.State = reason.Length == 0 ? "" : "\n" + reason;
+        if (Field("server_status") is { Length: > 0 } state)
+            item.State += "\n" + T("Сервер · ", "Server · ") + DocumentStatus(state);
+        if (Field("publication_status") is { Length: > 0 } publication)
+            item.State += "\n" + T("Публикация · ", "Publication · ") + DocumentStatus(publication);
+        if (Guid.TryParse(Field("revision_id"), out var id)) item.RevisionId = id;
+    }
+
+    /// <summary>Передаёт файл, коллекцию и основание без секретов сеанса.</summary>
+    private async Task<string> UploadAsync(Upload item, string path, string? retry, bool newUpload, CancellationToken token)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         using var body = new MultipartFormDataContent { HeaderEncodingSelector = (_, _) => System.Text.Encoding.UTF8 };
         // python-multipart ожидает UTF-8 в filename, а .NET по умолчанию кодирует имя как MIME encoded-word.
-        var name = Path.GetFileName(item.Path);
+        var name = Path.GetFileName(path);
         if (name.IndexOfAny(['\r', '\n', '"']) >= 0) throw new InvalidDataException();
         var part = new StreamContent(file);
         part.Headers.TryAddWithoutValidation("Content-Disposition", $"form-data; name=\"file\"; filename=\"{name}\"");
         body.Add(part);
         body.Add(new StringContent(item.Agent), "agent_name");
         if (item.Reason.Length > 0) body.Add(new StringContent(item.Reason), "reason");
+        if (retry is not null) body.Add(new StringContent(retry), "retry_id");
+        if (newUpload) body.Add(new StringContent("true"), "new_upload");
         var result = await Api.PostAsync("/api/local/process", body, token);
         return result.GetProperty("job_id").GetString() ?? throw new JsonException();
-    }
-
-    /// <summary>Следит за серверной частью после передачи, не удерживая локальный слот.</summary>
-    private async Task WatchRevisionAsync(Upload item, Guid revision, CancellationToken token)
-    {
-        try
-        {
-            for (int attempt = 0; attempt < 720; attempt++)
-            {
-                token.ThrowIfCancellationRequested();
-                var data = await Api.GetAsync($"{RegistryRoute}/{revision:D}/status");
-                token.ThrowIfCancellationRequested();
-                var state = data.Deserialize<Revision>(DashboardJson) ?? throw new JsonException();
-                string status = data.GetProperty("status").GetString() ?? throw new JsonException();
-                if (item.Stages.LastOrDefault() != state.Stage) item.Stages.Add(state.Stage);
-                item.State = "\n" + RevisionState(state);
-                item.Status = status switch { "failed" => "error", "completed" => "completed", _ => "processing" };
-                item.Refresh?.Invoke();
-                if (status is "completed" or "failed") return;
-                await Task.Delay(attempt < 10 ? 2000 : 10000, token);
-            }
-        }
-        catch (ApiException ex) when (ex.Status == 401 && !token.IsCancellationRequested)
-        {
-            SessionEnded();
-            return;
-        }
-        catch (Exception) { /* Статус можно запросить повторно через реестр. */ }
-        if (token.IsCancellationRequested) return;
-        item.Status = "done";
-        item.State = "\n" + T("Проверь статус в разделе «Редакции».", "Check the status under Revisions.");
-        item.Refresh?.Invoke();
     }
 
     private string StageName(string code) => code switch
@@ -317,6 +389,19 @@ public sealed partial class MainWindow
 
     private string TranslateProgress(string message) => message switch
     {
+        "Приём файла" => T(message, "Receiving file"),
+        "Ожидание обработки" => T(message, "Waiting for processing"),
+        "Ожидание передачи" => T(message, "Waiting for transfer"),
+        "Ожидание квитанции" => T(message, "Awaiting receipt"),
+        "Передача на сервер" => T(message, "Sending to server"),
+        "Принято сервером" => T(message, "Accepted by server"),
+        "Обработка на сервере" => T(message, "Server processing"),
+        "Передача завершена" => T(message, "Transfer completed"),
+        "Обработка завершена" => T(message, "Processing completed"),
+        "Обработчик занят" => T(message, "Processor busy"),
+        "Отменено" => T(message, "Cancelled"),
+        "Ошибка обработки" => T(message, "Processing failed"),
+        "Не удалось передать документ. Повторно выбери тот же файл." => T(message, "Transfer failed. Select the same file again."),
         "В очереди..." => T(message, "In queue…"),
         "Отправка файла..." => T(message, "Sending file…"),
         "Оригинал отправлен на сервер" => T(message, "Original sent to the server"),

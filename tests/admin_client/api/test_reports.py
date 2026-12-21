@@ -122,7 +122,7 @@ def test_document_limit_uses_bound_session() -> None:
         for value in (True, 0, -1, 1.25, "2", 33):
             assert client.post(url, json={"limit": value}).status_code == 422
         send.assert_not_called()
-        assert client.post(url, json={"limit": 2}).json() == {"limit": 2}
+        assert client.post(url, json={"limit": 2}).json()["limits"]["server"]["value"] == 2
         request = send.call_args.args[0]
         assert request.method == "PUT" and request.url == "https://login.example/api/documents/processing-limit"
         assert json.loads(request.body) == {"limit": 2}

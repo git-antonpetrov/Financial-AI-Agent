@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from ..documents.limits import descriptor
 from ..remote import documents
 from ..remote.errors import RemoteClientError, SessionExpiredError
 from .dependencies import Client
@@ -34,16 +35,22 @@ def _registry_request(client: Client, method: str, path: str, **options) -> requ
         raise HTTPException(502, "Document operation unavailable") from None
 
 
+def _limit(client: Client, payload: dict) -> dict:
+    """Делает право изменения видимым, окончательное решение остаётся на сервере."""
+    editable = client.public_identity()[3] in ("superadmin", "operator")
+    return {**payload, "limits": {"server": descriptor(payload["limit"], editable)}}
+
+
 @router.get("/api/local/documents/processing-limit")
 def get_processing_limit(client: Client) -> dict:
     """Читает подтверждённый сервером допуск."""
-    return _registry_request(client, "GET", "processing-limit").json()
+    return _limit(client, _registry_request(client, "GET", "processing-limit").json())
 
 
 @router.post("/api/local/documents/processing-limit")
 def set_processing_limit(client: Client, value: ServerLimit) -> dict:
     """Меняет лимит для всех администраторов."""
-    return _registry_request(client, "PUT", "processing-limit", json=value.model_dump()).json()
+    return _limit(client, _registry_request(client, "PUT", "processing-limit", json=value.model_dump()).json())
 
 
 @router.get("/api/local/documents/registry")

@@ -1,9 +1,20 @@
 """Проверяет наличие ресурсов непосредственно перед обработкой."""
 
+import errno
 import shutil
 from tempfile import gettempdir
 
 from .settings import _GIB
+
+
+def _disk_available(source_bytes: int) -> bool:
+    return shutil.disk_usage(gettempdir()).free >= _GIB + 2 * source_bytes
+
+
+def require_disk_space(source_bytes: int) -> None:
+    """Запрещает смену места обработки при нехватке временного диска."""
+    if not _disk_available(source_bytes):
+        raise OSError(errno.ENOSPC, "Недостаточно места для локальной обработки")
 
 
 def resources_available(settings: dict, source_bytes: int) -> bool:
@@ -19,6 +30,6 @@ def resources_available(settings: dict, source_bytes: int) -> bool:
         peak = max(peak, measured["peak"])
     return (
         psutil.virtual_memory().available >= peak + 2 * _GIB
-        and shutil.disk_usage(gettempdir()).free >= _GIB + 2 * source_bytes
+        and _disk_available(source_bytes)
         and psutil.cpu_percent(interval=0.2) < 95
     )

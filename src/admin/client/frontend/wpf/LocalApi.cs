@@ -169,7 +169,7 @@ internal sealed partial class LocalApi : IDisposable
                     break;
                 }
                 yield return stream.Current;
-                if (stream.Current.GetProperty("status").GetString() is "done" or "completed" or "skipped" or "error")
+                if (stream.Current.GetProperty("status").GetString() is "done" or "completed" or "skipped" or "error" or "cancelled" or "unknown")
                     yield break;
             }
         }

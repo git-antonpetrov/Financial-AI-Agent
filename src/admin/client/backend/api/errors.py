@@ -19,7 +19,7 @@ def error_response(status: int, detail: str) -> JSONResponse:
     code = {
         400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found",
         409: "conflict", 413: "too_large", 422: "invalid_input", 429: "rate_limit",
-        502: "remote_unavailable", 503: "unavailable", 504: "timeout",
+        502: "remote_unavailable", 503: "unavailable", 504: "timeout", 507: "storage_unavailable",
     }.get(status, "request_failed")
     if detail in {"errorEmptyOtp", "errorBadOtp", "errorOtpReused"}:
         code = detail

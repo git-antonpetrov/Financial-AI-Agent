@@ -1,5 +1,6 @@
 """Проверяет локальный выбор, общие места и жизненный цикл обработчика."""
 
+from multiprocessing import get_context
 import subprocess
 import sys
 from pathlib import Path
@@ -122,3 +123,38 @@ time.sleep(60)
         processor.run([sys.executable, "-c", code], 2, tmp_path)
     pid = int((tmp_path / "pid").read_text())
     assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+
+
+def _compete(root: Path, start, held, results) -> None:
+    """Удерживает место, пока второй процесс не сообщит результат попытки."""
+    start.wait(timeout=20)
+    try:
+        with concurrency.slot(root):
+            results.put(True)
+            held.wait(timeout=20)
+    except BlockingIOError:
+        results.put(False)
+        held.wait(timeout=20)
+
+
+def test_last_slot_race(tmp_path: Path) -> None:
+    """Два независимых клиента одновременно претендуют на последнее место станции."""
+    settings.save(tmp_path, "local", "qwen3-4b", 2)
+    context = get_context("spawn")
+    start, held, results = context.Barrier(2), context.Barrier(2), context.Queue()
+    with concurrency.slot(tmp_path):
+        clients = [context.Process(target=_compete, args=(tmp_path, start, held, results)) for _ in range(2)]
+        for client in clients:
+            client.start()
+        try:
+            assert sorted(results.get(timeout=30) for _ in clients) == [False, True]
+        finally:
+            for client in clients:
+                client.join(timeout=5)
+                if client.is_alive():
+                    client.kill()
+                    client.join()
+            results.close()
+        assert all(client.exitcode == 0 for client in clients)
+        with concurrency.slot(tmp_path):
+            pass

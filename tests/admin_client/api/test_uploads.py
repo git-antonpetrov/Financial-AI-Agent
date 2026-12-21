@@ -32,7 +32,7 @@ def test_upload_uses_session_and_sanitizes_filename(filename: str, saved_name: s
     remote.access_token = "session-token"
     identity = object()
 
-    def upload(client, path, job_id, progress):
+    def upload(client, path, job_id, progress, **kwargs):
         """Возвращает наблюдаемые обработчиком данные через канал задания."""
         return {"filename": path.name, "id": job_id}
 
@@ -57,7 +57,9 @@ def test_upload_uses_session_and_sanitizes_filename(filename: str, saved_name: s
         job_id = res.json()["job_id"]
         create.assert_called_once_with("https://localhost:8000", "session-token", identity)
         result = client.get(f"/api/local/progress/{job_id}")
-        event = json.loads(result.text.removeprefix("data: "))
+        events = [json.loads(line[5:]) for line in result.text.splitlines() if line.startswith("data:")]
+        assert [e["status"] for e in events] == ["receiving", "waiting", "done"]
+        event = events[-1]
         assert event["result"] == {"filename": saved_name, "id": job_id}
         assert not (tmp_path / job_id).exists()
 

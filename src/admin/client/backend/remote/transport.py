@@ -97,11 +97,15 @@ class RemoteTransport:
                     self.refresh_token = data["refresh_token"]
                 return data["access_token"]
 
-    def request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+    def request(
+        self, method: str, path: str, *, expected_generation: int | None = None, **kwargs: Any
+    ) -> requests.Response:
         """Сверяет владельца сеанса до использования ответа и при обновлении токена."""
         with self._lock:
             url, token = self._authenticated_server_url, self.access_token
             generation = self._session_generation
+        if expected_generation is not None and generation != expected_generation:
+            raise SessionExpiredError("Сеанс изменился")
         if not token or not url or not url.startswith("https://"):
             raise SessionExpiredError("Требуется вход по HTTPS")
         for attempt in range(2):

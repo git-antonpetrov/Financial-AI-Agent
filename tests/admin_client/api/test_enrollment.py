@@ -115,7 +115,7 @@ def test_invalid_windows_identity_blocks_rag_enqueue(
     identity = Mock(side_effect=enrollment.EnrollmentError(message))
     executor = Mock()
     monkeypatch.setattr(uploads, "get_active_windows_identity", identity)
-    monkeypatch.setattr(ipc_client.app.state, "jobs", executor)
+    monkeypatch.setattr(ipc_client.app.state.jobs, "submit", executor.submit)
     monkeypatch.setattr(
         ipc_client.app.state.remote_client, "upload_credentials", lambda: ("https://localhost", "session")
     )

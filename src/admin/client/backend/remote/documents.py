@@ -15,6 +15,7 @@ def document_request(
     params: dict | None = None,
     json: dict | None = None,
     stream: bool = False,
+    expected_generation: int | None = None,
 ) -> requests.Response:
     """Обращается к реестру в пределах текущей сессии, без переходов на другие адреса."""
     item = r"/api/documents/registry/[0-9a-fA-F-]{36}"
@@ -26,4 +27,8 @@ def document_request(
     }
     if method not in allowed or not re.fullmatch(allowed[method], path):
         raise ValueError("Неизвестная операция с документами")
+    if expected_generation is not None:
+        return client.request(
+            method, path, params=params, json=json, stream=stream, expected_generation=expected_generation
+        )
     return client.request(method, path, params=params, json=json, stream=stream)

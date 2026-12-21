@@ -16,7 +16,6 @@ public sealed partial class MainWindow
         {
             var state = await Api.GetAsync(WorkstationRoute);
             if (session != SessionId || closed) return;
-            ApplyUploadLimit(state);
             if (state.GetProperty("configured").GetBoolean())
             {
                 if (!Authenticated) Render();
@@ -103,7 +102,7 @@ public sealed partial class MainWindow
             return await operation;
         }
 
-        async Task Run(string? action = null, string location = "server", string model = "", int limit = 1,
+        async Task Run(string? action = null, string location = "server", string model = "", int limit = 0, int transfer = 0,
             JsonElement? initial = null)
         {
             form.IsEnabled = false;
@@ -111,18 +110,16 @@ public sealed partial class MainWindow
             status.Text = T("Выполняется…", "Working…");
             try
             {
-                var settings = new { action, location, model, limit };
+                var settings = new { action, location, model, limit, transfer_limit = transfer };
                 var state = action switch
                 {
                     null => initial ?? await Api.GetAsync(WorkstationRoute),
                     "install" or "repair" => await Install(model, settings),
                     _ => await Api.PostAsync(WorkstationRoute, settings)
                 };
-                if (!closed && session == SessionId && action == "save") ApplyUploadLimit(state);
                 if (!Current()) return;
-                if (action is null) ApplyUploadLimit(state);
                 if (!Authenticated && action == "save" && state.GetProperty("configured").GetBoolean()) Render();
-                else Show(state, action is null or "save" ? null : (location, model, limit));
+                else Show(state, action is null or "save" ? null : (location, model, limit, transfer));
             }
             catch (Exception ex)
             {
@@ -137,7 +134,7 @@ public sealed partial class MainWindow
             finally { form.IsEnabled = true; }
         }
 
-        void Show(JsonElement state, (string Location, string Model, int Limit)? draft = null)
+        void Show(JsonElement state, (string Location, string Model, int Limit, int Transfer)? draft = null)
         {
             var configured = state.GetProperty("configured").GetBoolean();
             var recommendation = state.GetProperty("recommended_location").GetString();
@@ -158,7 +155,12 @@ public sealed partial class MainWindow
             var local = T("На этом компьютере", "On this computer");
             var localOption = new RadioButton { Content = local, Foreground = Ink("Text"), IsChecked = location == "local" };
             var serverOption = new RadioButton { Content = server, Foreground = Ink("Text"), IsChecked = location != "local" };
-            var count = new TextBox { Text = (draft?.Limit ?? state.GetProperty("limit").GetInt32()).ToString(), Width = 75 };
+            var localRule = FileLimit.Read(state, "local");
+            var transferRule = FileLimit.Read(state, "transfer");
+            var count = localRule.Field(draft?.Limit);
+            var transfers = transferRule.Field(draft?.Transfer);
+            var transferLabel = T("Одновременные передачи на сервер", "Concurrent transfers to server");
+            AutomationProperties.SetName(transfers, transferLabel);
             var limitLabel = T("Одновременно на этом компьютере",
                 "Concurrent files on this computer");
             AutomationProperties.SetName(count, limitLabel);
@@ -167,18 +169,14 @@ public sealed partial class MainWindow
 
             Task Submit(string action)
             {
-                if (!int.TryParse(count.Text, out var limit) || limit is < 1 or > 32)
-                {
-                    status.Foreground = Ink("Error");
-                    status.Text = T("Укажи число файлов от 1 до 32.", "Enter a file count from 1 to 32.");
-                    count.Focus();
+                if (!ValidateLimit(count, localRule, status, out int limit)
+                    || !ValidateLimit(transfers, transferRule, status, out int transfer))
                     return Task.CompletedTask;
-                }
                 var item = models[modelPicker.SelectedIndex];
                 if (action == "remove" && MessageBox.Show(this, Name(item),
                     T("Удалить пакет?", "Remove package?"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes) return Task.CompletedTask;
-                return Run(action, localOption.IsChecked == true ? "local" : "server", Id(item), limit);
+                return Run(action, localOption.IsChecked == true ? "local" : "server", Id(item), limit, transfer);
             }
 
             void Refresh()
@@ -197,8 +195,8 @@ public sealed partial class MainWindow
                 if (serverOption.IsChecked == true)
                     size.Text += T(" В серверном режиме ничего скачивать не нужно.", " Server mode requires no download.");
                 else if (!installed)
-                    size.Text += T(" До установки пакета файлы обрабатываются на сервере.",
-                        " Files are processed on the server until this package is installed.");
+                    size.Text += T(" Для локальной обработки установи пакет или переключись на серверный режим.",
+                        " Install this package for local processing or switch to server mode.");
                 package.Children.Clear();
                 var actions = Row();
                 void Add(string label, string action) => actions.Children.Add(Btn(label, () => Submit(action)));
@@ -230,7 +228,8 @@ public sealed partial class MainWindow
                     LabelText(details, 14, "Muted"), Row(localOption, serverOption),
                     Row(Btn(T("Повторить диагностику", "Run diagnostics again"), () => Submit("diagnose"))))),
                 Card(Stack(LabelText(T("Модель коррекции", "Correction model"), 17, "Text", true),
-                    Row(modelPicker), size, package, Row(count, LabelText(limitLabel)))),
+                    Row(modelPicker), size, package, Row(count, LabelText(limitLabel + RangeLabel(localRule))),
+                    Row(transfers, LabelText(transferLabel + RangeLabel(transferRule))))),
                 Row(Btn(T("Сохранить выбор", "Save preferences"), () => Submit("save"), true))));
         }
         return panel;
@@ -245,13 +244,14 @@ public sealed partial class MainWindow
         var count = new TextBox { Width = 75, IsEnabled = false };
         AutomationProperties.SetName(count, caption);
         var status = LabelText(T("Загрузка…", "Loading…"), 14, "Muted");
+        FileLimit? rule = null;
+        var hint = LabelText("", 14, "Muted");
         StackPanel content = null!;
         Button save = null!;
         save = Btn(T("Сохранить на сервере", "Save on server"), () => Update(true));
         save.IsEnabled = false;
         content = Stack(LabelText(caption, 17, "Text", true),
-            LabelText(T("От 1 до 32 файлов. Настройка действует для всех администраторов.",
-                "1–32 files. Applies to all administrators."), 14, "Muted"),
+            hint,
             Row(count, save, Btn(T("Перечитать", "Reload"), () => Update(false))), status);
         content.Loaded += async (_, _) => await Update(false);
         return Card(content);
@@ -260,29 +260,56 @@ public sealed partial class MainWindow
         {
             if (!content.IsEnabled || !Authenticated || session != SessionId) return;
             int limit = 0;
-            if (write && (!int.TryParse(count.Text, out limit) || limit is < 1 or > 32))
-            {
-                status.Text = T("Укажи число файлов от 1 до 32.", "Enter a file count from 1 to 32.");
-                count.Focus();
-                return;
-            }
+            if (write && (rule is not { Editable: true } || !ValidateLimit(count, rule, status, out limit))) return;
             content.IsEnabled = false;
             try
             {
                 var response = write ? await Api.PostAsync(route, new { limit }) : await Api.GetAsync(route);
                 if (!content.IsLoaded || session != SessionId) return;
-                count.Text = response.GetProperty("limit").GetInt32().ToString();
-                save.IsEnabled = count.IsEnabled = true;
+                rule = FileLimit.Read(response, "server");
+                count.Text = rule.Value.ToString();
+                hint.Text = T("Для всех администраторов", "For all administrators") + RangeLabel(rule);
+                save.IsEnabled = count.IsEnabled = rule.Editable;
                 status.Text = write ? T("Сохранено", "Saved") : "";
             }
             catch (ApiException ex) when (ex.Status == 401 && session == SessionId) { SessionEnded(); }
             catch (Exception ex)
             {
+                if (ex is ApiException { Status: 403 }) save.IsEnabled = count.IsEnabled = false;
                 status.Text = ex is ApiException { Status: 403 }
                     ? T("Недостаточно прав", "Permission denied")
                     : T("Не удалось подтвердить значение. Перечитай настройку.", "Value not confirmed. Reload settings.");
             }
             finally { content.IsEnabled = true; }
         }
+    }
+
+    /// <summary>Получает правила ввода и значение одного параметра из ответа локального сервиса.</summary>
+    private sealed record FileLimit(int Value, int Min, int Max, string Unit, bool Editable)
+    {
+        /// <summary>Отклоняет неизвестные единицы измерения вместо подстановки локальных правил.</summary>
+        public static FileLimit Read(JsonElement state, string key) =>
+            state.GetProperty("limits").GetProperty(key).Deserialize<FileLimit>(DashboardJson) is { Unit: "files" } rule
+                ? rule : throw new JsonException();
+
+        /// <summary>Восстанавливает редактируемое значение или показывает текущее при запрете изменения.</summary>
+        public TextBox Field(int? draft) => new()
+        {
+            Text = (Editable ? draft ?? Value : Value).ToString(), Width = 75, IsEnabled = Editable
+        };
+    }
+
+    /// <summary>Отображает диапазон, полученный от владельца настройки.</summary>
+    private string RangeLabel(FileLimit rule) => $" · {rule.Min}–{rule.Max}" + T(" файлов", " files");
+
+    /// <summary>Проверяет поле по диапазону из последнего ответа сервиса.</summary>
+    private bool ValidateLimit(TextBox field, FileLimit rule, TextBlock status, out int limit)
+    {
+        if (int.TryParse(field.Text, out limit) && limit >= rule.Min && limit <= rule.Max) return true;
+        status.Foreground = Ink("Error");
+        status.Text = T($"Укажи число файлов от {rule.Min} до {rule.Max}.",
+            $"Enter a file count from {rule.Min} to {rule.Max}.");
+        field.Focus();
+        return false;
     }
 }

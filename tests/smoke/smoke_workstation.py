@@ -11,6 +11,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
 import psutil
 import requests
@@ -38,10 +39,12 @@ def _settings(client: requests.Session, base: str, configured: bool, bundled: bo
     for model in state["models"]:
         assert model["provider"] == "huggingface" and model["available"] is bundled
     assert state["limit"] == (2 if configured else 1)
+    assert state["limits"]["local"]["value"] == state["limit"]
+    assert state["limits"]["transfer"]["value"] == (4 if configured else 3)
     if configured:
         assert state["model"] == "qwen3-4b" and state["location"] == "server"
     else:
-        payload = {"action": "save", "model": "qwen3-4b", "location": "server", "limit": 2}
+        payload = {"action": "save", "model": "qwen3-4b", "location": "server", "limit": 2, "transfer_limit": 4}
         assert client.post(url, json=payload, timeout=30).json()["configured"]
 
 
@@ -60,19 +63,33 @@ def _exercise(client: requests.Session, base: str, root: Path) -> None:
         saved = json.loads(frame[5:])
         assert saved["reason"] == "workstation" and saved["sequence"] == cursor["after"] + 1
         cursor["after"] = saved["sequence"]
+    limits = client.get(api + "/documents/processing-limit", timeout=15).json()["limits"]
+    assert limits["server"]["value"] == 2
     fields = {"agent_name": "main", "reason": "Учебная редакция"}
     files = {"file": ("sample.txt", b"Sample document", "text/plain")}
     job = client.post(api + "/process", data=fields, files=files, timeout=15).json()["job_id"]
     progress = api + "/progress/" + job
     with client.get(progress, stream=True, timeout=15) as stream:
-        first = next(line for line in stream.iter_lines() if line.startswith(b"data:"))
-        assert json.loads(first[5:])["status"] == "processing"
+        updates = (json.loads(line[5:]) for line in stream.iter_lines() if line.startswith(b"data:"))
+        assert any(event["status"] == "transferring" for event in updates)
     (root / "resume").touch()
+    # Сервер должен закончить индексацию и без открытого читателя SSE.
+    deadline = monotonic() + 20
+    while True:
+        jobs = client.get(base + "/ipc/state", timeout=15).json()["jobs"]
+        state = next(item["status"] for item in jobs if item["job_id"] == job)
+        if state == "completed":
+            break
+        assert state not in {"error", "cancelled"} and monotonic() < deadline, state
+        sleep(0.1)
     with client.get(progress, stream=True, timeout=15) as stream:
         events = [json.loads(line[5:]) for line in stream.iter_lines() if line.startswith(b"data:")]
-    assert events[-1]["status"] == "done"
+    statuses = [event["status"] for event in events]
+    assert statuses.index("transferring") < statuses.index("receipt") < statuses.index("server_processing")
+    assert statuses[-1] == "completed"
     receipt = events[-1]["result"]
     assert receipt["upload_id"] == job
+    assert receipt["publication_status"] == "unpublished"
     revision = receipt["revision_id"]
     card = client.get(api + "/documents/registry/" + revision, timeout=15).json()
     assert card == {"revision_id": revision, "filename": "sample.txt"}
@@ -96,6 +113,7 @@ def _probe(client: requests.Session, base: str, secret: str) -> int:
                       "/api/local/workstation/progress?model=qwen3-4b", "/api/local/progress/unknown", registry):
             assert client.get(base + route, timeout=15).status_code == 403
         assert client.post(base + "/api/local/process", timeout=15).status_code == 403
+        assert client.post(base + "/api/local/jobs/unknown/cancel", timeout=15).status_code == 403
     client.headers["X-Local-Secret"] = secret
     ready = client.get(base + "/ipc/ready", timeout=15).json()
     assert ready["version"] == 1 and {"snapshot", "events"} <= set(ready["capabilities"])

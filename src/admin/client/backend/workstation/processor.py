@@ -5,9 +5,10 @@ import signal
 import subprocess
 import sys
 from collections.abc import Iterator
+from concurrent.futures import CancelledError
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic
 
 from .concurrency import _RESERVATIONS
@@ -94,7 +95,9 @@ def _child(command: list[str], cwd: Path | None, env: dict[str, str]) -> Iterato
                     child.kill()
 
 
-def run(command: list[str], timeout: int, cwd: Path | None = None) -> tuple[float, int]:
+def run(
+    command: list[str], timeout: int, cwd: Path | None = None, *, cancelled: Event | None = None
+) -> tuple[float, int]:
     """Ожидает локальный обработчик и измеряет суммарный RSS дерева процессов."""
     import psutil
 
@@ -122,10 +125,14 @@ def run(command: list[str], timeout: int, cwd: Path | None = None) -> tuple[floa
     start = monotonic()
     peak = 0
     children = {}
+    if cancelled is not None and cancelled.is_set():
+        raise CancelledError
     with _child(command, cwd, env) as child:
         try:
             process = psutil.Process(child.pid)
             while child.poll() is None:
+                if cancelled is not None and cancelled.is_set():
+                    raise CancelledError
                 if monotonic() - start >= timeout:
                     raise TimeoutError("Истекло время локальной обработки")
                 with suppress(psutil.NoSuchProcess):
@@ -138,6 +145,8 @@ def run(command: list[str], timeout: int, cwd: Path | None = None) -> tuple[floa
                     peak = max(peak, rss)
                 with suppress(subprocess.TimeoutExpired):
                     child.wait(timeout=0.1)
+            if cancelled is not None and cancelled.is_set():
+                raise CancelledError
             if child.returncode:
                 raise RuntimeError("Ошибка локальной обработки")
         finally:

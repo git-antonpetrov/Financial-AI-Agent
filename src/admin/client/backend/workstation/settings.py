@@ -46,7 +46,7 @@ def load(root: Path) -> dict:
         _validate(data["location"], data["model"], data["limit"])
         if type(data["configured"]) is not bool or not isinstance(data["benchmark"], str):
             return _defaults()
-        return {key: data[key] for key in (*_defaults(), "measurement") if key in data}
+        return {key: data[key] for key in (*_defaults(), "measurement", "transfer_limit") if key in data}
     except (FileNotFoundError, TypeError, KeyError, ValueError):
         return _defaults()
 
@@ -84,7 +84,15 @@ def _lock(root: Path, name: str, wait: bool = False) -> Iterator[int]:
         yield stream.fileno()
 
 
-def save(root: Path, location: str, model: str, limit: int, benchmark: str | None = None) -> None:
+def save(
+    root: Path,
+    location: str,
+    model: str,
+    limit: int,
+    benchmark: str | None = None,
+    *,
+    transfer_limit: int | None = None,
+) -> None:
     """Сохраняет выбор независимо от рекомендации и наличия весов."""
     _validate(location, model, limit)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -94,6 +102,9 @@ def save(root: Path, location: str, model: str, limit: int, benchmark: str | Non
         if not isinstance(measured, dict) or measured.get("model", data["model"]) != model or benchmark is not None:
             data.pop("measurement", None)
             data["benchmark"] = benchmark or ""
+        if transfer_limit is not None:
+            _validate(location, model, transfer_limit)
+            data["transfer_limit"] = transfer_limit
         data.update(configured=True, location=location, model=model, limit=limit)
         _publish(root, data)
 

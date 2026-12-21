@@ -1,5 +1,7 @@
 """Проверяет границы доверия и возобновление загрузки через клиентский конвейер."""
 
+import subprocess
+import sys
 import time
 from hashlib import sha256
 from pathlib import Path
@@ -156,4 +158,82 @@ def test_resume_after_unconfirmed_finish(tmp_path: Path, monkeypatch) -> None:
     assert restarted.upload(original, str(uuid4()), "txt", None, None, None).upload_id == first
     restarted._send.assert_called_once()
     assert restarted._send.call_args.args[1] == Request(operation="status", upload_id=first)
+    assert not list(client.pending_dir.iterdir())
+
+
+def test_partial_resume_and_explicit_new_upload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """После потери ответа на часть досылает остаток, а новая операция получает свой UUID."""
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    source = tmp_path / "test.txt"
+    source.write_bytes(b"abcd")
+    client = UploadClient("https://test.invalid", requests.Session(), {}, Mock())
+    client.signer.get_certificate_pem.return_value = "-----BEGIN CERTIFICATE-----YWJj-----END CERTIFICATE-----"
+    client.pending_dir = tmp_path / "pending"
+    first = str(uuid4())
+    second = str(uuid4())
+    client._send = Mock(side_effect=[Mock(status="uploading", original_offset=0)] + [requests.Timeout()] * 4)
+    with pytest.raises(requests.Timeout):
+        client.upload(source, first, "txt")
+
+    client._send = Mock(return_value=Mock(status="queued", upload_id=second))
+    source.write_bytes(b"abce")
+    with pytest.raises(ValueError):
+        client.upload(source, second, "txt", retry_id=first)
+    source.write_bytes(b"abcd")
+    with pytest.raises(ValueError):
+        client.upload(source, second, "txt", retry_id=str(uuid4()))
+    client._send.assert_not_called()
+    assert client.upload(source, second, "txt", new_upload=True).upload_id == second
+    assert client._send.call_args.args[1].operation == "begin"
+
+    client._send = Mock(side_effect=[
+        Mock(status="uploading", original_offset=2, artifact_offset=0),
+        Mock(status="uploading", original_offset=4, artifact_offset=0),
+        Mock(status="queued", upload_id=first),
+    ])
+    waiting = Mock()
+    assert client.upload(source, second, "txt", retry_id=first, on_receipt=waiting).upload_id == first
+    requests_sent = [call.args[1] for call in client._send.call_args_list]
+    assert [request.operation for request in requests_sent] == ["status", "chunk", "finish"]
+    assert all(request.upload_id == first for request in requests_sent)
+    assert requests_sent[1].offset == 2 and requests_sent[1].chunk_bytes() == b"cd"
+    waiting.assert_called_once()
+    assert not list(client.pending_dir.iterdir())
+
+
+def test_concurrent_resume_is_exclusive(tmp_path: Path) -> None:
+    """Пока первый процесс отправляет begin, второй не может использовать его активный маркер."""
+    source = tmp_path / "same.txt"
+    source.write_bytes(b"same")
+    client = UploadClient("https://test.invalid", requests.Session(), {}, Mock())
+    client.pending_dir = tmp_path / "pending"
+    client.signer.get_certificate_pem.return_value = "-----BEGIN CERTIFICATE-----YWJj-----END CERTIFICATE-----"
+    first = str(uuid4())
+    probe = """
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+import requests
+from src.admin.client.backend.documents.upload import UploadClient
+
+source = Path(sys.argv[1])
+client = UploadClient("https://test.invalid", requests.Session(), {}, Mock())
+client.pending_dir = source.parent / "pending"
+client.signer.get_certificate_pem.return_value = "-----BEGIN CERTIFICATE-----YWJj-----END CERTIFICATE-----"
+client._send = Mock(side_effect=AssertionError("Concurrent upload"))
+try:
+    client.upload(source, sys.argv[2], "txt", retry_id=sys.argv[3])
+except BlockingIOError:
+    assert client.active_upload_id is None
+else:
+    raise AssertionError("Missing reservation")
+"""
+
+    def send(manifest, request):
+        assert request.operation == "begin" and client.active_upload_id == first
+        subprocess.run([sys.executable, "-c", probe, str(source), str(uuid4()), first], check=True, timeout=30)
+        return Mock(status="queued")
+
+    client._send = send
+    assert client.upload(source, first, "txt").status == "queued"
     assert not list(client.pending_dir.iterdir())

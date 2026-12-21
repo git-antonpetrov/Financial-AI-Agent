@@ -136,7 +136,7 @@ public sealed partial class MainWindow
     private void UpdateHealth()
     {
         if (lamps.Length == 0) return;
-        int active = uploads.Count(u => u.Status is "processing" or "pending");
+        int active = uploads.Count(u => !u.Terminal);
         bool busy = active > 0 || Api.Busy;
         bool online = connected == true && Api.Reachable;
         string connection = connected == null ? T("Проверка подключения", "Checking connection")

@@ -70,6 +70,9 @@
     <Compile Include="..\..\src\admin\client\backend\documents\jobs.py">
       <Link>Documents\jobs.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\client\backend\documents\limits.py">
+      <Link>Documents\limits.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\pipeline.py">
       <Link>Documents\pipeline.py</Link>
     </Compile>
@@ -79,8 +82,23 @@
     <Compile Include="..\..\src\admin\client\backend\documents\progress.py">
       <Link>Documents\progress.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\client\backend\documents\queue\__init__.py">
+      <Link>Documents\Queue\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\documents\queue\scheduler.py">
+      <Link>Documents\Queue\scheduler.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\documents\queue\state.py">
+      <Link>Documents\Queue\state.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\documents\recovery.py">
+      <Link>Documents\recovery.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\temporary_files.py">
       <Link>Documents\temporary_files.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\client\backend\documents\transport.py">
+      <Link>Documents\transport.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\upload.py">
       <Link>Documents\upload.py</Link>
@@ -212,6 +230,7 @@
   <ItemGroup>
     <Folder Include="API\" />
     <Folder Include="Documents\" />
+    <Folder Include="Documents\Queue\" />
     <Folder Include="IPC\" />
     <Folder Include="Remote\" />
     <Folder Include="Security\" />

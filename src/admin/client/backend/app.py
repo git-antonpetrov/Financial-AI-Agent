@@ -36,7 +36,7 @@ def create_app(secret: str, remote_client: RemoteAdminClient | None = None) -> F
         app.add_exception_handler(exception, ipc_error)
     app.state.ipc_secret = secret
     app.state.remote_client = remote_client if remote_client is not None else RemoteAdminClient()
-    app.state.jobs = DocumentJobs()
+    app.state.jobs = DocumentJobs(app.state.remote_client)
     app.state.monitor = SessionMonitor(app.state.remote_client, app.state.jobs)
     app.state.transfers = ModelTransfers()
     app.middleware("http")(ipc_security_guard)

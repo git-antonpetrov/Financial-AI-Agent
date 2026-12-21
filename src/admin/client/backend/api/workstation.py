@@ -21,6 +21,7 @@ class Operation(BaseModel):
     action: Literal["diagnose", "save", "install", "repair", "verify", "benchmark", "rollback", "remove"]
     location: Literal["local", "server"] = "server"
     model: ModelId = "qwen3-1.7b"
+    transfer_limit: int | None = Field(default=None, ge=1, le=32)
     limit: int = Field(default=1, ge=1, le=32)
 
 
@@ -44,7 +45,16 @@ def change(request: Operation, ipc: Request) -> dict:
     manager = PackageManager(root / "packages")
     action, model = request.action, request.model
     try:
-        return models.change(ipc.app.state.transfers, root, manager, action, model, request.location, request.limit)
+        return models.change(
+            ipc.app.state.transfers,
+            root,
+            manager,
+            action,
+            model,
+            request.location,
+            request.limit,
+            request.transfer_limit,
+        )
     except BlockingIOError as exc:
         raise HTTPException(409, "Обработчик занят. Повтори операцию после завершения задания.") from exc
     except Exception as exc:

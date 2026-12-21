@@ -25,9 +25,9 @@ def test_registry_ipc(monkeypatch):
         assert api_client.post(path, json={"limit": limit}).status_code == 422
     remote.document_request.assert_not_called()
     remote.document_request.return_value.json.return_value = {"limit": 3}
-    assert api_client.post(path, json={"limit": 3}).json() == {"limit": 3}
+    assert api_client.post(path, json={"limit": 3}).json()["limits"]["server"]["value"] == 3
     remote.document_request.assert_called_once_with(remote, "PUT", "/api/documents/processing-limit", json={"limit": 3})
-    assert api_client.get(path).json() == {"limit": 3}
+    assert api_client.get(path).json()["limits"]["server"]["value"] == 3
     revision = uuid4()
     item = f"/api/local/documents/registry/{revision}"
     remote.document_request.return_value.iter_content.return_value = iter([b"doc", b"ument"])

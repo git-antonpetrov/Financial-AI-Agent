@@ -66,7 +66,7 @@ internal static partial class Program
             Click(window, "Настройки");
             string Limit(string name) => Descendants(window).OfType<TextBox>()
                 .Single(b => AutomationProperties.GetName(b) == name).Text;
-            if (Limit("Одновременно на этом компьютере") != "1" || Limit("Одновременно на сервере") != "4"
+            if (Limit("Одновременно на этом компьютере") != "1" || Limit("Одновременно на сервере") != "4" || Limit("Одновременные передачи на сервер") != "5"
                 || Descendants(window).OfType<RadioButton>().Single(b => b.Content as string == "На сервере").IsChecked != true)
                 throw new InvalidOperationException("Settings not restored on startup");
             var directory = Directory.CreateTempSubdirectory();
@@ -78,11 +78,11 @@ internal static partial class Program
                 stub.Complete = new();
                 window.QueueFiles(Enumerable.Repeat((path, "bank"), 4));
                 Pump(window);
-                if (stub.UploadCount != initial + 3) throw new InvalidOperationException("Missing server uploads");
+                if (stub.UploadCount != initial + 4) throw new InvalidOperationException("Missing server uploads");
                 Click(window, "Выйти");
                 stub.Complete.SetResult();
                 Pump(window);
-                if (stub.UploadCount != initial + 3 || stub.Cancelled != 3)
+                if (stub.UploadCount != initial + 4 || stub.Cancelled != 4)
                     throw new InvalidOperationException("Sign-out did not cancel the queue");
             }
             finally
@@ -129,7 +129,8 @@ internal static partial class Program
         Click(window, "Сохранить на сервере");
         Expect(window, "Недостаточно прав");
         Click(window, "Перечитать");
-        if (ServerLimit().Text != "4") throw new InvalidOperationException("Denied write changed server limit");
+        if (ServerLimit().Text != "4" || ServerLimit().IsEnabled)
+            throw new InvalidOperationException("Denied write changed server limit or retained write permission");
         stub.DenyLimitWrite = false;
         Click(window, "Домой");
         Expect(window, "Активные диалоги");
@@ -404,35 +405,42 @@ internal static partial class Program
             throw new InvalidOperationException("Внешнее нажатие не закрыло легенду или было перехвачено.");
     }
 
-    /// <summary>Проверяет состав multipart-запросов и заданный на первом запуске локальный лимит.</summary>
+    /// <summary>Проверяет передачу всей пачки, независимость настроек, отмену и восстановление.</summary>
     private static void TestQueue(MainWindow window, ApiStub stub, string? output)
     {
         var directory = Directory.CreateTempSubdirectory();
-        var files = new[] { "Тарифы.pdf", "Условия.pdf", "Счета.pdf", "Вклады.pdf", "Займы.pdf", "Фонды.pdf" }
+        var files = Enumerable.Range(1, 10).Select(i => $"Тарифы {i}.pdf")
             .Select(name => Path.Combine(directory.FullName, name)).ToArray();
         try
         {
             foreach (var path in files) File.WriteAllText(path, "sample");
             window.QueueFiles(files.Select(path => (path, "bank")));
             Pump(window);
-            if (stub.UploadCount != 2) throw new InvalidOperationException($"Parallel upload limit: {stub.UploadCount}");
+            if (stub.UploadCount != files.Length) throw new InvalidOperationException("UI held back documents");
             Expect(window, "В ожидании");
             Click(window, "Настройки");
             Descendants(window).OfType<TextBox>()
                 .Single(b => AutomationProperties.GetName(b) == "Одновременно на этом компьютере").Text = "1";
+            var transfers = Descendants(window).OfType<TextBox>()
+                .Single(b => AutomationProperties.GetName(b) == "Одновременные передачи на сервер");
+            if (transfers.Text != "3") throw new InvalidOperationException("Missing transfer default");
+            transfers.Text = "9";
+            Click(window, "Сохранить выбор");
+            Expect(window, "Укажи число файлов от 1 до 8.");
+            transfers.Text = "5";
             Click(window, "Сохранить выбор");
             Click(window, "Назад");
             stub.First.SetResult();
             WaitForSent(1);
-            if (stub.UploadCount != 2) throw new InvalidOperationException("Limit reduced with one job still active");
+            Expect(window, "В ожидании");
             stub.Second.SetResult();
             WaitForSent(2);
-            if (stub.UploadCount != 3) throw new InvalidOperationException("Expected one running job");
+            Expect(window, "\nИстекло время обработки");
             Click(window, "Настройки");
             Descendants(window).OfType<RadioButton>().Single(b => b.Content as string == "На сервере").IsChecked = true;
             Click(window, "Сохранить выбор");
             Click(window, "Назад");
-            if (stub.UploadCount != 5) throw new InvalidOperationException("Server upload limit not applied");
+            if (stub.UploadCount != files.Length) throw new InvalidOperationException("Resent documents");
             stub.Complete.SetResult();
             WaitForSent(files.Length);
             void WaitForSent(int count)
@@ -451,6 +459,22 @@ internal static partial class Program
             Expect(window, "Документ передан на сервер для завершения обработки");
             Expect(window, "Результат локальной обработки отправлен");
             Capture(window, output, "queue");
+            stub.CheckRecovery = true;
+            window.QueueFiles([(files[0], "bank")]);
+            Pump(window);
+            Click(window, "Отменить");
+            Expect(window, "Отменено");
+            Click(window, "Повторить");
+            Expect(window, "Статус неизвестен");
+            Click(window, "Проверить редакцию");
+            Expect(window, "Договор.pdf");
+            if (stub.UploadCount != files.Length + 2) throw new InvalidOperationException("Repeated accepted upload");
+            var again = Descendants(window).OfType<Button>().First(b => b.IsVisible && b.Content as string == "Загрузить заново");
+            again.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(window);
+            if (!stub.NewUpload) throw new InvalidOperationException("Missing explicit new operation");
+            Expect(window, "Завершено");
+            stub.CheckRecovery = false;
         }
         finally
         {
@@ -641,11 +665,17 @@ internal static partial class Program
         public bool LongRequest { get; set; }
         public string ReportState { get; set; } = "ok";
         public bool HideIngressFromCatalog { get; set; }
+        public bool NewUpload { get; private set; }
+        public bool CheckRecovery { get; set; }
+        private readonly TaskCompletionSource cancelledJob = new();
         public int UploadCount { get; private set; }
         public bool Configured { get; private set; }
         public bool Installed { get; private set; }
         public TaskCompletionSource Download { get; } = new();
+        private int transferLimit = 3;
         private int serverLimit = 1;
+        /// <summary>Задаёт правила редактирования отдельного параметра в заглушке.</summary>
+        private static object Rule(int value, bool editable = true, int max = 32) => new { value, min = 1, max, unit = "files", editable };
         public bool DenyLimitWrite { get; set; }
         private int localLimit = 1;
         private string location = "server";
@@ -674,7 +704,7 @@ internal static partial class Program
                     serverLimit = requestedLimit;
                     goto case "GET /api/local/documents/processing-limit";
                 case "GET /api/local/documents/processing-limit":
-                    result = JsonSerializer.Serialize(new { limit = serverLimit });
+                    result = JsonSerializer.Serialize(new { limit = serverLimit, limits = new { server = Rule(serverLimit, !DenyLimitWrite) } });
                     break;
                 case "GET /api/local/workstation/progress?model=qwen2.5-7b":
                     result = """{"file":"qwen.gguf","received":1048576,"total":2097152}""";
@@ -682,13 +712,14 @@ internal static partial class Program
                 case "POST /api/local/workstation":
                     var settings = JsonSerializer.Deserialize<JsonElement>(await request.Content!.ReadAsStringAsync(token));
                     if (settings.GetProperty("model").GetString() != "qwen2.5-7b"
-                        || settings.GetProperty("location").GetString() != (UploadCount >= 3 ? "server" : "local")
+                        || settings.GetProperty("transfer_limit").GetInt32() != (LoggedIn ? 5 : 3)
                         || settings.GetProperty("limit").GetInt32() != (LoggedIn ? 1 : 2)) InvalidRequest = true;
                     switch (settings.GetProperty("action").GetString())
                     {
                         case "save":
                             Configured = true;
                             localLimit = settings.GetProperty("limit").GetInt32();
+                            transferLimit = settings.GetProperty("transfer_limit").GetInt32();
                             location = settings.GetProperty("location").GetString()!;
                             break;
                         case "install":
@@ -703,6 +734,7 @@ internal static partial class Program
                     result = JsonSerializer.Serialize(new
                     {
                         configured = Configured, location,
+                        limits = new { local = Rule(localLimit), transfer = Rule(transferLimit, max: 8) },
                         model = Configured ? "qwen2.5-7b" : "qwen3-1.7b", limit = localLimit,
                         recommended_location = "server", recommended_model = "qwen3-1.7b",
                         summary = "Тест", message = "", benchmark = "",
@@ -821,15 +853,50 @@ internal static partial class Program
                     var uploadIndex = ++UploadCount;
                     var multipart = (MultipartFormDataContent)request.Content!;
                     var encoded = System.Text.Encoding.UTF8.GetString(await multipart.ReadAsByteArrayAsync(token));
+                    if (CheckRecovery && cancelledJob.Task.IsCompleted)
+                    {
+                        if (encoded.Contains("new_upload") && encoded.Contains("\r\n\r\ntrue\r\n"))
+                        {
+                            if (encoded.Contains("retry_id")) InvalidRequest = true;
+                            NewUpload = true;
+                            result = """{"job_id":"test-new"}""";
+                            break;
+                        }
+                        if (!encoded.Contains("retry_id") || !encoded.Contains("\r\n\r\ntest-cancel\r\n"))
+                            InvalidRequest = true;
+                        result = """{"job_id":"test-retry"}""";
+                        break;
+                    }
                     if (multipart.Count() != 2 || !encoded.Contains("\r\n\r\nbank\r\n")
                         || !encoded.Contains(".pdf\"\r\n") || !encoded.Contains("\r\n\r\nsample\r\n")
                         || encoded.Contains("=?") || !encoded.Any(c => c is >= 'А' and <= 'я')) InvalidRequest = true;
-                    result = uploadIndex switch
+                    result = CheckRecovery ? """{"job_id":"test-cancel"}""" : uploadIndex switch
                     {
                         1 => """{"job_id":"test-raw"}""",
                         2 => """{"job_id":"test-fallback"}""",
                         _ => """{"job_id":"test-upload"}"""
                     };
+                    break;
+                case "POST /api/local/jobs/test-cancel/cancel":
+                    cancelledJob.SetResult();
+                    result = """{"status":"waiting"}""";
+                    break;
+                case "GET /api/local/progress/test-cancel":
+                    await cancelledJob.Task.WaitAsync(token);
+                    result = "data: {\"status\":\"cancelled\"}\n\n";
+                    break;
+                case "GET /api/local/progress/test-new":
+                    result = """
+                        data: {"status":"completed","result":{"server_status":"completed","publication_status":"unpublished"}}
+                        """ + "\n\n";
+                    break;
+                case "GET /api/local/progress/test-retry":
+                    result = """
+                        data: {"status":"transferring"}
+                        data: {"status":"receipt"}
+                        data: {"status":"server_processing"}
+                        data: {"status":"unknown","result":{"revision_id":"12345678-1234-1234-1234-123456789abc"}}
+                        """ + "\n\n";
                     break;
                 case "GET /api/local/progress/test-fallback":
                 case "GET /api/local/progress/test-raw":
@@ -841,7 +908,7 @@ internal static partial class Program
                     var mode = fallback || uri.AbsolutePath.EndsWith("test-raw") ? "RAW" : "PROCESSED";
                     result = "data: " + JsonSerializer.Serialize(new
                     {
-                        status = "done", message = "Pipeline finished.", result = new { processing_state = mode, fallback }
+                        status = "done", message = "Pipeline finished.", result = new { processing_state = mode, fallback, fallback_reason = fallback ? "timeout" : null }
                     }) + "\n\n";
                     break;
                 default:

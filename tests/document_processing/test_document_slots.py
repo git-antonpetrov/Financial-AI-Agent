@@ -1,6 +1,8 @@
 """Проверяет серверный лимит при передаче задания между независимыми ролями."""
 
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
+from threading import Barrier
 import os
 from uuid import uuid4
 
@@ -100,3 +102,31 @@ def test_retries(registry_sessions, monkeypatch):  # noqa: F811
     with sessions[0], sessions[0].cursor() as cur:
         cur.execute("SELECT status,slot FROM document_registry.uploads")
         assert cur.fetchone() == ("failed", None)
+
+
+def test_ten_uploads_share_two_places(registry_sessions) -> None:  # noqa: F811
+    """Десять загрузок делят два места между независимыми сеансами обработчиков."""
+    sessions, key, roles, database = registry_sessions
+    admin = Registry(sessions[0], key)
+    pending = {_queued(admin) for _ in range(10)}
+    with closing(_db(database)) as root, root, root.cursor() as cur:
+        cur.execute("UPDATE document_registry.worker_settings SET file_limit=2")
+
+    def compete(upload: str):
+        barrier.wait(timeout=15)
+        return claim(workers[upload], upload)
+
+    with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+        for _ in range(5):
+            with ExitStack() as stack:
+                workers = {
+                    upload: stack.enter_context(closing(_db(database, roles["document_app"])))
+                    for upload in pending
+                }
+                barrier = Barrier(len(pending))
+                jobs = [job for job in pool.map(compete, pending) if job]
+                assert len(jobs) == 2
+                for job in jobs:
+                    finish(workers[job.upload], job, "completed")
+                    pending.remove(job.upload)
+    assert not pending

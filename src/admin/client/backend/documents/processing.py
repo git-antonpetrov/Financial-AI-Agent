@@ -3,20 +3,31 @@
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event, Thread
+from typing import Literal
 
 from src.admin.document_processing import read_artifact
 from src.admin.document_processing.packages.manager import PackageManager, processor_command
 
 from ..workstation import concurrency, processor, resources
 
+FallbackReason = Literal["resources", "timeout", "mismatch", "incomplete"]
 Progress = Callable[[str, str, str], None]
 
 
-def process(root: Path, source: Path, output: Path, actual_format: str, settings: dict, progress: Progress) -> bool:
+def process(
+    root: Path,
+    source: Path,
+    output: Path,
+    actual_format: str,
+    settings: dict,
+    progress: Progress,
+    cancelled: Event | None = None,
+) -> FallbackReason | None:
     """Проверяет артефакт до отправки. Сетевые ошибки загрузки здесь не перехватываются."""
     with concurrency.slot(root):
         if not resources.resources_available(settings, source.stat().st_size):
-            return False
+            resources.require_disk_space(source.stat().st_size)
+            return "resources"
         with PackageManager(root / "packages").lease(settings["model"]) as directory:
             stop = Event()
             reported = set()
@@ -52,15 +63,20 @@ def process(root: Path, source: Path, output: Path, actual_format: str, settings
             watcher = Thread(target=monitor, daemon=True)
             watcher.start()
             try:
-                processor.run([*processor_command(directory), str(source), str(output)], timeout=3600, cwd=directory)
+                command = [*processor_command(directory), str(source), str(output)]
+                processor.run(command, timeout=3600, cwd=directory, cancelled=cancelled)
+            except TimeoutError:
+                return "timeout"
             finally:
                 stop.set()
                 watcher.join()
         with source.open("rb") as original, output.open("rb") as stream:
             document, report, _ = read_artifact(stream, original, lambda _: None)
         if document.filename != source.name or document.actual_format != actual_format:
-            return False
+            return "mismatch"
         for stage in report.stages:
             if stage.status == "completed":
                 notify(stage.name)
-        return all(stage.status in ("completed", "skipped") for stage in report.stages)
+        if any(stage.status not in ("completed", "skipped") for stage in report.stages):
+            return "incomplete"
+        return None

@@ -21,6 +21,7 @@ class Registry:
         """Выделяет временную сессию загрузчика."""
         self.session = requests.Session()
         self.revision = ""
+        self.polls = 0
 
     def upload(self, source: Path, *, upload_id: str, **options: object) -> SimpleNamespace:
         """Ждёт отключения первого читателя, затем принимает файл один раз."""
@@ -31,6 +32,9 @@ class Registry:
             if monotonic() >= deadline:
                 raise TimeoutError("Клиент не возобновил чтение")
             sleep(0.05)
+        on_receipt = options["on_receipt"]
+        assert callable(on_receipt)
+        on_receipt()
         self.revision = str(uuid4())
         return SimpleNamespace(status="accepted", revision_id=self.revision, upload_id=upload_id, route="RAW")
 
@@ -43,6 +47,16 @@ class Registry:
             payload = {"status": "ok"}
         elif url == "https://localhost/api/auth/mtls/status":
             payload = {"verified": True}
+        elif url == "https://localhost/api/documents/processing-limit":
+            payload = {"limit": 2}
+        elif self.revision and url == f"https://localhost/api/documents/registry/{self.revision}/status":
+            self.polls += 1
+            payload = {
+                "revision_id": self.revision,
+                "status": "running" if self.polls == 1 else "completed",
+                "stage": "indexing" if self.polls == 1 else "publication",
+                "publication": "unpublished",
+            }
         elif self.revision and url == f"https://localhost/api/documents/registry/{self.revision}":
             payload = {"revision_id": self.revision, "filename": "sample.txt"}
         else:

@@ -8,6 +8,8 @@ from tempfile import gettempdir
 from typing import Protocol
 from uuid import uuid4
 
+MAX_BYTES = 100 * 1024 * 1024
+
 
 class Source(Protocol):
     """Предоставляет имя и последовательное чтение входного файла."""
@@ -59,20 +61,23 @@ def _safe_name(filename: str | None) -> str:
     name = PureWindowsPath(filename or "uploaded_file").name
     extension = PureWindowsPath(name).suffix
     stem = re.sub(r"[^\w .()-]", "_", name.removesuffix(extension)).strip(". ") or "file"
-    name = stem + re.sub(r"[^a-zA-Z0-9_.-]", "_", extension).rstrip("._")
+    suffix = re.sub(r"[^a-zA-Z0-9_.-]", "_", extension).rstrip("._")[:16]
+    name = (stem.encode("utf-8")[:120].decode("utf-8", errors="ignore").rstrip(". ") or "file") + suffix
     return "_" + name if PureWindowsPath(name).is_reserved() else name
 
 
-async def save(file: Source) -> Path:
+async def save(file: Source, job_id: str | None = None) -> Path:
     """Сохраняет не более 100 МиБ в отдельном каталоге с идентификатором задания."""
-    path = _root() / str(uuid4()) / _safe_name(file.filename)
+    path = _root() / (job_id or str(uuid4())) / _safe_name(file.filename)
     path.parent.mkdir(mode=0o700, parents=True)
     try:
         with path.open("xb") as buffer:
             while chunk := await file.read(5 * 1024 * 1024):
-                if buffer.tell() + len(chunk) > 100 * 1024 * 1024:
+                if buffer.tell() + len(chunk) > MAX_BYTES:
                     raise SizeExceeded
                 buffer.write(chunk)
+            if buffer.tell() == 0:
+                raise ValueError("Пустой файл")
         return path
     except BaseException:
         remove(path)
