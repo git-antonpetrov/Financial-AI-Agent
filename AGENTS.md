@@ -45,6 +45,7 @@
 | Правка или ревью кода | [financial-ai-code-style](.agents/skills/financial-ai-code-style/SKILL.md) |
 | Правка тестов или поведения, которое они проверяют | [testing](.agents/skills/testing/SKILL.md) |
 | WPF, C#, Python sidecar и их границы | [desktop-client](.agents/skills/desktop-client/SKILL.md) |
+| Решения Visual Studio, состав проектов, добавление, удаление или перенос отслеживаемых файлов | [visual-studio](.agents/skills/visual-studio/SKILL.md) |
 | Размещение кода, новый межсервисный интерфейс или импорт | [service-boundaries](.agents/skills/service-boundaries/SKILL.md) |
 | Переводы, счета, инвестиции, цифровой рубль, закрытие дня, контракты | [ledger](.agents/skills/ledger/SKILL.md) |
 | Caddy, Compose, JWT, аутентификация и криптография | [security-baseline](.agents/skills/security-baseline/SKILL.md) |

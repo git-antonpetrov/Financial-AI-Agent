@@ -2,8 +2,8 @@
   <PropertyGroup>
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
-    <ProjectGuid>{05B4CDB3-0D80-5DA1-A167-EAB8DB684C55}</ProjectGuid>
-    <Name>Pki</Name>
+    <ProjectGuid>{BAF516B5-7EE9-5FB4-A03D-97AA51096A85}</ProjectGuid>
+    <Name>Workstation Tools</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -19,29 +19,26 @@
     <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\..\src\pki\__init__.py">
-      <Link>src\pki\__init__.py</Link>
+    <Compile Include="..\..\scripts\workstation\benchmark_rag.py">
+      <Link>benchmark_rag.py</Link>
     </Compile>
-    <Compile Include="..\..\src\pki\bootstrap_pki.py">
-      <Link>src\pki\bootstrap_pki.py</Link>
+    <Compile Include="..\..\scripts\workstation\build_processor.py">
+      <Link>build_processor.py</Link>
     </Compile>
-    <Compile Include="..\..\src\pki\core\__init__.py">
-      <Link>src\pki\core\__init__.py</Link>
+    <Compile Include="..\..\scripts\workstation\build_signed_package.py">
+      <Link>build_signed_package.py</Link>
     </Compile>
-    <Compile Include="..\..\src\pki\core\ca_engine.py">
-      <Link>src\pki\core\ca_engine.py</Link>
+    <Compile Include="..\..\scripts\workstation\poi\build.py">
+      <Link>Apache POI\build.py</Link>
     </Compile>
-    <Compile Include="..\..\src\pki\core\cert_issuer.py">
-      <Link>src\pki\core\cert_issuer.py</Link>
+    <Compile Include="..\..\scripts\workstation\prepare_correction.py">
+      <Link>prepare_correction.py</Link>
     </Compile>
-    <Compile Include="..\..\src\pki\core\passphrase_vault.py">
-      <Link>src\pki\core\passphrase_vault.py</Link>
+    <Compile Include="..\..\scripts\workstation\prepare_ocr.py">
+      <Link>prepare_ocr.py</Link>
     </Compile>
-    <Compile Include="..\..\src\pki\issue_admin_device.py">
-      <Link>src\pki\issue_admin_device.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\pki\renew_admin_device.py">
-      <Link>src\pki\renew_admin_device.py</Link>
+    <Compile Include="..\..\scripts\workstation\processor.py">
+      <Link>processor.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

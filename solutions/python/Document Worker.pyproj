@@ -2,8 +2,8 @@
   <PropertyGroup>
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
-    <ProjectGuid>{BAF516B5-7EE9-5FB4-A03D-97AA51096A85}</ProjectGuid>
-    <Name>Workstation</Name>
+    <ProjectGuid>{991FBC3A-9BBA-538E-8277-6427ADBD4199}</ProjectGuid>
+    <Name>Document Worker</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -19,26 +19,14 @@
     <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\..\scripts\workstation\benchmark_rag.py">
-      <Link>scripts\workstation\benchmark_rag.py</Link>
+    <Compile Include="..\..\src\admin\servers\rag\workers\documents\__init__.py">
+      <Link>__init__.py</Link>
     </Compile>
-    <Compile Include="..\..\scripts\workstation\build_processor.py">
-      <Link>scripts\workstation\build_processor.py</Link>
+    <Compile Include="..\..\src\admin\servers\rag\workers\documents\processor.py">
+      <Link>processor.py</Link>
     </Compile>
-    <Compile Include="..\..\scripts\workstation\build_signed_package.py">
-      <Link>scripts\workstation\build_signed_package.py</Link>
-    </Compile>
-    <Compile Include="..\..\scripts\workstation\poi\build.py">
-      <Link>scripts\workstation\poi\build.py</Link>
-    </Compile>
-    <Compile Include="..\..\scripts\workstation\prepare_correction.py">
-      <Link>scripts\workstation\prepare_correction.py</Link>
-    </Compile>
-    <Compile Include="..\..\scripts\workstation\prepare_ocr.py">
-      <Link>scripts\workstation\prepare_ocr.py</Link>
-    </Compile>
-    <Compile Include="..\..\scripts\workstation\processor.py">
-      <Link>scripts\workstation\processor.py</Link>
+    <Compile Include="..\..\src\admin\servers\rag\workers\documents\worker.py">
+      <Link>worker.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

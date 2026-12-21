@@ -1,70 +1,32 @@
 <Solution>
-  <Project Path="../src/admin/client/frontend/wpf/FinancialAdmin.csproj" />
-  <Project Path="../tests/native/FinancialAdmin.Tests.csproj" />
-  <Project Path="python/Admin.Backend.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Documents.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Common.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Workstation.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Admin.Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Folder Name="/ClientPackaging/" />
-  <Folder Name="/ClientPackaging/src/" />
-  <Folder Name="/ClientPackaging/src/admin/" />
-  <Folder Name="/ClientPackaging/src/admin/client/">
-    <File Path="../src/admin/client/README.md" />
-  </Folder>
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/" />
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/backend/">
-    <File Path="../src/admin/client/scripts/backend/admin-backend.spec" />
-    <File Path="../src/admin/client/scripts/backend/build.ps1" />
-    <File Path="../src/admin/client/scripts/backend/windows-version.txt" />
-  </Folder>
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/frontend/">
-    <File Path="../src/admin/client/scripts/frontend/build.ps1" />
-  </Folder>
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/windows/">
-    <File Path="../src/admin/client/scripts/windows/build.ps1" />
-  </Folder>
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/windows/installer/">
-    <File Path="../src/admin/client/scripts/windows/installer/installer.nsi" />
-  </Folder>
-  <Folder Name="/Configuration/">
-    <File Path="../.dockerignore" />
-    <File Path="../.env.example" />
+  <Folder Name="/Configuration/" />
+  <Folder Name="/Configuration/Code Quality/">
     <File Path="../.flake8" />
-    <File Path="../.gitattributes" />
-    <File Path="../.gitignore" />
     <File Path="../pyproject.toml" />
     <File Path="../pyrightconfig.json" />
-    <File Path="../pytest.ini" />
+  </Folder>
+  <Folder Name="/Configuration/Containers/">
+    <File Path="../docker-compose.yml" />
+    <File Path="../.dockerignore" />
+  </Folder>
+  <Folder Name="/Configuration/Development/">
+    <File Path="../.env.example" />
     <File Path="../requirements.txt" />
   </Folder>
-  <Folder Name="/Configuration/solutions/">
+  <Folder Name="/Configuration/Development/Visual Studio/">
     <File Path="../solutions/coverage.csv" />
   </Folder>
-  <Folder Name="/Containers/">
-    <File Path="../docker-compose.yml" />
+  <Folder Name="/Configuration/Git/">
+    <File Path="../.gitattributes" />
+    <File Path="../.gitignore" />
+  </Folder>
+  <Folder Name="/Configuration/Testing/">
+    <File Path="../pytest.ini" />
   </Folder>
   <Folder Name="/Documentation/">
-    <File Path="../LICENSE" />
-    <File Path="../README.md" />
-  </Folder>
-  <Folder Name="/Documentation/docs/">
     <File Path="../docs/README.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/architecture/">
+  <Folder Name="/Documentation/Architecture/">
     <File Path="../docs/architecture/admin-api.md" />
     <File Path="../docs/architecture/connectors.md" />
     <File Path="../docs/architecture/gramine.md" />
@@ -74,26 +36,26 @@
     <File Path="../docs/architecture/storage.md" />
     <File Path="../docs/architecture/tools.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/deploy/">
+  <Folder Name="/Documentation/Deployment/">
     <File Path="../docs/deploy/env.md" />
     <File Path="../docs/deploy/local.md" />
     <File Path="../docs/deploy/monitoring.md" />
     <File Path="../docs/deploy/vps.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/">
+  <Folder Name="/Documentation/Development/">
     <File Path="../docs/development/agents.md" />
     <File Path="../docs/development/visual-studio.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/">
+  <Folder Name="/Documentation/Development/Client Baseline/">
     <File Path="../docs/development/client-baseline/README.md" />
     <File Path="../docs/development/client-baseline/api.md" />
     <File Path="../docs/development/client-baseline/files.txt" />
     <File Path="../docs/development/client-baseline/lifecycle.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/">
     <File Path="../docs/development/client-baseline/screens/README.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/en/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/EN/">
     <File Path="../docs/development/client-baseline/screens/en/audit.png" />
     <File Path="../docs/development/client-baseline/screens/en/catalog.png" />
     <File Path="../docs/development/client-baseline/screens/en/checks.png" />
@@ -118,7 +80,7 @@
     <File Path="../docs/development/client-baseline/screens/en/settings.png" />
     <File Path="../docs/development/client-baseline/screens/en/small.png" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/ru/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/RU/">
     <File Path="../docs/development/client-baseline/screens/ru/audit.png" />
     <File Path="../docs/development/client-baseline/screens/ru/catalog.png" />
     <File Path="../docs/development/client-baseline/screens/ru/checks.png" />
@@ -144,45 +106,88 @@
     <File Path="../docs/development/client-baseline/screens/ru/setup.png" />
     <File Path="../docs/development/client-baseline/screens/ru/small.png" />
   </Folder>
-  <Folder Name="/Documentation/docs/rag/">
+  <Folder Name="/Documentation/RAG/">
     <File Path="../docs/rag/document-processing.md" />
     <File Path="../docs/rag/rag.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/security/">
+  <Folder Name="/Documentation/Repository/">
+    <File Path="../README.md" />
+    <File Path="../LICENSE" />
+  </Folder>
+  <Folder Name="/Documentation/Security/">
     <File Path="../docs/security/docker-links.json" />
     <File Path="../docs/security/network.md" />
     <File Path="../docs/security/pki.md" />
     <File Path="../docs/security/privacy.md" />
   </Folder>
-  <Folder Name="/Resources/" />
-  <Folder Name="/Resources/Admin.Backend/" />
-  <Folder Name="/Resources/Admin.Backend/src/" />
-  <Folder Name="/Resources/Admin.Backend/src/admin/" />
-  <Folder Name="/Resources/Admin.Backend/src/admin/client/" />
-  <Folder Name="/Resources/Admin.Backend/src/admin/client/backend/">
-    <File Path="../src/admin/client/backend/requirements.txt" />
+  <Folder Name="/Scripts/" />
+  <Folder Name="/Scripts/Workstation/">
+    <Project Path="python/Workstation Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
   </Folder>
-  <Folder Name="/Resources/Documents/" />
-  <Folder Name="/Resources/Documents/src/" />
-  <Folder Name="/Resources/Documents/src/admin/" />
-  <Folder Name="/Resources/Documents/src/admin/document_processing/">
-    <File Path="../src/admin/document_processing/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Documents/src/admin/document_processing/correction/">
-    <File Path="../src/admin/document_processing/correction/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Documents/src/admin/document_processing/ocr/">
-    <File Path="../src/admin/document_processing/ocr/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Tests/" />
-  <Folder Name="/Resources/Tests/tests/">
-    <File Path="../tests/README.md" />
-  </Folder>
-  <Folder Name="/Resources/Workstation/" />
-  <Folder Name="/Resources/Workstation/scripts/" />
-  <Folder Name="/Resources/Workstation/scripts/workstation/" />
-  <Folder Name="/Resources/Workstation/scripts/workstation/poi/">
+  <Folder Name="/Scripts/Workstation/Apache POI/">
     <File Path="../scripts/workstation/poi/OfficeReader.java" />
     <File Path="../scripts/workstation/poi/pom.xml" />
+  </Folder>
+  <Folder Name="/Source Code/" />
+  <Folder Name="/Source Code/Admin/">
+    <Project Path="python/Admin Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/">
+    <File Path="../src/admin/client/README.md" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Backend/">
+    <Project Path="python/Local Backend.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="../src/admin/client/backend/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Frontend/" />
+  <Folder Name="/Source Code/Admin/Client/Frontend/WPF/">
+    <Project Path="../src/admin/client/frontend/wpf/FinancialAdmin.csproj" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Scripts/" />
+  <Folder Name="/Source Code/Admin/Client/Scripts/Backend/">
+    <File Path="../src/admin/client/scripts/backend/admin-backend.spec" />
+    <File Path="../src/admin/client/scripts/backend/build.ps1" />
+    <File Path="../src/admin/client/scripts/backend/windows-version.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Scripts/Frontend/">
+    <File Path="../src/admin/client/scripts/frontend/build.ps1" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Scripts/Windows/">
+    <File Path="../src/admin/client/scripts/windows/build.ps1" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Scripts/Windows/Installer/">
+    <File Path="../src/admin/client/scripts/windows/installer/installer.nsi" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Document Processing/">
+    <Project Path="python/Document Processing Pipeline.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="../src/admin/document_processing/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Document Processing/Correction/">
+    <File Path="../src/admin/document_processing/correction/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Document Processing/OCR/">
+    <File Path="../src/admin/document_processing/ocr/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Common/">
+    <Project Path="python/Shared Libraries.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="python/Python Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="../tests/README.md" />
+  </Folder>
+  <Folder Name="/Tests/Native/">
+    <Project Path="../tests/native/FinancialAdmin.Tests.csproj" />
   </Folder>
 </Solution>

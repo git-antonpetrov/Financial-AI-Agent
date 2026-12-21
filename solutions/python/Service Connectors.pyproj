@@ -3,7 +3,7 @@
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
     <ProjectGuid>{94F6D81C-53BC-5423-8889-BD0FA29ACA88}</ProjectGuid>
-    <Name>Connectors</Name>
+    <Name>Service Connectors</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -20,34 +20,34 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\connectors\__init__.py">
-      <Link>src\connectors\__init__.py</Link>
+      <Link>__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\connectors\api\__init__.py">
-      <Link>src\connectors\api\__init__.py</Link>
+      <Link>API\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\connectors\api\knowledge.py">
-      <Link>src\connectors\api\knowledge.py</Link>
+      <Link>API\knowledge.py</Link>
     </Compile>
     <Compile Include="..\..\src\connectors\api\rag_driver.py">
-      <Link>src\connectors\api\rag_driver.py</Link>
+      <Link>API\rag_driver.py</Link>
     </Compile>
     <Compile Include="..\..\src\connectors\api\web_driver.py">
-      <Link>src\connectors\api\web_driver.py</Link>
+      <Link>API\web_driver.py</Link>
     </Compile>
     <Compile Include="..\..\src\connectors\browser\__init__.py">
-      <Link>src\connectors\browser\__init__.py</Link>
+      <Link>Browser\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\connectors\drivers.py">
-      <Link>src\connectors\drivers.py</Link>
+      <Link>drivers.py</Link>
     </Compile>
     <Compile Include="..\..\src\connectors\mcp\__init__.py">
-      <Link>src\connectors\mcp\__init__.py</Link>
+      <Link>MCP\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\connectors\probe.py">
-      <Link>src\connectors\probe.py</Link>
+      <Link>probe.py</Link>
     </Compile>
     <Compile Include="..\..\src\connectors\service.py">
-      <Link>src\connectors\service.py</Link>
+      <Link>service.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

@@ -3,7 +3,7 @@
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
     <ProjectGuid>{6E01E1B2-5276-5588-BB08-0F148D877EC2}</ProjectGuid>
-    <Name>Admin.Backend</Name>
+    <Name>Local Backend</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -20,184 +20,184 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\admin\client\backend\api\__init__.py">
-      <Link>src\admin\client\backend\api\__init__.py</Link>
+      <Link>API\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\agent_requests.py">
-      <Link>src\admin\client\backend\api\agent_requests.py</Link>
+      <Link>API\agent_requests.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\audit.py">
-      <Link>src\admin\client\backend\api\audit.py</Link>
+      <Link>API\audit.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\auth.py">
-      <Link>src\admin\client\backend\api\auth.py</Link>
+      <Link>API\auth.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\dependencies.py">
-      <Link>src\admin\client\backend\api\dependencies.py</Link>
+      <Link>API\dependencies.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\documents.py">
-      <Link>src\admin\client\backend\api\documents.py</Link>
+      <Link>API\documents.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\enrollment.py">
-      <Link>src\admin\client\backend\api\enrollment.py</Link>
+      <Link>API\enrollment.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\errors.py">
-      <Link>src\admin\client\backend\api\errors.py</Link>
+      <Link>API\errors.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\monitoring.py">
-      <Link>src\admin\client\backend\api\monitoring.py</Link>
+      <Link>API\monitoring.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\reports.py">
-      <Link>src\admin\client\backend\api\reports.py</Link>
+      <Link>API\reports.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\uploads.py">
-      <Link>src\admin\client\backend\api\uploads.py</Link>
+      <Link>API\uploads.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\api\workstation.py">
-      <Link>src\admin\client\backend\api\workstation.py</Link>
+      <Link>API\workstation.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\app.py">
-      <Link>src\admin\client\backend\app.py</Link>
+      <Link>app.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\__init__.py">
-      <Link>src\admin\client\backend\documents\__init__.py</Link>
+      <Link>Documents\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\client.py">
-      <Link>src\admin\client\backend\documents\client.py</Link>
+      <Link>Documents\client.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\jobs.py">
-      <Link>src\admin\client\backend\documents\jobs.py</Link>
+      <Link>Documents\jobs.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\pipeline.py">
-      <Link>src\admin\client\backend\documents\pipeline.py</Link>
+      <Link>Documents\pipeline.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\processing.py">
-      <Link>src\admin\client\backend\documents\processing.py</Link>
+      <Link>Documents\processing.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\progress.py">
-      <Link>src\admin\client\backend\documents\progress.py</Link>
+      <Link>Documents\progress.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\temporary_files.py">
-      <Link>src\admin\client\backend\documents\temporary_files.py</Link>
+      <Link>Documents\temporary_files.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\documents\upload.py">
-      <Link>src\admin\client\backend\documents\upload.py</Link>
+      <Link>Documents\upload.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\ipc\__init__.py">
-      <Link>src\admin\client\backend\ipc\__init__.py</Link>
+      <Link>IPC\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\ipc\middleware.py">
-      <Link>src\admin\client\backend\ipc\middleware.py</Link>
+      <Link>IPC\middleware.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\ipc\server.py">
-      <Link>src\admin\client\backend\ipc\server.py</Link>
+      <Link>IPC\server.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\main.py">
-      <Link>src\admin\client\backend\main.py</Link>
+      <Link>main.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\__init__.py">
-      <Link>src\admin\client\backend\remote\__init__.py</Link>
+      <Link>Remote\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\agent_requests.py">
-      <Link>src\admin\client\backend\remote\agent_requests.py</Link>
+      <Link>Remote\agent_requests.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\audit.py">
-      <Link>src\admin\client\backend\remote\audit.py</Link>
+      <Link>Remote\audit.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\documents.py">
-      <Link>src\admin\client\backend\remote\documents.py</Link>
+      <Link>Remote\documents.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\errors.py">
-      <Link>src\admin\client\backend\remote\errors.py</Link>
+      <Link>Remote\errors.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\reports.py">
-      <Link>src\admin\client\backend\remote\reports.py</Link>
+      <Link>Remote\reports.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\server_url.py">
-      <Link>src\admin\client\backend\remote\server_url.py</Link>
+      <Link>Remote\server_url.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\session.py">
-      <Link>src\admin\client\backend\remote\session.py</Link>
+      <Link>Remote\session.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\remote\transport.py">
-      <Link>src\admin\client\backend\remote\transport.py</Link>
+      <Link>Remote\transport.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\__init__.py">
-      <Link>src\admin\client\backend\security\__init__.py</Link>
+      <Link>Security\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\certificates\__init__.py">
-      <Link>src\admin\client\backend\security\certificates\__init__.py</Link>
+      <Link>Security\Certificates\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\certificates\resolver.py">
-      <Link>src\admin\client\backend\security\certificates\resolver.py</Link>
+      <Link>Security\Certificates\resolver.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\certificates\validation.py">
-      <Link>src\admin\client\backend\security\certificates\validation.py</Link>
+      <Link>Security\Certificates\validation.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\certificates\windows_store.py">
-      <Link>src\admin\client\backend\security\certificates\windows_store.py</Link>
+      <Link>Security\Certificates\windows_store.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\identity\__init__.py">
-      <Link>src\admin\client\backend\security\identity\__init__.py</Link>
+      <Link>Security\Identity\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\identity\enrollment.py">
-      <Link>src\admin\client\backend\security\identity\enrollment.py</Link>
+      <Link>Security\Identity\enrollment.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\identity\policy.py">
-      <Link>src\admin\client\backend\security\identity\policy.py</Link>
+      <Link>Security\Identity\policy.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\identity\renewal.py">
-      <Link>src\admin\client\backend\security\identity\renewal.py</Link>
+      <Link>Security\Identity\renewal.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\identity\state.py">
-      <Link>src\admin\client\backend\security\identity\state.py</Link>
+      <Link>Security\Identity\state.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\identity\windows_keys.py">
-      <Link>src\admin\client\backend\security\identity\windows_keys.py</Link>
+      <Link>Security\Identity\windows_keys.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\mtls.py">
-      <Link>src\admin\client\backend\security\mtls.py</Link>
+      <Link>Security\mtls.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\signing\__init__.py">
-      <Link>src\admin\client\backend\security\signing\__init__.py</Link>
+      <Link>Security\Signing\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\signing\canonical.py">
-      <Link>src\admin\client\backend\security\signing\canonical.py</Link>
+      <Link>Security\Signing\canonical.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\signing\receipts.py">
-      <Link>src\admin\client\backend\security\signing\receipts.py</Link>
+      <Link>Security\Signing\receipts.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\signing\signer.py">
-      <Link>src\admin\client\backend\security\signing\signer.py</Link>
+      <Link>Security\Signing\signer.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\signing\tpm.py">
-      <Link>src\admin\client\backend\security\signing\tpm.py</Link>
+      <Link>Security\Signing\tpm.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\security\signing\windows_store.py">
-      <Link>src\admin\client\backend\security\signing\windows_store.py</Link>
+      <Link>Security\Signing\windows_store.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\__init__.py">
-      <Link>src\admin\client\backend\workstation\__init__.py</Link>
+      <Link>Workstation\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\benchmark.py">
-      <Link>src\admin\client\backend\workstation\benchmark.py</Link>
+      <Link>Workstation\benchmark.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\concurrency.py">
-      <Link>src\admin\client\backend\workstation\concurrency.py</Link>
+      <Link>Workstation\concurrency.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\diagnostics.py">
-      <Link>src\admin\client\backend\workstation\diagnostics.py</Link>
+      <Link>Workstation\diagnostics.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\models.py">
-      <Link>src\admin\client\backend\workstation\models.py</Link>
+      <Link>Workstation\models.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\processor.py">
-      <Link>src\admin\client\backend\workstation\processor.py</Link>
+      <Link>Workstation\processor.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\resources.py">
-      <Link>src\admin\client\backend\workstation\resources.py</Link>
+      <Link>Workstation\resources.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\client\backend\workstation\settings.py">
-      <Link>src\admin\client\backend\workstation\settings.py</Link>
+      <Link>Workstation\settings.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

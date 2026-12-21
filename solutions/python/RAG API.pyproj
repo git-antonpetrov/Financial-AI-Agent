@@ -2,8 +2,8 @@
   <PropertyGroup>
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
-    <ProjectGuid>{D0AB2F42-3DE7-5929-A59C-7666B9E7E550}</ProjectGuid>
-    <Name>Solutions</Name>
+    <ProjectGuid>{AF04A5A3-CF98-5D2B-86AC-BD20015F0746}</ProjectGuid>
+    <Name>RAG API</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -19,8 +19,17 @@
     <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\..\scripts\check_solutions.py">
-      <Link>scripts\check_solutions.py</Link>
+    <Compile Include="..\..\src\admin\servers\rag\api\__init__.py">
+      <Link>__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\api\app.py">
+      <Link>app.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\api\routers\__init__.py">
+      <Link>Routers\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\api\routers\rag_search.py">
+      <Link>Routers\rag_search.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

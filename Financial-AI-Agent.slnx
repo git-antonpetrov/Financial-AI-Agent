@@ -1,107 +1,15 @@
 <Solution>
-  <Project Path="src/admin/client/frontend/wpf/FinancialAdmin.csproj" />
-  <Project Path="tests/native/FinancialAdmin.Tests.csproj" />
-  <Project Path="solutions/python/Admin.Backend.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Admin.Api.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Admin.Shared.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Rag.Api.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Rag.Documents.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Rag.Vectors.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Documents.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Runtime.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Connectors.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Common.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Pki.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Workstation.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Solutions.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="solutions/python/Admin.Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
   <Folder Name="/Automation/" />
-  <Folder Name="/Automation/.agents/">
+  <Folder Name="/Automation/AI Agents/">
     <File Path=".agents/README.md" />
     <File Path=".agents/agents.json" />
+    <File Path="AGENTS.md" />
   </Folder>
-  <Folder Name="/Automation/.agents/skills/" />
-  <Folder Name="/Automation/.agents/skills/dependencies/">
-    <File Path=".agents/skills/dependencies/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/deploy/">
-    <File Path=".agents/skills/deploy/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/desktop-client/">
-    <File Path=".agents/skills/desktop-client/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/docs-sync/">
-    <File Path=".agents/skills/docs-sync/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/documentation/">
-    <File Path=".agents/skills/documentation/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/financial-ai-code-style/">
-    <File Path=".agents/skills/financial-ai-code-style/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/ledger/">
-    <File Path=".agents/skills/ledger/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/local-run/">
-    <File Path=".agents/skills/local-run/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/pki-and-tls/">
-    <File Path=".agents/skills/pki-and-tls/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/response-style/">
-    <File Path=".agents/skills/response-style/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/secrets/">
-    <File Path=".agents/skills/secrets/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/security-baseline/">
-    <File Path=".agents/skills/security-baseline/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/service-boundaries/">
-    <File Path=".agents/skills/service-boundaries/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.agents/skills/testing/">
-    <File Path=".agents/skills/testing/SKILL.md" />
-  </Folder>
-  <Folder Name="/Automation/.codex/">
+  <Folder Name="/Automation/AI Agents/Codex/">
     <File Path=".codex/README.md" />
     <File Path=".codex/config.toml" />
   </Folder>
-  <Folder Name="/Automation/.codex/agents/">
+  <Folder Name="/Automation/AI Agents/Codex/Agents/">
     <File Path=".codex/agents/backend-developer.toml" />
     <File Path=".codex/agents/bank-auditor.toml" />
     <File Path=".codex/agents/code-reviewer.toml" />
@@ -114,10 +22,10 @@
     <File Path=".codex/agents/security-auditor.toml" />
     <File Path=".codex/agents/test-author.toml" />
   </Folder>
-  <Folder Name="/Automation/.cursor/">
+  <Folder Name="/Automation/AI Agents/Cursor/">
     <File Path=".cursor/README.md" />
   </Folder>
-  <Folder Name="/Automation/.cursor/agents/">
+  <Folder Name="/Automation/AI Agents/Cursor/Agents/">
     <File Path=".cursor/agents/backend-developer.md" />
     <File Path=".cursor/agents/bank-auditor.md" />
     <File Path=".cursor/agents/code-reviewer.md" />
@@ -130,13 +38,13 @@
     <File Path=".cursor/agents/security-auditor.md" />
     <File Path=".cursor/agents/test-author.md" />
   </Folder>
-  <Folder Name="/Automation/.cursor/rules/">
+  <Folder Name="/Automation/AI Agents/Cursor/Rules/">
     <File Path=".cursor/rules/project.mdc" />
   </Folder>
-  <Folder Name="/Automation/.gemini/">
+  <Folder Name="/Automation/AI Agents/Gemini/">
     <File Path=".gemini/README.md" />
   </Folder>
-  <Folder Name="/Automation/.gemini/agents/">
+  <Folder Name="/Automation/AI Agents/Gemini/Agents/">
     <File Path=".gemini/agents/backend-developer.md" />
     <File Path=".gemini/agents/bank-auditor.md" />
     <File Path=".gemini/agents/code-reviewer.md" />
@@ -149,91 +57,93 @@
     <File Path=".gemini/agents/security-auditor.md" />
     <File Path=".gemini/agents/test-author.md" />
   </Folder>
-  <Folder Name="/Automation/.github/">
-    <File Path=".github/dependabot.yml" />
+  <Folder Name="/Automation/AI Agents/Skills/" />
+  <Folder Name="/Automation/AI Agents/Skills/Dependencies/">
+    <File Path=".agents/skills/dependencies/SKILL.md" />
   </Folder>
-  <Folder Name="/Automation/.github/workflows/">
+  <Folder Name="/Automation/AI Agents/Skills/Deployment/">
+    <File Path=".agents/skills/deploy/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Desktop Client/">
+    <File Path=".agents/skills/desktop-client/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Documentation Sync/">
+    <File Path=".agents/skills/docs-sync/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Documentation/">
+    <File Path=".agents/skills/documentation/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Financial AI Code Style/">
+    <File Path=".agents/skills/financial-ai-code-style/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Ledger/">
+    <File Path=".agents/skills/ledger/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Local Run/">
+    <File Path=".agents/skills/local-run/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/PKI and TLS/">
+    <File Path=".agents/skills/pki-and-tls/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Response Style/">
+    <File Path=".agents/skills/response-style/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Secrets/">
+    <File Path=".agents/skills/secrets/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Security Baseline/">
+    <File Path=".agents/skills/security-baseline/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Service Boundaries/">
+    <File Path=".agents/skills/service-boundaries/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Testing/">
+    <File Path=".agents/skills/testing/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Visual Studio/">
+    <File Path=".agents/skills/visual-studio/SKILL.md" />
+  </Folder>
+  <Folder Name="/Automation/AI Agents/Skills/Visual Studio/Agents/">
+    <File Path=".agents/skills/visual-studio/agents/openai.yaml" />
+  </Folder>
+  <Folder Name="/Automation/GitHub Actions/">
     <File Path=".github/workflows/cd.yml" />
     <File Path=".github/workflows/ci.yml" />
   </Folder>
-  <Folder Name="/Automation/.vscode/">
-    <File Path=".vscode/settings.json" />
+  <Folder Name="/Automation/GitHub/">
+    <File Path=".github/dependabot.yml" />
   </Folder>
-  <Folder Name="/ClientPackaging/" />
-  <Folder Name="/ClientPackaging/src/" />
-  <Folder Name="/ClientPackaging/src/admin/" />
-  <Folder Name="/ClientPackaging/src/admin/client/">
-    <File Path="src/admin/client/README.md" />
-  </Folder>
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/" />
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/backend/">
-    <File Path="src/admin/client/scripts/backend/admin-backend.spec" />
-    <File Path="src/admin/client/scripts/backend/build.ps1" />
-    <File Path="src/admin/client/scripts/backend/windows-version.txt" />
-  </Folder>
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/frontend/">
-    <File Path="src/admin/client/scripts/frontend/build.ps1" />
-  </Folder>
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/windows/">
-    <File Path="src/admin/client/scripts/windows/build.ps1" />
-  </Folder>
-  <Folder Name="/ClientPackaging/src/admin/client/scripts/windows/installer/">
-    <File Path="src/admin/client/scripts/windows/installer/installer.nsi" />
-  </Folder>
-  <Folder Name="/Configuration/">
-    <File Path=".dockerignore" />
-    <File Path=".env.example" />
+  <Folder Name="/Configuration/" />
+  <Folder Name="/Configuration/Code Quality/">
     <File Path=".flake8" />
-    <File Path=".gitattributes" />
-    <File Path=".gitignore" />
     <File Path="pyproject.toml" />
     <File Path="pyrightconfig.json" />
-    <File Path="pytest.ini" />
+  </Folder>
+  <Folder Name="/Configuration/Containers/">
+    <File Path="docker-compose.yml" />
+    <File Path=".dockerignore" />
+  </Folder>
+  <Folder Name="/Configuration/Development/">
+    <File Path=".env.example" />
     <File Path="requirements.txt" />
   </Folder>
-  <Folder Name="/Configuration/solutions/">
+  <Folder Name="/Configuration/Development/VS Code/">
+    <File Path=".vscode/settings.json" />
+  </Folder>
+  <Folder Name="/Configuration/Development/Visual Studio/">
     <File Path="solutions/coverage.csv" />
   </Folder>
-  <Folder Name="/Containers/">
-    <File Path="docker-compose.yml" />
+  <Folder Name="/Configuration/Git/">
+    <File Path=".gitattributes" />
+    <File Path=".gitignore" />
   </Folder>
-  <Folder Name="/Containers/src/" />
-  <Folder Name="/Containers/src/admin/" />
-  <Folder Name="/Containers/src/admin/servers/" />
-  <Folder Name="/Containers/src/admin/servers/app/">
-    <File Path="src/admin/servers/app/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/admin/servers/rag/" />
-  <Folder Name="/Containers/src/admin/servers/rag/api/">
-    <File Path="src/admin/servers/rag/api/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/admin/servers/rag/workers/" />
-  <Folder Name="/Containers/src/admin/servers/rag/workers/documents/">
-    <File Path="src/admin/servers/rag/workers/documents/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/admin/servers/rag/workers/vectors/">
-    <File Path="src/admin/servers/rag/workers/vectors/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/agent_runtime/">
-    <File Path="src/agent_runtime/Dockerfile" />
-    <File Path="src/agent_runtime/Dockerfile.dockerignore" />
-  </Folder>
-  <Folder Name="/Containers/src/connectors/">
-    <File Path="src/connectors/Dockerfile" />
-    <File Path="src/connectors/Dockerfile.dockerignore" />
-  </Folder>
-  <Folder Name="/Containers/src/pki/">
-    <File Path="src/pki/Dockerfile" />
+  <Folder Name="/Configuration/Testing/">
+    <File Path="pytest.ini" />
   </Folder>
   <Folder Name="/Documentation/">
-    <File Path="AGENTS.md" />
-    <File Path="LICENSE" />
-    <File Path="README.md" />
-  </Folder>
-  <Folder Name="/Documentation/docs/">
     <File Path="docs/README.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/architecture/">
+  <Folder Name="/Documentation/Architecture/">
     <File Path="docs/architecture/admin-api.md" />
     <File Path="docs/architecture/connectors.md" />
     <File Path="docs/architecture/gramine.md" />
@@ -243,26 +153,26 @@
     <File Path="docs/architecture/storage.md" />
     <File Path="docs/architecture/tools.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/deploy/">
+  <Folder Name="/Documentation/Deployment/">
     <File Path="docs/deploy/env.md" />
     <File Path="docs/deploy/local.md" />
     <File Path="docs/deploy/monitoring.md" />
     <File Path="docs/deploy/vps.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/">
+  <Folder Name="/Documentation/Development/">
     <File Path="docs/development/agents.md" />
     <File Path="docs/development/visual-studio.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/">
+  <Folder Name="/Documentation/Development/Client Baseline/">
     <File Path="docs/development/client-baseline/README.md" />
     <File Path="docs/development/client-baseline/api.md" />
     <File Path="docs/development/client-baseline/files.txt" />
     <File Path="docs/development/client-baseline/lifecycle.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/">
     <File Path="docs/development/client-baseline/screens/README.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/en/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/EN/">
     <File Path="docs/development/client-baseline/screens/en/audit.png" />
     <File Path="docs/development/client-baseline/screens/en/catalog.png" />
     <File Path="docs/development/client-baseline/screens/en/checks.png" />
@@ -287,7 +197,7 @@
     <File Path="docs/development/client-baseline/screens/en/settings.png" />
     <File Path="docs/development/client-baseline/screens/en/small.png" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/ru/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/RU/">
     <File Path="docs/development/client-baseline/screens/ru/audit.png" />
     <File Path="docs/development/client-baseline/screens/ru/catalog.png" />
     <File Path="docs/development/client-baseline/screens/ru/checks.png" />
@@ -313,157 +223,212 @@
     <File Path="docs/development/client-baseline/screens/ru/setup.png" />
     <File Path="docs/development/client-baseline/screens/ru/small.png" />
   </Folder>
-  <Folder Name="/Documentation/docs/rag/">
+  <Folder Name="/Documentation/RAG/">
     <File Path="docs/rag/document-processing.md" />
     <File Path="docs/rag/rag.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/security/">
+  <Folder Name="/Documentation/Repository/">
+    <File Path="README.md" />
+    <File Path="LICENSE" />
+  </Folder>
+  <Folder Name="/Documentation/Security/">
     <File Path="docs/security/docker-links.json" />
     <File Path="docs/security/network.md" />
     <File Path="docs/security/pki.md" />
     <File Path="docs/security/privacy.md" />
   </Folder>
-  <Folder Name="/Infrastructure/" />
-  <Folder Name="/Infrastructure/src/" />
-  <Folder Name="/Infrastructure/src/infra/" />
-  <Folder Name="/Infrastructure/src/infra/caddy/">
-    <File Path="src/infra/caddy/Caddyfile.app" />
-    <File Path="src/infra/caddy/Caddyfile.rag" />
-  </Folder>
-  <Folder Name="/Infrastructure/src/infra/storage/" />
-  <Folder Name="/Infrastructure/src/infra/storage/minio/">
-    <File Path="src/infra/storage/minio/document-policy.json" />
-    <File Path="src/infra/storage/minio/document-user.sh" />
-  </Folder>
-  <Folder Name="/Infrastructure/src/infra/storage/postgres/">
-    <File Path="src/infra/storage/postgres/document_registry.sql" />
-    <File Path="src/infra/storage/postgres/init_app_roles.sh" />
-    <File Path="src/infra/storage/postgres/pg_hba.conf" />
-    <File Path="src/infra/storage/postgres/pgadmin_servers.json" />
-    <File Path="src/infra/storage/postgres/postgres-wrapper.sh" />
-  </Folder>
-  <Folder Name="/Infrastructure/src/infra/vertex_egress/">
-    <File Path="src/infra/vertex_egress/haproxy.cfg" />
-  </Folder>
-  <Folder Name="/Resources/" />
-  <Folder Name="/Resources/Admin.Api/" />
-  <Folder Name="/Resources/Admin.Api/src/" />
-  <Folder Name="/Resources/Admin.Api/src/admin/" />
-  <Folder Name="/Resources/Admin.Api/src/admin/servers/" />
-  <Folder Name="/Resources/Admin.Api/src/admin/servers/app/">
-    <File Path="src/admin/servers/app/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Admin.Backend/" />
-  <Folder Name="/Resources/Admin.Backend/src/" />
-  <Folder Name="/Resources/Admin.Backend/src/admin/" />
-  <Folder Name="/Resources/Admin.Backend/src/admin/client/" />
-  <Folder Name="/Resources/Admin.Backend/src/admin/client/backend/">
-    <File Path="src/admin/client/backend/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Connectors/" />
-  <Folder Name="/Resources/Connectors/src/" />
-  <Folder Name="/Resources/Connectors/src/connectors/">
-    <File Path="src/connectors/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Connectors/src/connectors/browser/">
-    <File Path="src/connectors/browser/README.md" />
-  </Folder>
-  <Folder Name="/Resources/Connectors/src/connectors/mcp/">
-    <File Path="src/connectors/mcp/README.md" />
-  </Folder>
-  <Folder Name="/Resources/Documents/" />
-  <Folder Name="/Resources/Documents/src/" />
-  <Folder Name="/Resources/Documents/src/admin/" />
-  <Folder Name="/Resources/Documents/src/admin/document_processing/">
-    <File Path="src/admin/document_processing/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Documents/src/admin/document_processing/correction/">
-    <File Path="src/admin/document_processing/correction/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Documents/src/admin/document_processing/ocr/">
-    <File Path="src/admin/document_processing/ocr/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Pki/" />
-  <Folder Name="/Resources/Pki/src/" />
-  <Folder Name="/Resources/Pki/src/pki/">
-    <File Path="src/pki/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Rag.Api/" />
-  <Folder Name="/Resources/Rag.Api/src/" />
-  <Folder Name="/Resources/Rag.Api/src/admin/" />
-  <Folder Name="/Resources/Rag.Api/src/admin/servers/" />
-  <Folder Name="/Resources/Rag.Api/src/admin/servers/rag/" />
-  <Folder Name="/Resources/Rag.Api/src/admin/servers/rag/api/">
-    <File Path="src/admin/servers/rag/api/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Rag.Documents/" />
-  <Folder Name="/Resources/Rag.Documents/src/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/servers/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/servers/rag/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/servers/rag/workers/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/servers/rag/workers/documents/">
-    <File Path="src/admin/servers/rag/workers/documents/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Rag.Vectors/" />
-  <Folder Name="/Resources/Rag.Vectors/src/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/servers/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/servers/rag/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/servers/rag/workers/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/servers/rag/workers/vectors/">
-    <File Path="src/admin/servers/rag/workers/vectors/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Runtime/" />
-  <Folder Name="/Resources/Runtime/src/" />
-  <Folder Name="/Resources/Runtime/src/agent_runtime/">
-    <File Path="src/agent_runtime/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Runtime/src/agent_runtime/agents/" />
-  <Folder Name="/Resources/Runtime/src/agent_runtime/agents/digital_ruble/">
-    <File Path="src/agent_runtime/agents/digital_ruble/catalog.json" />
-  </Folder>
-  <Folder Name="/Resources/Runtime/src/agent_runtime/enclave/">
-    <File Path="src/agent_runtime/enclave/runtime.manifest" />
-    <File Path="src/agent_runtime/enclave/seccomp.json" />
-  </Folder>
-  <Folder Name="/Resources/Runtime/src/agent_runtime/storage/" />
-  <Folder Name="/Resources/Runtime/src/agent_runtime/storage/migrations/">
-    <File Path="src/agent_runtime/storage/migrations/001_initial.sql" />
-    <File Path="src/agent_runtime/storage/migrations/002_domains.sql" />
-  </Folder>
-  <Folder Name="/Resources/Tests/" />
-  <Folder Name="/Resources/Tests/tests/">
-    <File Path="tests/README.md" />
-  </Folder>
-  <Folder Name="/Resources/Tools/" />
-  <Folder Name="/Resources/Tools/scripts/">
+  <Folder Name="/Scripts/">
+    <Project Path="solutions/python/Repository Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
     <File Path="scripts/README.md" />
     <File Path="scripts/requirements.txt" />
+    <Project Path="solutions/python/Solution Generator.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
   </Folder>
-  <Folder Name="/Resources/Tools/scripts/deploy/">
+  <Folder Name="/Scripts/Deployment/">
     <File Path="scripts/deploy/bootstrap_host.sh" />
     <File Path="scripts/deploy/deploy_github.sh" />
     <File Path="scripts/deploy/deploy_prod.sh" />
     <File Path="scripts/deploy/setup_volumes.sh" />
     <File Path="scripts/deploy/unlock_volumes.sh" />
   </Folder>
-  <Folder Name="/Resources/Tools/scripts/deploy/lib/">
+  <Folder Name="/Scripts/Deployment/Libraries/">
     <File Path="scripts/deploy/lib/paths.sh" />
   </Folder>
-  <Folder Name="/Resources/Tools/scripts/monitoring/" />
-  <Folder Name="/Resources/Tools/scripts/monitoring/systemd/">
+  <Folder Name="/Scripts/Monitoring/" />
+  <Folder Name="/Scripts/Monitoring/Systemd/">
     <File Path="scripts/monitoring/systemd/financial-monitoring@.service" />
     <File Path="scripts/monitoring/systemd/financial-monitoring@.timer" />
   </Folder>
-  <Folder Name="/Resources/Tools/scripts/security/">
+  <Folder Name="/Scripts/Security/">
     <File Path="scripts/security/issue_admin_device_cert.sh" />
   </Folder>
-  <Folder Name="/Resources/Workstation/" />
-  <Folder Name="/Resources/Workstation/scripts/" />
-  <Folder Name="/Resources/Workstation/scripts/workstation/" />
-  <Folder Name="/Resources/Workstation/scripts/workstation/poi/">
+  <Folder Name="/Scripts/Workstation/">
+    <Project Path="solutions/python/Workstation Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Scripts/Workstation/Apache POI/">
     <File Path="scripts/workstation/poi/OfficeReader.java" />
     <File Path="scripts/workstation/poi/pom.xml" />
+  </Folder>
+  <Folder Name="/Source Code/" />
+  <Folder Name="/Source Code/Admin/">
+    <Project Path="solutions/python/Admin Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/">
+    <File Path="src/admin/client/README.md" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Backend/">
+    <Project Path="solutions/python/Local Backend.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="src/admin/client/backend/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Frontend/" />
+  <Folder Name="/Source Code/Admin/Client/Frontend/WPF/">
+    <Project Path="src/admin/client/frontend/wpf/FinancialAdmin.csproj" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Scripts/" />
+  <Folder Name="/Source Code/Admin/Client/Scripts/Backend/">
+    <File Path="src/admin/client/scripts/backend/admin-backend.spec" />
+    <File Path="src/admin/client/scripts/backend/build.ps1" />
+    <File Path="src/admin/client/scripts/backend/windows-version.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Scripts/Frontend/">
+    <File Path="src/admin/client/scripts/frontend/build.ps1" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Scripts/Windows/">
+    <File Path="src/admin/client/scripts/windows/build.ps1" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Client/Scripts/Windows/Installer/">
+    <File Path="src/admin/client/scripts/windows/installer/installer.nsi" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Document Processing/">
+    <Project Path="solutions/python/Document Processing Pipeline.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="src/admin/document_processing/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Document Processing/Correction/">
+    <File Path="src/admin/document_processing/correction/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Document Processing/OCR/">
+    <File Path="src/admin/document_processing/ocr/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/">
+    <Project Path="solutions/python/Shared Server Modules.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/Application/">
+    <Project Path="solutions/python/Admin API.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="src/admin/servers/app/Dockerfile" />
+    <File Path="src/admin/servers/app/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/" />
+  <Folder Name="/Source Code/Admin/Servers/RAG/API/">
+    <Project Path="solutions/python/RAG API.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="src/admin/servers/rag/api/Dockerfile" />
+    <File Path="src/admin/servers/rag/api/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/" />
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Documents/">
+    <Project Path="solutions/python/Document Worker.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="src/admin/servers/rag/workers/documents/Dockerfile" />
+    <File Path="src/admin/servers/rag/workers/documents/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Vectors/">
+    <Project Path="solutions/python/Vector Worker.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="src/admin/servers/rag/workers/vectors/Dockerfile" />
+    <File Path="src/admin/servers/rag/workers/vectors/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Agent Runtime/">
+    <Project Path="solutions/python/Agent Runtime Services.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="src/agent_runtime/Dockerfile" />
+    <File Path="src/agent_runtime/Dockerfile.dockerignore" />
+    <File Path="src/agent_runtime/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Agent Runtime/Agents/" />
+  <Folder Name="/Source Code/Agent Runtime/Agents/Digital Ruble/">
+    <File Path="src/agent_runtime/agents/digital_ruble/catalog.json" />
+  </Folder>
+  <Folder Name="/Source Code/Agent Runtime/Enclave/">
+    <File Path="src/agent_runtime/enclave/runtime.manifest" />
+    <File Path="src/agent_runtime/enclave/seccomp.json" />
+  </Folder>
+  <Folder Name="/Source Code/Agent Runtime/Storage/" />
+  <Folder Name="/Source Code/Agent Runtime/Storage/Migrations/">
+    <File Path="src/agent_runtime/storage/migrations/001_initial.sql" />
+    <File Path="src/agent_runtime/storage/migrations/002_domains.sql" />
+  </Folder>
+  <Folder Name="/Source Code/Common/">
+    <Project Path="solutions/python/Shared Libraries.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Source Code/Connectors/">
+    <Project Path="solutions/python/Service Connectors.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="src/connectors/Dockerfile" />
+    <File Path="src/connectors/Dockerfile.dockerignore" />
+    <File Path="src/connectors/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Connectors/Browser/">
+    <File Path="src/connectors/browser/README.md" />
+  </Folder>
+  <Folder Name="/Source Code/Connectors/MCP/">
+    <File Path="src/connectors/mcp/README.md" />
+  </Folder>
+  <Folder Name="/Source Code/Infrastructure/" />
+  <Folder Name="/Source Code/Infrastructure/Caddy/">
+    <File Path="src/infra/caddy/Caddyfile.app" />
+    <File Path="src/infra/caddy/Caddyfile.rag" />
+  </Folder>
+  <Folder Name="/Source Code/Infrastructure/Storage/" />
+  <Folder Name="/Source Code/Infrastructure/Storage/MinIO/">
+    <File Path="src/infra/storage/minio/document-policy.json" />
+    <File Path="src/infra/storage/minio/document-user.sh" />
+  </Folder>
+  <Folder Name="/Source Code/Infrastructure/Storage/PostgreSQL/">
+    <File Path="src/infra/storage/postgres/document_registry.sql" />
+    <File Path="src/infra/storage/postgres/init_app_roles.sh" />
+    <File Path="src/infra/storage/postgres/pg_hba.conf" />
+    <File Path="src/infra/storage/postgres/pgadmin_servers.json" />
+    <File Path="src/infra/storage/postgres/postgres-wrapper.sh" />
+  </Folder>
+  <Folder Name="/Source Code/Infrastructure/Vertex Egress/">
+    <File Path="src/infra/vertex_egress/haproxy.cfg" />
+  </Folder>
+  <Folder Name="/Source Code/PKI/">
+    <Project Path="solutions/python/Certificate Services.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="src/pki/Dockerfile" />
+    <File Path="src/pki/requirements.txt" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="solutions/python/Python Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="tests/README.md" />
+  </Folder>
+  <Folder Name="/Tests/Native/">
+    <Project Path="tests/native/FinancialAdmin.Tests.csproj" />
   </Folder>
 </Solution>

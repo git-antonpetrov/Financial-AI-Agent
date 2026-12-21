@@ -3,7 +3,7 @@
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
     <ProjectGuid>{60CD0ACE-7519-5D2E-AE32-C711E084E5D0}</ProjectGuid>
-    <Name>Common</Name>
+    <Name>Shared Libraries</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -20,55 +20,55 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\common\__init__.py">
-      <Link>src\common\__init__.py</Link>
+      <Link>__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\llm\__init__.py">
-      <Link>src\common\llm\__init__.py</Link>
+      <Link>LLM\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\llm\client.py">
-      <Link>src\common\llm\client.py</Link>
+      <Link>LLM\client.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\logging\__init__.py">
-      <Link>src\common\logging\__init__.py</Link>
+      <Link>Logging\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\logging\console.py">
-      <Link>src\common\logging\console.py</Link>
+      <Link>Logging\console.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\logging\log_details.py">
-      <Link>src\common\logging\log_details.py</Link>
+      <Link>Logging\log_details.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\security\__init__.py">
-      <Link>src\common\security\__init__.py</Link>
+      <Link>Security\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\security\crl.py">
-      <Link>src\common\security\crl.py</Link>
+      <Link>Security\crl.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\security\domain_validation.py">
-      <Link>src\common\security\domain_validation.py</Link>
+      <Link>Security\domain_validation.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\security\production_secrets.py">
-      <Link>src\common\security\production_secrets.py</Link>
+      <Link>Security\production_secrets.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\security\zeroize.py">
-      <Link>src\common\security\zeroize.py</Link>
+      <Link>Security\zeroize.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\storage\__init__.py">
-      <Link>src\common\storage\__init__.py</Link>
+      <Link>Storage\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\storage\asyncpg_ssl.py">
-      <Link>src\common\storage\asyncpg_ssl.py</Link>
+      <Link>Storage\asyncpg_ssl.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\storage\redis_factory.py">
-      <Link>src\common\storage\redis_factory.py</Link>
+      <Link>Storage\redis_factory.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\wire\__init__.py">
-      <Link>src\common\wire\__init__.py</Link>
+      <Link>Wire\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\wire\connector.py">
-      <Link>src\common\wire\connector.py</Link>
+      <Link>Wire\connector.py</Link>
     </Compile>
     <Compile Include="..\..\src\common\wire\rag.py">
-      <Link>src\common\wire\rag.py</Link>
+      <Link>Wire\rag.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

@@ -3,7 +3,7 @@
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
     <ProjectGuid>{9E52303F-AA09-5FAD-B728-F8D7B58B7DD7}</ProjectGuid>
-    <Name>Admin.Shared</Name>
+    <Name>Shared Server Modules</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -20,106 +20,106 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\admin\servers\__init__.py">
-      <Link>src\admin\servers\__init__.py</Link>
+      <Link>__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\__init__.py">
-      <Link>src\admin\servers\rag\__init__.py</Link>
+      <Link>RAG\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\engine\__init__.py">
-      <Link>src\admin\servers\rag\engine\__init__.py</Link>
+      <Link>RAG\Engine\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\engine\categories.py">
-      <Link>src\admin\servers\rag\engine\categories.py</Link>
+      <Link>RAG\Engine\categories.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\engine\hybrid.py">
-      <Link>src\admin\servers\rag\engine\hybrid.py</Link>
+      <Link>RAG\Engine\hybrid.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\engine\lexical.py">
-      <Link>src\admin\servers\rag\engine\lexical.py</Link>
+      <Link>RAG\Engine\lexical.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\engine\rerank.py">
-      <Link>src\admin\servers\rag\engine\rerank.py</Link>
+      <Link>RAG\Engine\rerank.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\engine\semantic.py">
-      <Link>src\admin\servers\rag\engine\semantic.py</Link>
+      <Link>RAG\Engine\semantic.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\engine\structure.py">
-      <Link>src\admin\servers\rag\engine\structure.py</Link>
+      <Link>RAG\Engine\structure.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\workers\__init__.py">
-      <Link>src\admin\servers\rag\workers\__init__.py</Link>
+      <Link>RAG\Workers\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\workers\shared\__init__.py">
-      <Link>src\admin\servers\rag\workers\shared\__init__.py</Link>
+      <Link>RAG\Workers\Shared\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\workers\shared\document_slots.py">
-      <Link>src\admin\servers\rag\workers\shared\document_slots.py</Link>
+      <Link>RAG\Workers\Shared\document_slots.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\workers\shared\pdf_publication.py">
-      <Link>src\admin\servers\rag\workers\shared\pdf_publication.py</Link>
+      <Link>RAG\Workers\Shared\pdf_publication.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\workers\shared\worker_store.py">
-      <Link>src\admin\servers\rag\workers\shared\worker_store.py</Link>
+      <Link>RAG\Workers\Shared\worker_store.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\__init__.py">
-      <Link>src\admin\servers\shared\__init__.py</Link>
+      <Link>Shared\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\db\__init__.py">
-      <Link>src\admin\servers\shared\db\__init__.py</Link>
+      <Link>Shared\Database\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\db\audit.py">
-      <Link>src\admin\servers\shared\db\audit.py</Link>
+      <Link>Shared\Database\audit.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\db\custom_types.py">
-      <Link>src\admin\servers\shared\db\custom_types.py</Link>
+      <Link>Shared\Database\custom_types.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\db\database.py">
-      <Link>src\admin\servers\shared\db\database.py</Link>
+      <Link>Shared\Database\database.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\db\models.py">
-      <Link>src\admin\servers\shared\db\models.py</Link>
+      <Link>Shared\Database\models.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\db\rag_schemas.py">
-      <Link>src\admin\servers\shared\db\rag_schemas.py</Link>
+      <Link>Shared\Database\rag_schemas.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\documents\__init__.py">
-      <Link>src\admin\servers\shared\documents\__init__.py</Link>
+      <Link>Shared\Documents\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\documents\registry.py">
-      <Link>src\admin\servers\shared\documents\registry.py</Link>
+      <Link>Shared\Documents\registry.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\documents\store.py">
-      <Link>src\admin\servers\shared\documents\store.py</Link>
+      <Link>Shared\Documents\store.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\documents\uploads.py">
-      <Link>src\admin\servers\shared\documents\uploads.py</Link>
+      <Link>Shared\Documents\uploads.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\legal\__init__.py">
-      <Link>src\admin\servers\shared\legal\__init__.py</Link>
+      <Link>Shared\Legal\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\legal\extract.py">
-      <Link>src\admin\servers\shared\legal\extract.py</Link>
+      <Link>Shared\Legal\extract.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\legal\validity.py">
-      <Link>src\admin\servers\shared\legal\validity.py</Link>
+      <Link>Shared\Legal\validity.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\security\__init__.py">
-      <Link>src\admin\servers\shared\security\__init__.py</Link>
+      <Link>Shared\Security\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\security\_state.py">
-      <Link>src\admin\servers\shared\security\_state.py</Link>
+      <Link>Shared\Security\_state.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\security\encryption.py">
-      <Link>src\admin\servers\shared\security\encryption.py</Link>
+      <Link>Shared\Security\encryption.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\security\mtls.py">
-      <Link>src\admin\servers\shared\security\mtls.py</Link>
+      <Link>Shared\Security\mtls.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\security\signatures.py">
-      <Link>src\admin\servers\shared\security\signatures.py</Link>
+      <Link>Shared\Security\signatures.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\security\x509.py">
-      <Link>src\admin\servers\shared\security\x509.py</Link>
+      <Link>Shared\Security\x509.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

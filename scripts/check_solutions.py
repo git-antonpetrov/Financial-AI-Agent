@@ -22,6 +22,24 @@ PROFILES = {
 }
 PYTHON_TYPE = "888888A0-9F3D-457C-B088-3A5042F75D52"
 DOTNET_EXTENSIONS = {".cs", ".xaml", ".ico"}
+PYTHON_PROJECT_NAMES = {
+    "Admin.Api": "Admin API",
+    "Admin.Backend": "Local Backend",
+    "Admin.Package": "Admin Package",
+    "Admin.Shared": "Shared Server Modules",
+    "Common": "Shared Libraries",
+    "Connectors": "Service Connectors",
+    "Documents": "Document Processing Pipeline",
+    "Pki": "Certificate Services",
+    "Rag.Api": "RAG API",
+    "Rag.Documents": "Document Worker",
+    "Rag.Vectors": "Vector Worker",
+    "Runtime": "Agent Runtime Services",
+    "Solutions": "Solution Generator",
+    "Tests": "Python Tests",
+    "Tools": "Repository Tools",
+    "Workstation": "Workstation Tools",
+}
 
 
 class Group(NamedTuple):
@@ -37,7 +55,7 @@ class Group(NamedTuple):
         """Возвращает путь к общему проекту от корня репозитория."""
         if self.kind == "csproj":
             return f"{self.source}/{self.name}.csproj"
-        return f"solutions/python/{self.name}.pyproj"
+        return f"solutions/python/{PYTHON_PROJECT_NAMES.get(self.name, self.name)}.pyproj"
 
 
 def inventory() -> set[str]:
@@ -125,6 +143,59 @@ def xml(root: ET.Element) -> str:
     return ET.tostring(root, encoding="unicode") + "\n"
 
 
+LABELS = {
+    **{key.lower(): key for key in "AI API DB EN IPC LLM MCP OCR PDF PKI RAG RU TLS WPF".split()},
+    "src": "Source Code", "docs": "Documentation", "infra": "Infrastructure", "app": "Application",
+    "deploy": "Deployment", "e2e": "End-to-End", "postgres": "PostgreSQL", "minio": "MinIO",
+    "poi": "Apache POI", "lib": "Libraries", "db": "Database",
+    "pki-and-tls": "PKI and TLS",
+}
+VIRTUAL_ROOTS = {
+    ".agents": "Automation/AI Agents",
+    ".codex": "Automation/AI Agents/Codex",
+    ".cursor": "Automation/AI Agents/Cursor",
+    ".gemini": "Automation/AI Agents/Gemini",
+    ".github": "Automation/GitHub",
+    ".github/workflows": "Automation/GitHub Actions",
+    ".vscode": "Configuration/Development/VS Code",
+    "solutions": "Configuration/Development/Visual Studio",
+}
+ROOT_FILES = {
+    "README.md": "Documentation/Repository",
+    "LICENSE": "Documentation/Repository",
+    "AGENTS.md": "Automation/AI Agents",
+    ".gitignore": "Configuration/Git",
+    ".gitattributes": "Configuration/Git",
+    ".flake8": "Configuration/Code Quality",
+    "pyproject.toml": "Configuration/Code Quality",
+    "pyrightconfig.json": "Configuration/Code Quality",
+    "pytest.ini": "Configuration/Testing",
+    "docker-compose.yml": "Configuration/Containers",
+    ".dockerignore": "Configuration/Containers",
+}
+
+
+def label(name: str) -> str:
+    """Оформляет имя каталога с учётом сокращений и названий продуктов."""
+    words = re.split(r"[-_]+", name)
+    return LABELS.get(name, " ".join(LABELS.get(word, word.capitalize()) for word in words))
+
+
+def folder_name(directory: PurePosixPath) -> str:
+    """Отображает физический каталог в общем дереве папок Visual Studio."""
+    for parent in (directory, *directory.parents):
+        if str(parent) in VIRTUAL_ROOTS:
+            parts = directory.relative_to(parent).parts
+            return "/".join([VIRTUAL_ROOTS[str(parent)], *map(label, parts)])
+    return "/".join(map(label, directory.parts))
+
+
+def project_directory(group: Group) -> PurePosixPath:
+    """Находит каталог исходников, включая проекты для одиночных модулей."""
+    source = PurePosixPath(group.source)
+    return source.parent if group.source.endswith(".py") else source
+
+
 def python_project(group: Group, paths: list[str]) -> str:
     """Ссылается на файлы вне каталога проекта без привязки к установленному Python."""
     root = ET.Element(
@@ -139,7 +210,7 @@ def python_project(group: Group, paths: list[str]) -> str:
     project_id = uuid.uuid5(uuid.NAMESPACE_URL, "Financial-AI-Agent/" + group.name)
     for key, value in {
         "ProjectGuid": "{" + str(project_id).upper() + "}",
-        "Name": group.name,
+        "Name": PurePosixPath(group.project).stem,
         "ProjectHome": ".",
         "WorkingDirectory": "..\\..",
         "SearchPath": "..\\..",
@@ -152,10 +223,17 @@ def python_project(group: Group, paths: list[str]) -> str:
         ET.SubElement(config, "DebugSymbols").text = "true"
         ET.SubElement(config, "EnableUnmanagedDebugging").text = "false"
     entries = ET.SubElement(root, "ItemGroup")
+    directory = project_directory(group)
+    links: set[str] = set()
     for path in paths:
         link = path.replace("/", "\\")
         entry = ET.SubElement(entries, "Compile", Include="..\\..\\" + link)
-        ET.SubElement(entry, "Link").text = link
+        relative = PurePosixPath(path).relative_to(directory)
+        display = "\\".join([*map(label, relative.parent.parts), relative.name])
+        if display.casefold() in links:
+            raise ValueError(f"Повтор ссылки в {group.project}: {display}")
+        links.add(display.casefold())
+        ET.SubElement(entry, "Link").text = display
     ET.SubElement(
         root,
         "Import",
@@ -171,47 +249,54 @@ def solution(profile: str, members: dict[Group, list[str]]) -> str:
     """Собирает профиль или общее решение с теми же проектами и относительными ссылками."""
     root = ET.Element("Solution")
     prefix = "../" if profile else ""
-    folders: dict[str, list[str]] = {}
+    folders: dict[str, ET.Element] = {}
+
+    def folder(name: str) -> ET.Element:
+        """Создаёт недостающие уровни пути от корня к листу."""
+        current = root
+        path = "/"
+        for part in name.split("/") if name else ():
+            path += part + "/"
+            if path not in folders:
+                folders[path] = ET.SubElement(root, "Folder", Name=path)
+            current = folders[path]
+        return current
+
     for group, paths in members.items():
-        if profile and profile not in group.profiles:
-            if profile == "P":
-                for path in paths:
-                    if PurePosixPath(path).name.startswith("Dockerfile"):
-                        folders.setdefault(f"/Containers/{PurePosixPath(path).parent}/", []).append(path)
-            continue
-        if group.kind == "csproj":
-            ET.SubElement(root, "Project", Path=prefix + group.project)
-            continue
-        if group.kind == "pyproj":
+        included = not profile or profile in group.profiles
+        if included and group.kind != "items":
+            parent = folder(folder_name(project_directory(group)))
+            if group.kind == "csproj":
+                ET.SubElement(parent, "Project", Path=prefix + group.project)
+                continue
             project = ET.SubElement(
-                root,
+                parent,
                 "Project",
                 Path=group.project.removeprefix("solutions/") if profile else group.project,
                 Type=PYTHON_TYPE,
             )
             ET.SubElement(project, "Build", Project="false")
         for path in paths:
+            file = PurePosixPath(path)
+            if not included and not (profile == "P" and file.name.startswith("Dockerfile")):
+                continue
             if path.endswith(".py"):
                 continue
-            parent = PurePosixPath(path).parent
-            name = "Containers" if parent.name and "Dockerfile" in PurePosixPath(path).name else group.name
-            if group.kind == "pyproj" and name != "Containers":
-                name = f"Resources/{name}"
-            folder = f"/{name}/" + (f"{parent}/" if parent.parts else "")
-            folders.setdefault(folder, []).append(path)
-    for folder in list(folders):
-        for parent in PurePosixPath(folder).parents:
-            if parent != PurePosixPath("/"):
-                folders.setdefault(f"{parent}/", [])
-    for name, paths in sorted(folders.items()):
-        folder = ET.SubElement(root, "Folder", Name=name)
-        for path in sorted(paths):
-            ET.SubElement(folder, "File", Path=prefix + path)
+            name = folder_name(file.parent) or ROOT_FILES.get(path, "Configuration/Development")
+            ET.SubElement(folder(name), "File", Path=prefix + path)
+    root[:] = sorted(root, key=lambda node: node.get("Name", ""))
     return xml(root)
 
 
 def generate(members: dict[Group, list[str]]) -> dict[str, str]:
     """Строит ожидаемый набор решений и описаний проектов Python."""
+    directories = {parent for paths in members.values() for path in paths for parent in PurePosixPath(path).parents}
+    owners: dict[str, PurePosixPath] = {}
+    for directory in sorted(directories):
+        display = folder_name(directory)
+        owner = owners.setdefault(display.casefold(), directory)
+        if owner != directory:
+            raise ValueError(f"Совпадают имена папок {display}: {owner} и {directory}")
     outputs = {"Financial-AI-Agent.slnx": solution("", members)}
     for profile, name in PROFILES.items():
         outputs[f"solutions/{name}.slnx"] = solution(profile, members)

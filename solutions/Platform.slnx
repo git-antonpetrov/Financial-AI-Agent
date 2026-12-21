@@ -1,77 +1,40 @@
 <Solution>
-  <Project Path="python/Common.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Pki.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
   <Folder Name="/Automation/" />
-  <Folder Name="/Automation/.github/">
-    <File Path="../.github/dependabot.yml" />
-  </Folder>
-  <Folder Name="/Automation/.github/workflows/">
+  <Folder Name="/Automation/GitHub Actions/">
     <File Path="../.github/workflows/cd.yml" />
     <File Path="../.github/workflows/ci.yml" />
   </Folder>
-  <Folder Name="/Configuration/">
-    <File Path="../.dockerignore" />
-    <File Path="../.env.example" />
+  <Folder Name="/Automation/GitHub/">
+    <File Path="../.github/dependabot.yml" />
+  </Folder>
+  <Folder Name="/Configuration/" />
+  <Folder Name="/Configuration/Code Quality/">
     <File Path="../.flake8" />
-    <File Path="../.gitattributes" />
-    <File Path="../.gitignore" />
     <File Path="../pyproject.toml" />
     <File Path="../pyrightconfig.json" />
-    <File Path="../pytest.ini" />
+  </Folder>
+  <Folder Name="/Configuration/Containers/">
+    <File Path="../docker-compose.yml" />
+    <File Path="../.dockerignore" />
+  </Folder>
+  <Folder Name="/Configuration/Development/">
+    <File Path="../.env.example" />
     <File Path="../requirements.txt" />
   </Folder>
-  <Folder Name="/Configuration/solutions/">
+  <Folder Name="/Configuration/Development/Visual Studio/">
     <File Path="../solutions/coverage.csv" />
   </Folder>
-  <Folder Name="/Containers/">
-    <File Path="../docker-compose.yml" />
+  <Folder Name="/Configuration/Git/">
+    <File Path="../.gitattributes" />
+    <File Path="../.gitignore" />
   </Folder>
-  <Folder Name="/Containers/src/" />
-  <Folder Name="/Containers/src/admin/" />
-  <Folder Name="/Containers/src/admin/servers/" />
-  <Folder Name="/Containers/src/admin/servers/app/">
-    <File Path="../src/admin/servers/app/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/admin/servers/rag/" />
-  <Folder Name="/Containers/src/admin/servers/rag/api/">
-    <File Path="../src/admin/servers/rag/api/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/admin/servers/rag/workers/" />
-  <Folder Name="/Containers/src/admin/servers/rag/workers/documents/">
-    <File Path="../src/admin/servers/rag/workers/documents/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/admin/servers/rag/workers/vectors/">
-    <File Path="../src/admin/servers/rag/workers/vectors/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/agent_runtime/">
-    <File Path="../src/agent_runtime/Dockerfile" />
-    <File Path="../src/agent_runtime/Dockerfile.dockerignore" />
-  </Folder>
-  <Folder Name="/Containers/src/connectors/">
-    <File Path="../src/connectors/Dockerfile" />
-    <File Path="../src/connectors/Dockerfile.dockerignore" />
-  </Folder>
-  <Folder Name="/Containers/src/pki/">
-    <File Path="../src/pki/Dockerfile" />
+  <Folder Name="/Configuration/Testing/">
+    <File Path="../pytest.ini" />
   </Folder>
   <Folder Name="/Documentation/">
-    <File Path="../LICENSE" />
-    <File Path="../README.md" />
-  </Folder>
-  <Folder Name="/Documentation/docs/">
     <File Path="../docs/README.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/architecture/">
+  <Folder Name="/Documentation/Architecture/">
     <File Path="../docs/architecture/admin-api.md" />
     <File Path="../docs/architecture/connectors.md" />
     <File Path="../docs/architecture/gramine.md" />
@@ -81,26 +44,26 @@
     <File Path="../docs/architecture/storage.md" />
     <File Path="../docs/architecture/tools.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/deploy/">
+  <Folder Name="/Documentation/Deployment/">
     <File Path="../docs/deploy/env.md" />
     <File Path="../docs/deploy/local.md" />
     <File Path="../docs/deploy/monitoring.md" />
     <File Path="../docs/deploy/vps.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/">
+  <Folder Name="/Documentation/Development/">
     <File Path="../docs/development/agents.md" />
     <File Path="../docs/development/visual-studio.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/">
+  <Folder Name="/Documentation/Development/Client Baseline/">
     <File Path="../docs/development/client-baseline/README.md" />
     <File Path="../docs/development/client-baseline/api.md" />
     <File Path="../docs/development/client-baseline/files.txt" />
     <File Path="../docs/development/client-baseline/lifecycle.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/">
     <File Path="../docs/development/client-baseline/screens/README.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/en/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/EN/">
     <File Path="../docs/development/client-baseline/screens/en/audit.png" />
     <File Path="../docs/development/client-baseline/screens/en/catalog.png" />
     <File Path="../docs/development/client-baseline/screens/en/checks.png" />
@@ -125,7 +88,7 @@
     <File Path="../docs/development/client-baseline/screens/en/settings.png" />
     <File Path="../docs/development/client-baseline/screens/en/small.png" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/ru/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/RU/">
     <File Path="../docs/development/client-baseline/screens/ru/audit.png" />
     <File Path="../docs/development/client-baseline/screens/ru/catalog.png" />
     <File Path="../docs/development/client-baseline/screens/ru/checks.png" />
@@ -151,69 +114,106 @@
     <File Path="../docs/development/client-baseline/screens/ru/setup.png" />
     <File Path="../docs/development/client-baseline/screens/ru/small.png" />
   </Folder>
-  <Folder Name="/Documentation/docs/rag/">
+  <Folder Name="/Documentation/RAG/">
     <File Path="../docs/rag/document-processing.md" />
     <File Path="../docs/rag/rag.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/security/">
+  <Folder Name="/Documentation/Repository/">
+    <File Path="../README.md" />
+    <File Path="../LICENSE" />
+  </Folder>
+  <Folder Name="/Documentation/Security/">
     <File Path="../docs/security/docker-links.json" />
     <File Path="../docs/security/network.md" />
     <File Path="../docs/security/pki.md" />
     <File Path="../docs/security/privacy.md" />
   </Folder>
-  <Folder Name="/Infrastructure/" />
-  <Folder Name="/Infrastructure/src/" />
-  <Folder Name="/Infrastructure/src/infra/" />
-  <Folder Name="/Infrastructure/src/infra/caddy/">
-    <File Path="../src/infra/caddy/Caddyfile.app" />
-    <File Path="../src/infra/caddy/Caddyfile.rag" />
-  </Folder>
-  <Folder Name="/Infrastructure/src/infra/storage/" />
-  <Folder Name="/Infrastructure/src/infra/storage/minio/">
-    <File Path="../src/infra/storage/minio/document-policy.json" />
-    <File Path="../src/infra/storage/minio/document-user.sh" />
-  </Folder>
-  <Folder Name="/Infrastructure/src/infra/storage/postgres/">
-    <File Path="../src/infra/storage/postgres/document_registry.sql" />
-    <File Path="../src/infra/storage/postgres/init_app_roles.sh" />
-    <File Path="../src/infra/storage/postgres/pg_hba.conf" />
-    <File Path="../src/infra/storage/postgres/pgadmin_servers.json" />
-    <File Path="../src/infra/storage/postgres/postgres-wrapper.sh" />
-  </Folder>
-  <Folder Name="/Infrastructure/src/infra/vertex_egress/">
-    <File Path="../src/infra/vertex_egress/haproxy.cfg" />
-  </Folder>
-  <Folder Name="/Resources/" />
-  <Folder Name="/Resources/Pki/" />
-  <Folder Name="/Resources/Pki/src/" />
-  <Folder Name="/Resources/Pki/src/pki/">
-    <File Path="../src/pki/requirements.txt" />
-  </Folder>
-  <Folder Name="/Resources/Tests/" />
-  <Folder Name="/Resources/Tests/tests/">
-    <File Path="../tests/README.md" />
-  </Folder>
-  <Folder Name="/Resources/Tools/" />
-  <Folder Name="/Resources/Tools/scripts/">
+  <Folder Name="/Scripts/">
+    <Project Path="python/Repository Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
     <File Path="../scripts/README.md" />
     <File Path="../scripts/requirements.txt" />
   </Folder>
-  <Folder Name="/Resources/Tools/scripts/deploy/">
+  <Folder Name="/Scripts/Deployment/">
     <File Path="../scripts/deploy/bootstrap_host.sh" />
     <File Path="../scripts/deploy/deploy_github.sh" />
     <File Path="../scripts/deploy/deploy_prod.sh" />
     <File Path="../scripts/deploy/setup_volumes.sh" />
     <File Path="../scripts/deploy/unlock_volumes.sh" />
   </Folder>
-  <Folder Name="/Resources/Tools/scripts/deploy/lib/">
+  <Folder Name="/Scripts/Deployment/Libraries/">
     <File Path="../scripts/deploy/lib/paths.sh" />
   </Folder>
-  <Folder Name="/Resources/Tools/scripts/monitoring/" />
-  <Folder Name="/Resources/Tools/scripts/monitoring/systemd/">
+  <Folder Name="/Scripts/Monitoring/" />
+  <Folder Name="/Scripts/Monitoring/Systemd/">
     <File Path="../scripts/monitoring/systemd/financial-monitoring@.service" />
     <File Path="../scripts/monitoring/systemd/financial-monitoring@.timer" />
   </Folder>
-  <Folder Name="/Resources/Tools/scripts/security/">
+  <Folder Name="/Scripts/Security/">
     <File Path="../scripts/security/issue_admin_device_cert.sh" />
+  </Folder>
+  <Folder Name="/Source Code/" />
+  <Folder Name="/Source Code/Admin/" />
+  <Folder Name="/Source Code/Admin/Servers/" />
+  <Folder Name="/Source Code/Admin/Servers/Application/">
+    <File Path="../src/admin/servers/app/Dockerfile" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/" />
+  <Folder Name="/Source Code/Admin/Servers/RAG/API/">
+    <File Path="../src/admin/servers/rag/api/Dockerfile" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/" />
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Documents/">
+    <File Path="../src/admin/servers/rag/workers/documents/Dockerfile" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Vectors/">
+    <File Path="../src/admin/servers/rag/workers/vectors/Dockerfile" />
+  </Folder>
+  <Folder Name="/Source Code/Agent Runtime/">
+    <File Path="../src/agent_runtime/Dockerfile" />
+    <File Path="../src/agent_runtime/Dockerfile.dockerignore" />
+  </Folder>
+  <Folder Name="/Source Code/Common/">
+    <Project Path="python/Shared Libraries.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Source Code/Connectors/">
+    <File Path="../src/connectors/Dockerfile" />
+    <File Path="../src/connectors/Dockerfile.dockerignore" />
+  </Folder>
+  <Folder Name="/Source Code/Infrastructure/" />
+  <Folder Name="/Source Code/Infrastructure/Caddy/">
+    <File Path="../src/infra/caddy/Caddyfile.app" />
+    <File Path="../src/infra/caddy/Caddyfile.rag" />
+  </Folder>
+  <Folder Name="/Source Code/Infrastructure/Storage/" />
+  <Folder Name="/Source Code/Infrastructure/Storage/MinIO/">
+    <File Path="../src/infra/storage/minio/document-policy.json" />
+    <File Path="../src/infra/storage/minio/document-user.sh" />
+  </Folder>
+  <Folder Name="/Source Code/Infrastructure/Storage/PostgreSQL/">
+    <File Path="../src/infra/storage/postgres/document_registry.sql" />
+    <File Path="../src/infra/storage/postgres/init_app_roles.sh" />
+    <File Path="../src/infra/storage/postgres/pg_hba.conf" />
+    <File Path="../src/infra/storage/postgres/pgadmin_servers.json" />
+    <File Path="../src/infra/storage/postgres/postgres-wrapper.sh" />
+  </Folder>
+  <Folder Name="/Source Code/Infrastructure/Vertex Egress/">
+    <File Path="../src/infra/vertex_egress/haproxy.cfg" />
+  </Folder>
+  <Folder Name="/Source Code/PKI/">
+    <Project Path="python/Certificate Services.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="../src/pki/Dockerfile" />
+    <File Path="../src/pki/requirements.txt" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="python/Python Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="../tests/README.md" />
   </Folder>
 </Solution>

@@ -3,7 +3,7 @@
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
     <ProjectGuid>{DAD6A15E-4858-568A-9517-9FF3847F65E1}</ProjectGuid>
-    <Name>Tests</Name>
+    <Name>Python Tests</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -20,478 +20,478 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\tests\admin_client\__init__.py">
-      <Link>tests\admin_client\__init__.py</Link>
+      <Link>Admin Client\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\api\__init__.py">
-      <Link>tests\admin_client\api\__init__.py</Link>
+      <Link>Admin Client\API\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\api\test_auth.py">
-      <Link>tests\admin_client\api\test_auth.py</Link>
+      <Link>Admin Client\API\test_auth.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\api\test_enrollment.py">
-      <Link>tests\admin_client\api\test_enrollment.py</Link>
+      <Link>Admin Client\API\test_enrollment.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\api\test_registry.py">
-      <Link>tests\admin_client\api\test_registry.py</Link>
+      <Link>Admin Client\API\test_registry.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\api\test_reports.py">
-      <Link>tests\admin_client\api\test_reports.py</Link>
+      <Link>Admin Client\API\test_reports.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\api\test_uploads.py">
-      <Link>tests\admin_client\api\test_uploads.py</Link>
+      <Link>Admin Client\API\test_uploads.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\conftest.py">
-      <Link>tests\admin_client\conftest.py</Link>
+      <Link>Admin Client\conftest.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\documents\__init__.py">
-      <Link>tests\admin_client\documents\__init__.py</Link>
+      <Link>Admin Client\Documents\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\documents\test_jobs.py">
-      <Link>tests\admin_client\documents\test_jobs.py</Link>
+      <Link>Admin Client\Documents\test_jobs.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\documents\test_pipeline.py">
-      <Link>tests\admin_client\documents\test_pipeline.py</Link>
+      <Link>Admin Client\Documents\test_pipeline.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\documents\test_upload.py">
-      <Link>tests\admin_client\documents\test_upload.py</Link>
+      <Link>Admin Client\Documents\test_upload.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\ipc\__init__.py">
-      <Link>tests\admin_client\ipc\__init__.py</Link>
+      <Link>Admin Client\IPC\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\ipc\test_access.py">
-      <Link>tests\admin_client\ipc\test_access.py</Link>
+      <Link>Admin Client\IPC\test_access.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\ipc\test_startup.py">
-      <Link>tests\admin_client\ipc\test_startup.py</Link>
+      <Link>Admin Client\IPC\test_startup.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\ipc\test_wpf.py">
-      <Link>tests\admin_client\ipc\test_wpf.py</Link>
+      <Link>Admin Client\IPC\test_wpf.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\remote\__init__.py">
-      <Link>tests\admin_client\remote\__init__.py</Link>
+      <Link>Admin Client\Remote\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\remote\test_server_url.py">
-      <Link>tests\admin_client\remote\test_server_url.py</Link>
+      <Link>Admin Client\Remote\test_server_url.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\remote\test_session.py">
-      <Link>tests\admin_client\remote\test_session.py</Link>
+      <Link>Admin Client\Remote\test_session.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\security\__init__.py">
-      <Link>tests\admin_client\security\__init__.py</Link>
+      <Link>Admin Client\Security\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\security\test_certificates.py">
-      <Link>tests\admin_client\security\test_certificates.py</Link>
+      <Link>Admin Client\Security\test_certificates.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\security\test_signing.py">
-      <Link>tests\admin_client\security\test_signing.py</Link>
+      <Link>Admin Client\Security\test_signing.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\security\test_windows_store.py">
-      <Link>tests\admin_client\security\test_windows_store.py</Link>
+      <Link>Admin Client\Security\test_windows_store.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\test_persisted_formats.py">
-      <Link>tests\admin_client\test_persisted_formats.py</Link>
+      <Link>Admin Client\test_persisted_formats.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\workstation\__init__.py">
-      <Link>tests\admin_client\workstation\__init__.py</Link>
+      <Link>Admin Client\Workstation\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\workstation\test_hub_download.py">
-      <Link>tests\admin_client\workstation\test_hub_download.py</Link>
+      <Link>Admin Client\Workstation\test_hub_download.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\workstation\test_model_packages.py">
-      <Link>tests\admin_client\workstation\test_model_packages.py</Link>
+      <Link>Admin Client\Workstation\test_model_packages.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\workstation\test_workstation.py">
-      <Link>tests\admin_client\workstation\test_workstation.py</Link>
+      <Link>Admin Client\Workstation\test_workstation.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_client\workstation\test_workstation_api.py">
-      <Link>tests\admin_client\workstation\test_workstation_api.py</Link>
+      <Link>Admin Client\Workstation\test_workstation_api.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_admin_cors.py">
-      <Link>tests\admin_server\test_admin_cors.py</Link>
+      <Link>Admin Server\test_admin_cors.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_admin_dashboard.py">
-      <Link>tests\admin_server\test_admin_dashboard.py</Link>
+      <Link>Admin Server\test_admin_dashboard.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_admin_device_issuance.py">
-      <Link>tests\admin_server\test_admin_device_issuance.py</Link>
+      <Link>Admin Server\test_admin_device_issuance.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_admin_device_renewal_api.py">
-      <Link>tests\admin_server\test_admin_device_renewal_api.py</Link>
+      <Link>Admin Server\test_admin_device_renewal_api.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_admin_device_renewal_signer.py">
-      <Link>tests\admin_server\test_admin_device_renewal_signer.py</Link>
+      <Link>Admin Server\test_admin_device_renewal_signer.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_admin_mtls_and_rag.py">
-      <Link>tests\admin_server\test_admin_mtls_and_rag.py</Link>
+      <Link>Admin Server\test_admin_mtls_and_rag.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_admin_rag_search.py">
-      <Link>tests\admin_server\test_admin_rag_search.py</Link>
+      <Link>Admin Server\test_admin_rag_search.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_admin_vps_contracts.py">
-      <Link>tests\admin_server\test_admin_vps_contracts.py</Link>
+      <Link>Admin Server\test_admin_vps_contracts.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_rag_api_isolation.py">
-      <Link>tests\admin_server\test_rag_api_isolation.py</Link>
+      <Link>Admin Server\test_rag_api_isolation.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_response_models_and_datetime.py">
-      <Link>tests\admin_server\test_response_models_and_datetime.py</Link>
+      <Link>Admin Server\test_response_models_and_datetime.py</Link>
     </Compile>
     <Compile Include="..\..\tests\admin_server\test_role_based_access_control.py">
-      <Link>tests\admin_server\test_role_based_access_control.py</Link>
+      <Link>Admin Server\test_role_based_access_control.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_agent_runtime.py">
-      <Link>tests\agent_runtime\test_agent_runtime.py</Link>
+      <Link>Agent Runtime\test_agent_runtime.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_agent_runtime_analytics.py">
-      <Link>tests\agent_runtime\test_agent_runtime_analytics.py</Link>
+      <Link>Agent Runtime\test_agent_runtime_analytics.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_agent_runtime_jobs.py">
-      <Link>tests\agent_runtime\test_agent_runtime_jobs.py</Link>
+      <Link>Agent Runtime\test_agent_runtime_jobs.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_agent_runtime_knowledge.py">
-      <Link>tests\agent_runtime\test_agent_runtime_knowledge.py</Link>
+      <Link>Agent Runtime\test_agent_runtime_knowledge.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_agent_runtime_rag.py">
-      <Link>tests\agent_runtime\test_agent_runtime_rag.py</Link>
+      <Link>Agent Runtime\test_agent_runtime_rag.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_agent_runtime_service.py">
-      <Link>tests\agent_runtime\test_agent_runtime_service.py</Link>
+      <Link>Agent Runtime\test_agent_runtime_service.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_digital_contract_authoring.py">
-      <Link>tests\agent_runtime\test_digital_contract_authoring.py</Link>
+      <Link>Agent Runtime\test_digital_contract_authoring.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_knowledge_limits.py">
-      <Link>tests\agent_runtime\test_knowledge_limits.py</Link>
+      <Link>Agent Runtime\test_knowledge_limits.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_proposals.py">
-      <Link>tests\agent_runtime\test_proposals.py</Link>
+      <Link>Agent Runtime\test_proposals.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_runtime_import.py">
-      <Link>tests\agent_runtime\test_runtime_import.py</Link>
+      <Link>Agent Runtime\test_runtime_import.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_runtime_postgres.py">
-      <Link>tests\agent_runtime\test_runtime_postgres.py</Link>
+      <Link>Agent Runtime\test_runtime_postgres.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_runtime_vps_contracts.py">
-      <Link>tests\agent_runtime\test_runtime_vps_contracts.py</Link>
+      <Link>Agent Runtime\test_runtime_vps_contracts.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_smart_contract_context.py">
-      <Link>tests\agent_runtime\test_smart_contract_context.py</Link>
+      <Link>Agent Runtime\test_smart_contract_context.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_smart_contract_sandbox.py">
-      <Link>tests\agent_runtime\test_smart_contract_sandbox.py</Link>
+      <Link>Agent Runtime\test_smart_contract_sandbox.py</Link>
     </Compile>
     <Compile Include="..\..\tests\benchmarks\benchmark_privacy.py">
-      <Link>tests\benchmarks\benchmark_privacy.py</Link>
+      <Link>Benchmarks\benchmark_privacy.py</Link>
     </Compile>
     <Compile Include="..\..\tests\conftest.py">
-      <Link>tests\conftest.py</Link>
+      <Link>conftest.py</Link>
     </Compile>
     <Compile Include="..\..\tests\connectors\test_common_llm_client.py">
-      <Link>tests\connectors\test_common_llm_client.py</Link>
+      <Link>Connectors\test_common_llm_client.py</Link>
     </Compile>
     <Compile Include="..\..\tests\connectors\test_connector_wire.py">
-      <Link>tests\connectors\test_connector_wire.py</Link>
+      <Link>Connectors\test_connector_wire.py</Link>
     </Compile>
     <Compile Include="..\..\tests\connectors\test_connectors.py">
-      <Link>tests\connectors\test_connectors.py</Link>
+      <Link>Connectors\test_connectors.py</Link>
     </Compile>
     <Compile Include="..\..\tests\connectors\test_dynamic_runtime.py">
-      <Link>tests\connectors\test_dynamic_runtime.py</Link>
+      <Link>Connectors\test_dynamic_runtime.py</Link>
     </Compile>
     <Compile Include="..\..\tests\connectors\test_knowledge_drivers.py">
-      <Link>tests\connectors\test_knowledge_drivers.py</Link>
+      <Link>Connectors\test_knowledge_drivers.py</Link>
     </Compile>
     <Compile Include="..\..\tests\connectors\test_llm_json.py">
-      <Link>tests\connectors\test_llm_json.py</Link>
+      <Link>Connectors\test_llm_json.py</Link>
     </Compile>
     <Compile Include="..\..\tests\connectors\test_sign_connector_catalog.py">
-      <Link>tests\connectors\test_sign_connector_catalog.py</Link>
+      <Link>Connectors\test_sign_connector_catalog.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_correction_guard.py">
-      <Link>tests\document_processing\test_correction_guard.py</Link>
+      <Link>Document Processing\test_correction_guard.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_correction_pass.py">
-      <Link>tests\document_processing\test_correction_pass.py</Link>
+      <Link>Document Processing\test_correction_pass.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_correction_publication.py">
-      <Link>tests\document_processing\test_correction_publication.py</Link>
+      <Link>Document Processing\test_correction_publication.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_contracts.py">
-      <Link>tests\document_processing\test_document_contracts.py</Link>
+      <Link>Document Processing\test_document_contracts.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_pipeline.py">
-      <Link>tests\document_processing\test_document_pipeline.py</Link>
+      <Link>Document Processing\test_document_pipeline.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_processor.py">
-      <Link>tests\document_processing\test_document_processor.py</Link>
+      <Link>Document Processing\test_document_processor.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_registry.py">
-      <Link>tests\document_processing\test_document_registry.py</Link>
+      <Link>Document Processing\test_document_registry.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_slots.py">
-      <Link>tests\document_processing\test_document_slots.py</Link>
+      <Link>Document Processing\test_document_slots.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_store.py">
-      <Link>tests\document_processing\test_document_store.py</Link>
+      <Link>Document Processing\test_document_store.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_upload_api.py">
-      <Link>tests\document_processing\test_document_upload_api.py</Link>
+      <Link>Document Processing\test_document_upload_api.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_worker.py">
-      <Link>tests\document_processing\test_document_worker.py</Link>
+      <Link>Document Processing\test_document_worker.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_ocr_grid.py">
-      <Link>tests\document_processing\test_ocr_grid.py</Link>
+      <Link>Document Processing\test_ocr_grid.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_ocr_lines.py">
-      <Link>tests\document_processing\test_ocr_lines.py</Link>
+      <Link>Document Processing\test_ocr_lines.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_ocr_pipeline.py">
-      <Link>tests\document_processing\test_ocr_pipeline.py</Link>
+      <Link>Document Processing\test_ocr_pipeline.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_ocr_preparation.py">
-      <Link>tests\document_processing\test_ocr_preparation.py</Link>
+      <Link>Document Processing\test_ocr_preparation.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_office_formats.py">
-      <Link>tests\document_processing\test_office_formats.py</Link>
+      <Link>Document Processing\test_office_formats.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_paddle_cpu.py">
-      <Link>tests\document_processing\test_paddle_cpu.py</Link>
+      <Link>Document Processing\test_paddle_cpu.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_pdf_acceptance.py">
-      <Link>tests\document_processing\test_pdf_acceptance.py</Link>
+      <Link>Document Processing\test_pdf_acceptance.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_pdf_analysis.py">
-      <Link>tests\document_processing\test_pdf_analysis.py</Link>
+      <Link>Document Processing\test_pdf_analysis.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_pdf_layer.py">
-      <Link>tests\document_processing\test_pdf_layer.py</Link>
+      <Link>Document Processing\test_pdf_layer.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_pdf_publication.py">
-      <Link>tests\document_processing\test_pdf_publication.py</Link>
+      <Link>Document Processing\test_pdf_publication.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_pdf_tables.py">
-      <Link>tests\document_processing\test_pdf_tables.py</Link>
+      <Link>Document Processing\test_pdf_tables.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_pdf_vision.py">
-      <Link>tests\document_processing\test_pdf_vision.py</Link>
+      <Link>Document Processing\test_pdf_vision.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_poi.py">
-      <Link>tests\document_processing\test_poi.py</Link>
+      <Link>Document Processing\test_poi.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_reading_order.py">
-      <Link>tests\document_processing\test_reading_order.py</Link>
+      <Link>Document Processing\test_reading_order.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_source_formats.py">
-      <Link>tests\document_processing\test_source_formats.py</Link>
+      <Link>Document Processing\test_source_formats.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_upload_queue.py">
-      <Link>tests\document_processing\test_upload_queue.py</Link>
+      <Link>Document Processing\test_upload_queue.py</Link>
     </Compile>
     <Compile Include="..\..\tests\document_processing\test_visual_formats.py">
-      <Link>tests\document_processing\test_visual_formats.py</Link>
+      <Link>Document Processing\test_visual_formats.py</Link>
     </Compile>
     <Compile Include="..\..\tests\e2e\conftest.py">
-      <Link>tests\e2e\conftest.py</Link>
+      <Link>End-to-End\conftest.py</Link>
     </Compile>
     <Compile Include="..\..\tests\e2e\test_tier1_features.py">
-      <Link>tests\e2e\test_tier1_features.py</Link>
+      <Link>End-to-End\test_tier1_features.py</Link>
     </Compile>
     <Compile Include="..\..\tests\e2e\test_tier2_boundaries.py">
-      <Link>tests\e2e\test_tier2_boundaries.py</Link>
+      <Link>End-to-End\test_tier2_boundaries.py</Link>
     </Compile>
     <Compile Include="..\..\tests\e2e\test_tier3_combinations.py">
-      <Link>tests\e2e\test_tier3_combinations.py</Link>
+      <Link>End-to-End\test_tier3_combinations.py</Link>
     </Compile>
     <Compile Include="..\..\tests\gramine\test_gramine_bridge.py">
-      <Link>tests\gramine\test_gramine_bridge.py</Link>
+      <Link>Gramine\test_gramine_bridge.py</Link>
     </Compile>
     <Compile Include="..\..\tests\gramine\test_gramine_runtime.py">
-      <Link>tests\gramine\test_gramine_runtime.py</Link>
+      <Link>Gramine\test_gramine_runtime.py</Link>
     </Compile>
     <Compile Include="..\..\tests\gramine\test_gramine_worker.py">
-      <Link>tests\gramine\test_gramine_worker.py</Link>
+      <Link>Gramine\test_gramine_worker.py</Link>
     </Compile>
     <Compile Include="..\..\tests\helpers\core_scenario.py">
-      <Link>tests\helpers\core_scenario.py</Link>
+      <Link>Helpers\core_scenario.py</Link>
     </Compile>
     <Compile Include="..\..\tests\helpers\core_vertex.py">
-      <Link>tests\helpers\core_vertex.py</Link>
+      <Link>Helpers\core_vertex.py</Link>
     </Compile>
     <Compile Include="..\..\tests\helpers\crypto_material.py">
-      <Link>tests\helpers\crypto_material.py</Link>
+      <Link>Helpers\crypto_material.py</Link>
     </Compile>
     <Compile Include="..\..\tests\helpers\memory_redis.py">
-      <Link>tests\helpers\memory_redis.py</Link>
+      <Link>Helpers\memory_redis.py</Link>
     </Compile>
     <Compile Include="..\..\tests\helpers\pdf_sample.py">
-      <Link>tests\helpers\pdf_sample.py</Link>
+      <Link>Helpers\pdf_sample.py</Link>
     </Compile>
     <Compile Include="..\..\tests\helpers\pg_support.py">
-      <Link>tests\helpers\pg_support.py</Link>
+      <Link>Helpers\pg_support.py</Link>
     </Compile>
     <Compile Include="..\..\tests\helpers\worker_stub.py">
-      <Link>tests\helpers\worker_stub.py</Link>
+      <Link>Helpers\worker_stub.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_agent_runtime_deploy_infra.py">
-      <Link>tests\infra\test_agent_runtime_deploy_infra.py</Link>
+      <Link>Infrastructure\test_agent_runtime_deploy_infra.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_caddy_config.py">
-      <Link>tests\infra\test_caddy_config.py</Link>
+      <Link>Infrastructure\test_caddy_config.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_deployment_orchestrator.py">
-      <Link>tests\infra\test_deployment_orchestrator.py</Link>
+      <Link>Infrastructure\test_deployment_orchestrator.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_docker_compose_config.py">
-      <Link>tests\infra\test_docker_compose_config.py</Link>
+      <Link>Infrastructure\test_docker_compose_config.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_monitoring_collector.py">
-      <Link>tests\infra\test_monitoring_collector.py</Link>
+      <Link>Infrastructure\test_monitoring_collector.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_postgres_app_roles.py">
-      <Link>tests\infra\test_postgres_app_roles.py</Link>
+      <Link>Infrastructure\test_postgres_app_roles.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_postgres_sslmode_default.py">
-      <Link>tests\infra\test_postgres_sslmode_default.py</Link>
+      <Link>Infrastructure\test_postgres_sslmode_default.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_redis_factory.py">
-      <Link>tests\infra\test_redis_factory.py</Link>
+      <Link>Infrastructure\test_redis_factory.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_requirements_alignment.py">
-      <Link>tests\infra\test_requirements_alignment.py</Link>
+      <Link>Infrastructure\test_requirements_alignment.py</Link>
     </Compile>
     <Compile Include="..\..\tests\infra\test_solutions.py">
-      <Link>tests\infra\test_solutions.py</Link>
+      <Link>Infrastructure\test_solutions.py</Link>
     </Compile>
     <Compile Include="..\..\tests\privacy\test_agent_runtime_privacy.py">
-      <Link>tests\privacy\test_agent_runtime_privacy.py</Link>
+      <Link>Privacy\test_agent_runtime_privacy.py</Link>
     </Compile>
     <Compile Include="..\..\tests\privacy\test_privacy_disclosure.py">
-      <Link>tests\privacy\test_privacy_disclosure.py</Link>
+      <Link>Privacy\test_privacy_disclosure.py</Link>
     </Compile>
     <Compile Include="..\..\tests\privacy\test_privacy_egress.py">
-      <Link>tests\privacy\test_privacy_egress.py</Link>
+      <Link>Privacy\test_privacy_egress.py</Link>
     </Compile>
     <Compile Include="..\..\tests\privacy\test_privacy_expiry.py">
-      <Link>tests\privacy\test_privacy_expiry.py</Link>
+      <Link>Privacy\test_privacy_expiry.py</Link>
     </Compile>
     <Compile Include="..\..\tests\privacy\test_privacy_sdk.py">
-      <Link>tests\privacy\test_privacy_sdk.py</Link>
+      <Link>Privacy\test_privacy_sdk.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_hybrid_lexical.py">
-      <Link>tests\rag\test_hybrid_lexical.py</Link>
+      <Link>RAG\test_hybrid_lexical.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_hybrid_semantic.py">
-      <Link>tests\rag\test_hybrid_semantic.py</Link>
+      <Link>RAG\test_hybrid_semantic.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_legal_end_to_end.py">
-      <Link>tests\rag\test_legal_end_to_end.py</Link>
+      <Link>RAG\test_legal_end_to_end.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_legal_extract.py">
-      <Link>tests\rag\test_legal_extract.py</Link>
+      <Link>RAG\test_legal_extract.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_legal_registry.py">
-      <Link>tests\rag\test_legal_registry.py</Link>
+      <Link>RAG\test_legal_registry.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_presentation.py">
-      <Link>tests\rag\test_presentation.py</Link>
+      <Link>RAG\test_presentation.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_rag_categories.py">
-      <Link>tests\rag\test_rag_categories.py</Link>
+      <Link>RAG\test_rag_categories.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_rag_legal_api.py">
-      <Link>tests\rag\test_rag_legal_api.py</Link>
+      <Link>RAG\test_rag_legal_api.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_rag_structure.py">
-      <Link>tests\rag\test_rag_structure.py</Link>
+      <Link>RAG\test_rag_structure.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_registry_retirement.py">
-      <Link>tests\rag\test_registry_retirement.py</Link>
+      <Link>RAG\test_registry_retirement.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_vector_metadata.py">
-      <Link>tests\rag\test_vector_metadata.py</Link>
+      <Link>RAG\test_vector_metadata.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_2fa_totp_security.py">
-      <Link>tests\security\test_2fa_totp_security.py</Link>
+      <Link>Security\test_2fa_totp_security.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_audit_hardening_production.py">
-      <Link>tests\security\test_audit_hardening_production.py</Link>
+      <Link>Security\test_audit_hardening_production.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_audit_trail_and_hash_chaining.py">
-      <Link>tests\security\test_audit_trail_and_hash_chaining.py</Link>
+      <Link>Security\test_audit_trail_and_hash_chaining.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_crl_reader.py">
-      <Link>tests\security\test_crl_reader.py</Link>
+      <Link>Security\test_crl_reader.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_data_at_rest_encryption.py">
-      <Link>tests\security\test_data_at_rest_encryption.py</Link>
+      <Link>Security\test_data_at_rest_encryption.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_in_transit_tls_and_mtls.py">
-      <Link>tests\security\test_in_transit_tls_and_mtls.py</Link>
+      <Link>Security\test_in_transit_tls_and_mtls.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_jwt_asymmetric_security.py">
-      <Link>tests\security\test_jwt_asymmetric_security.py</Link>
+      <Link>Security\test_jwt_asymmetric_security.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_pki_lifecycle.py">
-      <Link>tests\security\test_pki_lifecycle.py</Link>
+      <Link>Security\test_pki_lifecycle.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_root_ca.py">
-      <Link>tests\security\test_root_ca.py</Link>
+      <Link>Security\test_root_ca.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_secops_audit_remediation.py">
-      <Link>tests\security\test_secops_audit_remediation.py</Link>
+      <Link>Security\test_secops_audit_remediation.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_secure_zero_memory.py">
-      <Link>tests\security\test_secure_zero_memory.py</Link>
+      <Link>Security\test_secure_zero_memory.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_token_rotation_and_ttl.py">
-      <Link>tests\security\test_token_rotation_and_ttl.py</Link>
+      <Link>Security\test_token_rotation_and_ttl.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_windows_certificate_renewal.py">
-      <Link>tests\security\test_windows_certificate_renewal.py</Link>
+      <Link>Security\test_windows_certificate_renewal.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_zero_trust_compliance_remediation.py">
-      <Link>tests\security\test_zero_trust_compliance_remediation.py</Link>
+      <Link>Security\test_zero_trust_compliance_remediation.py</Link>
     </Compile>
     <Compile Include="..\..\tests\security\test_zero_trust_infrastructure.py">
-      <Link>tests\security\test_zero_trust_infrastructure.py</Link>
+      <Link>Security\test_zero_trust_infrastructure.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_chroma_storage.py">
-      <Link>tests\smoke\smoke_chroma_storage.py</Link>
+      <Link>Smoke\smoke_chroma_storage.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_core.py">
-      <Link>tests\smoke\smoke_core.py</Link>
+      <Link>Smoke\smoke_core.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_correction.py">
-      <Link>tests\smoke\smoke_correction.py</Link>
+      <Link>Smoke\smoke_correction.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_document_services.py">
-      <Link>tests\smoke\smoke_document_services.py</Link>
+      <Link>Smoke\smoke_document_services.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_document_storage.py">
-      <Link>tests\smoke\smoke_document_storage.py</Link>
+      <Link>Smoke\smoke_document_storage.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_document_upload.py">
-      <Link>tests\smoke\smoke_document_upload.py</Link>
+      <Link>Smoke\smoke_document_upload.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_dynamic.py">
-      <Link>tests\smoke\smoke_dynamic.py</Link>
+      <Link>Smoke\smoke_dynamic.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_installed_processor.py">
-      <Link>tests\smoke\smoke_installed_processor.py</Link>
+      <Link>Smoke\smoke_installed_processor.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_ocr.py">
-      <Link>tests\smoke\smoke_ocr.py</Link>
+      <Link>Smoke\smoke_ocr.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_storage.py">
-      <Link>tests\smoke\smoke_storage.py</Link>
+      <Link>Smoke\smoke_storage.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_vertex_egress.py">
-      <Link>tests\smoke\smoke_vertex_egress.py</Link>
+      <Link>Smoke\smoke_vertex_egress.py</Link>
     </Compile>
     <Compile Include="..\..\tests\smoke\smoke_workstation.py">
-      <Link>tests\smoke\smoke_workstation.py</Link>
+      <Link>Smoke\smoke_workstation.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

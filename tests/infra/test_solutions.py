@@ -18,23 +18,61 @@ def test_nested_sources_have_one_owner_and_relative_links() -> None:
     assert len([name for name in outputs if name.endswith(".slnx")]) == 9
     project = ET.fromstring(outputs["solutions/python/Station.pyproj"])
     assert [item.get("Include") for item in project.findall(".//{*}Compile")] == [r"..\..\scripts\station\app.py"]
+    assert project.findtext(".//{*}Compile/{*}Link") == "app.py"
     assert project.find(".//{*}StartupFile") is None
 
     root = ET.fromstring(outputs["Financial-AI-Agent.slnx"])
     client = ET.fromstring(outputs["solutions/Admin.Client.slnx"])
-    assert [item.get("Path") for item in root.iter("Project")] == [
-        "solutions/python/Tools.pyproj",
+    assert sorted(item.get("Path") for item in root.iter("Project")) == [
+        "solutions/python/Repository Tools.pyproj",
         "solutions/python/Station.pyproj",
     ]
     assert [item.get("Path") for item in client.iter("Project")] == ["python/Station.pyproj"]
     assert [item.get("Path") for item in client.iter("File")] == ["../scripts/station/Reader.java"]
-    assert client.find("Project/Build").get("Project") == "false"
-    assert [item.get("Name") for item in client.iter("Folder")] == [
-        "/Resources/",
-        "/Resources/Station/",
-        "/Resources/Station/scripts/",
-        "/Resources/Station/scripts/station/",
-    ]
+    assert client.find("Folder/Project/Build").get("Project") == "false"
+    assert client.find("Folder[@Name='/Scripts/Station/']/File") is not None
+
+
+@pytest.mark.parametrize(("kind", "extension"), [("pyproj", "py"), ("items", "md")])
+def test_distinct_source_directories_cannot_merge(kind: str, extension: str) -> None:
+    """Отклоняет слияние папок даже при разных именах файлов и вложенных каталогов."""
+    group = Group("Tools", "scripts", "U", kind)
+    paths = {f"scripts/admin-api/first/a.{extension}", f"scripts/admin_api/second/b.{extension}"}
+    with pytest.raises(ValueError, match="Scripts/Admin API: scripts/admin-api и scripts/admin_api"):
+        generate(assign([group], paths))
+
+
+def test_pyproject_is_in_code_quality() -> None:
+    """Проверяет размещение настроек Ruff в решении."""
+    group = Group("Configuration", "pyproject.toml", "U", "items")
+    outputs = generate(assign([group], {"pyproject.toml"}))
+    root = ET.fromstring(outputs["Financial-AI-Agent.slnx"])
+    assert root.find("Folder[@Name='/Configuration/Code Quality/']/File[@Path='pyproject.toml']") is not None
+
+
+def test_skill_folder_preserves_acronyms() -> None:
+    """Проверяет отображение сокращений в имени навыка."""
+    group = Group("Automation", ".agents", "U", "items")
+    outputs = generate(assign([group], {".agents/skills/pki-and-tls/SKILL.md"}))
+    root = ET.fromstring(outputs["Financial-AI-Agent.slnx"])
+    assert root.find("Folder[@Name='/Automation/AI Agents/Skills/PKI and TLS/']/File") is not None
+
+
+def test_profile_preserves_source_hierarchy_and_acronyms() -> None:
+    """Сверяет виртуальные пути проекта, ресурсов и исходников в обоих решениях."""
+    group = Group("Documents", "src/admin/document_processing", "C", "pyproj")
+    module = f"{group.source}/rag/api/reader.py"
+    outputs = generate(assign([group], {module, f"{group.source}/Dockerfile"}))
+    project = ET.fromstring(outputs["solutions/python/Document Processing Pipeline.pyproj"])
+    assert project.findtext(".//{*}Name") == "Document Processing Pipeline"
+    assert project.findtext(".//{*}ProjectGuid") == "{BBE147EE-F582-58DD-87A8-8CA265B55F5D}"
+    assert project.findtext(".//{*}Compile/{*}Link") == r"RAG\API\reader.py"
+    assert project.find(".//{*}Compile").get("Include") == "..\\..\\" + module.replace("/", "\\")
+    for path in ("Financial-AI-Agent.slnx", "solutions/Admin.Client.slnx"):
+        solution = ET.fromstring(outputs[path])
+        assert solution.find("Folder[@Name='/Source Code/Admin/Document Processing/']/File") is not None
+        assert solution.find("Folder/Project") is not None
+        assert solution.find("Project") is None
 
 
 @pytest.mark.parametrize(

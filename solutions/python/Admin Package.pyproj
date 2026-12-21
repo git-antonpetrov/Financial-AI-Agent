@@ -2,8 +2,8 @@
   <PropertyGroup>
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
-    <ProjectGuid>{D0E92B34-8AE7-5DF9-9F13-DB9880F6A958}</ProjectGuid>
-    <Name>Rag.Vectors</Name>
+    <ProjectGuid>{8AB40652-493F-5B55-9FAC-4BB9CCD78CF9}</ProjectGuid>
+    <Name>Admin Package</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -19,14 +19,8 @@
     <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\..\src\admin\servers\rag\workers\vectors\__init__.py">
-      <Link>src\admin\servers\rag\workers\vectors\__init__.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\workers\vectors\reindex.py">
-      <Link>src\admin\servers\rag\workers\vectors\reindex.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\workers\vectors\worker.py">
-      <Link>src\admin\servers\rag\workers\vectors\worker.py</Link>
+    <Compile Include="..\..\src\admin\__init__.py">
+      <Link>__init__.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

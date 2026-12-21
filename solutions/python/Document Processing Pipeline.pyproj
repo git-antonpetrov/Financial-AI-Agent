@@ -3,7 +3,7 @@
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
     <ProjectGuid>{BBE147EE-F582-58DD-87A8-8CA265B55F5D}</ProjectGuid>
-    <Name>Documents</Name>
+    <Name>Document Processing Pipeline</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -20,139 +20,139 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\admin\document_processing\__init__.py">
-      <Link>src\admin\document_processing\__init__.py</Link>
+      <Link>__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\artifacts\__init__.py">
-      <Link>src\admin\document_processing\artifacts\__init__.py</Link>
+      <Link>Artifacts\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\artifacts\jsonl.py">
-      <Link>src\admin\document_processing\artifacts\jsonl.py</Link>
+      <Link>Artifacts\jsonl.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\artifacts\presentation.py">
-      <Link>src\admin\document_processing\artifacts\presentation.py</Link>
+      <Link>Artifacts\presentation.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\artifacts\reading_order.py">
-      <Link>src\admin\document_processing\artifacts\reading_order.py</Link>
+      <Link>Artifacts\reading_order.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\artifacts\validation.py">
-      <Link>src\admin\document_processing\artifacts\validation.py</Link>
+      <Link>Artifacts\validation.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\contracts\__init__.py">
-      <Link>src\admin\document_processing\contracts\__init__.py</Link>
+      <Link>Contracts\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\contracts\document.py">
-      <Link>src\admin\document_processing\contracts\document.py</Link>
+      <Link>Contracts\document.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\contracts\layout.py">
-      <Link>src\admin\document_processing\contracts\layout.py</Link>
+      <Link>Contracts\layout.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\contracts\primitives.py">
-      <Link>src\admin\document_processing\contracts\primitives.py</Link>
+      <Link>Contracts\primitives.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\contracts\stages.py">
-      <Link>src\admin\document_processing\contracts\stages.py</Link>
+      <Link>Contracts\stages.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\contracts\upload.py">
-      <Link>src\admin\document_processing\contracts\upload.py</Link>
+      <Link>Contracts\upload.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\correction\__init__.py">
-      <Link>src\admin\document_processing\correction\__init__.py</Link>
+      <Link>Correction\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\correction\engines.py">
-      <Link>src\admin\document_processing\correction\engines.py</Link>
+      <Link>Correction\engines.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\correction\guard.py">
-      <Link>src\admin\document_processing\correction\guard.py</Link>
+      <Link>Correction\guard.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\correction\models.py">
-      <Link>src\admin\document_processing\correction\models.py</Link>
+      <Link>Correction\models.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\correction\proposals.py">
-      <Link>src\admin\document_processing\correction\proposals.py</Link>
+      <Link>Correction\proposals.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\correction\runner.py">
-      <Link>src\admin\document_processing\correction\runner.py</Link>
+      <Link>Correction\runner.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\__init__.py">
-      <Link>src\admin\document_processing\extractors\__init__.py</Link>
+      <Link>Extractors\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\office.py">
-      <Link>src\admin\document_processing\extractors\office.py</Link>
+      <Link>Extractors\office.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\office_text.py">
-      <Link>src\admin\document_processing\extractors\office_text.py</Link>
+      <Link>Extractors\office_text.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\pdf\__init__.py">
-      <Link>src\admin\document_processing\extractors\pdf\__init__.py</Link>
+      <Link>Extractors\PDF\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\pdf\analysis.py">
-      <Link>src\admin\document_processing\extractors\pdf\analysis.py</Link>
+      <Link>Extractors\PDF\analysis.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\pdf\inventory.py">
-      <Link>src\admin\document_processing\extractors\pdf\inventory.py</Link>
+      <Link>Extractors\PDF\inventory.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\pdf\layer.py">
-      <Link>src\admin\document_processing\extractors\pdf\layer.py</Link>
+      <Link>Extractors\PDF\layer.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\pdf\tables.py">
-      <Link>src\admin\document_processing\extractors\pdf\tables.py</Link>
+      <Link>Extractors\PDF\tables.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\pdf\vision.py">
-      <Link>src\admin\document_processing\extractors\pdf\vision.py</Link>
+      <Link>Extractors\PDF\vision.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\poi.py">
-      <Link>src\admin\document_processing\extractors\poi.py</Link>
+      <Link>Extractors\poi.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\text.py">
-      <Link>src\admin\document_processing\extractors\text.py</Link>
+      <Link>Extractors\text.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\visual.py">
-      <Link>src\admin\document_processing\extractors\visual.py</Link>
+      <Link>Extractors\visual.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\ocr\__init__.py">
-      <Link>src\admin\document_processing\ocr\__init__.py</Link>
+      <Link>OCR\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\ocr\grid.py">
-      <Link>src\admin\document_processing\ocr\grid.py</Link>
+      <Link>OCR\grid.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\ocr\lines.py">
-      <Link>src\admin\document_processing\ocr\lines.py</Link>
+      <Link>OCR\lines.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\ocr\models.py">
-      <Link>src\admin\document_processing\ocr\models.py</Link>
+      <Link>OCR\models.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\ocr\paddle_cpu.py">
-      <Link>src\admin\document_processing\ocr\paddle_cpu.py</Link>
+      <Link>OCR\paddle_cpu.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\ocr\pipeline.py">
-      <Link>src\admin\document_processing\ocr\pipeline.py</Link>
+      <Link>OCR\pipeline.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\ocr\preparation.py">
-      <Link>src\admin\document_processing\ocr\preparation.py</Link>
+      <Link>OCR\preparation.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\packages\__init__.py">
-      <Link>src\admin\document_processing\packages\__init__.py</Link>
+      <Link>Packages\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\packages\hub_download.py">
-      <Link>src\admin\document_processing\packages\hub_download.py</Link>
+      <Link>Packages\hub_download.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\packages\manager.py">
-      <Link>src\admin\document_processing\packages\manager.py</Link>
+      <Link>Packages\manager.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\pipeline\__init__.py">
-      <Link>src\admin\document_processing\pipeline\__init__.py</Link>
+      <Link>Pipeline\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\pipeline\formats.py">
-      <Link>src\admin\document_processing\pipeline\formats.py</Link>
+      <Link>Pipeline\formats.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\pipeline\offline.py">
-      <Link>src\admin\document_processing\pipeline\offline.py</Link>
+      <Link>Pipeline\offline.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\pipeline\progress.py">
-      <Link>src\admin\document_processing\pipeline\progress.py</Link>
+      <Link>Pipeline\progress.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\pipeline\runner.py">
-      <Link>src\admin\document_processing\pipeline\runner.py</Link>
+      <Link>Pipeline\runner.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

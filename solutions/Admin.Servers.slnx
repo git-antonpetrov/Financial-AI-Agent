@@ -1,73 +1,32 @@
 <Solution>
-  <Project Path="python/Admin.Api.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Admin.Shared.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Rag.Api.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Rag.Documents.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Rag.Vectors.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Documents.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Common.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Project Path="python/Admin.Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
-    <Build Project="false" />
-  </Project>
-  <Folder Name="/Configuration/">
-    <File Path="../.dockerignore" />
-    <File Path="../.env.example" />
+  <Folder Name="/Configuration/" />
+  <Folder Name="/Configuration/Code Quality/">
     <File Path="../.flake8" />
-    <File Path="../.gitattributes" />
-    <File Path="../.gitignore" />
     <File Path="../pyproject.toml" />
     <File Path="../pyrightconfig.json" />
-    <File Path="../pytest.ini" />
+  </Folder>
+  <Folder Name="/Configuration/Containers/">
+    <File Path="../docker-compose.yml" />
+    <File Path="../.dockerignore" />
+  </Folder>
+  <Folder Name="/Configuration/Development/">
+    <File Path="../.env.example" />
     <File Path="../requirements.txt" />
   </Folder>
-  <Folder Name="/Configuration/solutions/">
+  <Folder Name="/Configuration/Development/Visual Studio/">
     <File Path="../solutions/coverage.csv" />
   </Folder>
-  <Folder Name="/Containers/">
-    <File Path="../docker-compose.yml" />
+  <Folder Name="/Configuration/Git/">
+    <File Path="../.gitattributes" />
+    <File Path="../.gitignore" />
   </Folder>
-  <Folder Name="/Containers/src/" />
-  <Folder Name="/Containers/src/admin/" />
-  <Folder Name="/Containers/src/admin/servers/" />
-  <Folder Name="/Containers/src/admin/servers/app/">
-    <File Path="../src/admin/servers/app/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/admin/servers/rag/" />
-  <Folder Name="/Containers/src/admin/servers/rag/api/">
-    <File Path="../src/admin/servers/rag/api/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/admin/servers/rag/workers/" />
-  <Folder Name="/Containers/src/admin/servers/rag/workers/documents/">
-    <File Path="../src/admin/servers/rag/workers/documents/Dockerfile" />
-  </Folder>
-  <Folder Name="/Containers/src/admin/servers/rag/workers/vectors/">
-    <File Path="../src/admin/servers/rag/workers/vectors/Dockerfile" />
+  <Folder Name="/Configuration/Testing/">
+    <File Path="../pytest.ini" />
   </Folder>
   <Folder Name="/Documentation/">
-    <File Path="../LICENSE" />
-    <File Path="../README.md" />
-  </Folder>
-  <Folder Name="/Documentation/docs/">
     <File Path="../docs/README.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/architecture/">
+  <Folder Name="/Documentation/Architecture/">
     <File Path="../docs/architecture/admin-api.md" />
     <File Path="../docs/architecture/connectors.md" />
     <File Path="../docs/architecture/gramine.md" />
@@ -77,26 +36,26 @@
     <File Path="../docs/architecture/storage.md" />
     <File Path="../docs/architecture/tools.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/deploy/">
+  <Folder Name="/Documentation/Deployment/">
     <File Path="../docs/deploy/env.md" />
     <File Path="../docs/deploy/local.md" />
     <File Path="../docs/deploy/monitoring.md" />
     <File Path="../docs/deploy/vps.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/">
+  <Folder Name="/Documentation/Development/">
     <File Path="../docs/development/agents.md" />
     <File Path="../docs/development/visual-studio.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/">
+  <Folder Name="/Documentation/Development/Client Baseline/">
     <File Path="../docs/development/client-baseline/README.md" />
     <File Path="../docs/development/client-baseline/api.md" />
     <File Path="../docs/development/client-baseline/files.txt" />
     <File Path="../docs/development/client-baseline/lifecycle.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/">
     <File Path="../docs/development/client-baseline/screens/README.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/en/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/EN/">
     <File Path="../docs/development/client-baseline/screens/en/audit.png" />
     <File Path="../docs/development/client-baseline/screens/en/catalog.png" />
     <File Path="../docs/development/client-baseline/screens/en/checks.png" />
@@ -121,7 +80,7 @@
     <File Path="../docs/development/client-baseline/screens/en/settings.png" />
     <File Path="../docs/development/client-baseline/screens/en/small.png" />
   </Folder>
-  <Folder Name="/Documentation/docs/development/client-baseline/screens/ru/">
+  <Folder Name="/Documentation/Development/Client Baseline/Screens/RU/">
     <File Path="../docs/development/client-baseline/screens/ru/audit.png" />
     <File Path="../docs/development/client-baseline/screens/ru/catalog.png" />
     <File Path="../docs/development/client-baseline/screens/ru/checks.png" />
@@ -147,64 +106,82 @@
     <File Path="../docs/development/client-baseline/screens/ru/setup.png" />
     <File Path="../docs/development/client-baseline/screens/ru/small.png" />
   </Folder>
-  <Folder Name="/Documentation/docs/rag/">
+  <Folder Name="/Documentation/RAG/">
     <File Path="../docs/rag/document-processing.md" />
     <File Path="../docs/rag/rag.md" />
   </Folder>
-  <Folder Name="/Documentation/docs/security/">
+  <Folder Name="/Documentation/Repository/">
+    <File Path="../README.md" />
+    <File Path="../LICENSE" />
+  </Folder>
+  <Folder Name="/Documentation/Security/">
     <File Path="../docs/security/docker-links.json" />
     <File Path="../docs/security/network.md" />
     <File Path="../docs/security/pki.md" />
     <File Path="../docs/security/privacy.md" />
   </Folder>
-  <Folder Name="/Resources/" />
-  <Folder Name="/Resources/Admin.Api/" />
-  <Folder Name="/Resources/Admin.Api/src/" />
-  <Folder Name="/Resources/Admin.Api/src/admin/" />
-  <Folder Name="/Resources/Admin.Api/src/admin/servers/" />
-  <Folder Name="/Resources/Admin.Api/src/admin/servers/app/">
-    <File Path="../src/admin/servers/app/requirements.txt" />
+  <Folder Name="/Source Code/" />
+  <Folder Name="/Source Code/Admin/">
+    <Project Path="python/Admin Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
   </Folder>
-  <Folder Name="/Resources/Documents/" />
-  <Folder Name="/Resources/Documents/src/" />
-  <Folder Name="/Resources/Documents/src/admin/" />
-  <Folder Name="/Resources/Documents/src/admin/document_processing/">
+  <Folder Name="/Source Code/Admin/Document Processing/">
+    <Project Path="python/Document Processing Pipeline.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
     <File Path="../src/admin/document_processing/requirements.txt" />
   </Folder>
-  <Folder Name="/Resources/Documents/src/admin/document_processing/correction/">
+  <Folder Name="/Source Code/Admin/Document Processing/Correction/">
     <File Path="../src/admin/document_processing/correction/requirements.txt" />
   </Folder>
-  <Folder Name="/Resources/Documents/src/admin/document_processing/ocr/">
+  <Folder Name="/Source Code/Admin/Document Processing/OCR/">
     <File Path="../src/admin/document_processing/ocr/requirements.txt" />
   </Folder>
-  <Folder Name="/Resources/Rag.Api/" />
-  <Folder Name="/Resources/Rag.Api/src/" />
-  <Folder Name="/Resources/Rag.Api/src/admin/" />
-  <Folder Name="/Resources/Rag.Api/src/admin/servers/" />
-  <Folder Name="/Resources/Rag.Api/src/admin/servers/rag/" />
-  <Folder Name="/Resources/Rag.Api/src/admin/servers/rag/api/">
+  <Folder Name="/Source Code/Admin/Servers/">
+    <Project Path="python/Shared Server Modules.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/Application/">
+    <Project Path="python/Admin API.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="../src/admin/servers/app/Dockerfile" />
+    <File Path="../src/admin/servers/app/requirements.txt" />
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/" />
+  <Folder Name="/Source Code/Admin/Servers/RAG/API/">
+    <Project Path="python/RAG API.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="../src/admin/servers/rag/api/Dockerfile" />
     <File Path="../src/admin/servers/rag/api/requirements.txt" />
   </Folder>
-  <Folder Name="/Resources/Rag.Documents/" />
-  <Folder Name="/Resources/Rag.Documents/src/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/servers/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/servers/rag/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/servers/rag/workers/" />
-  <Folder Name="/Resources/Rag.Documents/src/admin/servers/rag/workers/documents/">
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/" />
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Documents/">
+    <Project Path="python/Document Worker.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="../src/admin/servers/rag/workers/documents/Dockerfile" />
     <File Path="../src/admin/servers/rag/workers/documents/requirements.txt" />
   </Folder>
-  <Folder Name="/Resources/Rag.Vectors/" />
-  <Folder Name="/Resources/Rag.Vectors/src/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/servers/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/servers/rag/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/servers/rag/workers/" />
-  <Folder Name="/Resources/Rag.Vectors/src/admin/servers/rag/workers/vectors/">
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Vectors/">
+    <Project Path="python/Vector Worker.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+    <File Path="../src/admin/servers/rag/workers/vectors/Dockerfile" />
     <File Path="../src/admin/servers/rag/workers/vectors/requirements.txt" />
   </Folder>
-  <Folder Name="/Resources/Tests/" />
-  <Folder Name="/Resources/Tests/tests/">
+  <Folder Name="/Source Code/Common/">
+    <Project Path="python/Shared Libraries.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="python/Python Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+      <Build Project="false" />
+    </Project>
     <File Path="../tests/README.md" />
   </Folder>
 </Solution>

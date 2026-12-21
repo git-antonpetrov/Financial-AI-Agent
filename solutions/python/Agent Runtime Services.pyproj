@@ -3,7 +3,7 @@
     <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
     <SchemaVersion>2.0</SchemaVersion>
     <ProjectGuid>{3D4B2957-C37C-53C8-A3BE-ACCAE66EAB31}</ProjectGuid>
-    <Name>Runtime</Name>
+    <Name>Agent Runtime Services</Name>
     <ProjectHome>.</ProjectHome>
     <WorkingDirectory>..\..</WorkingDirectory>
     <SearchPath>..\..</SearchPath>
@@ -20,214 +20,214 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\agent_runtime\__init__.py">
-      <Link>src\agent_runtime\__init__.py</Link>
+      <Link>__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\__main__.py">
-      <Link>src\agent_runtime\__main__.py</Link>
+      <Link>__main__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\__init__.py">
-      <Link>src\agent_runtime\agents\__init__.py</Link>
+      <Link>Agents\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\analytics\__init__.py">
-      <Link>src\agent_runtime\agents\analytics\__init__.py</Link>
+      <Link>Agents\Analytics\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\analytics\engine.py">
-      <Link>src\agent_runtime\agents\analytics\engine.py</Link>
+      <Link>Agents\Analytics\engine.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\analytics\graph.py">
-      <Link>src\agent_runtime\agents\analytics\graph.py</Link>
+      <Link>Agents\Analytics\graph.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\analytics\instructions.py">
-      <Link>src\agent_runtime\agents\analytics\instructions.py</Link>
+      <Link>Agents\Analytics\instructions.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\analytics\models.py">
-      <Link>src\agent_runtime\agents\analytics\models.py</Link>
+      <Link>Agents\Analytics\models.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\analytics\store.py">
-      <Link>src\agent_runtime\agents\analytics\store.py</Link>
+      <Link>Agents\Analytics\store.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\digital_ruble\__init__.py">
-      <Link>src\agent_runtime\agents\digital_ruble\__init__.py</Link>
+      <Link>Agents\Digital Ruble\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\digital_ruble\author.py">
-      <Link>src\agent_runtime\agents\digital_ruble\author.py</Link>
+      <Link>Agents\Digital Ruble\author.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\digital_ruble\catalog.py">
-      <Link>src\agent_runtime\agents\digital_ruble\catalog.py</Link>
+      <Link>Agents\Digital Ruble\catalog.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\digital_ruble\compiler.py">
-      <Link>src\agent_runtime\agents\digital_ruble\compiler.py</Link>
+      <Link>Agents\Digital Ruble\compiler.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\digital_ruble\dates.py">
-      <Link>src\agent_runtime\agents\digital_ruble\dates.py</Link>
+      <Link>Agents\Digital Ruble\dates.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\digital_ruble\models.py">
-      <Link>src\agent_runtime\agents\digital_ruble\models.py</Link>
+      <Link>Agents\Digital Ruble\models.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\digital_ruble\smart_contracts\__init__.py">
-      <Link>src\agent_runtime\agents\digital_ruble\smart_contracts\__init__.py</Link>
+      <Link>Agents\Digital Ruble\Smart Contracts\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\digital_ruble\smart_contracts\context.py">
-      <Link>src\agent_runtime\agents\digital_ruble\smart_contracts\context.py</Link>
+      <Link>Agents\Digital Ruble\Smart Contracts\context.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\digital_ruble\smart_contracts\sandbox.py">
-      <Link>src\agent_runtime\agents\digital_ruble\smart_contracts\sandbox.py</Link>
+      <Link>Agents\Digital Ruble\Smart Contracts\sandbox.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\knowledge\__init__.py">
-      <Link>src\agent_runtime\agents\knowledge\__init__.py</Link>
+      <Link>Agents\Knowledge\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\knowledge\evidence.py">
-      <Link>src\agent_runtime\agents\knowledge\evidence.py</Link>
+      <Link>Agents\Knowledge\evidence.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\knowledge\graph.py">
-      <Link>src\agent_runtime\agents\knowledge\graph.py</Link>
+      <Link>Agents\Knowledge\graph.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\knowledge\instructions.py">
-      <Link>src\agent_runtime\agents\knowledge\instructions.py</Link>
+      <Link>Agents\Knowledge\instructions.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\knowledge\models.py">
-      <Link>src\agent_runtime\agents\knowledge\models.py</Link>
+      <Link>Agents\Knowledge\models.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\knowledge\rag\__init__.py">
-      <Link>src\agent_runtime\agents\knowledge\rag\__init__.py</Link>
+      <Link>Agents\Knowledge\RAG\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\knowledge\rag\excerpts.py">
-      <Link>src\agent_runtime\agents\knowledge\rag\excerpts.py</Link>
+      <Link>Agents\Knowledge\RAG\excerpts.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\knowledge\rag\reporting.py">
-      <Link>src\agent_runtime\agents\knowledge\rag\reporting.py</Link>
+      <Link>Agents\Knowledge\RAG\reporting.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\knowledge\routing.py">
-      <Link>src\agent_runtime\agents\knowledge\routing.py</Link>
+      <Link>Agents\Knowledge\routing.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\supervisor\__init__.py">
-      <Link>src\agent_runtime\agents\supervisor\__init__.py</Link>
+      <Link>Agents\Supervisor\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\supervisor\execution.py">
-      <Link>src\agent_runtime\agents\supervisor\execution.py</Link>
+      <Link>Agents\Supervisor\execution.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\supervisor\graph.py">
-      <Link>src\agent_runtime\agents\supervisor\graph.py</Link>
+      <Link>Agents\Supervisor\graph.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\agents\supervisor\instructions.py">
-      <Link>src\agent_runtime\agents\supervisor\instructions.py</Link>
+      <Link>Agents\Supervisor\instructions.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\api\__init__.py">
-      <Link>src\agent_runtime\api\__init__.py</Link>
+      <Link>API\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\api\auth.py">
-      <Link>src\agent_runtime\api\auth.py</Link>
+      <Link>API\auth.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\api\healthcheck.py">
-      <Link>src\agent_runtime\api\healthcheck.py</Link>
+      <Link>API\healthcheck.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\api\server.py">
-      <Link>src\agent_runtime\api\server.py</Link>
+      <Link>API\server.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\enclave\bridge.py">
-      <Link>src\agent_runtime\enclave\bridge.py</Link>
+      <Link>Enclave\bridge.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\enclave\build_manifest.py">
-      <Link>src\agent_runtime\enclave\build_manifest.py</Link>
+      <Link>Enclave\build_manifest.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\jobs\__init__.py">
-      <Link>src\agent_runtime\jobs\__init__.py</Link>
+      <Link>Jobs\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\jobs\queue.py">
-      <Link>src\agent_runtime\jobs\queue.py</Link>
+      <Link>Jobs\queue.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\jobs\worker.py">
-      <Link>src\agent_runtime\jobs\worker.py</Link>
+      <Link>Jobs\worker.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\llm\__init__.py">
-      <Link>src\agent_runtime\llm\__init__.py</Link>
+      <Link>LLM\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\llm\vertex.py">
-      <Link>src\agent_runtime\llm\vertex.py</Link>
+      <Link>LLM\vertex.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\__init__.py">
-      <Link>src\agent_runtime\privacy\__init__.py</Link>
+      <Link>Privacy\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\classifier.py">
-      <Link>src\agent_runtime\privacy\classifier.py</Link>
+      <Link>Privacy\classifier.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\context.py">
-      <Link>src\agent_runtime\privacy\context.py</Link>
+      <Link>Privacy\context.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\depersonalizer.py">
-      <Link>src\agent_runtime\privacy\depersonalizer.py</Link>
+      <Link>Privacy\depersonalizer.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\detector.py">
-      <Link>src\agent_runtime\privacy\detector.py</Link>
+      <Link>Privacy\detector.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\egress.py">
-      <Link>src\agent_runtime\privacy\egress.py</Link>
+      <Link>Privacy\egress.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\engine.py">
-      <Link>src\agent_runtime\privacy\engine.py</Link>
+      <Link>Privacy\engine.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\errors.py">
-      <Link>src\agent_runtime\privacy\errors.py</Link>
+      <Link>Privacy\errors.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\identifiers.py">
-      <Link>src\agent_runtime\privacy\identifiers.py</Link>
+      <Link>Privacy\identifiers.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\lexicons.py">
-      <Link>src\agent_runtime\privacy\lexicons.py</Link>
+      <Link>Privacy\lexicons.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\models.py">
-      <Link>src\agent_runtime\privacy\models.py</Link>
+      <Link>Privacy\models.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\normalizer.py">
-      <Link>src\agent_runtime\privacy\normalizer.py</Link>
+      <Link>Privacy\normalizer.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\personalizer.py">
-      <Link>src\agent_runtime\privacy\personalizer.py</Link>
+      <Link>Privacy\personalizer.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\policies.py">
-      <Link>src\agent_runtime\privacy\policies.py</Link>
+      <Link>Privacy\policies.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\privacy\store.py">
-      <Link>src\agent_runtime\privacy\store.py</Link>
+      <Link>Privacy\store.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\shared\__init__.py">
-      <Link>src\agent_runtime\shared\__init__.py</Link>
+      <Link>Shared\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\shared\http_pki.py">
-      <Link>src\agent_runtime\shared\http_pki.py</Link>
+      <Link>Shared\http_pki.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\shared\models.py">
-      <Link>src\agent_runtime\shared\models.py</Link>
+      <Link>Shared\models.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\shared\transport.py">
-      <Link>src\agent_runtime\shared\transport.py</Link>
+      <Link>Shared\transport.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\storage\__init__.py">
-      <Link>src\agent_runtime\storage\__init__.py</Link>
+      <Link>Storage\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\storage\checkpointer.py">
-      <Link>src\agent_runtime\storage\checkpointer.py</Link>
+      <Link>Storage\checkpointer.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\storage\postgres.py">
-      <Link>src\agent_runtime\storage\postgres.py</Link>
+      <Link>Storage\postgres.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\storage\thread_lock.py">
-      <Link>src\agent_runtime\storage\thread_lock.py</Link>
+      <Link>Storage\thread_lock.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\storage\thread_owners.py">
-      <Link>src\agent_runtime\storage\thread_owners.py</Link>
+      <Link>Storage\thread_owners.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\tools\__init__.py">
-      <Link>src\agent_runtime\tools\__init__.py</Link>
+      <Link>Tools\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\tools\connectors\__init__.py">
-      <Link>src\agent_runtime\tools\connectors\__init__.py</Link>
+      <Link>Tools\Connectors\__init__.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\tools\connectors\gateway.py">
-      <Link>src\agent_runtime\tools\connectors\gateway.py</Link>
+      <Link>Tools\Connectors\gateway.py</Link>
     </Compile>
     <Compile Include="..\..\src\agent_runtime\tools\connectors\runtime.py">
-      <Link>src\agent_runtime\tools\connectors\runtime.py</Link>
+      <Link>Tools\Connectors\runtime.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

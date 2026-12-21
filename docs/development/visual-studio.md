@@ -2,12 +2,47 @@
 
 Открой [Financial-AI-Agent.slnx](../../Financial-AI-Agent.slnx) для всего репозитория или выбери один из [профилей](../../solutions/). В таблице C означает Admin.Client, S — Admin.Servers, D — DocumentProcessing, R — AgentRuntime, K — Connectors, P — Platform, U — Tools, T — Tests. Все строки входят в общее решение. Для файлов внутри нескольких каталогов действует самое точное совпадение пути из [реестра](../../solutions/coverage.csv). Например, файлы Java и сборка Office относятся к Workstation, хотя их путь начинается с scripts.
 
+## Навигация в Solution Explorer
+
+В представлении **Solution** раздел Source Code повторяет дерево `src`, Documentation соответствует `docs`, а Scripts и Tests сохраняют иерархию своих каталогов. В **File System** видны физические пути на диске.
+
+В общем решении и в [Admin.Client](../../solutions/Admin.Client.slnx) открой **Source Code → Admin → Client**. Дальше выбери нужную ветку.
+
+- **Frontend → WPF → FinancialAdmin** открывает проект оболочки из `src/admin/client/frontend/wpf`.
+- **Backend → Local Backend → API → auth.py** ведёт к `src/admin/client/backend/api/auth.py`. Внутри проекта Python путь начинается с каталога модуля. Элемент `Link` в проекте задаёт отображаемый путь, а `Include` указывает на исходный файл.
+- **Scripts → Windows → Installer → installer.nsi** ведёт к сценарию установщика в `src/admin/client/scripts/windows/installer`.
+
+Виртуальные папки используют английские названия с пробелами и сохраняют аббревиатуры. В общем решении Automation объединяет средства автоматизации, Configuration собирает общие настройки. Корневые `README.md` и `LICENSE` находятся в Documentation → Repository, файл `docker-compose.yml` в Configuration → Containers, а `pyproject.toml` в Configuration → Code Quality. Имена файлов остаются исходными. Первый столбец таблицы охвата содержит ключи реестра. Правила обновления описывает [проектный навык](../../.agents/skills/visual-studio/SKILL.md).
+
+### Имена проектов Python
+
+Visual Studio показывает имя файла без расширения `.pyproj`. [Генератор](../../scripts/check_solutions.py) использует ключ реестра для вычисления `ProjectGuid`. При переименовании проекта сохраняй ключ и обновляй отображаемое имя в генераторе.
+
+| Проект в Solution Explorer | Ключ реестра |
+| --- | --- |
+| Admin API | `Admin.Api` |
+| Admin Package | `Admin.Package` |
+| Agent Runtime Services | `Runtime` |
+| Certificate Services | `Pki` |
+| Document Processing Pipeline | `Documents` |
+| Document Worker | `Rag.Documents` |
+| Local Backend | `Admin.Backend` |
+| Python Tests | `Tests` |
+| RAG API | `Rag.Api` |
+| Repository Tools | `Tools` |
+| Service Connectors | `Connectors` |
+| Shared Libraries | `Common` |
+| Shared Server Modules | `Admin.Shared` |
+| Solution Generator | `Solutions` |
+| Vector Worker | `Rag.Vectors` |
+| Workstation Tools | `Workstation` |
+
 ## Средства разработки
 
 - Для всех девяти решений нужны поддержка SLNX и средства разработки Python. Для общего решения, C и T нужны также классические приложения .NET, SDK с поддержкой .NET 10 и Windows Desktop Runtime 10. Конфигурация для сверки — Visual Studio Enterprise 2026 18.13.12514.329, Python Tools, .NET SDK 11.0.101 и Windows Desktop Runtime 10.0.16. Это конкретный набор компонентов, нижняя граница версий не измерялась.
 - FinancialAdmin и FinancialAdmin.Tests — проекты C# у исходников. В обычной сборке участвуют проекты .NET, которые присутствуют в выбранном решении. Для отладки тестов выбери FinancialAdmin.Tests стартовым проектом и поставь точку останова в Program.Main. Для окна с настоящим IPC нужен собранный комплект, запуск отдельной оболочки из bin не подготавливает Python.
-- Python-файлы связаны с проектами из [solutions/python](../../solutions/python/). Для запусков и отладки выбери локальный интерпретатор соответствующего проекта. Для импорта src.* рабочий каталог и путь поиска должны указывать на корень репозитория. Используй отдельные окружения с requirements.txt соответствующего сервиса. Для pytest нужны корневые зависимости, pytest и [тестовые службы](../../tests/README.md). Профиль T подключает исходники, единый проект Tests доступен также в других профилях. Открытие Tests не означает запуск всех групп.
-- Для модулей с относительными импортами используй команду python -m из терминала, для отладки отдельного процесса — подключение отладчика Python. Файлы Dockerfile находятся в папках Containers по расположению сервиса. SQL, Java, XML, PowerShell, Bash, NSIS, спецификации, конфигурации и манифесты открываются для просмотра и правки в папках решения. Их исполнение, сборка и проверка выполняются внешними инструментами. Отладка этих форматов отдельными расширениями не входит в проверку.
+- Python-файлы связаны с проектами из [solutions/python](../../solutions/python/). Для запусков и отладки выбери локальный интерпретатор соответствующего проекта. Для импорта src.* рабочий каталог и путь поиска должны указывать на корень репозитория. Используй отдельные окружения с requirements.txt соответствующего сервиса. Для pytest нужны корневые зависимости, pytest и [тестовые службы](../../tests/README.md). Профиль T подключает исходники, проект Python Tests доступен во всех профилях. При открытии проекта тесты не запускаются.
+- Для модулей с относительными импортами используй команду python -m из терминала, для отладки отдельного процесса — подключение отладчика Python. Ищи Dockerfile в разделе соответствующего сервиса. SQL, Java, XML, PowerShell, Bash, NSIS, спецификации, конфигурации и манифесты открываются для просмотра и правки в папках решения. Их исполнение, сборка и проверка выполняются внешними инструментами. Отладка этих форматов отдельными расширениями не входит в проверку.
 
 ## Проверка среды
 
