@@ -1,0 +1,50 @@
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <SchemaVersion>2.0</SchemaVersion>
+    <ProjectGuid>{05B4CDB3-0D80-5DA1-A167-EAB8DB684C55}</ProjectGuid>
+    <Name>Pki</Name>
+    <ProjectHome>.</ProjectHome>
+    <WorkingDirectory>..\..</WorkingDirectory>
+    <SearchPath>..\..</SearchPath>
+    <OutputPath>.</OutputPath>
+    <LaunchProvider>Standard Python launcher</LaunchProvider>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\pki\__init__.py">
+      <Link>src\pki\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\pki\bootstrap_pki.py">
+      <Link>src\pki\bootstrap_pki.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\pki\core\__init__.py">
+      <Link>src\pki\core\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\pki\core\ca_engine.py">
+      <Link>src\pki\core\ca_engine.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\pki\core\cert_issuer.py">
+      <Link>src\pki\core\cert_issuer.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\pki\core\passphrase_vault.py">
+      <Link>src\pki\core\passphrase_vault.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\pki\issue_admin_device.py">
+      <Link>src\pki\issue_admin_device.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\pki\renew_admin_device.py">
+      <Link>src\pki\renew_admin_device.py</Link>
+    </Compile>
+  </ItemGroup>
+  <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
+  <Target Name="BeforeBuild" />
+  <Target Name="AfterBuild" />
+</Project>

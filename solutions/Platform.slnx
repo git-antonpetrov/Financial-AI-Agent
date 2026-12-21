@@ -1,0 +1,219 @@
+<Solution>
+  <Project Path="python/Common.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Project Path="python/Pki.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Project Path="python/Tools.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Project Path="python/Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Folder Name="/Automation/" />
+  <Folder Name="/Automation/.github/">
+    <File Path="../.github/dependabot.yml" />
+  </Folder>
+  <Folder Name="/Automation/.github/workflows/">
+    <File Path="../.github/workflows/cd.yml" />
+    <File Path="../.github/workflows/ci.yml" />
+  </Folder>
+  <Folder Name="/Configuration/">
+    <File Path="../.dockerignore" />
+    <File Path="../.env.example" />
+    <File Path="../.flake8" />
+    <File Path="../.gitattributes" />
+    <File Path="../.gitignore" />
+    <File Path="../pyproject.toml" />
+    <File Path="../pyrightconfig.json" />
+    <File Path="../pytest.ini" />
+    <File Path="../requirements.txt" />
+  </Folder>
+  <Folder Name="/Configuration/solutions/">
+    <File Path="../solutions/coverage.csv" />
+  </Folder>
+  <Folder Name="/Containers/">
+    <File Path="../docker-compose.yml" />
+  </Folder>
+  <Folder Name="/Containers/src/" />
+  <Folder Name="/Containers/src/admin/" />
+  <Folder Name="/Containers/src/admin/servers/" />
+  <Folder Name="/Containers/src/admin/servers/app/">
+    <File Path="../src/admin/servers/app/Dockerfile" />
+  </Folder>
+  <Folder Name="/Containers/src/admin/servers/rag/" />
+  <Folder Name="/Containers/src/admin/servers/rag/api/">
+    <File Path="../src/admin/servers/rag/api/Dockerfile" />
+  </Folder>
+  <Folder Name="/Containers/src/admin/servers/rag/workers/" />
+  <Folder Name="/Containers/src/admin/servers/rag/workers/documents/">
+    <File Path="../src/admin/servers/rag/workers/documents/Dockerfile" />
+  </Folder>
+  <Folder Name="/Containers/src/admin/servers/rag/workers/vectors/">
+    <File Path="../src/admin/servers/rag/workers/vectors/Dockerfile" />
+  </Folder>
+  <Folder Name="/Containers/src/agent_runtime/">
+    <File Path="../src/agent_runtime/Dockerfile" />
+    <File Path="../src/agent_runtime/Dockerfile.dockerignore" />
+  </Folder>
+  <Folder Name="/Containers/src/connectors/">
+    <File Path="../src/connectors/Dockerfile" />
+    <File Path="../src/connectors/Dockerfile.dockerignore" />
+  </Folder>
+  <Folder Name="/Containers/src/pki/">
+    <File Path="../src/pki/Dockerfile" />
+  </Folder>
+  <Folder Name="/Documentation/">
+    <File Path="../LICENSE" />
+    <File Path="../README.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/">
+    <File Path="../docs/README.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/architecture/">
+    <File Path="../docs/architecture/admin-api.md" />
+    <File Path="../docs/architecture/connectors.md" />
+    <File Path="../docs/architecture/gramine.md" />
+    <File Path="../docs/architecture/runtime-api.md" />
+    <File Path="../docs/architecture/runtime.md" />
+    <File Path="../docs/architecture/src.md" />
+    <File Path="../docs/architecture/storage.md" />
+    <File Path="../docs/architecture/tools.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/deploy/">
+    <File Path="../docs/deploy/env.md" />
+    <File Path="../docs/deploy/local.md" />
+    <File Path="../docs/deploy/monitoring.md" />
+    <File Path="../docs/deploy/vps.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/">
+    <File Path="../docs/development/agents.md" />
+    <File Path="../docs/development/visual-studio.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/client-baseline/">
+    <File Path="../docs/development/client-baseline/README.md" />
+    <File Path="../docs/development/client-baseline/api.md" />
+    <File Path="../docs/development/client-baseline/files.txt" />
+    <File Path="../docs/development/client-baseline/lifecycle.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/client-baseline/screens/">
+    <File Path="../docs/development/client-baseline/screens/README.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/client-baseline/screens/en/">
+    <File Path="../docs/development/client-baseline/screens/en/audit.png" />
+    <File Path="../docs/development/client-baseline/screens/en/catalog.png" />
+    <File Path="../docs/development/client-baseline/screens/en/checks.png" />
+    <File Path="../docs/development/client-baseline/screens/en/containers.png" />
+    <File Path="../docs/development/client-baseline/screens/en/documents.png" />
+    <File Path="../docs/development/client-baseline/screens/en/empty.png" />
+    <File Path="../docs/development/client-baseline/screens/en/enclave.png" />
+    <File Path="../docs/development/client-baseline/screens/en/error.png" />
+    <File Path="../docs/development/client-baseline/screens/en/forbidden.png" />
+    <File Path="../docs/development/client-baseline/screens/en/home.png" />
+    <File Path="../docs/development/client-baseline/screens/en/loading.png" />
+    <File Path="../docs/development/client-baseline/screens/en/login.png" />
+    <File Path="../docs/development/client-baseline/screens/en/logs.png" />
+    <File Path="../docs/development/client-baseline/screens/en/network.png" />
+    <File Path="../docs/development/client-baseline/screens/en/offline.png" />
+    <File Path="../docs/development/client-baseline/screens/en/reconnected.png" />
+    <File Path="../docs/development/client-baseline/screens/en/requests.png" />
+    <File Path="../docs/development/client-baseline/screens/en/resources.png" />
+    <File Path="../docs/development/client-baseline/screens/en/scale-125.png" />
+    <File Path="../docs/development/client-baseline/screens/en/scale-150.png" />
+    <File Path="../docs/development/client-baseline/screens/en/scale-200.png" />
+    <File Path="../docs/development/client-baseline/screens/en/settings.png" />
+    <File Path="../docs/development/client-baseline/screens/en/small.png" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/client-baseline/screens/ru/">
+    <File Path="../docs/development/client-baseline/screens/ru/audit.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/catalog.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/checks.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/containers.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/documents.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/empty.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/enclave.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/error.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/forbidden.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/home.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/loading.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/login.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/logs.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/network.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/offline.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/reconnected.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/requests.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/resources.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/scale-125.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/scale-150.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/scale-200.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/settings.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/setup.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/small.png" />
+  </Folder>
+  <Folder Name="/Documentation/docs/rag/">
+    <File Path="../docs/rag/document-processing.md" />
+    <File Path="../docs/rag/rag.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/security/">
+    <File Path="../docs/security/docker-links.json" />
+    <File Path="../docs/security/network.md" />
+    <File Path="../docs/security/pki.md" />
+    <File Path="../docs/security/privacy.md" />
+  </Folder>
+  <Folder Name="/Infrastructure/" />
+  <Folder Name="/Infrastructure/src/" />
+  <Folder Name="/Infrastructure/src/infra/" />
+  <Folder Name="/Infrastructure/src/infra/caddy/">
+    <File Path="../src/infra/caddy/Caddyfile.app" />
+    <File Path="../src/infra/caddy/Caddyfile.rag" />
+  </Folder>
+  <Folder Name="/Infrastructure/src/infra/storage/" />
+  <Folder Name="/Infrastructure/src/infra/storage/minio/">
+    <File Path="../src/infra/storage/minio/document-policy.json" />
+    <File Path="../src/infra/storage/minio/document-user.sh" />
+  </Folder>
+  <Folder Name="/Infrastructure/src/infra/storage/postgres/">
+    <File Path="../src/infra/storage/postgres/document_registry.sql" />
+    <File Path="../src/infra/storage/postgres/init_app_roles.sh" />
+    <File Path="../src/infra/storage/postgres/pg_hba.conf" />
+    <File Path="../src/infra/storage/postgres/pgadmin_servers.json" />
+    <File Path="../src/infra/storage/postgres/postgres-wrapper.sh" />
+  </Folder>
+  <Folder Name="/Infrastructure/src/infra/vertex_egress/">
+    <File Path="../src/infra/vertex_egress/haproxy.cfg" />
+  </Folder>
+  <Folder Name="/Resources/" />
+  <Folder Name="/Resources/Pki/" />
+  <Folder Name="/Resources/Pki/src/" />
+  <Folder Name="/Resources/Pki/src/pki/">
+    <File Path="../src/pki/requirements.txt" />
+  </Folder>
+  <Folder Name="/Resources/Tests/" />
+  <Folder Name="/Resources/Tests/tests/">
+    <File Path="../tests/README.md" />
+  </Folder>
+  <Folder Name="/Resources/Tools/" />
+  <Folder Name="/Resources/Tools/scripts/">
+    <File Path="../scripts/README.md" />
+    <File Path="../scripts/requirements.txt" />
+  </Folder>
+  <Folder Name="/Resources/Tools/scripts/deploy/">
+    <File Path="../scripts/deploy/bootstrap_host.sh" />
+    <File Path="../scripts/deploy/deploy_github.sh" />
+    <File Path="../scripts/deploy/deploy_prod.sh" />
+    <File Path="../scripts/deploy/setup_volumes.sh" />
+    <File Path="../scripts/deploy/unlock_volumes.sh" />
+  </Folder>
+  <Folder Name="/Resources/Tools/scripts/deploy/lib/">
+    <File Path="../scripts/deploy/lib/paths.sh" />
+  </Folder>
+  <Folder Name="/Resources/Tools/scripts/monitoring/" />
+  <Folder Name="/Resources/Tools/scripts/monitoring/systemd/">
+    <File Path="../scripts/monitoring/systemd/financial-monitoring@.service" />
+    <File Path="../scripts/monitoring/systemd/financial-monitoring@.timer" />
+  </Folder>
+  <Folder Name="/Resources/Tools/scripts/security/">
+    <File Path="../scripts/security/issue_admin_device_cert.sh" />
+  </Folder>
+</Solution>

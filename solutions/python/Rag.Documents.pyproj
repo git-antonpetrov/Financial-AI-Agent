@@ -1,0 +1,35 @@
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <SchemaVersion>2.0</SchemaVersion>
+    <ProjectGuid>{991FBC3A-9BBA-538E-8277-6427ADBD4199}</ProjectGuid>
+    <Name>Rag.Documents</Name>
+    <ProjectHome>.</ProjectHome>
+    <WorkingDirectory>..\..</WorkingDirectory>
+    <SearchPath>..\..</SearchPath>
+    <OutputPath>.</OutputPath>
+    <LaunchProvider>Standard Python launcher</LaunchProvider>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\admin\servers\rag\workers\documents\__init__.py">
+      <Link>src\admin\servers\rag\workers\documents\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\workers\documents\processor.py">
+      <Link>src\admin\servers\rag\workers\documents\processor.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\workers\documents\worker.py">
+      <Link>src\admin\servers\rag\workers\documents\worker.py</Link>
+    </Compile>
+  </ItemGroup>
+  <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
+  <Target Name="BeforeBuild" />
+  <Target Name="AfterBuild" />
+</Project>

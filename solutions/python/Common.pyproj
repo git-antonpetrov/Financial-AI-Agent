@@ -1,0 +1,77 @@
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <SchemaVersion>2.0</SchemaVersion>
+    <ProjectGuid>{60CD0ACE-7519-5D2E-AE32-C711E084E5D0}</ProjectGuid>
+    <Name>Common</Name>
+    <ProjectHome>.</ProjectHome>
+    <WorkingDirectory>..\..</WorkingDirectory>
+    <SearchPath>..\..</SearchPath>
+    <OutputPath>.</OutputPath>
+    <LaunchProvider>Standard Python launcher</LaunchProvider>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\common\__init__.py">
+      <Link>src\common\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\llm\__init__.py">
+      <Link>src\common\llm\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\llm\client.py">
+      <Link>src\common\llm\client.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\logging\__init__.py">
+      <Link>src\common\logging\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\logging\console.py">
+      <Link>src\common\logging\console.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\logging\log_details.py">
+      <Link>src\common\logging\log_details.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\security\__init__.py">
+      <Link>src\common\security\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\security\crl.py">
+      <Link>src\common\security\crl.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\security\domain_validation.py">
+      <Link>src\common\security\domain_validation.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\security\production_secrets.py">
+      <Link>src\common\security\production_secrets.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\security\zeroize.py">
+      <Link>src\common\security\zeroize.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\storage\__init__.py">
+      <Link>src\common\storage\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\storage\asyncpg_ssl.py">
+      <Link>src\common\storage\asyncpg_ssl.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\storage\redis_factory.py">
+      <Link>src\common\storage\redis_factory.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\wire\__init__.py">
+      <Link>src\common\wire\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\wire\connector.py">
+      <Link>src\common\wire\connector.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\common\wire\rag.py">
+      <Link>src\common\wire\rag.py</Link>
+    </Compile>
+  </ItemGroup>
+  <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
+  <Target Name="BeforeBuild" />
+  <Target Name="AfterBuild" />
+</Project>

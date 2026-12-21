@@ -1,0 +1,104 @@
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <SchemaVersion>2.0</SchemaVersion>
+    <ProjectGuid>{A69E2F3D-4FF6-5DE5-975A-B23F0423CAB2}</ProjectGuid>
+    <Name>Admin.Api</Name>
+    <ProjectHome>.</ProjectHome>
+    <WorkingDirectory>..\..</WorkingDirectory>
+    <SearchPath>..\..</SearchPath>
+    <OutputPath>.</OutputPath>
+    <LaunchProvider>Standard Python launcher</LaunchProvider>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\admin\servers\app\__init__.py">
+      <Link>src\admin\servers\app\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\app.py">
+      <Link>src\admin\servers\app\app.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\db\__init__.py">
+      <Link>src\admin\servers\app\db\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\db\crud.py">
+      <Link>src\admin\servers\app\db\crud.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\db\database.py">
+      <Link>src\admin\servers\app\db\database.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\db\schemas.py">
+      <Link>src\admin\servers\app\db\schemas.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\routers\__init__.py">
+      <Link>src\admin\servers\app\routers\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\routers\agent_requests.py">
+      <Link>src\admin\servers\app\routers\agent_requests.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\routers\audit.py">
+      <Link>src\admin\servers\app\routers\audit.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\routers\auth.py">
+      <Link>src\admin\servers\app\routers\auth.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\routers\dashboard.py">
+      <Link>src\admin\servers\app\routers\dashboard.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\routers\device_renewal.py">
+      <Link>src\admin\servers\app\routers\device_renewal.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\routers\document_registry.py">
+      <Link>src\admin\servers\app\routers\document_registry.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\routers\document_upload.py">
+      <Link>src\admin\servers\app\routers\document_upload.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\routers\two_factor.py">
+      <Link>src\admin\servers\app\routers\two_factor.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\security\__init__.py">
+      <Link>src\admin\servers\app\security\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\security\auth.py">
+      <Link>src\admin\servers\app\security\auth.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\security\config.py">
+      <Link>src\admin\servers\app\security\config.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\security\rbac.py">
+      <Link>src\admin\servers\app\security\rbac.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\security\totp.py">
+      <Link>src\admin\servers\app\security\totp.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\services\__init__.py">
+      <Link>src\admin\servers\app\services\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\services\document_admin.py">
+      <Link>src\admin\servers\app\services\document_admin.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\services\monitoring\__init__.py">
+      <Link>src\admin\servers\app\services\monitoring\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\services\monitoring\diagnostics.py">
+      <Link>src\admin\servers\app\services\monitoring\diagnostics.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\services\monitoring\network_catalog.py">
+      <Link>src\admin\servers\app\services\monitoring\network_catalog.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\services\monitoring\snapshot.py">
+      <Link>src\admin\servers\app\services\monitoring\snapshot.py</Link>
+    </Compile>
+  </ItemGroup>
+  <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
+  <Target Name="BeforeBuild" />
+  <Target Name="AfterBuild" />
+</Project>

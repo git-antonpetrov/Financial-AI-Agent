@@ -244,6 +244,9 @@ node_modules
 dist
 dist-ssr
 *.local
+# Visual Studio local state
+.vs/
+*.user
 *.suo
 *.ntvs*
 *.njsproj
@@ -256,7 +259,6 @@ src/admin/client/native/bin/
 src/admin/client/native/obj/
 tests/native/bin/
 tests/native/obj/
-src/admin/client/native/*.csproj.user
 
 # Legacy desktop build outputs
 src/admin/client/frontend/src-tauri/target/

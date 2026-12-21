@@ -1,0 +1,178 @@
+<Solution>
+  <Project Path="../src/admin/client/native/FinancialAdmin.csproj" />
+  <Project Path="../tests/native/FinancialAdmin.Tests.csproj" />
+  <Project Path="python/Admin.Backend.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Project Path="python/Documents.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Project Path="python/Common.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Project Path="python/Workstation.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Project Path="python/Tests.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Project Path="python/Admin.Package.pyproj" Type="888888A0-9F3D-457C-B088-3A5042F75D52">
+    <Build Project="false" />
+  </Project>
+  <Folder Name="/ClientPackaging/" />
+  <Folder Name="/ClientPackaging/src/" />
+  <Folder Name="/ClientPackaging/src/admin/" />
+  <Folder Name="/ClientPackaging/src/admin/client/">
+    <File Path="../src/admin/client/README.md" />
+    <File Path="../src/admin/client/build_all.ps1" />
+    <File Path="../src/admin/client/installer.nsi" />
+  </Folder>
+  <Folder Name="/Configuration/">
+    <File Path="../.dockerignore" />
+    <File Path="../.env.example" />
+    <File Path="../.flake8" />
+    <File Path="../.gitattributes" />
+    <File Path="../.gitignore" />
+    <File Path="../pyproject.toml" />
+    <File Path="../pyrightconfig.json" />
+    <File Path="../pytest.ini" />
+    <File Path="../requirements.txt" />
+  </Folder>
+  <Folder Name="/Configuration/solutions/">
+    <File Path="../solutions/coverage.csv" />
+  </Folder>
+  <Folder Name="/Containers/">
+    <File Path="../docker-compose.yml" />
+  </Folder>
+  <Folder Name="/Documentation/">
+    <File Path="../LICENSE" />
+    <File Path="../README.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/">
+    <File Path="../docs/README.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/architecture/">
+    <File Path="../docs/architecture/admin-api.md" />
+    <File Path="../docs/architecture/connectors.md" />
+    <File Path="../docs/architecture/gramine.md" />
+    <File Path="../docs/architecture/runtime-api.md" />
+    <File Path="../docs/architecture/runtime.md" />
+    <File Path="../docs/architecture/src.md" />
+    <File Path="../docs/architecture/storage.md" />
+    <File Path="../docs/architecture/tools.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/deploy/">
+    <File Path="../docs/deploy/env.md" />
+    <File Path="../docs/deploy/local.md" />
+    <File Path="../docs/deploy/monitoring.md" />
+    <File Path="../docs/deploy/vps.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/">
+    <File Path="../docs/development/agents.md" />
+    <File Path="../docs/development/visual-studio.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/client-baseline/">
+    <File Path="../docs/development/client-baseline/README.md" />
+    <File Path="../docs/development/client-baseline/api.md" />
+    <File Path="../docs/development/client-baseline/files.txt" />
+    <File Path="../docs/development/client-baseline/lifecycle.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/client-baseline/screens/">
+    <File Path="../docs/development/client-baseline/screens/README.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/client-baseline/screens/en/">
+    <File Path="../docs/development/client-baseline/screens/en/audit.png" />
+    <File Path="../docs/development/client-baseline/screens/en/catalog.png" />
+    <File Path="../docs/development/client-baseline/screens/en/checks.png" />
+    <File Path="../docs/development/client-baseline/screens/en/containers.png" />
+    <File Path="../docs/development/client-baseline/screens/en/documents.png" />
+    <File Path="../docs/development/client-baseline/screens/en/empty.png" />
+    <File Path="../docs/development/client-baseline/screens/en/enclave.png" />
+    <File Path="../docs/development/client-baseline/screens/en/error.png" />
+    <File Path="../docs/development/client-baseline/screens/en/forbidden.png" />
+    <File Path="../docs/development/client-baseline/screens/en/home.png" />
+    <File Path="../docs/development/client-baseline/screens/en/loading.png" />
+    <File Path="../docs/development/client-baseline/screens/en/login.png" />
+    <File Path="../docs/development/client-baseline/screens/en/logs.png" />
+    <File Path="../docs/development/client-baseline/screens/en/network.png" />
+    <File Path="../docs/development/client-baseline/screens/en/offline.png" />
+    <File Path="../docs/development/client-baseline/screens/en/reconnected.png" />
+    <File Path="../docs/development/client-baseline/screens/en/requests.png" />
+    <File Path="../docs/development/client-baseline/screens/en/resources.png" />
+    <File Path="../docs/development/client-baseline/screens/en/scale-125.png" />
+    <File Path="../docs/development/client-baseline/screens/en/scale-150.png" />
+    <File Path="../docs/development/client-baseline/screens/en/scale-200.png" />
+    <File Path="../docs/development/client-baseline/screens/en/settings.png" />
+    <File Path="../docs/development/client-baseline/screens/en/small.png" />
+  </Folder>
+  <Folder Name="/Documentation/docs/development/client-baseline/screens/ru/">
+    <File Path="../docs/development/client-baseline/screens/ru/audit.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/catalog.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/checks.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/containers.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/documents.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/empty.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/enclave.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/error.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/forbidden.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/home.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/loading.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/login.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/logs.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/network.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/offline.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/reconnected.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/requests.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/resources.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/scale-125.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/scale-150.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/scale-200.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/settings.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/setup.png" />
+    <File Path="../docs/development/client-baseline/screens/ru/small.png" />
+  </Folder>
+  <Folder Name="/Documentation/docs/rag/">
+    <File Path="../docs/rag/document-processing.md" />
+    <File Path="../docs/rag/rag.md" />
+  </Folder>
+  <Folder Name="/Documentation/docs/security/">
+    <File Path="../docs/security/docker-links.json" />
+    <File Path="../docs/security/network.md" />
+    <File Path="../docs/security/pki.md" />
+    <File Path="../docs/security/privacy.md" />
+  </Folder>
+  <Folder Name="/Resources/" />
+  <Folder Name="/Resources/Admin.Backend/" />
+  <Folder Name="/Resources/Admin.Backend/src/" />
+  <Folder Name="/Resources/Admin.Backend/src/admin/" />
+  <Folder Name="/Resources/Admin.Backend/src/admin/client/" />
+  <Folder Name="/Resources/Admin.Backend/src/admin/client/backend/">
+    <File Path="../src/admin/client/backend/admin-backend.spec" />
+    <File Path="../src/admin/client/backend/build.ps1" />
+    <File Path="../src/admin/client/backend/requirements.txt" />
+    <File Path="../src/admin/client/backend/windows-version.txt" />
+  </Folder>
+  <Folder Name="/Resources/Documents/" />
+  <Folder Name="/Resources/Documents/src/" />
+  <Folder Name="/Resources/Documents/src/admin/" />
+  <Folder Name="/Resources/Documents/src/admin/document_processing/">
+    <File Path="../src/admin/document_processing/requirements.txt" />
+  </Folder>
+  <Folder Name="/Resources/Documents/src/admin/document_processing/correction/">
+    <File Path="../src/admin/document_processing/correction/requirements.txt" />
+  </Folder>
+  <Folder Name="/Resources/Documents/src/admin/document_processing/ocr/">
+    <File Path="../src/admin/document_processing/ocr/requirements.txt" />
+  </Folder>
+  <Folder Name="/Resources/Tests/" />
+  <Folder Name="/Resources/Tests/tests/">
+    <File Path="../tests/README.md" />
+  </Folder>
+  <Folder Name="/Resources/Workstation/" />
+  <Folder Name="/Resources/Workstation/scripts/" />
+  <Folder Name="/Resources/Workstation/scripts/workstation/" />
+  <Folder Name="/Resources/Workstation/scripts/workstation/poi/">
+    <File Path="../scripts/workstation/poi/OfficeReader.java" />
+    <File Path="../scripts/workstation/poi/pom.xml" />
+  </Folder>
+</Solution>
