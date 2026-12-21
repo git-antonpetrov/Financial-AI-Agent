@@ -254,7 +254,11 @@ dist-ssr
 *.sw?
 
 /CLIENT_REFACTOR_PLAN.md
-# Windows desktop client
+# Desktop clients
+src/admin/client/frontend/desktop/bin/
+src/admin/client/frontend/desktop/obj/
+tests/desktop/bin/
+tests/desktop/obj/
 src/admin/client/frontend/wpf/bin/
 src/admin/client/frontend/wpf/obj/
 src/admin/client/frontend/smoke/bin/

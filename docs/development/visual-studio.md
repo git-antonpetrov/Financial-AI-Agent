@@ -9,6 +9,7 @@
 В общем решении и в [Admin.Client](../../solutions/Admin.Client.slnx) открой **Source Code → Admin → Client**. Дальше выбери нужную ветку.
 
 - **Frontend → WPF → FinancialAdmin** открывает проект оболочки из `src/admin/client/frontend/wpf`.
+- **Frontend → Desktop → FinancialAdmin** открывает оболочку Avalonia. Для проверки без рабочего профиля выбери **Tests → Desktop → FinancialAdmin.DesktopChecks**.
 - **Backend → Local Backend → API → auth.py** ведёт к `src/admin/client/backend/api/auth.py`. Внутри проекта Python путь начинается с каталога модуля. Элемент `Link` в проекте задаёт отображаемый путь, а `Include` указывает на исходный файл.
 - **Scripts → Windows → Installer → installer.nsi** ведёт к сценарию установщика в `src/admin/client/scripts/windows/installer`.
 
@@ -81,6 +82,8 @@ Visual Studio показывает имя файла без расширения
 |---|---|---|---|---|---|---|
 | `FinancialAdmin` | `src/admin/client/frontend/wpf` | C#, XAML, ICO | C T | `.` | `dotnet build src/admin/client/frontend/wpf -c Release` | .NET 10 SDK, Windows x64. Точка входа App.xaml. Для отладки с IPC нужен комплект с backend/FinancialAdmin.exe. |
 | `FinancialAdmin.Smoke` | `src/admin/client/frontend/smoke` | C# | C T | `.` | `dotnet build src/admin/client/frontend/smoke -c Release` | Диагностика запуска локального API, .NET 10 SDK. |
+| `FinancialAdmin` | `src/admin/client/frontend/desktop` | C#, AXAML | C T | `.` | `dotnet build src/admin/client/frontend/desktop -c Release` | .NET 10 SDK, Avalonia. [Запуск с локальным API](../../src/admin/client/README.md). |
+| `FinancialAdmin.DesktopChecks` | `tests/desktop` | C# | C T | `.` | `dotnet run --project tests/desktop -c Release` | .NET 10 SDK, Avalonia.Headless. |
 | `FinancialAdmin.Tests` | `tests/native` | C# | C T | `.` | `dotnet run --project tests/native -c Release` | Консольный стенд WPF и IPC на Windows. Параметры снимков описаны в [эталонах](client-baseline/screens/README.md). |
 | `Admin.Backend` | `src/admin/client/backend` | Python | C T | `.` | `python -m pytest tests/admin_client` | main.py --port 0 запускает самостоятельный локальный API. Нужны зависимости backend и одноразовый секрет из родительского процесса. Для управления через stdin укажи --mode managed. Прямой запуск без секрета завершается. |
 | `ClientPackaging` | `src/admin/client/scripts/backend/build.ps1` | PowerShell, PyInstaller | C T | `.` | `python -m pytest tests/admin_client` | В Windows выполнить ./src/admin/client/scripts/backend/build.ps1 -Python $python. Скрипт использует admin-backend.spec и windows-version.txt. Тесты проверяют параметры упаковки. |

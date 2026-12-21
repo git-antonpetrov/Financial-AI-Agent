@@ -2,6 +2,7 @@
 
 import json
 import secrets
+from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -12,6 +13,38 @@ import requests
 from src.admin.client.backend.api import uploads
 from src.admin.client.backend.main import main
 from src.admin.client.backend.remote import session, transport
+
+
+def monitoring_report() -> dict:
+    """Возвращает учебный снимок для штатной проверки и расчёта топологии в Python."""
+    return {
+        "status": "ok",
+        "certificates": [],
+        "checks": [],
+        "network_catalog": [
+            {
+                "from": "caddy-app", "to": "app-server", "network": "admin_net", "port": 8000,
+                "protocol": "HTTP", "ru": "Запрос API", "en": "API request",
+            }
+        ],
+        "snapshot": {
+            "version": 2,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "tcp_status": "ok",
+            "unattributed_tcp": 0,
+            "services": [
+                {
+                    "service": name, "container": name, "state": "running", "health": "healthy",
+                    "networks": ["admin_net"],
+                }
+                for name in ("caddy-app", "app-server")
+            ],
+            "networks": [{"name": "admin_net", "internal": True, "subnets": []}],
+            "links": [{"source": "caddy-app", "target": "app-server", "port": 8000, "connections": 1}],
+            "events": [],
+            "history": [],
+        },
+    }
 
 
 class Registry:
@@ -39,10 +72,15 @@ class Registry:
         return SimpleNamespace(status="accepted", revision_id=self.revision, upload_id=upload_id, route="RAW")
 
     def send(self, request: requests.PreparedRequest, **options: object) -> requests.Response:
-        """Обслуживает только учебный вход, выход и карточку принятого файла."""
+        """Обслуживает учебный сеанс, мониторинг, заявки и карточку принятого файла."""
         url = request.url
+        payload: dict | list
         if url == "https://localhost/login" and request.method == "POST":
             payload = {"access_token": secrets.token_hex(), "refresh_token": secrets.token_hex()}
+        elif url == "https://localhost/api/monitoring":
+            payload = monitoring_report()
+        elif url == "https://localhost/api/agent-requests":
+            payload = []
         elif url == "https://localhost/api/auth/logout":
             payload = {"status": "ok"}
         elif url == "https://localhost/api/auth/mtls/status":

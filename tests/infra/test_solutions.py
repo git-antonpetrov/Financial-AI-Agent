@@ -166,7 +166,21 @@ def test_unassigned_or_moved_project_is_rejected(files: set[str]) -> None:
         assign([Group("FinancialAdmin", "src/admin/client/frontend/wpf", "CT", "csproj")], files)
 
 
-@pytest.mark.parametrize("filename", ["Reader.java", "tool.rs", "build.sh", "Dockerfile"])
+def test_desktop_projects_keep_separate_resources() -> None:
+    """Проверяет раздельные узлы одноимённых проектов и принадлежность ресурсов проекту."""
+    desktop = Group("FinancialAdmin", "src/admin/client/frontend/desktop", "CT", "csproj")
+    wpf = Group("FinancialAdmin", "src/admin/client/frontend/wpf", "CT", "csproj")
+    files = {desktop.project, wpf.project, f"{desktop.source}/Shell.axaml", f"{desktop.source}/packages.lock.json"}
+    outputs = generate(assign([desktop, wpf], files))
+    for solution in ("Financial-AI-Agent.slnx", "solutions/Admin.Client.slnx", "solutions/Tests.slnx"):
+        root = ET.fromstring(outputs[solution])
+        prefix = "../" if solution.startswith("solutions/") else ""
+        for name, group in (("Desktop", desktop), ("WPF", wpf)):
+            folder = root.find(f"Folder[@Name='/Source Code/Admin/Client/Frontend/{name}/']")
+            assert [item.get("Path") for item in folder] == [prefix + group.project]
+
+
+@pytest.mark.parametrize("filename", ["Reader.java", "tool.rs", "build.sh", "Dockerfile", "settings.json"])
 def test_dotnet_project_rejects_unregistered_file_types(filename: str) -> None:
     """Исключает молчаливую потерю файлов других языков в каталоге проекта .NET."""
     group = Group("FinancialAdmin", "src/admin/client/frontend/wpf", "CT", "csproj")

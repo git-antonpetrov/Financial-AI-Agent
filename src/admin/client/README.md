@@ -138,6 +138,67 @@ GET /api/local/documents/registry?limit=20&offset=0&source_type=agent_request&ag
 
 ## Сборка из корня репозитория
 
+### Экспериментальная оболочка Avalonia
+
+[Проект Desktop](frontend/desktop/FinancialAdmin.csproj) собирается для `net10.0` отдельно от WPF. Оболочки используют одни исходники запуска процесса и локального API. Установщик Windows поставляет WPF.
+
+Для сборки нужны .NET 10 SDK и доступ к NuGet.org. Восстановление проверяет версии и хеши из `packages.lock.json` обоих проектов. При намеренном обновлении пакетов пересоздай оба файла через `dotnet restore tests/desktop --force-evaluate` и проверь изменения.
+
+```powershell
+dotnet restore tests/desktop --locked-mode
+dotnet build src/admin/client/frontend/desktop -c Release --no-restore
+dotnet run --project tests/desktop -c Release --no-restore
+```
+
+Для запуска на Windows сначала [собери бэкенд](#только-бэкенд). Используй отдельный каталог для каждой сборки, чтобы учебный процесс не попал в рабочее приложение.
+
+```powershell
+dotnet build src/admin/client/frontend/desktop -c Release -o .cache/desktop/app
+New-Item -ItemType Directory -Force .cache/desktop/app/backend
+Copy-Item src/admin/client/backend/dist/standalone/admin-backend.exe .cache/desktop/app/backend/FinancialAdmin.exe
+& .cache/desktop/app/FinancialAdmin.exe
+```
+
+При открытии окно запускает соседний процесс и читает состояние. Для входа нужен настроенный профиль. Enter отправляет форму, F5 запрашивает свежие данные. На карте колесо меняет масштаб вокруг указателя, перетаскивание и стрелки сдвигают обзор, Home возвращает всю карту в окно. Кнопки языка и темы переключают RU/EN и светлую или тёмную тему. Выбор файла показывает имя без загрузки. Сохранение записывает обоснование выбранной заявки в UTF-8.
+
+#### Воспроизводимые проверки
+
+[Стенд](../../../tests/desktop) без аргументов запускает Skia на виртуальном дисплее. Он проверяет жесты, клавиатуру, 10 000 заявок и столько же редакций, выделение, длинное обоснование, очередь из 100 заданий и 1000 обновлений состояния. Для проверки IPC на Windows выполни команды ниже с окружением упаковки `$python`. Первый процесс читает состояние штатного бэкенда. Во втором каталоге Python обслуживает локальный API с [учебным удалённым транспортом](../../../tests/smoke/isolated_backend.py). Оба варианта с учебным процессом проверяют вход, карту и обновление. Режим `--isolated` принудительно останавливает дочерний процесс, проверяет очистку данных и повторное подключение. Режим `--window` открывает настоящее окно и проверяет выход из сеанса.
+
+```powershell
+dotnet build tests/desktop -c Release -o .cache/desktop/real
+New-Item -ItemType Directory -Force .cache/desktop/real/backend
+Copy-Item src/admin/client/backend/dist/standalone/admin-backend.exe .cache/desktop/real/backend/FinancialAdmin.exe
+dotnet .cache/desktop/real/FinancialAdmin.DesktopChecks.dll --backend
+
+& $python -m PyInstaller --noconfirm --paths . --distpath .cache/desktop/dist --workpath .cache/desktop/build --specpath .cache/desktop --onedir tests/smoke/isolated_backend.py
+dotnet build tests/desktop -c Release -o .cache/desktop/mock
+New-Item -ItemType Directory -Force .cache/desktop/mock/backend
+Copy-Item .cache/desktop/dist/isolated_backend/isolated_backend.exe .cache/desktop/mock/backend/FinancialAdmin.exe
+Copy-Item -Recurse -Force .cache/desktop/dist/isolated_backend/_internal .cache/desktop/mock/backend/
+dotnet .cache/desktop/mock/FinancialAdmin.DesktopChecks.dll --isolated
+dotnet .cache/desktop/mock/FinancialAdmin.DesktopChecks.dll --window
+```
+
+Для проверки системных диалогов запусти `dotnet run --project tests/desktop -c Release -- --dialogs`. Скопируй выведенный после `DIALOG_PATH=` путь в поле имени файла при сохранении и открытии. Стенд сверяет текст и имя, затем удаляет временный профиль. На выполнение отведено две минуты.
+
+Рендеринг в растровую поверхность при 100, 125, 150 и 200% проверяет размер кадра. Для проверки смены DPI перенеси открытое окно между мониторами с разными масштабами. После переноса проверь чёткость подписей, попадание указателя в маршрут и сохранение положения карты. На каждой ОС отдельно проверь отмену выбора файла.
+
+При сравнении с [замерами WPF](../../../docs/development/client-baseline/screens/README.md) учитывай границы измерений. В режиме `--window` стенд измеряет время до возврата из `Show`, затем до чтения состояния через IPC. Рабочий набор отражает память процесса .NET. Виртуальный дисплей измеряет отрисовку трёх узлов и трёх маршрутов с захватом кадра, а для очереди только обновление сводки готового снимка. Второй язык в одном процессе использует уже прогретый рендерер.
+
+#### Компоненты и лицензии
+
+Таблица использует штатный виртуализированный ListBox со столбцами. Карту рисует [NetworkView](frontend/desktop/Network/NetworkView.cs). Отдельной библиотеки графов нет. При изменениях геометрии придётся поддерживать расчёт маршрутов, попадание указателя, клавиатуру и подсказки вместе с [тестами карты](../../../tests/desktop/NetworkChecks.cs).
+
+| Компонент | Версия и условия |
+|---|---|
+| Avalonia.Desktop, Fluent, платформенные модули, Skia, Remote.Protocol и тестовый Headless | 11.3.24, [MIT](https://github.com/AvaloniaUI/Avalonia/blob/main/licence.md). Для сборки используется Avalonia.BuildServices 11.3.2, MIT |
+| SkiaSharp и HarfBuzzSharp с пакетами NativeAssets | 2.88.9 и 8.3.1.1, [MIT](https://github.com/mono/SkiaSharp/blob/main/LICENSE.md) по метаданным NuGet |
+| MicroCom.Runtime и Tmds.DBus.Protocol | 0.11.0 и 0.21.3, MIT |
+| Avalonia.Angle.Windows.Natives | 2.1.25547.20250602, файл LICENSE внутри пакета содержит условия [ANGLE](https://github.com/google/angle/blob/main/LICENSE) |
+
+При распространении включи уведомления об авторских правах и тексты лицензий MIT. Для ANGLE сохрани условия, уведомления и отказ от гарантий в материалах комплекта, не используй имена участников для продвижения. Сверь уведомления встроенных нативных компонентов с конкретными бинарными файлами перед упаковкой. Оболочка использует системные шрифты. Отдельные наборы иконок, файлы шрифтов и платные инструменты Avalonia в проект не включены.
+
 ### Только оболочка WPF
 
 [Скрипт публикации](scripts/frontend/build.ps1) требует .NET 10 SDK на Windows x64. Он создаёт `backend/dist/client/FinancialAdmin.exe` без упаковки Python и запуска NSIS. Для запуска приложения нужен локальный сервис.

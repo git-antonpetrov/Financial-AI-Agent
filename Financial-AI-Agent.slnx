@@ -297,6 +297,9 @@
     </Project>
   </Folder>
   <Folder Name="/Source Code/Admin/Client/Frontend/" />
+  <Folder Name="/Source Code/Admin/Client/Frontend/Desktop/">
+    <Project Path="src/admin/client/frontend/desktop/FinancialAdmin.csproj" />
+  </Folder>
   <Folder Name="/Source Code/Admin/Client/Frontend/Smoke/">
     <Project Path="src/admin/client/frontend/smoke/FinancialAdmin.Smoke.csproj" />
   </Folder>
@@ -437,6 +440,9 @@
     <Project Path="solutions/python/Python Tests.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="dad6a15e-4858-568a-9517-9ff3847f65e1">
       <Build Project="false" />
     </Project>
+  </Folder>
+  <Folder Name="/Tests/Desktop/">
+    <Project Path="tests/desktop/FinancialAdmin.DesktopChecks.csproj" />
   </Folder>
   <Folder Name="/Tests/Native/">
     <Project Path="tests/native/FinancialAdmin.Tests.csproj" />

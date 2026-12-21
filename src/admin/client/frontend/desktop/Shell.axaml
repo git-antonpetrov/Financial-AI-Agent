@@ -1,0 +1,26 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="using:FinancialAdmin.Desktop"
+        x:Class="FinancialAdmin.Desktop.Shell" x:ClassModifier="internal"
+        Title="Finance AI Admin" Width="1170" Height="780" MinWidth="700" MinHeight="490">
+    <Grid RowDefinitions="Auto,Auto,*" Margin="22,18" RowSpacing="14">
+        <DockPanel>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+                <Button x:Name="Reload" Click="RefreshClicked"/>
+                <Button x:Name="Logout" IsVisible="False" Click="LogoutClicked"/>
+                <Button x:Name="ThemeButton" Click="ChangeTheme"/>
+                <Button x:Name="Language" Click="ChangeLanguage"/>
+            </StackPanel>
+            <TextBlock FontWeight="SemiBold" FontSize="21" VerticalAlignment="Center" Text="Finance AI Admin"/>
+        </DockPanel>
+        <TextBlock Grid.Row="1" x:Name="Status" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        <TabControl x:Name="Pages" Grid.Row="2">
+            <TabItem x:Name="Requests">
+                <ui:WorkspaceView x:Name="Workspace"/>
+            </TabItem>
+            <TabItem x:Name="Topology" IsEnabled="False">
+                <ui:NetworkView x:Name="Network"/>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</Window>

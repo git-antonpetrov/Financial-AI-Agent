@@ -22,7 +22,7 @@ PROFILES = {
     "T": "Tests",
 }
 PYTHON_TYPE = "888888a0-9f3d-457c-b088-3a5042f75d52"
-DOTNET_EXTENSIONS = {".cs", ".xaml", ".ico"}
+DOTNET_EXTENSIONS = {".cs", ".xaml", ".axaml", ".ico"}
 PYTHON_PROJECT_NAMES = {
     "Admin.Api": "Admin API",
     "Admin.Backend": "Local Backend",
@@ -94,7 +94,7 @@ def assign(groups: list[Group], files: set[str]) -> dict[Group, list[str]]:
                     raise ValueError(f"Нет проекта .NET: {path}")
                 if path.endswith(".csproj") and (group.kind != "csproj" or path != group.project):
                     raise ValueError(f"Нет проекта .NET: {path}")
-                if group.kind == "csproj" and path != group.project:
+                if group.kind == "csproj" and path not in {group.project, f"{group.source}/packages.lock.json"}:
                     if PurePosixPath(path).suffix.lower() not in DOTNET_EXTENSIONS:
                         raise ValueError(f"Не определён способ подключения файла к проекту .NET: {path}")
                 result[group].append(path)

@@ -1,0 +1,169 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+
+namespace FinancialAdmin.Desktop;
+
+/// <summary>Проверяет оконную оболочку, включая сборку с установленным рядом Python.</summary>
+internal static class DesktopChecks
+{
+    /// <summary>Запускает обычный оконный драйвер или виртуальный дисплей со Skia.</summary>
+    [STAThread]
+    public static void Main(string[] args)
+    {
+        var profile = Directory.CreateTempSubdirectory("desktop-check-");
+        string directory = Environment.CurrentDirectory;
+        try
+        {
+            foreach (string name in new[] { "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "XDG_CONFIG_HOME" })
+                Environment.SetEnvironmentVariable(name, profile.FullName);
+            Environment.SetEnvironmentVariable("FAA_WORKSTATION_ROOT", Path.Combine(profile.FullName, "station"));
+            if (args is ["--dialogs"]) Environment.CurrentDirectory = profile.FullName;
+            Run(args);
+        }
+        finally
+        {
+            Environment.CurrentDirectory = directory;
+            profile.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>Выбирает режим проверки, ограничивая время работы оконного диспетчера.</summary>
+    private static void Run(string[] args)
+    {
+        var start = Stopwatch.StartNew();
+        var builder = AppBuilder.Configure<App>();
+        if (args is ["--window" or "--dialogs"]) builder.UsePlatformDetect();
+        else builder.UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+        builder.SetupWithoutStarting();
+        if (args.Length == 0)
+        {
+            WorkspaceChecks.Run();
+            NetworkChecks.Run();
+            return;
+        }
+        if (args is not ["--backend" or "--isolated" or "--window" or "--dialogs"])
+            throw new ArgumentException("Expected --backend, --isolated, --window or --dialogs.");
+        using var done = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var test = args[0] == "--dialogs" ? CheckDialogsAsync() : CheckSessionAsync(start, args[0]);
+        _ = test.ContinueWith(_ => done.Cancel(), TaskScheduler.Default);
+        Dispatcher.UIThread.MainLoop(done.Token);
+        if (!test.IsCompleted) throw new TimeoutException();
+        test.GetAwaiter().GetResult();
+    }
+
+    /// <summary>Ожидает завершения запроса и отрисовки без блокировки диспетчера.</summary>
+    private static async Task WaitAsync(Shell window)
+    {
+        do { await Task.Delay(20); } while (window.Busy);
+        window.UpdateLayout();
+    }
+
+    /// <summary>Выполняет команду через обработчик кнопки.</summary>
+    private static void Click(Control owner, string name) =>
+        owner.FindControl<Button>(name)!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    /// <summary>Проверяет сохранение и повторный выбор файла через системные диалоги в пустом профиле.</summary>
+    private static async Task CheckDialogsAsync()
+    {
+        var view = new WorkspaceView();
+        var window = new Window { Content = view, Width = 900, Height = 600 };
+        try
+        {
+            window.Show();
+            view.SetLanguage(true);
+            view.UpdateState(new ApplicationState("test", "local", 1, DateTimeOffset.UtcNow, true,
+                null, null, null, null, null, null));
+            const string reason = "Тест сохранения";
+            view.UpdateRequests(System.Text.Json.JsonSerializer.SerializeToElement(new[]
+            {
+                new { id = 1, agent_name = "test", document_name_en = "Document", justification_en = reason }
+            }));
+            view.FindControl<ListBox>("Requests")!.SelectedIndex = 0;
+            string path = Path.Combine(Path.GetTempPath(), "request-1.txt");
+            using var folder = await window.StorageProvider.TryGetFolderFromPathAsync(Path.GetTempPath());
+            view.InitialFolder = folder ?? throw new DirectoryNotFoundException();
+            Console.WriteLine($"DIALOG_PATH={path}");
+            await Task.Delay(100);
+            Click(view, "Save");
+            var notice = view.FindControl<TextBlock>("Notice")!;
+            while (string.IsNullOrEmpty(notice.Text)) await Task.Delay(100);
+            if (await File.ReadAllTextAsync(path) != reason) throw new InvalidOperationException("Save failed");
+            notice.Text = "";
+            Click(view, "Choose");
+            while (string.IsNullOrEmpty(notice.Text)) await Task.Delay(100);
+            if (!notice.Text.EndsWith(Path.GetFileName(path))) throw new InvalidOperationException("Open failed");
+            Console.WriteLine("Dialogs OK");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>Получает снимок и проверяет карту только при явном запуске с учебным процессом.</summary>
+    private static async Task CheckSessionAsync(Stopwatch start, string mode)
+    {
+        var shell = new Shell();
+        try
+        {
+            shell.Show();
+            Console.WriteLine($"window_ms={start.ElapsedMilliseconds} working_set_bytes={Environment.WorkingSet}");
+            await WaitAsync(shell);
+            if (!shell.Connected || shell.SignedIn) throw new InvalidOperationException("Initial state");
+            Console.WriteLine($"ipc_ms={start.ElapsedMilliseconds} idle_working_set_bytes={Environment.WorkingSet}");
+            if (mode == "--backend") return;
+            var view = shell.FindControl<WorkspaceView>("Workspace")!;
+            view.FindControl<TextBox>("ServerUrl")!.Text = "https://localhost";
+            view.FindControl<TextBox>("Password")!.Text = Guid.NewGuid().ToString();
+            view.FindControl<TextBox>("Otp")!.Text = "123456";
+            Click(view, "SignIn");
+            await WaitAsync(shell);
+            if (!shell.SignedIn) throw new InvalidOperationException("Login");
+            shell.FindControl<TabControl>("Pages")!.SelectedIndex = 1;
+            await WaitAsync(shell);
+            var network = shell.FindControl<NetworkView>("Network")!;
+            if (network.NodeCount < 2 || network.RouteCount < 1 || !network.IsEffectivelyVisible)
+                throw new InvalidOperationException("Topology");
+            foreach (int percent in new[] { 100, 125, 150, 200 })
+            {
+                var scale = percent / 100d;
+                using var image = new RenderTargetBitmap(PixelSize.FromSize(network.Bounds.Size, scale),
+                    new Vector(96 * scale, 96 * scale));
+                image.Render(network);
+                Console.WriteLine($"map_scale={percent} pixels={image.PixelSize} nodes={network.NodeCount} routes={network.RouteCount}");
+            }
+            Click(shell, "ThemeButton");
+            Click(shell, "Language");
+            Click(shell, "Reload");
+            await WaitAsync(shell);
+            if (network.RouteCount == 0) throw new InvalidOperationException("Refresh");
+            if (mode == "--isolated")
+            {
+                using var child = Process.GetProcessById(shell.BackendProcessId!.Value);
+                child.Kill(entireProcessTree: true);
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+                while (shell.BackendProcessId != null) await Task.Delay(50, deadline.Token);
+                if (shell.SignedIn || view.IsEnabled || network.NodeCount != 0)
+                    throw new InvalidOperationException("Stale data after backend exit");
+                Click(shell, "Reload");
+                await WaitAsync(shell);
+                if (!shell.Connected || shell.SignedIn) throw new InvalidOperationException("Backend restart");
+                Console.WriteLine("IPC loss and restart OK");
+                return;
+            }
+            Click(shell, "Logout");
+            await WaitAsync(shell);
+            if (shell.SignedIn || network.NodeCount != 0) throw new InvalidOperationException("Logout");
+        }
+        finally
+        {
+            shell.Close();
+        }
+    }
+}

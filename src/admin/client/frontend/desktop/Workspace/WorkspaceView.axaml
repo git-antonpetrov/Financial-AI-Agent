@@ -1,0 +1,57 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FinancialAdmin.Desktop"
+             x:Class="FinancialAdmin.Desktop.WorkspaceView"
+             x:ClassModifier="internal" x:DataType="local:WorkspaceText">
+  <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
+    <Grid x:Name="Login" ColumnDefinitions="2*,*,*,90,Auto" ColumnSpacing="8">
+      <TextBox x:Name="ServerUrl" Watermark="https://…" AutomationProperties.Name="{Binding Server}" />
+      <TextBox Grid.Column="1" x:Name="Username" Text="admin" Watermark="{Binding User}" AutomationProperties.Name="{Binding User}" />
+      <TextBox Grid.Column="2" x:Name="Password" PasswordChar="●" IsUndoEnabled="False"
+               Watermark="{Binding Password}" AutomationProperties.Name="{Binding Password}" KeyDown="LoginKeyDown" />
+      <TextBox Grid.Column="3" x:Name="Otp" PasswordChar="●" Watermark="2FA" AutomationProperties.Name="2FA"
+               IsUndoEnabled="False" MaxLength="6" KeyDown="LoginKeyDown" />
+      <Button Grid.Column="4" x:Name="SignIn" Content="{Binding SignIn}" Click="Submit" />
+    </Grid>
+    <TextBlock Grid.Row="1" x:Name="Notice" TextWrapping="Wrap" />
+    <Grid Grid.Row="2" x:Name="Data" ColumnDefinitions="3*,2*" ColumnSpacing="16" IsVisible="False">
+      <Grid RowDefinitions="Auto,Auto,*" RowSpacing="6">
+        <TextBlock x:Name="Count" FontWeight="SemiBold" />
+        <Grid Grid.Row="1" ColumnDefinitions="75,*,90" Margin="12,0">
+          <TextBlock Text="{Binding Agent}" />
+          <TextBlock Grid.Column="1" Text="{Binding Document}" />
+          <TextBlock Grid.Column="2" Text="{Binding Status}" />
+        </Grid>
+        <ListBox x:Name="Requests" Grid.Row="2" SelectionMode="Multiple"
+                 AutomationProperties.Name="{Binding Requests}" SelectionChanged="SelectionChanged">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="local:RequestRow">
+              <Grid ColumnDefinitions="75,*,90" ColumnSpacing="4">
+                <TextBlock Text="{Binding Agent}" TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="1" Text="{Binding Title}" TextTrimming="CharacterEllipsis"
+                           ToolTip.Tip="{Binding Title}" />
+                <TextBlock Grid.Column="2" Text="{Binding Status}" TextTrimming="CharacterEllipsis" />
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </Grid>
+      <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto,*,Auto" RowSpacing="6">
+        <TextBlock Text="{Binding Reason}" FontWeight="SemiBold" />
+        <ScrollViewer Grid.Row="1">
+          <SelectableTextBlock x:Name="Reason" TextWrapping="Wrap" AutomationProperties.Name="{Binding Reason}" />
+        </ScrollViewer>
+        <TextBlock Grid.Row="2" Text="{Binding Revisions}" FontWeight="SemiBold" />
+        <ListBox Grid.Row="3" x:Name="Revisions" AutomationProperties.Name="{Binding Revisions}" />
+        <WrapPanel Grid.Row="4">
+          <Button x:Name="Choose" Content="{Binding Choose}" Click="ChooseFile" Margin="0,0,6,0" />
+          <Button x:Name="Save" Content="{Binding Save}" Click="SaveReason" IsEnabled="False" />
+        </WrapPanel>
+      </Grid>
+    </Grid>
+    <Grid Grid.Row="3" ColumnDefinitions="Auto,*" ColumnSpacing="12">
+      <TextBlock x:Name="ProgressLabel" />
+      <ProgressBar Grid.Column="1" x:Name="Progress" VerticalAlignment="Center" AutomationProperties.Name="{Binding Jobs}" />
+    </Grid>
+  </Grid>
+</UserControl>
