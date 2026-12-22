@@ -52,7 +52,7 @@
                     <Button x:Name="ApplyFilters" Command="{Binding ApplyFilters}" Content="{Binding Text.Apply}"/>
                 </WrapPanel>
             </WrapPanel>
-            <ContentControl Content="{Binding Report}" HorizontalContentAlignment="Stretch"/>
+            <ContentControl x:Name="ReportHost" Content="{Binding Report}" HorizontalContentAlignment="Stretch"/>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

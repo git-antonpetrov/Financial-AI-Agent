@@ -72,7 +72,7 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
         OpenRevision = null;
     }
 
-    /// <summary>Удаляет привязки к локальным файлам и комментарий после закрытия окна решения.</summary>
+    /// <summary>Удаляет привязки к локальным файлам и комментарий при уходе со страницы решения.</summary>
     internal void ClearBatch()
     {
         foreach (var row in Batch) row.SetFile(null);
@@ -89,7 +89,8 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
         Changed(nameof(CanConfirm));
     }
 
-    public override Task RefreshAsync() => RunAsync(ReadAsync);
+    /// <summary>Сохраняет строки открытого решения при обновлении страницы с клавиатуры.</summary>
+    public override Task RefreshAsync() => Batch.Length == 0 ? RunAsync(ReadAsync) : Task.CompletedTask;
 
     /// <summary>Разделяет ожидающие и обработанные заявки, сохраняя порядок внутри групп.</summary>
     private async Task ReadAsync()
@@ -156,7 +157,7 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
         return accepted;
     }
 
-    /// <summary>Оставляет диалог с файлами открытым, пока ни одна заявка не одобрена.</summary>
+    /// <summary>Сохраняет выбранные файлы, пока ни одна заявка не одобрена.</summary>
     internal Task DecideAsync(bool approve, DecisionRow[]? batch = null) => RunAsync(async () =>
     {
         ApprovalAccepted = false;

@@ -130,7 +130,7 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
         Selected = rows.FirstOrDefault(item => item.Key == selected) ?? rows.FirstOrDefault();
         foreach (var property in new[] { nameof(Selected), nameof(IsRegistry), nameof(IsCatalog), nameof(IsHistory),
             nameof(StatusFilters), nameof(CanBack), nameof(CanNext), nameof(Range) }) Changed(property);
-        if (Rows.Length == 0) Message = Text.Empty;
+        if (Rows.Length == 0) Inform(Text.Empty);
     }
 
     private DocumentEntry Entry(CatalogMode mode, JsonElement item)

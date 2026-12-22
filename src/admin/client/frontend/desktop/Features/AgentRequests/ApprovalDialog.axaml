@@ -1,11 +1,14 @@
-<Window xmlns="https://github.com/avaloniaui"
+<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.ApprovalDialog" x:ClassModifier="internal"
              Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}"
-             x:DataType="local:RequestsViewModel" Width="620" Height="520" WindowStartupLocation="CenterOwner" Title="{Binding Text.Approve}">
-  <Grid RowDefinitions="*,Auto,Auto,Auto" Margin="16" RowSpacing="10" IsEnabled="{Binding !Busy}">
-    <ScrollViewer>
+             x:DataType="local:RequestsViewModel" MaxWidth="720">
+  <Grid RowDefinitions="Auto,*,Auto,Auto" Margin="16" RowSpacing="10" IsEnabled="{Binding !Busy}">
+    <Border Classes="error" IsVisible="{Binding #Warning.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+      <ScrollViewer MaxHeight="96"><TextBlock x:Name="Warning" AutomationProperties.LiveSetting="Polite"/></ScrollViewer>
+    </Border>
+    <ScrollViewer Grid.Row="1">
       <ItemsControl ItemsSource="{Binding Batch}">
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="local:DecisionRow">
@@ -18,13 +21,10 @@
         </ItemsControl.ItemTemplate>
       </ItemsControl>
     </ScrollViewer>
-    <TextBox Grid.Row="1" Text="{Binding Comment}" MaxLength="500" Watermark="{Binding Text.Comment}" AutomationProperties.Name="{Binding Text.Comment}"/>
-    <WrapPanel Grid.Row="2">
-      <Button Classes="accent" Content="{Binding Text.ConfirmApproval}" Click="Confirm" IsEnabled="{Binding CanConfirm}"/>
-      <Button Content="{Binding Text.Back}" Click="Cancel"/>
-    </WrapPanel>
-    <ScrollViewer Grid.Row="3" MaxHeight="96">
-      <TextBlock x:Name="Warning" TextWrapping="Wrap"/>
-    </ScrollViewer>
+    <TextBox Grid.Row="2" Text="{Binding Comment}" MaxLength="500" Watermark="{Binding Text.Comment}" AutomationProperties.Name="{Binding Text.Comment}"/>
+    <Grid Grid.Row="3" ColumnDefinitions="*,Auto">
+      <Button HorizontalAlignment="Left" Classes="accent" Content="{Binding Text.ConfirmApproval}" Click="Confirm" IsEnabled="{Binding CanConfirm}"/>
+      <Button Grid.Column="1" Content="{Binding Text.Back}" Click="Cancel"/>
+    </Grid>
   </Grid>
-</Window>
+</UserControl>

@@ -1,6 +1,5 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Avalonia.Platform.Storage;
 
 namespace FinancialAdmin.Desktop;
 
@@ -11,23 +10,28 @@ internal sealed partial class RequestsView : UserControl
 
     private RequestsViewModel Model => (RequestsViewModel)DataContext!;
 
-    /// <summary>Ограничивает время хранения выбранных файлов одним диалогом.</summary>
-    private async void Approve(object? sender, RoutedEventArgs e)
+    /// <summary>Переключает список на страницу решения и очищает выбранные файлы при возврате.</summary>
+    private void Approve(object? sender, RoutedEventArgs e)
     {
         var model = Model;
-        if (model.Busy || TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (model.Busy || Content is not Grid list) return;
         model.ClearBatch();
         model.Batch = sender is Button { DataContext: DecisionRow row } ? [row] : model.Selection;
         if (model.Batch.Length == 0) return;
         foreach (var item in model.Batch) item.SetFile(null);
-        var dialog = new ApprovalDialog { DataContext = model, RequestedThemeVariant = owner.ActualThemeVariant };
-        using var registration = model.Token.Register(() =>
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => { if (dialog.IsVisible) dialog.Close(); }));
-        try
+        model.Message = "";
+        var approval = new ApprovalDialog
         {
-            await dialog.ShowDialog(owner);
-        }
-        finally { model.ClearBatch(); }
+            DataContext = model,
+            Return = () =>
+            {
+                model.ClearBatch();
+                Content = list;
+                Shell.Animate(list);
+            }
+        };
+        Content = approval;
+        Shell.Animate(approval);
     }
 
     private async void Reject(object? sender, RoutedEventArgs e) =>

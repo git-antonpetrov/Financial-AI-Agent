@@ -29,6 +29,47 @@ internal sealed record DesktopText(bool English)
         _ => Unknown
     };
 
+    public string PasswordRequired => English ? "Enter your password." : "Введи пароль.";
+    public string CheckPassword => English ? "Check your password." : "Проверь пароль.";
+    public string OtpLength => English ? "Enter all six digits of the 2FA code." : "Введи шесть цифр кода 2FA.";
+    public string CheckCertificate => English ? "Check your device certificate." : "Проверь сертификат устройства.";
+    public string SoftwareKey => English ? "The current key is software-based. Request a new certificate with a TPM key."
+        : "Текущий ключ программный. Запроси новый сертификат с ключом TPM.";
+
+    /// <summary>Переводит известные причины отказа без вывода внутренних сообщений провайдера.</summary>
+    public string CertificateReason(string? reason) => reason switch
+    {
+        null or "" => "",
+        "windows_software_key" => SoftwareKey,
+        "Срок действия сертификата истёк." => English ? "The certificate has expired." : reason,
+        "Недоступен TPM." or "Недоступен провайдер TPM 2.0 (CNG)." or "Устройство TPM 2.0 недоступно."
+            => English ? "TPM is unavailable." : reason,
+        "Процесс не имеет доступа к устройству TPM 2.0." => English ? "Access to TPM 2.0 is denied." : reason,
+        "Недоступен Keychain (Security.framework)." => English ? "Keychain is unavailable." : reason,
+        "Для Secure Enclave не подтверждены аппаратный RSA-PSS и клиентский TLS с ключом Keychain."
+            or "Подключение ключа TPM 2.0 к системному TLS и подпись RSA-PSS не подтверждены."
+            or "На этой платформе нет провайдера аппаратной подписи и mTLS."
+            => English ? "Hardware signing and mTLS are unavailable on this platform." : reason,
+        _ => English ? "Cannot access the hardware certificate key." : "Аппаратный ключ сертификата недоступен."
+    };
+
+    /// <summary>Выбирает безопасную подсказку для входа и первичной привязки.</summary>
+    public string AuthenticationError(ApiException error, bool pairing) => (error.Code ?? error.Message) switch
+    {
+        "errorEmptyOtp" or "2FA code required" => MissingOtp,
+        "errorBadOtp" or "Invalid 2FA TOTP code" => WrongOtp,
+        "errorOtpReused" => ReusedOtp,
+        "errorBadPassword" => CheckPassword,
+        "certificate_error" => CheckCertificate,
+        "windows_software_key" => SoftwareKey,
+        "already_enrolled" when error.Status == 403 && pairing => English ? "2FA is already set up. Sign in with your code."
+            : "2FA уже настроена. Введи код при входе.",
+        _ when error.Status == 403 => PermissionDenied,
+        _ when error.Status == 429 => English ? "Too many attempts. Try again later." : "Слишком много попыток. Повтори позже.",
+        _ when error.Status >= 500 => English ? "Server unavailable. Try again later." : "Сервер недоступен. Повтори позже.",
+        _ => Denied
+    };
+
     public string MissingOtp => English ? "A 2FA code is required." : "Для входа нужен код 2FA.";
     public string WrongOtp => English ? "Invalid 2FA code." : "Неверный код 2FA.";
     public string ReusedOtp => English ? "Code already used. Wait 30 seconds." : "Код уже использован. Подожди 30 секунд.";
@@ -43,6 +84,7 @@ internal sealed record DesktopText(bool English)
     public string Login => English ? "Sign in" : "Войти";
     public string Enrollment => English ? "Device certificate" : "Сертификат устройства";
     public string Station => English ? "Workstation" : "Рабочая станция";
+    public string ModelInstall => English ? "Model installation" : "Установка модели";
     public string Overview => English ? "Overview" : "Обзор";
     public string Uploads => English ? "Upload" : "Загрузка";
     public string Requests => English ? "Requests" : "Заявки";
@@ -59,7 +101,7 @@ internal sealed record DesktopText(bool English)
     public string Cancelled => English ? "Model installation cancelled." : "Установка модели отменена.";
     public string Cancel => English ? "Cancel" : "Отмена";
     public string Invalid => English ? "Check the password and 2FA code format." : "Проверь пароль и формат кода 2FA.";
-    public string Denied => English ? "Sign-in failed." : "Вход не выполнен.";
+    public string Denied => English ? "Check your sign-in details and certificate." : "Проверь данные входа и сертификат.";
     public string Logout => English ? "Sign out" : "Выйти";
     public string Reload => English ? "Refresh" : "Обновить";
     public string Theme => English ? "Theme" : "Тема";

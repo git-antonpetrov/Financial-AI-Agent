@@ -175,6 +175,23 @@ def test_document_limit_uses_bound_session() -> None:
             documents.document_request(remote, "POST", "/api/documents/processing-limit")
 
 
+def test_audit_tls_error_preserves_session() -> None:
+    """Сохраняет сеанс после сбоя TLS при чтении журнала."""
+    app = create_app(IPC_SECRET)
+    client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
+    with (
+        patch.object(app.state.remote_client, "is_authenticated", return_value=True),
+        patch.object(audit, "get_audit_logs", side_effect=requests.exceptions.SSLError("private")) as read,
+    ):
+        result = client.get("/api/local/audit/logs")
+        assert result.status_code == 502
+        assert result.json()["code"] == "remote_unavailable"
+        assert "private" not in result.text
+        read.side_effect = None
+        read.return_value = {"items": []}
+        assert client.get("/api/local/audit/logs").status_code == 200
+
+
 def test_audit_status_filter_preserves_session_denial() -> None:
     """Различает отсутствие сеанса и фильтр статуса события при запросе с обзора."""
     app = create_app(IPC_SECRET)

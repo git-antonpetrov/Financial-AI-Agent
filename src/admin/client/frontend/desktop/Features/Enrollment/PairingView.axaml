@@ -1,24 +1,18 @@
-<Window xmlns="https://github.com/avaloniaui"
+<UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
-             x:Class="FinancialAdmin.Desktop.PairingView" x:DataType="ui:SignInViewModel"
-             Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}"
-             Width="480" SizeToContent="Height" MaxHeight="640" WindowStartupLocation="CenterOwner"
-             Title="{Binding Text.Pair}">
-  <ScrollViewer>
-    <StackPanel Spacing="14" Margin="24" IsEnabled="{Binding !Busy}">
+             x:Class="FinancialAdmin.Desktop.PairingView" x:DataType="ui:SignInViewModel">
+  <Border Classes="card">
+    <StackPanel Spacing="14" IsEnabled="{Binding !Busy}">
       <TextBlock Text="{Binding Text.Pair}" FontSize="24" FontWeight="SemiBold"/>
-      <TextBlock Text="{Binding Message}" Foreground="{DynamicResource FailureBrush}" TextWrapping="Wrap"
-                 IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
       <StackPanel Spacing="8" IsVisible="{Binding !Pairing.Visible}">
         <TextBlock Classes="muted" Text="{Binding Text.Password}"/>
         <Grid ColumnDefinitions="*,40" ColumnSpacing="8">
-          <TextBox x:Name="PairPassword" PasswordChar="●" IsUndoEnabled="False" AutomationProperties.Name="{Binding Text.Password}"/>
-          <Button x:Name="Reveal" Click="TogglePassword" Grid.Column="1" Padding="8" Width="40" Height="40">
+          <TextBox x:Name="PairPassword" LostFocus="MaskPassword" PasswordChar="●" IsUndoEnabled="False" AutomationProperties.Name="{Binding Text.Password}"/>
+          <Button x:Name="Reveal" Focusable="False" HotKey="Alt+V" Click="TogglePassword" Grid.Column="1" Padding="8" Width="40" Height="40">
             <Path x:Name="Eye" Width="15" Height="11" Stretch="Uniform" StrokeThickness="1.2" Stroke="{DynamicResource Ink}"/>
           </Button>
         </Grid>
-        <Button x:Name="Fetch" Content="{Binding Text.GetQr}" Click="Request" Classes="accent" IsDefault="{Binding !Pairing.Visible}"/>
       </StackPanel>
       <StackPanel Spacing="10" IsVisible="{Binding Pairing.Visible}">
         <Border Width="208" Height="208" Background="White" Padding="14" IsVisible="{Binding Pairing.HasImage}">
@@ -27,9 +21,12 @@
         <TextBlock Text="{Binding Pairing.Hint}" TextWrapping="Wrap"/>
         <SelectableTextBlock Text="{Binding Pairing.Key}" TextWrapping="Wrap"/>
         <ui:SecondFactorView x:Name="FirstFactor"/>
-        <Button x:Name="Confirm" Content="{Binding Text.ConnectButton}" Click="Verify" Classes="accent" IsDefault="{Binding Pairing.Visible}"/>
       </StackPanel>
-      <Button Content="{Binding Text.Cancel}" IsCancel="True" Click="Cancel"/>
+      <Grid ColumnDefinitions="*,Auto">
+        <Button x:Name="Fetch" Content="{Binding Text.GetQr}" Click="Request" Classes="accent" IsVisible="{Binding !Pairing.Visible}" IsDefault="{Binding !Pairing.Visible}"/>
+        <Button x:Name="Confirm" IsVisible="{Binding Pairing.Visible}" Content="{Binding Text.ConnectButton}" Click="Verify" Classes="accent" IsDefault="{Binding Pairing.Visible}"/>
+        <Button x:Name="CancelButton" Grid.Column="1" Content="{Binding Text.Cancel}" IsCancel="True" Click="Cancel"/>
+      </Grid>
     </StackPanel>
-  </ScrollViewer>
-</Window>
+  </Border>
+</UserControl>

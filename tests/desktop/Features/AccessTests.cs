@@ -1,7 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.VisualTree;
 using Avalonia.Interactivity;
 using Xunit;
 
@@ -10,6 +15,61 @@ namespace FinancialAdmin.Desktop.Tests;
 /// <summary>Проверяет вход, 2FA, привязку, смену языка, регистрацию устройства, настройки станции и сброс сеанса.</summary>
 public sealed class AccessTests
 {
+    /// <summary>До получения настроек станции форма входа не должна появляться даже на один кадр.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task StartupWaitsForStation(bool configured) => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ShellHandler { Authenticated = false, WaitForStation = true, Configured = configured };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                await handler.First.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var page = shell.FindControl<ContentControl>("Page")!;
+                Assert.IsNotType<SignInView>(page.Content);
+                handler.Resume.TrySetResult();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.Equal(1, handler.StationReads);
+                if (configured) Assert.IsType<SignInView>(page.Content);
+                else Assert.IsType<ProcessingSettingsView>(page.Content);
+            }
+            finally
+            {
+                handler.Resume.TrySetResult();
+                shell.Close();
+            }
+        }));
+
+    /// <summary>Проверяет подсказки для входа и привязки без утечки подробностей ошибки.</summary>
+    [Theory]
+    [InlineData("windows_software_key", "программный")]
+    [InlineData("errorBadPassword", "Проверь пароль")]
+    [InlineData("certificate_error", "Проверь сертификат")]
+    public async Task AccessFailureHints(string code, string hint)
+    {
+        var error = new ApiException(401, JsonSerializer.SerializeToElement(new { code, detail = "private-error" }));
+        using var api = new LocalApi(12456, "test-secret", () => true, new AccessHandler());
+        using var login = new SignInViewModel(false, api, _ => throw error);
+        await login.LoginAsync("fixture", "123456");
+        Assert.Contains(hint, login.Message);
+        Assert.Equal(login.Message, login.Text.AuthenticationError(error, pairing: true));
+        Assert.DoesNotContain("private-error", login.Message);
+    }
+
+    /// <summary>Отличает подтверждённую привязку от отказа в доступе к QR.</summary>
+    [Fact]
+    public void PairingRequiresExplicitEnrollmentCode()
+    {
+        var text = DesktopText.For(false);
+        var denied = new ApiException(403, JsonSerializer.SerializeToElement(new { code = "forbidden" }));
+        var enrolled = new ApiException(403, JsonSerializer.SerializeToElement(new { code = "already_enrolled" }));
+        Assert.Equal(text.PermissionDenied, text.AuthenticationError(denied, pairing: true));
+        Assert.Contains("уже настроена", text.AuthenticationError(enrolled, pairing: true));
+    }
+
     [Fact]
     /// <summary>Сохраняет и восстанавливает выбранный язык интерфейса в изолированном профиле.</summary>
     public void LanguagePreferenceRoundTrip()
@@ -35,7 +95,7 @@ public sealed class AccessTests
 
         await login.LoginAsync("test-password", "12345");
         Assert.Equal(0, attempts);
-        Assert.Equal(login.Text.Invalid, login.Message);
+        Assert.Equal(login.Text.OtpLength, login.Message);
 
         await login.PairAsync("test-password");
         await login.PairAsync("test-password");
@@ -80,8 +140,20 @@ public sealed class AccessTests
                 var code = form.FindControl<SecondFactorView>("Factor")!.Code;
                 code.Text = "12-34 567";
                 Assert.Equal("123456", code.Text);
-                AvaloniaHeadlessFixture.Click(form, "Reveal");
-                Assert.True(password.RevealPassword);
+                shell.UpdateLayout();
+                var button = form.FindControl<Button>("Reveal")!;
+                var presenter = password.GetVisualDescendants().OfType<TextPresenter>().Single();
+                foreach (bool reveal in new[] { true, false, true })
+                {
+                    var point = button.TranslatePoint(new Point(20, 20), shell)!.Value;
+                    shell.MouseMove(point);
+                    shell.MouseDown(point, MouseButton.Left);
+                    shell.MouseUp(point, MouseButton.Left);
+                    shell.UpdateLayout();
+                    Assert.Equal(reveal, password.RevealPassword);
+                    Assert.Equal(reveal, presenter.RevealPassword);
+                    Assert.Equal('●', password.PasswordChar);
+                }
                 bool initialEnglish = login.English;
                 AvaloniaHeadlessFixture.Click(shell, "Language");
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
@@ -103,12 +175,12 @@ public sealed class AccessTests
             }
         }));
 
-    /// <summary>Подтверждает привязку в отдельном окне и завершает сеанс по предупреждению о сертификате.</summary>
+    /// <summary>Подтверждает привязку на странице входа и завершает сеанс по предупреждению о сертификате.</summary>
     [Fact]
     public Task FirstCodeAndCertificateWarning() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
         AvaloniaHeadlessFixture.RunAsync(async () =>
         {
-            using var handler = new ShellHandler { Authenticated = false, AllowLogin = true, Warning = "relogin_required" };
+            using var handler = new ShellHandler { Authenticated = false, AllowLogin = true, WaitForInstall = true, Warning = "relogin_required" };
             var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
             try
             {
@@ -123,26 +195,48 @@ public sealed class AccessTests
                 Assert.False(password.RevealPassword);
                 Assert.Equal(Assert.IsType<SignInViewModel>(form.DataContext).Text.Reveal,
                     ToolTip.GetTip(form.FindControl<Button>("Reveal")!));
-                var certificate = Assert.Single(shell.OwnedWindows);
-                Assert.IsType<EnrollmentView>(certificate.Content);
+                Assert.Empty(shell.OwnedWindows);
+                var page = shell.FindControl<ContentControl>("Page")!;
+                var certificate = Assert.IsType<EnrollmentView>(page.Content);
                 Assert.Equal(shell.ActualThemeVariant, certificate.ActualThemeVariant);
                 Assert.True(Assert.IsType<EnrollmentViewModel>(certificate.DataContext).CanRequest);
-                certificate.Close();
+                AvaloniaHeadlessFixture.Click(certificate, "CancelButton");
+                Assert.Same(form, page.Content);
                 Assert.Equal("preserved", password.Text);
                 var code = form.FindControl<SecondFactorView>("Factor")!.Code;
                 code.Text = "123456";
                 AvaloniaHeadlessFixture.Click(form, "Certificate");
-                var enrollment = Assert.IsType<EnrollmentViewModel>(Assert.Single(shell.OwnedWindows).DataContext);
+                var enrollment = Assert.IsType<EnrollmentViewModel>(Assert.IsType<EnrollmentView>(page.Content).DataContext);
                 await enrollment.RequestAsync();
-                await enrollment.InstallAsync(enrollment.Id, () => Task.FromResult<Stream>(new MemoryStream([1])));
+                var installing = enrollment.InstallAsync(enrollment.Id, () => Task.FromResult<Stream>(new MemoryStream([1])));
+                try
+                {
+                    await handler.First.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    foreach (string name in new[] { "Back", "Home", "Language" })
+                    {
+                        var button = shell.FindControl<Button>(name)!;
+                        Assert.False(button.IsEnabled);
+                        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    shell.Navigate(Route.Login);
+                    Assert.Same(enrollment, shell.DataContext);
+                    Assert.False(enrollment.Token.IsCancellationRequested);
+                }
+                finally { handler.Resume.TrySetResult(); }
+                await installing;
+                Assert.True(shell.FindControl<Button>("Language")!.IsEnabled);
+                Assert.False(string.IsNullOrEmpty(shell.FindControl<TextBlock>("Status")!.Text));
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
                 Assert.True(handler.CertificateInstalled);
                 Assert.Empty(shell.OwnedWindows);
                 Assert.True(string.IsNullOrEmpty(password.Text));
                 Assert.True(string.IsNullOrEmpty(code.Text));
+                form = Assert.IsType<SignInView>(page.Content);
                 AvaloniaHeadlessFixture.Click(form, "Pair");
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
-                var dialog = Assert.IsType<PairingView>(Assert.Single(shell.OwnedWindows));
+                Assert.Empty(shell.OwnedWindows);
+                shell.UpdateLayout();
+                var dialog = Assert.IsType<PairingView>(form.FindControl<ContentControl>("Setup")!.Content);
                 var login = Assert.IsType<SignInViewModel>(dialog.DataContext);
                 Assert.Equal(shell.ActualThemeVariant, dialog.ActualThemeVariant);
                 dialog.PairPassword.Text = "fixture";
@@ -152,6 +246,7 @@ public sealed class AccessTests
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
                 Assert.False(dialog.PairPassword.RevealPassword);
                 Assert.True(login.Pairing.Visible);
+                Assert.True(login.Pairing.HasImage);
                 AvaloniaHeadlessFixture.Click(dialog, "Confirm");
                 Assert.Equal(login.Text.MissingOtp, login.Message);
                 Assert.True(login.Pairing.Visible);
@@ -277,7 +372,7 @@ public sealed class AccessTests
 
         await enrollment.RefreshAsync();
 
-        Assert.Contains(reason, enrollment.Status);
+        Assert.Equal(reason, enrollment.Message);
         Assert.Contains(supported ? "Нет действующего сертификата" : enrollment.Text.Unavailable, enrollment.Status);
         Assert.DoesNotContain(enrollment.Text.Pending, enrollment.Status);
         Assert.Equal(supported, enrollment.CanRequest);
@@ -413,6 +508,40 @@ public sealed class AccessTests
         }
     }
 
+    /// <summary>Проверяет переход на страницу подтверждения и очистку файлов при отмене.</summary>
+    [Fact]
+    public Task ApprovalReturnsToRequestList() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ShellHandler();
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                shell.Navigate(Route.Requests);
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var requests = Assert.IsType<RequestsViewModel>(shell.DataContext);
+                var view = Assert.IsType<RequestsView>(shell.FindControl<ContentControl>("Page")!.Content);
+                var list = view.Content;
+                requests.Rows[0].Chosen = true;
+                shell.UpdateLayout();
+                view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, requests.Text.Approve))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Empty(shell.OwnedWindows);
+                var approval = Assert.IsType<ApprovalDialog>(view.Content);
+                var row = Assert.Single(requests.Batch);
+                row.SetFile("test.pdf");
+                shell.UpdateLayout();
+                approval.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, requests.Text.Back))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Same(list, view.Content);
+                Assert.Empty(requests.Batch);
+                Assert.Null(row.FilePath);
+            }
+            finally { shell.Close(); }
+        }));
+
     /// <summary>Проверяет блокировку навигации во время пакетного одобрения и отзыв доступа при 401 или истечении сеанса.</summary>
     private static Task CheckBatchAsync(bool expire) => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(async () =>
     {
@@ -502,7 +631,11 @@ public sealed class AccessTests
         internal readonly TaskCompletionSource Expire = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool Authenticated { get; set; } = true;
+        internal bool Configured { get; init; } = true;
+        internal bool WaitForStation { get; init; }
+        internal int StationReads { get; private set; }
         internal bool AllowLogin { get; init; }
+        internal bool WaitForInstall { get; init; }
         internal bool CertificateInstalled { get; private set; }
         internal string? Warning { get; init; }
         internal bool Deny { get; set; }
@@ -516,13 +649,27 @@ public sealed class AccessTests
         {
             string route = request.RequestUri!.AbsolutePath;
             if (route == "/api/local/auth/login") CheckDestination(request);
-            if (route == "/api/local/security/enrollment/install") CertificateInstalled = true;
+            if (route == "/api/local/security/enrollment/install")
+            {
+                if (WaitForInstall)
+                {
+                    First.TrySetResult();
+                    await Resume.Task.WaitAsync(token);
+                }
+                CertificateInstalled = true;
+            }
             if (route == "/api/local/security/enrollment" && CertificateInstalled)
                 return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             if (route == "/api/local/auth/logout")
             {
                 Authenticated = false;
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { status = "ok" }) };
+            }
+            if (route == "/api/local/workstation" && request.Method == HttpMethod.Get && WaitForStation)
+            {
+                StationReads++;
+                First.TrySetResult();
+                await Resume.Task.WaitAsync(token);
             }
             if (route == "/api/local/workstation" && request.Method == HttpMethod.Post)
             {
@@ -575,7 +722,7 @@ public sealed class AccessTests
                 "/api/local/workstation/cancel" => new { cancelled = true, model = "qwen2.5-7b" },
                 "/api/local/workstation" => new
                 {
-                    configured = true,
+                    configured = Configured,
                     effective_location = "local",
                     effective_model = "qwen2.5-7b",
                     recommended_location = "server",
@@ -587,9 +734,13 @@ public sealed class AccessTests
                         local = new { unit = "files", min = 1, max = 32, value = 1 },
                         transfer = new { unit = "files", min = 1, max = 32, value = 1 }
                     },
-                    models = new[] { new { id = "qwen2.5-7b", name = "Qwen", actions_local = new[] { "install" }, cancellable = false } }
+                    models = new[] { new { id = "qwen2.5-7b", name = "Qwen", installed = true, actions_local = new[] { "install" }, cancellable = false } }
                 },
-                "/api/local/auth/2fa/pair" => new { secret = "fixture" },
+                "/api/local/auth/2fa/pair" => new
+                {
+                    secret = "fixture",
+                    qr_svg = "<svg xmlns='http://www.w3.org/2000/svg'><path d='M4,4H5V5H4z'/></svg>"
+                },
                 "/api/local/security/enrollment/request" => new { request_id = "test", csr_sha256 = "test", csr_pem = "fixture" },
                 "/api/local/security/enrollment/install" => new { status = "ok" },
                 "/api/local/security/enrollment" => new { active = false, supported = true },
@@ -649,5 +800,476 @@ public sealed class AccessTests
             object payload = new { supported, active = false, reason };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(payload) });
         }
+    }
+
+    /// <summary>Проверяет экран установки локальной модели: прогресс, отмену, повтор, возврат, блокировку навигации и автопереход.</summary>
+    [Fact]
+    public Task ModelInstallFlowProgressCancelRetryBackAndLocksNavigation() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ModelInstallFlowHandler { Authenticated = false, Configured = false, Installed = false, HoldInstall = true };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var page = shell.FindControl<ContentControl>("Page")!;
+                var settingsView = Assert.IsType<ProcessingSettingsView>(page.Content);
+                var settings = Assert.IsType<ProcessingSettingsViewModel>(settingsView.DataContext);
+                Assert.True(settings.Local);
+                Assert.False(settings.SelectedInstalled);
+
+                AvaloniaHeadlessFixture.Click(settingsView, "Save");
+                await handler.InstallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var installView = Assert.IsType<ModelInstallView>(page.Content);
+                var install = Assert.IsType<ModelInstallViewModel>(installView.DataContext);
+                Assert.True(install.Installing);
+                Assert.False(shell.FindControl<Button>("Welcome")!.IsEnabled);
+
+                var progressSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var verifySeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                install.PropertyChanged += (_, _) =>
+                {
+                    if (install.CurrentFile == "qwen.gguf" && !install.Indeterminate && install.Progress >= 50)
+                        progressSeen.TrySetResult();
+                    if (install.StageText == install.Text.TestingPackage && install.Indeterminate)
+                        verifySeen.TrySetResult();
+                };
+                await progressSeen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                handler.ProgressFile = "";
+                await verifySeen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                shell.Navigate(Route.Login);
+                shell.Navigate(Route.Overview);
+                Assert.Same(installView, page.Content);
+
+                AvaloniaHeadlessFixture.Click(installView, "CancelButton");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.Equal(1, handler.CancelCalls);
+                Assert.Equal(install.Text.Cancelled, install.Message);
+                Assert.True(install.CanRetry);
+
+                shell.Navigate(Route.Login);
+                Assert.Same(installView, page.Content);
+
+                handler.HoldInstall = false;
+                handler.FailNextInstall = true;
+                AvaloniaHeadlessFixture.Click(installView, "RetryButton");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.True(install.IsError);
+                Assert.True(install.CanRetry);
+                shell.Navigate(Route.Login);
+                Assert.Same(installView, page.Content);
+
+                AvaloniaHeadlessFixture.Click(installView, "BackButton");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var returned = Assert.IsType<ProcessingSettingsView>(page.Content);
+                shell.Navigate(Route.Login);
+                Assert.Same(returned, page.Content);
+
+                handler.FailNextInstall = false;
+                AvaloniaHeadlessFixture.Click(returned, "Save");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.True(handler.Installed);
+                Assert.IsType<SignInView>(page.Content);
+                Assert.True(shell.FindControl<Button>("Welcome")!.IsEnabled);
+            }
+            finally
+            {
+                handler.ReleaseInstall();
+                shell.Close();
+            }
+        }));
+
+    /// <summary>Проверяет отмену активной загрузки при возврате, отложенную настройку и пропуск установки для серверного режима.</summary>
+    [Fact]
+    public Task ModelInstallBackDuringActiveDownloadCancelsAndDeferOrServerUnlocks() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ModelInstallFlowHandler { Authenticated = false, Configured = false, Installed = false, HoldInstall = true };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var page = shell.FindControl<ContentControl>("Page")!;
+                var settingsView = Assert.IsType<ProcessingSettingsView>(page.Content);
+
+                AvaloniaHeadlessFixture.Click(settingsView, "Save");
+                await handler.InstallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var installView = Assert.IsType<ModelInstallView>(page.Content);
+
+                AvaloniaHeadlessFixture.Click(installView, "BackButton");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.Equal(1, handler.CancelCalls);
+                var returned = Assert.IsType<ProcessingSettingsView>(page.Content);
+                var returnedModel = Assert.IsType<ProcessingSettingsViewModel>(returned.DataContext);
+                Assert.False(returnedModel.CanDefer);
+                Assert.False(returned.FindControl<Button>("LaterButton")!.IsVisible);
+                returnedModel.Defer();
+                Assert.Same(returned, page.Content);
+                shell.Navigate(Route.Login);
+                Assert.Same(returned, page.Content);
+
+                int installsBefore = handler.InstallCalls;
+                returnedModel.Local = false;
+                AvaloniaHeadlessFixture.Click(returned, "Save");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.Equal(installsBefore, handler.InstallCalls);
+                Assert.IsType<SignInView>(page.Content);
+            }
+            finally
+            {
+                handler.ReleaseInstall();
+                shell.Close();
+            }
+        }));
+
+    /// <summary>Проверяет работу кнопки «Настроить позже» при первичном запуске без сохранённой локальной модели.</summary>
+    [Fact]
+    public Task InitialStartupAllowsDeferBeforeSavingLocalModel() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ModelInstallFlowHandler { Authenticated = false, Configured = false, Installed = false };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var page = shell.FindControl<ContentControl>("Page")!;
+                var settingsView = Assert.IsType<ProcessingSettingsView>(page.Content);
+                var settings = Assert.IsType<ProcessingSettingsViewModel>(settingsView.DataContext);
+                Assert.True(settings.CanDefer);
+                Assert.True(settingsView.FindControl<Button>("LaterButton")!.IsVisible);
+
+                AvaloniaHeadlessFixture.Click(settingsView, "LaterButton");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.IsType<SignInView>(page.Content);
+            }
+            finally { shell.Close(); }
+        }));
+
+    /// <summary>Проверяет запуск сразу на экране установки при перезапуске с неустановленной локальной моделью и блокировку выхода.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task StartupOpensModelInstallWhenConfiguredLocalModelNotInstalledAndLocksLogout(bool authenticated) =>
+        AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+            AvaloniaHeadlessFixture.RunAsync(async () =>
+            {
+                using var handler = new ModelInstallFlowHandler
+                {
+                    Authenticated = authenticated,
+                    Configured = true,
+                    Installed = false,
+                    HoldInstall = true
+                };
+                var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+                try
+                {
+                    shell.Show();
+                    await handler.InstallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    var page = shell.FindControl<ContentControl>("Page")!;
+                    var installView = Assert.IsType<ModelInstallView>(page.Content);
+                    Assert.False(shell.CanClose(isProgrammatic: false));
+                    Assert.True(shell.CanClose(isProgrammatic: true));
+                    Assert.False(shell.FindControl<Button>("Logout")!.IsEnabled);
+                    Assert.False(shell.FindControl<Button>("Welcome")!.IsEnabled);
+                    if (authenticated)
+                    {
+                        Assert.False(shell.FindControl<StackPanel>("Side")!.IsEnabled);
+                        Assert.False(shell.FindControl<Button>("Settings")!.IsEnabled);
+                    }
+
+                    shell.FindControl<Button>("Logout")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    shell.Navigate(authenticated ? Route.Overview : Route.Login);
+                    Assert.Same(installView, page.Content);
+
+                    handler.ReleaseInstall();
+                    await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                    Assert.True(handler.Installed);
+                    Assert.True(shell.CanClose(isProgrammatic: false));
+                    if (authenticated) Assert.IsType<OverviewView>(page.Content);
+                    else Assert.IsType<SignInView>(page.Content);
+                }
+                finally
+                {
+                    handler.ReleaseInstall();
+                    shell.Close();
+                }
+            }));
+
+    /// <summary>Проверяет смену языка на экране установки после отмены и ошибки без самопроизвольного перезапуска загрузки.</summary>
+    [Fact]
+    public Task ModelInstallLanguageSwitchAfterCancelOrErrorDoesNotRestartDownload() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ModelInstallFlowHandler { Authenticated = false, Configured = true, Installed = false, HoldInstall = true };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                await handler.InstallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var page = shell.FindControl<ContentControl>("Page")!;
+                var installView = Assert.IsType<ModelInstallView>(page.Content);
+                var install = Assert.IsType<ModelInstallViewModel>(installView.DataContext);
+
+                AvaloniaHeadlessFixture.Click(installView, "CancelButton");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                int installsAfterCancel = handler.InstallCalls;
+                bool initialEnglish = install.English;
+
+                AvaloniaHeadlessFixture.Click(shell, "Language");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var translated = Assert.IsType<ModelInstallViewModel>(Assert.IsType<ModelInstallView>(page.Content).DataContext);
+                Assert.NotEqual(initialEnglish, translated.English);
+                Assert.Equal(installsAfterCancel, handler.InstallCalls);
+                Assert.False(translated.Installing);
+                Assert.True(translated.CanRetry);
+                Assert.Equal(translated.Text.Cancelled, translated.StageText);
+
+                handler.HoldInstall = false;
+                handler.FailNextInstall = true;
+                AvaloniaHeadlessFixture.Click(Assert.IsType<ModelInstallView>(page.Content), "RetryButton");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                int installsAfterError = handler.InstallCalls;
+                Assert.True(translated.IsError);
+
+                AvaloniaHeadlessFixture.Click(shell, "Language");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var restored = Assert.IsType<ModelInstallViewModel>(Assert.IsType<ModelInstallView>(page.Content).DataContext);
+                Assert.Equal(initialEnglish, restored.English);
+                Assert.Equal(installsAfterError, handler.InstallCalls);
+                Assert.False(restored.Installing);
+                Assert.True(restored.IsError);
+                Assert.Equal(restored.Text.Failed, restored.StageText);
+            }
+            finally
+            {
+                handler.ReleaseInstall();
+                shell.Close();
+            }
+        }));
+
+    /// <summary>Проверяет fail-closed проверку IsModelInstalled при ответе без массива models или без installed: true.</summary>
+    [Theory]
+    [InlineData("""{"configured":true}""")]
+    [InlineData("""{"models":[{"id":"qwen3-4b"}]}""")]
+    [InlineData("""{"models":[{"id":"qwen3-4b","installed":false}]}""")]
+    public async Task ModelInstallIsFailClosedWhenResponseOmitsInstalledFlag(string responseJson)
+    {
+        using var handler = new StaticJsonHandler(responseJson);
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        bool completed = false;
+        using var model = new ModelInstallViewModel(false, api,
+            new ModelInstallRequest("qwen3-4b", "Qwen 3 4B", 2, 2),
+            () => completed = true,
+            () => { });
+
+        await model.StartInstallAsync();
+
+        Assert.False(completed);
+        Assert.True(model.IsError);
+        Assert.True(model.CanRetry);
+        Assert.Equal(model.Text.Failed, model.Message);
+    }
+
+    /// <summary>Возвращает фиксированный JSON для проверки fail-closed разбора ответа установки.</summary>
+    private sealed class StaticJsonHandler(string json) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            });
+    }
+
+    /// <summary>Проверяет блокировку навигации при входе, автопереход в обзор после установки и пропуск экрана для уже установленной модели.</summary>
+    [Fact]
+    public Task ModelInstallWhenSignedInLocksShellAndSkipsWhenAlreadyInstalled() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ModelInstallFlowHandler
+            {
+                Authenticated = true,
+                Configured = true,
+                Location = "server",
+                Installed = false,
+                HoldInstall = true
+            };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var page = shell.FindControl<ContentControl>("Page")!;
+                Assert.IsType<OverviewView>(page.Content);
+
+                AvaloniaHeadlessFixture.Click(shell, "Settings");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var settingsView = Assert.IsType<ProcessingSettingsView>(page.Content);
+                Assert.IsType<ProcessingSettingsViewModel>(settingsView.DataContext).Local = true;
+
+                AvaloniaHeadlessFixture.Click(settingsView, "Save");
+                await handler.InstallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var installView = Assert.IsType<ModelInstallView>(page.Content);
+
+                Assert.False(shell.FindControl<StackPanel>("Side")!.IsEnabled);
+                Assert.False(shell.FindControl<Button>("Home")!.IsEnabled);
+                Assert.False(shell.FindControl<Button>("Back")!.IsEnabled);
+                Assert.False(shell.FindControl<Button>("Settings")!.IsEnabled);
+                Assert.False(shell.FindControl<Button>("Brand")!.IsEnabled);
+                Assert.False(shell.FindControl<Button>("Health")!.IsEnabled);
+                shell.Navigate(Route.Overview);
+                Assert.Same(installView, page.Content);
+
+                handler.ReleaseInstall();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.True(handler.Installed);
+                Assert.IsType<OverviewView>(page.Content);
+                Assert.True(shell.FindControl<StackPanel>("Side")!.IsEnabled);
+
+                int installsBefore = handler.InstallCalls;
+                AvaloniaHeadlessFixture.Click(shell, "Settings");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var reopened = Assert.IsType<ProcessingSettingsView>(page.Content);
+                AvaloniaHeadlessFixture.Click(reopened, "Save");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.Equal(installsBefore, handler.InstallCalls);
+                Assert.IsType<OverviewView>(page.Content);
+            }
+            finally
+            {
+                handler.ReleaseInstall();
+                shell.Close();
+            }
+        }));
+
+    /// <summary>Имитирует локальный API для сквозного потока диагностики, сохранения и установки модели Qwen.</summary>
+    private sealed class ModelInstallFlowHandler : HttpMessageHandler
+    {
+        internal bool Authenticated { get; init; }
+        internal bool Configured { get; set; }
+        internal bool Installed { get; set; }
+        internal bool HoldInstall { get; set; }
+        internal bool FailNextInstall { get; set; }
+        internal string ProgressFile { get; set; } = "qwen.gguf";
+        internal int InstallCalls { get; private set; }
+        internal int CancelCalls { get; private set; }
+        internal TaskCompletionSource InstallStarted { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource<bool>? installGate;
+        internal string Location { get; set; } = "local";
+        private string model = "qwen3-4b";
+
+        internal void ReleaseInstall() => installGate?.TrySetResult(false);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            string route = request.RequestUri!.AbsolutePath;
+            if (route == "/ipc/events")
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }
+            if (route == "/ipc/state")
+            {
+                return Ok(new
+                {
+                    authenticated = Authenticated,
+                    instance_id = "test",
+                    session_id = Authenticated ? "session" : "anon",
+                    sequence = 1,
+                    updated_at = "2026-12-01T00:00:00Z",
+                    jobs = Array.Empty<object>()
+                });
+            }
+            if (route == "/api/local/workstation/progress")
+                return Ok(new { file = ProgressFile, received = 1048576, total = 2097152 });
+            if (route == "/api/local/workstation/cancel")
+            {
+                CancelCalls++;
+                installGate?.TrySetResult(true);
+                return Ok(new { cancelled = true, model });
+            }
+            if (route == "/api/local/documents/processing-limit")
+            {
+                return Ok(new { limits = new { server = new { unit = "files", min = 1, max = 32, value = 4, editable = true } } });
+            }
+            if (route == "/api/local/workstation" && request.Method == HttpMethod.Post)
+            {
+                var body = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                string action = body.GetProperty("action").GetString()!;
+                if (action == "save")
+                {
+                    Configured = true;
+                    Location = body.GetProperty("location").GetString()!;
+                    model = body.GetProperty("model").GetString()!;
+                }
+                else if (action == "install")
+                {
+                    InstallCalls++;
+                    if (FailNextInstall)
+                        return new HttpResponseMessage(HttpStatusCode.InternalServerError)
+                        {
+                            Content = JsonContent.Create(new { detail = "download failed" })
+                        };
+                    if (HoldInstall)
+                    {
+                        installGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        InstallStarted.TrySetResult();
+                        bool cancelled = await installGate.Task.WaitAsync(token);
+                        if (cancelled) return new HttpResponseMessage(HttpStatusCode.Conflict);
+                    }
+                    Installed = true;
+                }
+            }
+            if (route == "/api/local/workstation")
+                return Ok(StationPayload());
+            if (route == "/api/local/monitoring")
+                return Ok(new { stale = false, captured_at = "2026-12-01T00:00:00Z" });
+            if (route == "/api/local/agent-requests")
+                return Ok(Array.Empty<object>());
+            if (route == "/api/local/audit/logs")
+                return Ok(new { items = Array.Empty<object>() });
+            if (route == "/api/local/auth/mtls/status")
+                return Ok(new { active = true, supported = true });
+            return Ok(new { status = "ok" });
+        }
+
+        private object StationPayload()
+        {
+            var count = new { unit = "files", min = 1, max = 32, value = 2, editable = true };
+            return new
+            {
+                configured = Configured,
+                effective_location = Location,
+                effective_model = model,
+                recommended_location = Location,
+                message = "",
+                cores = 8,
+                threads = 16,
+                cpu = "CPU",
+                sample_seconds = .015,
+                ram_total = 16L << 30,
+                ram_available = 10L << 30,
+                disk_free = 50L << 30,
+                disk_total = 100L << 30,
+                limits = new { local = count, transfer = count },
+                models = new[] { "qwen3-1.7b", "qwen3-4b", "qwen3-8b" }.Select(id => new
+                {
+                    id,
+                    name = id,
+                    compatible = true,
+                    installed = Installed,
+                    size_bytes = 2097152L,
+                    cancellable = false,
+                    actions_local = new[] { Installed ? "verify" : "install" },
+                    actions_server = Array.Empty<string>()
+                })
+            };
+        }
+
+        private static HttpResponseMessage Ok(object body) =>
+            new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
     }
 }

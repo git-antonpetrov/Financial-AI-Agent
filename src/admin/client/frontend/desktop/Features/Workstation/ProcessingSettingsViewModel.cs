@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace FinancialAdmin.Desktop;
 
 /// <summary>Сохраняет правила ввода из локального API вместе с редактируемым значением.</summary>
@@ -18,7 +20,13 @@ internal sealed class FileCount
 }
 
 /// <summary>Ведёт черновик настроек отдельно от подтверждённого состояния пакетов.</summary>
-internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Action saved) : PageViewModel(english, api)
+internal sealed class ProcessingSettingsViewModel(
+    bool english,
+    LocalApi api,
+    Action saved,
+    Action<ModelInstallRequest>? installRequired = null,
+    Action? deferred = null,
+    bool deferBlocked = false) : PageViewModel(english, api)
 {
     private const string Endpoint = "/api/local/workstation";
     private const string ServerEndpoint = "/api/local/documents/processing-limit";
@@ -31,20 +39,48 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
     public DesktopText Text => DesktopText.For(English);
     public bool SignedIn { get; private set; }
     public bool Initial { get; private set; }
+    public bool CanDefer => !SignedIn && Initial && !deferBlocked;
     public FileCount Files { get; private set; } = new();
     public FileCount Transfers { get; private set; } = new();
     public FileCount Server { get; private set; } = new();
-    public string Title => English ? "Document processing" : "Обработка документов";
-    public string Hint => English ? "Choose where to process documents before indexing." : "Выбери, где обрабатывать документы перед индексацией.";
+    public string Title => English ? "Device diagnostics" : "Диагностика устройства";
+    public string Hint => English
+        ? "Check device resources and choose where to process documents."
+        : "Проверь ресурсы устройства и выбери, где обрабатывать документы.";
     public string Later => English ? "Set up later" : "Настроить позже";
     public string SaveChoice => English ? "Save selection" : "Сохранить выбор";
     public string LocalLabel => English ? "On this computer" : "На этом компьютере";
+    public string SwitchModeLabel => Local
+        ? (English ? "Switch to server" : "Переключить на сервер")
+        : (English ? "Switch to local" : "Переключить на локальный режим");
     public string LocalLimit => Range(English ? "Concurrent files on this computer" : "Одновременно на этом компьютере", Files);
     public string TransferLimit => Range(Text.Transfer, Transfers);
     public string ServerLimit => Range(Text.Remote, Server);
 
     private static string Range(string label, FileCount count) => count.Max > 0 ? $"{label} ({count.Min}–{count.Max})" : label;
-    public string Recommendation { get; private set; } = "";
+    public string Retry => English ? "Repeat" : "Повторить";
+    public string Station => English ? "Processing station" : "Станция обработки";
+    public string Hardware => English ? "Resources" : "Ресурсы";
+    public string Platform { get; private set; } = "";
+    public string Processor { get; private set; } = "";
+    public string Graphics { get; private set; } = "";
+    public string Performance { get; private set; } = "";
+    public ResourceGauge[] Gauges { get; private set; } = [];
+    public bool Measured { get; private set; }
+    public bool Passed { get; private set; }
+    public string Status => Passed
+        ? (English ? "Diagnostics passed" : "Диагностика пройдена")
+        : (English ? "Diagnostics failed" : "Диагностика не пройдена");
+    public int LastIndex => Math.Max(0, Names.Length - 1);
+    public string ModelName => Index >= 0 ? Names[Index] : Text.Unknown;
+    public string ShortModelName => Index >= 0
+        ? FormatShortModelName(models[Index].GetProperty("id").GetString(), Names[Index])
+        : Text.Unknown;
+    public string ModelLabel => $"{Text.Model} ({ShortModelName})";
+    public bool MultipleModels => Names.Length > 1;
+    public bool SelectedInstalled => Index >= 0
+        && models[Index].TryGetProperty("installed", out var value)
+        && value.ValueKind == JsonValueKind.True;
     public string Summary { get; private set; } = "";
     public string[] Names { get; private set; } = [];
     public string Location => Local ? Text.Local : Text.Remote;
@@ -55,9 +91,15 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
         set { if (local != value) { local = value; ResetSelection(); } }
     }
 
+    /// <summary>Переключает режим обработки между локальным устройством и сервером.</summary>
+    internal void ToggleMode()
+    {
+        if (!Busy) Local = !Local;
+    }
+
     internal void Defer()
     {
-        if (!SignedIn && !Busy) saved();
+        if (CanDefer && !Busy) (deferred ?? saved)();
     }
 
     public bool Remote
@@ -100,21 +142,32 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
     {
         get
         {
-            if (Index < 0) return Text.Unknown;
+            if (!Local || Index < 0) return "";
             var item = models[Index];
             string status = !item.GetProperty("compatible").GetBoolean() ? Text.Unavailable
                 : item.GetProperty("installed").GetBoolean() ? Text.Installed : "";
             double gib = item.GetProperty("size_bytes").GetInt64() / 1073741824d;
             string size = English ? $"Estimated download — {gib:N2} GiB." : $"Примерный объём загрузки — {gib:N2} ГиБ.";
-            if (!Local) size += English ? " Server mode requires no download." : " В серверном режиме ничего скачивать не нужно.";
             if (status.Length > 0) size += $" · {status}";
-            if (Local && item.TryGetProperty("provider", out var provider) && provider.GetString() == "huggingface")
+            if (item.TryGetProperty("provider", out var provider) && provider.GetString() == "huggingface")
                 size += $" · {Text.HubDownload}";
             return size;
         }
     }
 
-    public override void UpdateState(ApplicationState state) => SignedIn = state.Authenticated;
+    public override void UpdateState(ApplicationState state)
+    {
+        SignedIn = state.Authenticated;
+        Changed(nameof(SignedIn));
+        Changed(nameof(CanDefer));
+    }
+
+    /// <summary>Принимает снимок запуска без повторной диагностики оборудования.</summary>
+    internal Task LoadInitialAsync(JsonElement station) => RunAsync(() =>
+    {
+        Load(station, false);
+        return Task.CompletedTask;
+    });
 
     public override Task RefreshAsync() => RunAsync(async () =>
     {
@@ -127,23 +180,101 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
         }
     });
 
-    private void Load(JsonElement data, bool preserve)
+    /// <summary>Возвращает короткое имя модели без суффикса квантизации и с пробелом после Qwen.</summary>
+    internal static string FormatShortModelName(string? id, string? name)
+    {
+        string? normalizedId = id?.Trim().ToLowerInvariant();
+        if (normalizedId != null)
+        {
+            string? known = normalizedId switch
+            {
+                "qwen3-1.7b" => "Qwen 3 1.7B",
+                "qwen3-4b" => "Qwen 3 4B",
+                "qwen2.5-7b" => "Qwen 2.5 7B",
+                "qwen3-8b" => "Qwen 3 8B",
+                _ => null
+            };
+            if (known != null) return known;
+        }
+
+        string raw = !string.IsNullOrWhiteSpace(name) ? name.Trim() : (id?.Trim() ?? "");
+        if (raw.Length == 0) return "";
+        string cleaned = Regex.Replace(raw, @"(?i)(?:[\s\-_]+)I?Q\d+(?:_[A-Z0-9]+)*\b", "");
+        if (!cleaned.Contains(' ') && cleaned.Contains('-'))
+        {
+            cleaned = cleaned.Replace('-', ' ');
+            cleaned = Regex.Replace(cleaned, @"(?i)(\d(?:\.\d+)?)b\b", "$1B");
+        }
+        cleaned = Regex.Replace(cleaned, @"(?i)\bqwen(\d)", "Qwen $1");
+        return Regex.Replace(cleaned, @"\s{2,}", " ").Trim();
+    }
+
+    /// <summary>Упорядочивает каталог по числу параметров независимо от размера квантизованного пакета.</summary>
+    private static int ModelRank(string? id) => id switch
+    {
+        "qwen3-1.7b" => 0,
+        "qwen3-4b" => 1,
+        "qwen2.5-7b" => 2,
+        "qwen3-8b" => 3,
+        _ => int.MaxValue
+    };
+
+    /// <summary>Показывает измеренные ёмкости, не подменяя их текущей нагрузкой.</summary>
+    private void ReadDiagnostics(JsonElement data)
+    {
+        // Читает число при наличии замера в ответе.
+        double Number(string key) => data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.Number
+            ? value.GetDouble() : 0;
+
+        // Читает доступную часть описания оборудования.
+        string Label(string key) => data.TryGetProperty(key, out var value) ? value.ToString() : "";
+
+        const double gib = 1L << 30;
+        Measured = true;
+        Passed = Number("sample_seconds") > 0 && Number("cores") > 0 && Number("threads") > 0 &&
+            Number("ram_total") > 0 && Label("cpu").Length > 0;
+        Platform = $"{Label("system")} {Label("architecture")}".Trim();
+        Processor = Label("cpu");
+        Graphics = Label("gpu") is { Length: > 0 } gpu ? $"GPU  ·  {gpu}" : "";
+        var details = new List<string>();
+        if (Number("sample_seconds") > 0)
+            details.Add($"{(English ? "Test" : "Тест")}  {Number("sample_seconds") * 1000:N0} {(English ? "ms" : "мс")}");
+        if (data.TryGetProperty("flags", out var flags) && flags.ValueKind == JsonValueKind.Array)
+            details.AddRange(flags.EnumerateArray().Select(item => item.ToString().ToUpperInvariant())
+                .Where(flag => flag is "SSE2" or "AVX" or "AVX2" or "NEON" or "ASIMD"));
+        Performance = string.Join("  ·  ", details);
+        Summary = Passed ? Label("benchmark") : English ? "Incomplete hardware data" : "Характеристики определены частично";
+        var gauges = new List<ResourceGauge>();
+        if (Number("cores") > 0)
+            gauges.Add(ResourceGauge.Count(English ? "CPU cores" : "Ядра процессора", (int)Number("cores")));
+        if (Number("threads") > 0)
+            gauges.Add(ResourceGauge.Count(English ? "Logical threads" : "Логические потоки", (int)Number("threads")));
+        if (Number("ram_total") > 0)
+            gauges.Add(ResourceGauge.Capacity(English ? "Available RAM" : "Доступно ОЗУ",
+                Number("ram_available") / gib, Number("ram_total") / gib, English));
+        if (data.TryGetProperty("disk_free", out _))
+            gauges.Add(ResourceGauge.Capacity(English ? "Free disk space" : "Свободно на диске",
+                Number("disk_free") / gib, Number("disk_total") / gib, English));
+        Gauges = gauges.ToArray();
+    }
+
+    /// <summary>Восстанавливает сохранённый выбор либо применяет результат первой диагностики.</summary>
+    private void Load(JsonElement data, bool preserve, bool resetStation = false)
     {
         Token.ThrowIfCancellationRequested();
-        var selected = preserve ? Model : data.GetProperty("effective_model").GetString();
+        var selected = preserve && !resetStation ? Model : data.GetProperty("effective_model").GetString();
         Initial = !data.GetProperty("configured").GetBoolean();
+        if (!preserve || resetStation)
+            local = data.GetProperty("effective_location").GetString() == "local";
         if (!preserve)
         {
-            local = data.GetProperty("effective_location").GetString() == "local";
             Files = FileCount.Parse(data, "local");
             Transfers = FileCount.Parse(data, "transfer");
         }
-        string recommended = data.GetProperty("recommended_location").GetString() == "local"
-            ? Text.Local + " · " + data.GetProperty("recommended_model_name").GetString() : Text.Remote;
-        Recommendation = $"{Text.Recommended} — {recommended}";
-        Summary = $"{data.GetProperty("summary")}\n{data.GetProperty("benchmark")}".Trim();
-        Message = data.GetProperty("message").GetString() ?? "";
-        models = data.GetProperty("models").EnumerateArray().ToArray();
+        ReadDiagnostics(data);
+        Inform(data.GetProperty("message").GetString() ?? "");
+        models = data.GetProperty("models").EnumerateArray()
+            .OrderBy(item => ModelRank(item.GetProperty("id").GetString())).ToArray();
         Names = models.Select(item => item.GetProperty("name").GetString() ?? "").ToArray();
         index = Array.FindIndex(models, item => item.GetProperty("id").GetString() == selected);
         if (models.Length > 0 && index == -1) index = 0;
@@ -160,6 +291,22 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
         Message = Text.Saved;
     });
 
+    /// <summary>Повторяет первичное чтение при отсутствии каталога и сбрасывает устаревший статус при ошибке связи.</summary>
+    internal async Task DiagnoseAsync()
+    {
+        if (Busy) return;
+        Passed = false;
+        Measured = false;
+        Changed(nameof(Measured));
+        if (Model == null) await RefreshAsync();
+        else await SubmitAsync("diagnose");
+        Measured = true;
+        Changed(nameof(Passed));
+        Changed(nameof(Status));
+        Changed(nameof(Measured));
+    }
+
+    /// <summary>Применяет действие к модели, сохраняя черновик лимитов при повторной диагностике.</summary>
     internal Task SubmitAsync(string action) => RunAsync(async () =>
     {
         if (Model is not { } model || action == "remove" && !Confirm
@@ -175,17 +322,22 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
             catch (ApiException error) when (error.Status == 409 && cancellation != null)
             {
                 if (!await cancellation.Task) throw;
-                Message = Text.Cancelled;
+                Inform(Text.Cancelled);
                 return;
             }
             finally { cancellation = null; }
         }
         else result = await Api.PostAsync(Endpoint, settings, Token);
-        Load(result, action != "save");
+        Load(result, action != "save", first && action == "diagnose");
         if (action == "save" && !Initial)
         {
+            if (Local && !SelectedInstalled && Model is { } selectedModel && installRequired != null)
+            {
+                installRequired(new ModelInstallRequest(selectedModel, ShortModelName, limit, transfers));
+                return;
+            }
             Message = Text.Saved;
-            if (first) saved();
+            saved();
         }
     });
 
@@ -205,14 +357,14 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
                     if (operation.IsCompleted || Token.IsCancellationRequested || !report.TryGetProperty("file", out var file)) continue;
                     if (string.IsNullOrEmpty(file.GetString()))
                     {
-                        Message = Text.TestingPackage;
+                        Inform(Text.TestingPackage);
                         continue;
                     }
                     if (!report.TryGetProperty("received", out var bytes) || !bytes.TryGetInt64(out long received)) continue;
                     string amount = $"{received / 1048576d:N1}";
                     if (report.TryGetProperty("total", out var size) && size.TryGetInt64(out long total) && total > 0)
                         amount += $" / {total / 1048576d:N1}";
-                    Message = $"{model} · {file.GetString()} · {amount} {(English ? "MiB" : "МиБ")}";
+                    Inform($"{model} · {file.GetString()} · {amount} {(English ? "MiB" : "МиБ")}");
                 }
                 catch (Exception error) when (error is HttpRequestException or ApiException or OperationCanceledException
                     or JsonException or IOException or InvalidOperationException)
@@ -241,12 +393,14 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
             confirmed = response.GetProperty("cancelled").GetBoolean();
             if (response.TryGetProperty("state", out var updated)) Load(updated, true);
             else if (confirmed) Load(await Api.GetAsync(Endpoint), true);
-            Message = confirmed ? Text.Cancelled : Text.Failed;
+            if (confirmed) Inform(Text.Cancelled);
+            else Message = Text.Failed;
         }
         catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException
             or JsonException or ApiException or InvalidOperationException or KeyNotFoundException)
         {
-            Message = confirmed ? Text.Cancelled : Text.Failed;
+            if (confirmed) Inform(Text.Cancelled);
+            else Message = Text.Failed;
         }
         finally
         {

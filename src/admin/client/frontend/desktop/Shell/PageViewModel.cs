@@ -17,7 +17,20 @@ internal abstract class PageViewModel(bool english, LocalApi api) : INotifyPrope
     public string Message
     {
         get => message;
-        set { message = value; Changed(); }
+        set => SetMessage(value, value.Length > 0 && value != DesktopText.For(English).Saved);
+    }
+    public bool IsError { get; private set; }
+
+    /// <summary>Показывает информационное сообщение без оформления ошибки.</summary>
+    protected void Inform(string value) => SetMessage(value, false);
+
+    /// <summary>Обновляет текст и оформление уведомления одновременно.</summary>
+    private void SetMessage(string value, bool error)
+    {
+        message = value;
+        IsError = error;
+        Changed(nameof(IsError));
+        Changed(nameof(Message));
     }
 
     protected void Changed([CallerMemberName] string? name = null) =>

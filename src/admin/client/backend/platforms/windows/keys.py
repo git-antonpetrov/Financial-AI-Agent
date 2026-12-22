@@ -23,6 +23,10 @@ try {
     if ($found.Count -ne 1 -or -not $found[0].HasPrivateKey) { throw 'Credential is missing' }
     $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($found[0])
     try {
+        if ($rsa -is [System.Security.Cryptography.RSACng] -and
+            $rsa.Key.Provider.Provider -eq 'Microsoft Software Key Storage Provider') {
+            exit 42
+        }
         if ($rsa -isnot [System.Security.Cryptography.RSACng] -or $rsa.Key.ExportPolicy -ne 0 -or
             $rsa.Key.Provider.Provider -ne 'Microsoft Platform Crypto Provider') {
             throw 'Credential key does not match the required export policy'
@@ -82,12 +86,18 @@ def _store_key_operation(thumbprint: str, message: bytes | None = None) -> bytes
     sign_flag = "$true" if message is not None else "$false"
     script = f"$thumbprint = '{thumbprint}'; $sign = {sign_flag}\n{_PRIVATE_KEY_SCRIPT}"
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-    return _run_windows_tool(
-        r"WindowsPowerShell\v1.0\powershell.exe",
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-        "Не удалось использовать неэкспортируемый ключ TPM сертификата Windows.",
-        stdin=base64.b64encode(message) if message is not None else b"",
-    )
+    try:
+        return _run_windows_tool(
+            r"WindowsPowerShell\v1.0\powershell.exe",
+            ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            "Не удалось использовать неэкспортируемый ключ TPM сертификата Windows.",
+            stdin=base64.b64encode(message) if message is not None else b"",
+        )
+    except EnrollmentError as exc:
+        failure = exc.__cause__
+        if isinstance(failure, subprocess.CalledProcessError) and failure.returncode == 42:
+            raise EnrollmentError("windows_software_key") from exc
+        raise
 
 
 def sign_with_windows_identity(identity: WindowsIdentity, message: bytes) -> str:

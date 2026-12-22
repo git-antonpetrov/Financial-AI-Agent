@@ -10,20 +10,21 @@ internal sealed class SignInViewModel(bool english, LocalApi api, Func<object, T
     private const string ServerUrl = "https://admin.finance-ai.site";
     private const string Username = "admin";
 
+    /// <summary>Проверяет наличие пароля перед запросом.</summary>
     private bool Valid(string? password)
     {
         if (!string.IsNullOrWhiteSpace(password)) return true;
-        Message = Text.Invalid;
+        Message = Text.PasswordRequired;
         return false;
     }
 
-    /// <summary>При проверке первого кода сохраняет параметры привязки до успеха или закрытия окна.</summary>
+    /// <summary>При проверке первого кода сохраняет параметры привязки до успеха или ухода со страницы.</summary>
     internal Task LoginAsync(string? password, string? otp, bool verifying = false) => RunAsync(async () =>
     {
         if (!Valid(password)) return;
         if (!string.IsNullOrEmpty(otp) && (otp.Length != 6 || !otp.All(char.IsAsciiDigit)))
         {
-            Message = Text.Invalid;
+            Message = Text.OtpLength;
             return;
         }
         if (!verifying) Pairing.Clear();
@@ -40,13 +41,7 @@ internal sealed class SignInViewModel(bool english, LocalApi api, Func<object, T
         }
         catch (ApiException error)
         {
-            Message = (error.Code ?? error.Message) switch
-            {
-                "errorEmptyOtp" or "2FA code required" => Text.MissingOtp,
-                "errorBadOtp" or "Invalid 2FA TOTP code" => Text.WrongOtp,
-                "errorOtpReused" => Text.ReusedOtp,
-                _ => Text.Denied
-            };
+            Message = Text.AuthenticationError(error, pairing: false);
         }
     });
 
@@ -63,12 +58,7 @@ internal sealed class SignInViewModel(bool english, LocalApi api, Func<object, T
         }
         catch (ApiException error)
         {
-            Message = error.Status switch
-            {
-                403 => English ? "2FA is already set up. Sign in with your code." : "2FA уже настроена. Введи код при входе.",
-                429 => English ? "Too many attempts. Try again later." : "Слишком много попыток. Повтори позже.",
-                _ => English ? "Could not get QR code. Check your password." : "Не удалось получить QR-код. Проверь пароль."
-            };
+            Message = Text.AuthenticationError(error, pairing: true);
         }
     });
 

@@ -47,7 +47,7 @@ def local_auth_login(request: Request, client: Client, req: LoginRequest) -> dic
             expected_generation=request.state.generation,
         )
     except Exception as e:
-        handle_remote_error(e)
+        handle_remote_error(e, authenticating=True)
 
 
 @router.get("/api/local/auth/status")
@@ -81,7 +81,7 @@ def local_auth_2fa_pair(client: Client, req: Pair2FARequest) -> dict:
     try:
         return client.pair_2fa(username=req.username, password=req.password)
     except Exception as e:
-        handle_remote_error(e)
+        handle_remote_error(e, authenticating=True)
 
 
 @router.get("/api/local/auth/mtls/status")

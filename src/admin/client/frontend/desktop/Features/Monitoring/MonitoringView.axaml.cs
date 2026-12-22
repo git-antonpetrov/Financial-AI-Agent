@@ -6,6 +6,7 @@ internal sealed partial class MonitoringView : UserControl
 {
     internal event Action<int>? SectionChanged;
 
+    /// <summary>Адаптирует фильтры к ширине окна и смягчает смену отчёта.</summary>
     public MonitoringView()
     {
         InitializeComponent();
@@ -17,7 +18,9 @@ internal sealed partial class MonitoringView : UserControl
         };
         SectionPicker.SelectionChanged += (_, _) =>
         {
-            if (SectionPicker.SelectedIndex >= 0) SectionChanged?.Invoke(SectionPicker.SelectedIndex);
+            if (SectionPicker.SelectedIndex < 0) return;
+            SectionChanged?.Invoke(SectionPicker.SelectedIndex);
+            if (IsLoaded) Shell.Animate(ReportHost);
         };
     }
 

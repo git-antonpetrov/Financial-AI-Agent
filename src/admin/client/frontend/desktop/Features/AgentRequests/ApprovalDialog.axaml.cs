@@ -5,15 +5,18 @@ using Avalonia.Platform.Storage;
 namespace FinancialAdmin.Desktop;
 
 /// <summary>Связывает разметку с моделью раздела и системными диалогами.</summary>
-internal sealed partial class ApprovalDialog : Window
+internal sealed partial class ApprovalDialog : UserControl
 {
     public ApprovalDialog() => InitializeComponent();
 
+    internal Action? Return { get; init; }
+
+    /// <summary>Выбирает локальный файл только для текущей страницы.</summary>
     private async void Choose(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: DecisionRow row }) return;
-        var files = await StorageProvider.OpenFilePickerAsync(new() { Title = row.Title });
-        if (IsVisible && files.FirstOrDefault()?.TryGetLocalPath() is string path) row.SetFile(path);
+        if (sender is not Button { DataContext: DecisionRow row } || TopLevel.GetTopLevel(this) is not { } owner) return;
+        var files = await owner.StorageProvider.OpenFilePickerAsync(new() { Title = row.Title });
+        if (TopLevel.GetTopLevel(this) == owner && files.FirstOrDefault()?.TryGetLocalPath() is string path) row.SetFile(path);
     }
 
     /// <summary>Сохраняет файлы и комментарий для повторной попытки при отказе.</summary>
@@ -22,18 +25,18 @@ internal sealed partial class ApprovalDialog : Window
         if (DataContext is not RequestsViewModel { Busy: false, CanConfirm: true } model) return;
         Warning.Text = "";
         await model.DecideAsync(true, model.Batch);
-        if (!IsVisible) return;
-        if (model.ApprovalAccepted || model.Token.IsCancellationRequested) Close();
+        if (model.Token.IsCancellationRequested) return;
+        if (model.ApprovalAccepted) Return?.Invoke();
         else Warning.Text = string.IsNullOrEmpty(model.Message) ? model.Outcome : model.Message;
     }
 
-    /// <summary>Не разрешает закрыть окно во время отправки до завершения сеанса.</summary>
-    protected override void OnClosing(WindowClosingEventArgs e)
+    /// <summary>Возвращает список после отмены решения.</summary>
+    private void Cancel(object? sender, RoutedEventArgs e)
     {
-        base.OnClosing(e);
-        if (DataContext is RequestsViewModel { Busy: true } model && !model.Token.IsCancellationRequested)
-            e.Cancel = true;
+        if (DataContext is RequestsViewModel { Busy: false } model)
+        {
+            model.Message = "";
+            Return?.Invoke();
+        }
     }
-
-    private void Cancel(object? sender, RoutedEventArgs e) => Close(false);
 }

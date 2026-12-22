@@ -7,7 +7,23 @@ namespace FinancialAdmin.Desktop;
 /// <summary>Связывает разметку с моделью раздела и системными диалогами.</summary>
 internal sealed partial class CatalogView : UserControl
 {
-    public CatalogView() => InitializeComponent();
+    /// <summary>Смягчает переходы между каталогом, историей и страницей редакции.</summary>
+    public CatalogView()
+    {
+        InitializeComponent();
+        DataContextChanged += (_, _) =>
+        {
+            if (DataContext is not CatalogViewModel model) return;
+            var page = (model.Mode, model.ShowingDetails);
+            model.PropertyChanged += (_, _) =>
+            {
+                var next = (model.Mode, model.ShowingDetails);
+                if (next == page) return;
+                page = next;
+                if (IsLoaded) Shell.Animate(this);
+            };
+        };
+    }
 
     private CatalogViewModel Model => (CatalogViewModel)DataContext!;
     private async void QueryKeyDown(object? sender, Avalonia.Input.KeyEventArgs e)

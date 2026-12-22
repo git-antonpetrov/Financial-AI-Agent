@@ -8,6 +8,7 @@ internal sealed partial class SignInView : UserControl
 {
     public SignInView() => InitializeComponent();
 
+    private bool openingCertificate;
     internal Action? OpenEnrollment { get; init; }
 
     /// <summary>Маскирует введённый пароль перед открытием сертификата.</summary>
@@ -15,20 +16,32 @@ internal sealed partial class SignInView : UserControl
     {
         Password.RevealPassword = false;
         UpdateReveal();
+        openingCertificate = true;
         OpenEnrollment?.Invoke();
     }
 
+    /// <summary>Возвращает фокус после отмены проверки сертификата.</summary>
     protected override void OnLoaded(RoutedEventArgs e)
     {
         base.OnLoaded(e);
+        openingCertificate = false;
         Password.Focus();
     }
 
+    /// <summary>Синхронизирует кнопку и маску при потере фокуса.</summary>
+    private void MaskPassword(object? sender, RoutedEventArgs args)
+    {
+        Password.RevealPassword = false;
+        UpdateReveal();
+    }
+
+    /// <summary>Переключает видимость после возврата фокуса в поле.</summary>
     private void TogglePassword(object? sender, RoutedEventArgs e)
     {
+        if (!LoginCard.IsVisible) return;
+        Password.Focus();
         Password.RevealPassword = !Password.RevealPassword;
         UpdateReveal();
-        Password.Focus();
         Password.CaretIndex = Password.Text?.Length ?? 0;
     }
 
@@ -49,9 +62,11 @@ internal sealed partial class SignInView : UserControl
             + (revealed ? " M2 0L14 12" : ""));
     }
 
+    /// <summary>Сбрасывает привязку и видимость пароля при переключении языка.</summary>
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
+        if (Setup.Content != null) EndPairing();
         Password.RevealPassword = false;
         UpdateReveal();
     }
@@ -71,22 +86,31 @@ internal sealed partial class SignInView : UserControl
         await attempt;
     }
 
-    /// <summary>Передаёт пароль в окно первой привязки и освобождает поля формы входа.</summary>
-    private async void StartPairing(object? sender, RoutedEventArgs args)
+    /// <summary>Переносит пароль на страницу первой привязки без дополнительного окна.</summary>
+    private void StartPairing(object? sender, RoutedEventArgs args)
     {
-        if (DataContext is not SignInViewModel model || model.Busy || TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (DataContext is not SignInViewModel model || model.Busy || Setup.Content != null) return;
         model.Message = "";
-        var dialog = new PairingView { DataContext = model, RequestedThemeVariant = owner.ActualThemeVariant };
-        dialog.PairPassword.Text = Password.Text;
+        var pairing = new PairingView { DataContext = model, Cancelled = EndPairing };
+        pairing.PairPassword.Text = Password.Text;
         ClearFields();
-        using var lifetime = model.Token.Register(() => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-        {
-            if (dialog.IsVisible) dialog.Close();
-        }));
-        await dialog.ShowDialog(owner);
-        if (DataContext == model) Password.Focus();
+        LoginCard.IsVisible = false;
+        Setup.IsVisible = true;
+        Setup.Content = pairing;
+        Shell.Animate(pairing);
     }
 
+    /// <summary>Возвращает форму входа после отмены настройки.</summary>
+    private void EndPairing()
+    {
+        Setup.Content = null;
+        Setup.IsVisible = false;
+        LoginCard.IsVisible = true;
+        Password.Focus();
+        Shell.Animate(LoginCard);
+    }
+
+    /// <summary>Очищает оба поля входа и выключает показ пароля.</summary>
     internal void ClearFields()
     {
         Password.RevealPassword = false;
@@ -95,9 +119,10 @@ internal sealed partial class SignInView : UserControl
         Factor.Code.Clear();
     }
 
+    /// <summary>Сохраняет ввод только на время проверки сертификата.</summary>
     protected override void OnUnloaded(RoutedEventArgs e)
     {
-        ClearFields();
+        if (!openingCertificate) ClearFields();
         base.OnUnloaded(e);
     }
 

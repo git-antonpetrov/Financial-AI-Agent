@@ -187,7 +187,7 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
         try { await send(stop.Token); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
-            Message = Text.TransferCancelled;
+            Inform(Text.TransferCancelled);
         }
         finally
         {
@@ -285,7 +285,7 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
                 Track(await source.SubmitAsync(Api, token), "queued", source);
                 if (files == pending) Select(pending = pending[1..]);
             }
-            Message = Text.Queued;
+            Inform(Text.Queued);
         });
     });
 

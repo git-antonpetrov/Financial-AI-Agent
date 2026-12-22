@@ -50,7 +50,8 @@ def diagnose(root: Path) -> dict:
         cpu, flags, gpu = _cpu(system)
         cores, threads = psutil.cpu_count(False), psutil.cpu_count()
         ram = psutil.virtual_memory()
-        free = shutil.disk_usage(root).free
+        disk = shutil.disk_usage(root)
+        free = disk.free
         elapsed = _sample()
         supported = (arch in ("x86_64", "amd64") and "avx2" in flags) or (
             arch in ("arm64", "aarch64") and bool({"neon", "asimd"}.intersection(flags))
@@ -103,6 +104,7 @@ def diagnose(root: Path) -> dict:
             ram_total=ram.total,
             ram_available=ram.available,
             disk_free=free,
+            disk_total=disk.total,
             gpu=gpu,
             sample_seconds=elapsed,
         )

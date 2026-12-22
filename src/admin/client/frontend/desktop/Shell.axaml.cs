@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Animation;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using System.ComponentModel;
 using System.Globalization;
@@ -16,10 +17,13 @@ internal sealed partial class Shell : Window
 {
     private readonly CancellationTokenSource stop = new();
     private readonly ShellViewModel navigation = new();
+    private SignInView? suspendedLogin;
     private Sidecar? host;
     private LocalApi? api;
     private ApplicationState? state;
     private bool busy;
+    private bool modelInstallRequired;
+    private ModelInstallRequest? pendingModelInstall;
     private int section;
     private bool compact;
     private bool collapsed;
@@ -31,8 +35,10 @@ internal sealed partial class Shell : Window
     internal bool Connected => state != null && api?.Reachable == true;
     internal bool SignedIn => state?.Authenticated == true;
     private bool Submitting => navigation.Active is RequestsViewModel { Submitting: true }
-        or UploadFormViewModel { Submitting: true };
-    internal bool Busy => busy || navigation.Active?.Busy == true;
+        or UploadFormViewModel { Submitting: true }
+        or EnrollmentViewModel { Submitting: true }
+        or ModelInstallViewModel { Active: true };
+    internal bool Busy => busy || Submitting || navigation.Active?.Busy == true;
     internal int? BackendProcessId => host?.ProcessId;
 
     public Shell()
@@ -44,6 +50,7 @@ internal sealed partial class Shell : Window
         };
         Main.SizeChanged += (_, args) => Grid.SetRow(Commands, args.NewSize.Width < 565 ? 1 : 0);
         UpdateLabels();
+        Status.Text = Text.Loading;
         Opened += async (_, _) => await RefreshAsync();
     }
 
@@ -69,7 +76,10 @@ internal sealed partial class Shell : Window
         if (changed) BuildMenu();
     }
 
-    private void OpenSettings(object? sender, RoutedEventArgs args) => Navigate(Route.Station);
+    private void OpenSettings(object? sender, RoutedEventArgs args)
+    {
+        if (!modelInstallRequired) Navigate(Route.Station);
+    }
 
     private void BuildMenu()
     {
@@ -136,7 +146,7 @@ internal sealed partial class Shell : Window
 
     private void GoBack(object? sender, RoutedEventArgs e)
     {
-        if (!Submitting && history.TryPop(out var previous)) Open(previous.Route, remember: false, report: previous.Section);
+        if (!Submitting && !modelInstallRequired && history.TryPop(out var previous)) Open(previous.Route, remember: false, report: previous.Section);
     }
 
     private void UpdateLabels()
@@ -172,6 +182,7 @@ internal sealed partial class Shell : Window
 
     private void OpenReport(int index)
     {
+        if (modelInstallRequired) return;
         Health.Flyout?.Hide();
         Open(Route.Monitoring, report: index);
     }
@@ -179,7 +190,7 @@ internal sealed partial class Shell : Window
     /// <summary>Открывает действие для актуального предупреждения о продлении.</summary>
     private async void ResolveRenewal(object? sender, RoutedEventArgs args)
     {
-        if (busy || Submitting || !SignedIn) return;
+        if (busy || Submitting || modelInstallRequired || !SignedIn) return;
         if (state?.Renewal?.Warning == "relogin_required") await RefreshAsync("/api/local/auth/logout");
         else if (state?.Renewal?.Warning == "renewal_failed") Navigate(Route.Enrollment);
     }
@@ -223,28 +234,45 @@ internal sealed partial class Shell : Window
     private void UpdateNavigation()
     {
         bool enabled = !busy && !Submitting;
-        Side.IsEnabled = Home.IsEnabled = Settings.IsEnabled = Health.IsEnabled = Brand.IsEnabled = enabled && Connected;
-        Back.IsEnabled = enabled && Connected && history.Count > 0;
-        Welcome.IsEnabled = Language.IsEnabled = Reload.IsEnabled = Logout.IsEnabled = enabled;
+        bool unlocked = !modelInstallRequired;
+        Side.IsEnabled = Home.IsEnabled = Settings.IsEnabled = Health.IsEnabled = Brand.IsEnabled = enabled && Connected && unlocked;
+        Back.IsEnabled = enabled && Connected && unlocked && history.Count > 0;
+        Welcome.IsEnabled = Logout.IsEnabled = enabled && unlocked;
+        Language.IsEnabled = Reload.IsEnabled = enabled;
     }
 
-    private void Open(Route route, Guid? revision = null, bool remember = true, bool resetSession = false, int report = 0)
+    /// <summary>Переключает страницу и сохраняет форму входа только на время проверки сертификата.</summary>
+    private void Open(Route route, Guid? revision = null, bool remember = true, bool resetSession = false, int report = 0,
+        JsonElement? station = null, ModelInstallRequest? requiredInstall = null, ModelInstallOutcome? preservedOutcome = null)
     {
         if (Submitting && !resetSession) return;
+        if (resetSession)
+        {
+            modelInstallRequired = requiredInstall != null;
+            pendingModelInstall = requiredInstall;
+        }
+        if (modelInstallRequired && !resetSession && route is not (Route.ModelInstall or Route.Station)) return;
+        if (route == Route.ModelInstall && pendingModelInstall == null) return;
         if (resetSession && Page.Content is SignInView input) input.ClearFields();
         if (api == null || state == null || !ShellViewModel.Routes(SignedIn, Text).ContainsKey(route)) return;
+        if (!resetSession && route == Route.Enrollment && Page.Content is SignInView login)
+            suspendedLogin = login;
+        else if (resetSession || route is not (Route.Enrollment or Route.Login))
+            ClearSuspendedLogin();
         if (remember && navigation.Current is { } current && (current != route || section != report)) history.Push((current, section));
         section = report;
         if (Page.Content is NetworkView old) old.Clear();
         void Revision(Guid id) => Open(Route.Catalog, id);
         (Control, PageViewModel) entry = route switch
         {
-            Route.Login => (Page.Content as SignInView ?? new SignInView { OpenEnrollment = ShowEnrollment }, new SignInViewModel(english, api, LoginAsync)),
+            Route.Login => (Page.Content as SignInView ?? suspendedLogin ?? new SignInView { OpenEnrollment = () => Navigate(Route.Enrollment) }, new SignInViewModel(english, api, LoginAsync)),
             Route.Overview => (new OverviewView(), new OverviewViewModel(english, api) { Navigate = Navigate, OpenReport = index => Open(Route.Monitoring, report: index) }),
-            Route.Enrollment => (new EnrollmentView(), new EnrollmentViewModel(english, api)
-                { Installed = CertificateInstalled }),
+            Route.Enrollment => (new EnrollmentView
+                { Cancelled = ReturnFromEnrollment }, new EnrollmentViewModel(english, api)
+                { Installed = CertificateInstalled, SubmissionChanged = UpdateNavigation }),
             Route.Station => (new ProcessingSettingsView(), new ProcessingSettingsViewModel(english, api,
-                () => Navigate(SignedIn ? Route.Overview : Route.Login))),
+                CompleteStationSetup, StartModelInstall, CompleteStationSetup, deferBlocked: modelInstallRequired)),
+            Route.ModelInstall => CreateModelInstall(api, preservedOutcome),
             Route.Uploads => (new UploadFormView(), new UploadFormViewModel(english, api)
                 { OpenRevision = Revision, OpenCatalog = () => Navigate(Route.Catalog), Sources = sources, SubmissionChanged = UpdateNavigation }),
             Route.Requests => (new RequestsView(), new RequestsViewModel(english, api)
@@ -270,11 +298,30 @@ internal sealed partial class Shell : Window
                 BuildMenu();
             };
         }
+        if (route == Route.Login) suspendedLogin = null;
         Page.Content = view;
-        PageNotice.IsVisible = model is not (RequestsViewModel or EnrollmentViewModel);
+        Animate(view);
+        PageNotice.IsVisible = model is not (RequestsViewModel or EnrollmentViewModel or SignInViewModel or ModelInstallViewModel);
         UpdateLabels();
         model.UpdateState(state);
-        _ = revision is { } id && model is CatalogViewModel catalog ? catalog.ShowRevisionAsync(id) : model.RefreshAsync();
+        _ = model switch
+        {
+            ProcessingSettingsViewModel settings when station is { } data => settings.LoadInitialAsync(data),
+            CatalogViewModel catalog when revision is { } id => catalog.ShowRevisionAsync(id),
+            _ => model.RefreshAsync()
+        };
+    }
+
+    /// <summary>Создаёт экран установки модели, сохраняя прежний исход при переключении языка.</summary>
+    private (Control, PageViewModel) CreateModelInstall(LocalApi service, ModelInstallOutcome? preservedOutcome)
+    {
+        var model = new ModelInstallViewModel(english, service, pendingModelInstall!, CompleteModelInstall, ReturnToDiagnostics)
+        {
+            SubmissionChanged = UpdateNavigation,
+            AutoStart = preservedOutcome == null
+        };
+        if (preservedOutcome is { } outcome) model.RestoreOutcome(outcome);
+        return (new ModelInstallView(), model);
     }
 
     private (Control, PageViewModel) CreateMap(LocalApi service)
@@ -284,45 +331,62 @@ internal sealed partial class Shell : Window
         return (view, new NetworkMapViewModel(english, service, view.UpdateReport));
     }
 
-    /// <summary>Открывает сертификат поверх входа и сохраняет введённые поля только до установки.</summary>
-    private async void ShowEnrollment()
+    /// <summary>Смягчает появление страницы без задержки ввода и наложения предыдущей формы.</summary>
+    internal static void Animate(Control view)
     {
-        if (api == null || navigation.Active is not SignInViewModel login || login.Busy) return;
-        bool installed = false;
-        var view = new EnrollmentView { Margin = new Thickness(20) };
-        view.DialogProgress.IsVisible = true;
-        var dialog = new Window
+        var fade = new Animation
         {
-            Title = Text.Enrollment,
-            Width = 620,
-            SizeToContent = SizeToContent.Height,
-            MaxHeight = 650,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            RequestedThemeVariant = ActualThemeVariant,
-            Background = Background,
-            Foreground = Foreground,
-            Content = view
-        };
-        using var model = new EnrollmentViewModel(english, api)
-        {
-            Installed = () =>
+            Duration = TimeSpan.FromMilliseconds(155),
+            Children =
             {
-                installed = true;
-                if (dialog.IsVisible) dialog.Close();
+                new KeyFrame { Cue = new Cue(0), Setters = { new Setter(OpacityProperty, 0.25) } },
+                new KeyFrame { Cue = new Cue(1), Setters = { new Setter(OpacityProperty, 1.0) } }
             }
         };
-        dialog.DataContext = model;
-        dialog.Opened += async (_, _) => await model.RefreshAsync();
-        dialog.Closing += (_, args) =>
-        {
-            if (model.Busy && !installed && !login.Token.IsCancellationRequested) args.Cancel = true;
-        };
-        using var lifetime = login.Token.Register(() => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-        {
-            if (dialog.IsVisible) dialog.Close();
-        }));
-        await dialog.ShowDialog(this);
-        if (installed && !login.Token.IsCancellationRequested) CertificateInstalled();
+        _ = fade.RunAsync(view);
+    }
+
+    /// <summary>Открывает обязательный экран загрузки и установки выбранной локальной модели.</summary>
+    private void StartModelInstall(ModelInstallRequest request)
+    {
+        modelInstallRequired = true;
+        pendingModelInstall = request;
+        history.Clear();
+        Open(Route.ModelInstall, remember: false);
+    }
+
+    /// <summary>Снимает блокировку установки и переводит пользователя на следующий экран после настройки станции.</summary>
+    private void CompleteStationSetup()
+    {
+        modelInstallRequired = false;
+        pendingModelInstall = null;
+        history.Clear();
+        Open(SignedIn ? Route.Overview : Route.Login, remember: false);
+    }
+
+    /// <summary>Завершает обязательную установку локальной модели и переводит пользователя дальше.</summary>
+    private void CompleteModelInstall() => CompleteStationSetup();
+
+    /// <summary>Возвращает пользователя с экрана установки на диагностику без снятия блокировки перехода дальше.</summary>
+    private void ReturnToDiagnostics()
+    {
+        history.Clear();
+        Open(Route.Station, remember: false);
+    }
+
+    /// <summary>Возвращает пользователя на экран, откуда он открыл проверку сертификата.</summary>
+    private void ReturnFromEnrollment()
+    {
+        if (Submitting) return;
+        if (history.TryPop(out var previous)) Open(previous.Route, remember: false, report: previous.Section);
+        else Open(SignedIn ? Route.Overview : Route.Login, remember: false);
+    }
+
+    /// <summary>Очищает данные входа при завершении проверки без возврата к прежней форме.</summary>
+    private void ClearSuspendedLogin()
+    {
+        suspendedLogin?.ClearFields();
+        suspendedLogin = null;
     }
 
     /// <summary>Обновляет форму после установки сертификата и удаляет старые данные входа.</summary>
@@ -343,9 +407,12 @@ internal sealed partial class Shell : Window
     private void ChangeLanguage(object? sender, RoutedEventArgs args)
     {
         if (Submitting) return;
+        ModelInstallOutcome? preservedOutcome = navigation.Active is ModelInstallViewModel install && !install.Active
+            ? install.Outcome
+            : null;
         english = !english;
         UpdateLabels();
-        if (navigation.Current is { } route) Open(route, report: section);
+        if (navigation.Current is { } route) Open(route, report: section, preservedOutcome: preservedOutcome);
         if (!LanguagePreference.Save(english)) Status.Text = Text.Failed;
     }
 
@@ -362,17 +429,23 @@ internal sealed partial class Shell : Window
 
     private async void RefreshClicked(object? sender, RoutedEventArgs args) => await RefreshAsync();
 
-    private async void LogoutClicked(object? sender, RoutedEventArgs args) =>
+    private async void LogoutClicked(object? sender, RoutedEventArgs args)
+    {
+        if (modelInstallRequired) return;
         await RefreshAsync("/api/local/auth/logout");
+    }
 
     private async Task<bool> LoginAsync(object body) =>
         await RefreshAsync("/api/local/auth/login", body) && SignedIn;
 
     /// <summary>Игнорирует опоздавший снимок. Данные экрана не переходят в следующий сеанс.</summary>
-    private void Apply(ApplicationState next)
+    private void Apply(ApplicationState next) => Apply(next, null, null);
+
+    /// <summary>Открывает начальный маршрут после получения настроек рабочей станции.</summary>
+    private void Apply(ApplicationState next, JsonElement? station, ModelInstallRequest? requiredInstall = null)
     {
         if (state != null && next.InstanceId == state.InstanceId && next.Sequence < state.Sequence) return;
-        var reset = state?.SessionId != next.SessionId || SignedIn != next.Authenticated;
+        var reset = state == null || state.SessionId != next.SessionId || SignedIn != next.Authenticated;
         var previousRenewal = state?.Renewal;
         state = next;
         Logout.IsVisible = next.Authenticated;
@@ -382,7 +455,10 @@ internal sealed partial class Shell : Window
             HealthSummary.Text = Account.Text = "";
             sources = [];
             history.Clear();
-            Open(SignedIn ? Route.Overview : Route.Login, remember: false, resetSession: true);
+            var initial = requiredInstall != null
+                ? Route.ModelInstall
+                : SignedIn ? Route.Overview : station == null ? Route.Login : Route.Station;
+            Open(initial, remember: false, resetSession: true, station: station, requiredInstall: requiredInstall);
         }
         else
         {
@@ -394,6 +470,7 @@ internal sealed partial class Shell : Window
         UpdateHealth();
     }
 
+    /// <summary>Проверяет настройку станции до создания первой формы входа и запуска подписки.</summary>
     private async Task<bool> RefreshAsync(string? action = null, object? body = null)
     {
         if (busy || Submitting || stop.IsCancellationRequested) return false;
@@ -420,26 +497,19 @@ internal sealed partial class Shell : Window
             var snapshot = await current.SnapshotAsync(stop.Token);
             if (current != api) return false;
             var previous = navigation.Active;
-            Apply(snapshot);
-            if (current != api) return false;
+            JsonElement? initial = null;
+            ModelInstallRequest? requiredInstall = null;
             if (subscribe)
             {
-                _ = current.ObserveAsync(snapshot, Apply, stop.Token);
-                if (!SignedIn)
-                {
-                    try
-                    {
-                        var station = await current.GetAsync("/api/local/workstation");
-                        if (current == api && !SignedIn && !station.GetProperty("configured").GetBoolean())
-                            Navigate(Route.Station);
-                    }
-                    catch (Exception error) when (Unavailable(error))
-                    {
-                        if (current == api) Status.Text = Text.Failed;
-                        return false;
-                    }
-                }
+                var station = await current.GetAsync("/api/local/workstation");
+                if (current != api) return false;
+                requiredInstall = ReadRequiredInstall(station);
+                if (requiredInstall == null && !snapshot.Authenticated && !station.GetProperty("configured").GetBoolean())
+                    initial = station;
             }
+            Apply(snapshot, initial, requiredInstall);
+            if (current != api) return false;
+            if (subscribe) _ = current.ObserveAsync(snapshot, Apply, stop.Token);
             else if (previous != null && navigation.Active == previous) await previous.RefreshAsync();
             if (!Connected || current != api) return false;
             Status.Text = "";
@@ -481,8 +551,12 @@ internal sealed partial class Shell : Window
         });
     }
 
+    /// <summary>Завершает сеанс и очищает сохранённые поля при потере связи.</summary>
     private void Disconnect()
     {
+        modelInstallRequired = false;
+        pendingModelInstall = null;
+        ClearSuspendedLogin();
         sources = [];
         history.Clear();
         Side.IsEnabled = Home.IsEnabled = Back.IsEnabled = false;
@@ -507,9 +581,57 @@ internal sealed partial class Shell : Window
         UpdateNavigation();
     }
 
+    /// <summary>Определяет необходимость обязательной установки модели по сохранённой конфигурации станции.</summary>
+    private static ModelInstallRequest? ReadRequiredInstall(JsonElement station)
+    {
+        if (station.ValueKind != JsonValueKind.Object) return null;
+        if (!station.TryGetProperty("configured", out var configured) || configured.ValueKind != JsonValueKind.True)
+            return null;
+        if (!station.TryGetProperty("effective_location", out var location) || location.GetString() != "local")
+            return null;
+        string? modelId = station.TryGetProperty("effective_model", out var modelProp) ? modelProp.GetString() : null;
+        if (string.IsNullOrWhiteSpace(modelId)) return null;
+        if (ModelInstallViewModel.IsModelInstalled(station, modelId)) return null;
+
+        string? modelName = null;
+        if (station.TryGetProperty("models", out var list) && list.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in list.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object
+                    && item.TryGetProperty("id", out var id)
+                    && id.GetString() == modelId)
+                {
+                    modelName = item.TryGetProperty("name", out var nameProp) ? nameProp.GetString() : null;
+                    break;
+                }
+            }
+        }
+        int limit = ReadLimitValue(station, "local");
+        int transferLimit = ReadLimitValue(station, "transfer");
+        string title = ProcessingSettingsViewModel.FormatShortModelName(modelId, modelName);
+        return new ModelInstallRequest(modelId, title.Length > 0 ? title : modelId, limit, transferLimit);
+    }
+
+    /// <summary>Читает сохранённое значение лимита станции с безопасным значением по умолчанию.</summary>
+    private static int ReadLimitValue(JsonElement station, string key)
+    {
+        if (station.TryGetProperty("limits", out var limits)
+            && limits.ValueKind == JsonValueKind.Object
+            && limits.TryGetProperty(key, out var item)
+            && item.ValueKind == JsonValueKind.Object
+            && item.TryGetProperty("value", out var value)
+            && value.TryGetInt32(out int count) && count > 0)
+            return count;
+        return 1;
+    }
+
+    /// <summary>Определяет, разрешено ли закрытие окна при текущей активной операции.</summary>
+    internal bool CanClose(bool isProgrammatic) => !Submitting || isProgrammatic;
+
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (Submitting && !e.IsProgrammatic) e.Cancel = true;
+        if (!CanClose(e.IsProgrammatic)) e.Cancel = true;
         base.OnClosing(e);
     }
 

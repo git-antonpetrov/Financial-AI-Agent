@@ -2,13 +2,23 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
              x:Class="FinancialAdmin.Desktop.DiagnosticsView" x:DataType="ui:ProcessingSettingsViewModel">
-  <StackPanel Spacing="9" IsEnabled="{Binding !Busy}">
-    <TextBlock Classes="h2" Text="{Binding Recommendation}" TextWrapping="Wrap"/>
-    <TextBlock Classes="muted" Text="{Binding Summary}" TextWrapping="Wrap"/>
-    <WrapPanel>
-      <RadioButton x:Name="LocalMode" Content="{Binding LocalLabel}" IsChecked="{Binding Local, Mode=TwoWay}" Margin="0,0,12,0"/>
-      <RadioButton Content="{Binding Text.Remote}" IsChecked="{Binding Remote, Mode=TwoWay}"/>
-    </WrapPanel>
-    <Button Content="{Binding Text.Diagnose}" Click="Diagnose"/>
-  </StackPanel>
+  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+    <StackPanel x:Name="HeaderBlock" Spacing="4" VerticalAlignment="Center">
+      <TextBlock x:Name="TitleText" Classes="heading" Text="{Binding Title}"/>
+      <TextBlock x:Name="HintText" Classes="muted" Text="{Binding Hint}"/>
+    </StackPanel>
+    <Grid Grid.Column="1" ColumnDefinitions="Auto,Auto" ColumnSpacing="8" VerticalAlignment="Center">
+      <Button x:Name="RepeatButton" Content="{Binding Retry}" Click="Diagnose" IsEnabled="{Binding !Busy}" Height="38" MinWidth="114" HorizontalContentAlignment="Center"/>
+      <Border x:Name="StatusBadge" Grid.Column="1" Padding="14,0" Height="38" CornerRadius="5" IsVisible="{Binding Measured}"
+              Classes.passed="{Binding Passed}">
+        <Border.Styles>
+          <Style Selector="Border"><Setter Property="Background" Value="#382121"/></Style>
+          <Style Selector="Border.passed"><Setter Property="Background" Value="#1E3528"/></Style>
+          <Style Selector="Border TextBlock"><Setter Property="Foreground" Value="#FFABA6"/></Style>
+          <Style Selector="Border.passed TextBlock"><Setter Property="Foreground" Value="#B6E4B0"/></Style>
+        </Border.Styles>
+        <TextBlock Text="{Binding Status}" VerticalAlignment="Center"/>
+      </Border>
+    </Grid>
+  </Grid>
 </UserControl>

@@ -5,6 +5,9 @@
              x:DataType="local:RequestsViewModel">
   <Grid RowDefinitions="Auto,Auto,Auto,*">
     <StackPanel>
+      <Border Classes="error" Margin="0,0,0,10" IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+        <TextBlock Text="{Binding Message}" AutomationProperties.LiveSetting="Polite"/>
+      </Border>
     <TextBlock Classes="heading" Text="{Binding Text.RequestsTitle}"/>
     <TextBlock Classes="muted" FontSize="16" Text="{Binding Text.RequestsHint}" TextWrapping="Wrap" Margin="0,12,0,26"/>
     </StackPanel>
@@ -18,8 +21,6 @@
     </Grid>
     <StackPanel Grid.Row="2" Margin="0,6,0,10">
       <TextBlock FontSize="13" Classes="muted" Text="{Binding Text.RequestList}"/>
-      <TextBlock Text="{Binding Message}" Foreground="#D04A4A" TextWrapping="Wrap" Margin="0,8,0,0"
-                 IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" AutomationProperties.LiveSetting="Polite"/>
       <ScrollViewer MaxHeight="100" IsVisible="{Binding Outcome, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
         <SelectableTextBlock Text="{Binding Outcome}" TextWrapping="Wrap"/>
       </ScrollViewer>

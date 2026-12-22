@@ -2,48 +2,136 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
              x:Class="FinancialAdmin.Desktop.ProcessingSettingsView" x:DataType="ui:ProcessingSettingsViewModel">
+  <UserControl.Resources>
+    <ControlTheme x:Key="StationSlider" TargetType="Slider">
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="TickFrequency" Value="1"/>
+      <Setter Property="SmallChange" Value="1"/>
+      <Setter Property="LargeChange" Value="1"/>
+      <Setter Property="IsSnapToTickEnabled" Value="True"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid Background="Transparent">
+            <ui:SegmentStrip Rail="{DynamicResource Outline}" Fill="{DynamicResource AccentBrush}" Level="{TemplateBinding Value}"
+                             Min="{TemplateBinding Minimum}" Max="{TemplateBinding Maximum}"
+                             Margin="8,10,8,0" Height="16" VerticalAlignment="Center"/>
+            <Track x:Name="PART_Track" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}"
+                   Value="{TemplateBinding Value, Mode=TwoWay}" Orientation="Horizontal">
+              <Track.DecreaseButton>
+                <RepeatButton x:Name="PART_DecreaseButton" Focusable="False" Opacity="0" HorizontalAlignment="Stretch"/>
+              </Track.DecreaseButton>
+              <Track.IncreaseButton>
+                <RepeatButton x:Name="PART_IncreaseButton" Focusable="False" Opacity="0" HorizontalAlignment="Stretch"/>
+              </Track.IncreaseButton>
+              <Track.Thumb>
+                <Thumb Width="16" Height="34">
+                  <Thumb.Template>
+                    <ControlTemplate>
+                      <Border Background="Transparent">
+                        <Path Data="M0 0 L16 0 L8 9 Z" Fill="{DynamicResource Ink}" VerticalAlignment="Top" Margin="0,3,0,0"/>
+                      </Border>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
+  </UserControl.Resources>
+  <UserControl.Styles>
+    <Style Selector="Slider:disabled"><Setter Property="Opacity" Value="0.55"/></Style>
+    <Style Selector="Border.value">
+      <Setter Property="Background" Value="{DynamicResource ButtonSurface}"/>
+      <Setter Property="CornerRadius" Value="4"/>
+      <Setter Property="Width" Value="58"/>
+      <Setter Property="Height" Value="34"/>
+    </Style>
+  </UserControl.Styles>
   <ScrollViewer>
-    <StackPanel Spacing="12" VerticalAlignment="Center">
-      <StackPanel.Styles>
-        <Style Selector="StackPanel.setup">
-          <Setter Property="MaxWidth" Value="648"/>
-        </Style>
-      </StackPanel.Styles>
-      <StackPanel Classes.setup="{Binding !SignedIn}" Spacing="12">
-        <TextBlock FontSize="22" FontWeight="SemiBold" Text="{Binding Title}" IsVisible="{Binding !SignedIn}" Margin="0,0,30,30"/>
-        <TextBlock Classes="heading" Text="{Binding Title}" IsVisible="{Binding SignedIn}"/>
-        <TextBlock Classes="muted" FontSize="16" Text="{Binding Hint}" IsVisible="{Binding SignedIn}" TextWrapping="Wrap" Margin="0,0,0,44"/>
-        <Border Classes="card"><ui:DiagnosticsView/></Border>
-        <Border Classes="card">
-          <StackPanel Spacing="8">
-            <ui:ModelPackagesView/>
-            <StackPanel IsEnabled="{Binding !Busy}" Spacing="8">
-              <Grid ColumnDefinitions="95,*" ColumnSpacing="10">
-                <NumericUpDown Minimum="{Binding Files.Min}" Maximum="{Binding Files.Max}" Value="{Binding Files.Value}"
-                               IsEnabled="{Binding Files.Editable}" AutomationProperties.Name="{Binding LocalLimit}" FormatString="0"/>
-                <TextBlock Grid.Column="1" Text="{Binding LocalLimit}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-              </Grid>
-              <Grid ColumnDefinitions="95,*" ColumnSpacing="10">
-                <NumericUpDown Minimum="{Binding Transfers.Min}" Maximum="{Binding Transfers.Max}" Value="{Binding Transfers.Value}"
-                               IsEnabled="{Binding Transfers.Editable}" AutomationProperties.Name="{Binding TransferLimit}" FormatString="0"/>
-                <TextBlock Grid.Column="1" Text="{Binding TransferLimit}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-              </Grid>
+    <StackPanel Spacing="14" Margin="0,0,12,12">
+      <ui:DiagnosticsView x:Name="DiagnosticsHeader" Margin="0,0,0,10"/>
+      <Grid x:Name="Panels" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" SizeChanged="ArrangePanels">
+        <Grid x:Name="ResourcesPanel" RowDefinitions="Auto,*" RowSpacing="12" Margin="0,0,16,0">
+          <TextBlock Classes="h2" Text="{Binding Hardware}"/>
+          <ItemsControl Grid.Row="1" ItemsSource="{Binding Gauges}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Spacing="12"/>
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="ui:ResourceGauge">
+                <Border Classes="card" Padding="20,14">
+                  <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                      <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
+                      <TextBlock Grid.Column="1" Classes="muted" Text="{Binding Value}"/>
+                    </Grid>
+                    <ui:SegmentStrip Height="13" Segments="{Binding Segments}" Level="{Binding Fraction}"
+                                     Fill="{DynamicResource AccentBrush}" Rail="{DynamicResource Outline}"/>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </Grid>
+        <Grid x:Name="Options" Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="12">
+          <TextBlock Classes="h2" Text="{Binding Station}"/>
+          <Border x:Name="StationCard" Grid.Row="1" Classes="card" Padding="20,14" VerticalAlignment="Stretch">
+            <StackPanel Spacing="12">
+              <Button x:Name="ModeSwitch" Content="{Binding SwitchModeLabel}" Click="ToggleMode"
+                      HorizontalAlignment="Stretch" MinHeight="40" IsEnabled="{Binding !Busy}"/>
+              <ui:ModelPackagesView/>
+              <StackPanel Spacing="6" IsEnabled="{Binding !Busy}">
+                <TextBlock Text="{Binding LocalLimit}" TextWrapping="Wrap"/>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                  <Slider Theme="{DynamicResource StationSlider}" x:Name="FilesSlider" Minimum="{Binding Files.Min}" Maximum="{Binding Files.Max}"
+                          Value="{Binding Files.Value, Mode=TwoWay}" IsEnabled="{Binding Files.Editable}"
+                          AutomationProperties.Name="{Binding LocalLimit}"/>
+                  <Border Grid.Column="1" Classes="value">
+                    <TextBlock Text="{Binding #FilesSlider.Value}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                  </Border>
+                </Grid>
+              </StackPanel>
+              <StackPanel Spacing="6" IsEnabled="{Binding !Busy}">
+                <TextBlock Text="{Binding TransferLimit}" TextWrapping="Wrap"/>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                  <Slider Theme="{DynamicResource StationSlider}" x:Name="TransfersSlider" Minimum="{Binding Transfers.Min}" Maximum="{Binding Transfers.Max}"
+                          Value="{Binding Transfers.Value, Mode=TwoWay}" IsEnabled="{Binding Transfers.Editable}"
+                          AutomationProperties.Name="{Binding TransferLimit}"/>
+                  <Border Grid.Column="1" Classes="value">
+                    <TextBlock Text="{Binding #TransfersSlider.Value}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                  </Border>
+                </Grid>
+              </StackPanel>
             </StackPanel>
-          </StackPanel>
-        </Border>
-        <Button x:Name="Save" Classes="accent" Content="{Binding SaveChoice}" IsEnabled="{Binding !Busy}" Click="SaveClicked"/>
-        <Button Content="{Binding Later}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" IsVisible="{Binding !SignedIn}" IsEnabled="{Binding !Busy}" Click="Defer"/>
-        <Border Classes="card" IsVisible="{Binding SignedIn}">
-          <StackPanel IsEnabled="{Binding !Busy}" Spacing="8">
-            <Grid ColumnDefinitions="95,*" ColumnSpacing="10">
-              <NumericUpDown Minimum="{Binding Server.Min}" Maximum="{Binding Server.Max}" Value="{Binding Server.Value}"
-                             IsEnabled="{Binding Server.Editable}" AutomationProperties.Name="{Binding ServerLimit}" FormatString="0"/>
-              <TextBlock Grid.Column="1" Text="{Binding ServerLimit}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+          </Border>
+        </Grid>
+      </Grid>
+      <Grid x:Name="ActionsBar" ColumnDefinitions="*,*" IsEnabled="{Binding !Busy}" Margin="0,4,0,0">
+        <Button x:Name="LaterButton" Grid.Column="0" HorizontalAlignment="Left" Content="{Binding Later}"
+                IsVisible="{Binding CanDefer}" Click="Defer"/>
+        <Button x:Name="Save" Grid.Column="1" HorizontalAlignment="Right" Classes="accent"
+                Content="{Binding SaveChoice}" Click="SaveClicked"/>
+      </Grid>
+      <Border x:Name="ServerCard" Classes="card" IsVisible="{Binding SignedIn}">
+        <StackPanel Spacing="10">
+          <StackPanel Spacing="6" IsEnabled="{Binding !Busy}">
+            <TextBlock Text="{Binding ServerLimit}" TextWrapping="Wrap"/>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <Slider Theme="{DynamicResource StationSlider}" x:Name="ServerSlider" Minimum="{Binding Server.Min}" Maximum="{Binding Server.Max}"
+                      Value="{Binding Server.Value, Mode=TwoWay}" IsEnabled="{Binding Server.Editable}"
+                      AutomationProperties.Name="{Binding ServerLimit}"/>
+              <Border Grid.Column="1" Classes="value">
+                <TextBlock Text="{Binding #ServerSlider.Value}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+              </Border>
             </Grid>
-            <Button Content="{Binding Text.SaveServer}" IsEnabled="{Binding Server.Editable}" Click="SaveServer"/>
           </StackPanel>
-        </Border>
-      </StackPanel>
+          <Button Content="{Binding Text.SaveServer}" IsEnabled="{Binding Server.Editable}" Click="SaveServer"/>
+        </StackPanel>
+      </Border>
     </StackPanel>
   </ScrollViewer>
 </UserControl>

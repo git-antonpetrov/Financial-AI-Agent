@@ -56,7 +56,7 @@ internal sealed class AuditViewModel(bool english, LocalApi api) : PageViewModel
             return new AuditRow($"{Field("actor")}   ·   {Field("action")}",
                 $"{date}   {Field("resource")}   {Field("actor_ip")}", $"{previous}   →   {current}", Field("status"));
         }).ToArray();
-        if (Entries.Length == 0) Message = Text.Empty;
+        if (Entries.Length == 0) Inform(Text.Empty);
         Changed(nameof(Entries));
     }
 }

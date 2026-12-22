@@ -5,6 +5,8 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
 {
     private const string Endpoint = "/api/local/security/enrollment";
     private bool signedIn;
+    internal bool Submitting { get; private set; }
+    internal Action? SubmissionChanged { get; init; }
     internal Action? Installed { get; init; }
     public DesktopText Text => DesktopText.For(English);
     public string Status { get; private set; } = "";
@@ -27,7 +29,8 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
         bool supported = data.GetProperty("supported").GetBoolean();
         bool active = data.GetProperty("active").GetBoolean();
         Status = !supported ? Text.Unavailable : active ? Text.Active : Text.NoCertificate;
-        if (data.TryGetProperty("reason", out var reason)) Status += " " + reason.GetString();
+        if (data.TryGetProperty("reason", out var reason) && Text.CertificateReason(reason.GetString()) is { Length: > 0 } hint)
+            Message = hint;
         if (active && data.TryGetProperty("expires_at", out var expiry)
             && DateTimeOffset.TryParse(expiry.GetString(), out var date))
             Status += $" · {date.ToLocalTime():g}";
@@ -50,7 +53,21 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
         Changed(null);
     }
 
-    internal Task RequestAsync() => RunAsync(async () =>
+    /// <summary>Блокирует переходы до завершения изменения регистрации или отзыва сеанса.</summary>
+    private Task ChangeRegistrationAsync(Func<Task> action) => RunAsync(async () =>
+    {
+        Submitting = true;
+        SubmissionChanged?.Invoke();
+        try { await action(); }
+        finally
+        {
+            Submitting = false;
+            if (!Token.IsCancellationRequested) SubmissionChanged?.Invoke();
+        }
+    });
+
+    /// <summary>Создаёт или заменяет ожидающую заявку на выпуск.</summary>
+    internal Task RequestAsync() => ChangeRegistrationAsync(async () =>
     {
         if (!CanRequest && !(HasPending && Replace)) return;
         var request = await Api.PostAsync(Endpoint + "/request" + (HasPending ? "?replace_pending=true" : ""), null, Token);
@@ -58,7 +75,8 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
         SetPending(request);
     });
 
-    internal Task RenewAsync() => RunAsync(async () =>
+    /// <summary>Продлевает сертификат и обновляет состояние регистрации.</summary>
+    internal Task RenewAsync() => ChangeRegistrationAsync(async () =>
     {
         if (!CanRenew) return;
         var result = await Api.PostAsync(Endpoint + "/renew", null, Token);
@@ -80,7 +98,7 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
     });
 
     /// <summary>Уведомляет об успешной установке до повторного чтения состояния сертификата.</summary>
-    internal Task InstallAsync(string? id, Func<Task<Stream>> open) => RunAsync(async () =>
+    internal Task InstallAsync(string? id, Func<Task<Stream>> open) => ChangeRegistrationAsync(async () =>
     {
         if (id == null || id != Id) return;
         await using var stream = await open();

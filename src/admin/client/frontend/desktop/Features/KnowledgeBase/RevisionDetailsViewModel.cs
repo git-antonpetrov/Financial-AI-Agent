@@ -92,7 +92,7 @@ internal sealed partial class CatalogViewModel
         var action = index ? "reindex" : "reprocess";
         var result = await Api.PostAsync($"{Route}/registry/{revision:D}/{action}", token: Token);
         if (result.GetProperty("status").GetString() != "queued") throw new JsonException();
-        Message = Text.Queued;
+        Inform(Text.Queued);
     });
 
     /// <summary>Заменяет целевой файл только после успешного получения всего оригинала.</summary>

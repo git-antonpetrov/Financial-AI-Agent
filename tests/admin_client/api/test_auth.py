@@ -2,16 +2,67 @@
 
 from unittest.mock import patch
 
+import pytest
+import requests
+from fastapi.testclient import TestClient
+
 from src.admin.client.backend.app import create_app
 from src.admin.client.backend.remote import agent_requests
 
 IPC_SECRET = "unit-ipc-secret"
 
 
+@pytest.mark.parametrize("route", ["login", "2fa/pair"])
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        (requests.exceptions.SSLError("windows_software_key"), 401, "windows_software_key"),
+        (requests.exceptions.SSLError("private"), 401, "certificate_error"),
+        (requests.ConnectionError("private"), 502, "remote_unavailable"),
+        (400, 401, "errorBadPassword"),
+        (429, 429, "rate_limit"),
+        (403, 403, "forbidden"),
+    ],
+)
+def test_auth_rejection(route: str, failure: Exception | int, status: int, code: str) -> None:
+    """Проверяет передачу причины отказа без тела ответа и служебных подробностей."""
+    app = create_app(IPC_SECRET)
+    client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
+    with patch.object(app.state.remote_client.session, "post") as post:
+        if isinstance(failure, int):
+            post.return_value.status_code = failure
+            post.return_value.json.return_value = {"detail": "Incorrect username or password", "extra": "private"}
+        else:
+            post.side_effect = failure
+        response = client.post(
+            f"/api/local/auth/{route}", json={"server_url": "https://localhost:8000", "password": "test"}
+        )
+    assert response.status_code == status
+    assert response.json()["code"] == code
+    assert "private" not in response.text
+
+
+def test_existing_authenticator() -> None:
+    """Отличает уже выполненную привязку от общего запрета доступа."""
+    app = create_app(IPC_SECRET)
+    client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
+    with patch.object(app.state.remote_client.session, "post") as post:
+        post.return_value.status_code = 403
+        post.return_value.json.return_value = {
+            "detail": (
+                "2FA is already enrolled. Please log in using your authenticator code, "
+                "or use a recovery setup token."
+            )
+        }
+        result = client.post(
+            "/api/local/auth/2fa/pair", json={"server_url": "https://localhost:8000", "password": "test"}
+        )
+    assert result.status_code == 403
+    assert result.json()["code"] == "already_enrolled"
+
+
 def test_local_auth_login_and_status():
     """Проверяет локальную авторизацию через BFF и получение статуса сессии."""
-    from fastapi.testclient import TestClient
-
     app = create_app(IPC_SECRET)
 
     client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
@@ -69,8 +120,6 @@ def test_local_auth_login_and_status():
 
 def test_local_request_endpoints_unauthorized_and_authorized():
     """Проверяет эндпоинты управления заявками через BFF."""
-    from fastapi.testclient import TestClient
-
     app = create_app(IPC_SECRET)
 
     client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
@@ -105,8 +154,6 @@ def test_local_request_endpoints_unauthorized_and_authorized():
 
 def test_upload_requires_active_session():
     """Отклоняет прямые реквизиты вместо входа через приложение."""
-    from fastapi.testclient import TestClient
-
     client = TestClient(create_app(IPC_SECRET), headers={"X-Local-Secret": IPC_SECRET})
     response = client.post(
         "/api/local/process",

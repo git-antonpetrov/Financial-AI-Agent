@@ -13,6 +13,10 @@ from starlette.exceptions import HTTPException as HTTPError
 
 from ..remote.errors import AuthenticationError, RemoteClientError, SessionExpiredError
 
+_AUTH_CODES = {
+    "errorEmptyOtp", "errorBadOtp", "errorOtpReused", "errorBadPassword", "certificate_error", "windows_software_key",
+}
+
 
 def error_response(status: int, detail: str) -> JSONResponse:
     """Формирует единый ответ без значений полей ввода и содержимого запроса."""
@@ -21,7 +25,7 @@ def error_response(status: int, detail: str) -> JSONResponse:
         409: "conflict", 413: "too_large", 422: "invalid_input", 429: "rate_limit",
         502: "remote_unavailable", 503: "unavailable", 504: "timeout", 507: "storage_unavailable",
     }.get(status, "request_failed")
-    if detail in {"errorEmptyOtp", "errorBadOtp", "errorOtpReused"}:
+    if detail in _AUTH_CODES or detail == "already_enrolled":
         code = detail
     return JSONResponse(
         {"detail": detail, "code": code, "params": {}, "retryable": status in {429, 502, 503, 504},
@@ -39,15 +43,20 @@ async def ipc_error(request: Request, exc: Exception) -> JSONResponse:
     return error_response(500, "Internal error")
 
 
-def handle_remote_error(error: Exception) -> NoReturn:
+def handle_remote_error(error: Exception, *, authenticating: bool = False) -> NoReturn:
     """Скрывает подробности сетевых ошибок и сохраняет коды отказа."""
     if isinstance(error, SessionExpiredError):
         raise HTTPException(401, "Session expired") from None
     if isinstance(error, AuthenticationError):
         detail = str(error)
-        if detail not in {"errorEmptyOtp", "errorBadOtp", "errorOtpReused"}:
+        if detail == "already_enrolled":
+            raise HTTPException(403, detail) from None
+        if detail not in _AUTH_CODES:
             detail = "Authentication failed"
         raise HTTPException(401, detail) from None
+    if authenticating and isinstance(error, requests.exceptions.SSLError):
+        code = "windows_software_key" if str(error) == "windows_software_key" else "certificate_error"
+        raise HTTPException(401, code) from None
     if isinstance(error, requests.HTTPError) and error.response is not None:
         raise HTTPException(error.response.status_code, "Request denied") from None
     raise HTTPException(502, "Server unavailable") from None

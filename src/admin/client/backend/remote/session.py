@@ -93,13 +93,7 @@ class RemoteAdminClient(RemoteTransport):
         if otp_code.strip():
             headers["X-OTP-Code"] = otp_code.strip()
 
-        try:
-            resp = self.session.post(endpoint, data=form_data, headers=headers, timeout=15.0, allow_redirects=False)
-        except requests.exceptions.SSLError as e:
-            raise AuthenticationError(f"Ошибка TLS/mTLS рукопожатия с сервером: {e}")
-        except requests.exceptions.RequestException as e:
-            raise AuthenticationError(f"Ошибка сетевого соединения с сервером {login_url}: {e}")
-
+        resp = self.session.post(endpoint, data=form_data, headers=headers, timeout=15.0, allow_redirects=False)
         if resp.status_code == 200:
             data = resp.json()
             with self._lock:
@@ -119,22 +113,37 @@ class RemoteAdminClient(RemoteTransport):
                 "server_url": login_url,
             }
 
-        # Обработка статусных ошибок
-        err_msg = "Ошибка аутентификации"
-        try:
-            detail = resp.json().get("detail", "")
-            if detail == "2FA code required":
-                err_msg = "errorEmptyOtp"
-            elif detail == "Invalid 2FA TOTP code":
-                err_msg = "errorBadOtp"
-            elif "already been used" in str(detail):
-                err_msg = "errorOtpReused"
-            elif detail:
-                err_msg = str(detail)
-        except Exception:
-            err_msg = f"HTTP {resp.status_code}: {resp.text}"
+        self._raise_auth_error(resp)
 
-        raise AuthenticationError(err_msg)
+    @staticmethod
+    def _raise_auth_error(response: requests.Response, *, pairing: bool = False) -> None:
+        """Сохраняет разрешённые причины отказа и скрывает тело ответа сервера."""
+        if response.status_code == 429 or response.status_code >= 500:
+            raise requests.HTTPError("Authentication request rejected", response=response)
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        detail = data.get("detail") if isinstance(data, dict) else None
+        if response.status_code == 403:
+            enrolled = (
+                "2FA is already enrolled. Please log in using your authenticator code, "
+                "or use a recovery setup token."
+            )
+            if pairing and detail == enrolled:
+                raise AuthenticationError("already_enrolled")
+            raise requests.HTTPError("Authentication request rejected", response=response)
+        if isinstance(detail, str):
+            if "already been used" in detail:
+                raise AuthenticationError("errorOtpReused")
+            codes = {
+                "Incorrect username or password": "errorBadPassword",
+                "2FA code required": "errorEmptyOtp",
+                "Invalid 2FA TOTP code": "errorBadOtp",
+            }
+            if detail in codes:
+                raise AuthenticationError(codes[detail])
+        raise AuthenticationError("Authentication failed")
 
     def renew_device_certificate(self, identity: WindowsIdentity, csr_pem: str, proof: str) -> tuple[str, str]:
         """Отправляет CSR и доказательство владения прежним ключом через Schannel и сессию администратора."""
@@ -220,8 +229,8 @@ class RemoteAdminClient(RemoteTransport):
             timeout=10.0,
             allow_redirects=False,
         )
-        if not resp.ok:
-            raise AuthenticationError(f"Ошибка генерации 2FA: {resp.text}")
+        if resp.status_code != 200:
+            self._raise_auth_error(resp, pairing=True)
         return resp.json()
 
     def probe_mtls(self) -> bool | None:

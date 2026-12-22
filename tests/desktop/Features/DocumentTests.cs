@@ -2,6 +2,12 @@ using System.Net;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.VisualTree;
 using Xunit;
 
@@ -10,6 +16,255 @@ namespace FinancialAdmin.Desktop.Tests;
 /// <summary>Проверяет каталог, фильтры реестра, карточку редакции, заявки агентов, выравнивание счётчика, очередь и аудит.</summary>
 public sealed class DocumentTests
 {
+    /// <summary>Возвращает пробный каталог с нестандартным порядком моделей и ограниченным запасом ОЗУ.</summary>
+    private sealed class ResourceHandler : HttpMessageHandler
+    {
+        /// <summary>Имитирует первичную диагностику и повторную проверку после освобождения памяти.</summary>
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var count = new { unit = "files", min = 1, max = 32, value = 3, editable = true };
+            string location = request.Method == HttpMethod.Get ? "server" : "local";
+            var payload = new
+            {
+                configured = false, effective_location = location, recommended_location = location,
+                effective_model = "qwen3-4b", message = "", limits = new { local = count, transfer = count },
+                cores = 8, threads = 16, cpu = "CPU", sample_seconds = .019, ram_total = 16L << 30,
+                ram_available = (location == "server" ? 3L : 8L) << 30, disk_free = 25L << 30, disk_total = 100L << 30,
+                models = new[] { "qwen3-8b", "qwen3-1.7b", "qwen3-4b" }.Select(id => new
+                {
+                    id, name = id, compatible = true, installed = false, size_bytes = 1L << 30, cancellable = false,
+                    actions_local = Array.Empty<string>(), actions_server = Array.Empty<string>()
+                })
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(JsonSerializer.Serialize(payload)) });
+        }
+    }
+
+    /// <summary>Проверяет значения шкал, переключение режима, порядок моделей и ввод ползунком.</summary>
+    [Fact]
+    public Task WorkstationResourceSliders() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var api = new LocalApi(12456, "test-secret", () => true, new ResourceHandler());
+        using var station = new ProcessingSettingsViewModel(false, api, () => { });
+        var view = new ProcessingSettingsView { DataContext = station };
+        var window = new Window { Content = view, Width = 1100, Height = 860 };
+        try
+        {
+            window.Show();
+            await station.RefreshAsync();
+            window.UpdateLayout();
+            Assert.True(station.Passed);
+            Assert.True(station.Remote);
+            Assert.Empty(station.Description);
+            Assert.Equal(.25, station.Gauges.Last().Fraction);
+            Assert.Equal(new[] { "qwen3-1.7b", "qwen3-4b", "qwen3-8b" }, station.Names);
+            Assert.Equal(1, station.Index);
+            await station.DiagnoseAsync();
+            Assert.True(station.Local);
+            Assert.Contains("ГиБ", station.Description);
+            window.UpdateLayout();
+            var slider = view.FindControl<Slider>("TransfersSlider")!;
+            Assert.Equal(3, slider.Value);
+            Assert.Single(slider.GetVisualDescendants().OfType<SegmentStrip>());
+            var point = slider.TranslatePoint(new Point(slider.Bounds.Width * .75, 16), window)!.Value;
+            window.MouseDown(point, MouseButton.Left);
+            window.MouseUp(point, MouseButton.Left);
+            Assert.InRange(station.Transfers.Read()!.Value, 23, 26);
+            window.UpdateLayout();
+            var thumb = slider.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.Thumb>().Single();
+            var start = thumb.TranslatePoint(new Point(8, 10), window)!.Value;
+            var end = slider.TranslatePoint(new Point(slider.Bounds.Width * .25, 16), window)!.Value;
+            window.MouseDown(start, MouseButton.Left);
+            window.MouseMove(end);
+            window.MouseUp(end, MouseButton.Left);
+            Assert.InRange(station.Transfers.Read()!.Value, 7, 10);
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет заголовок диагностики, подпись, центрирование, отсутствие карточки CPU/GPU, цвет ползунков, равную высоту колонок и вынос кнопок.</summary>
+    [Fact]
+    public Task DiagnosticsHeaderLayoutNoHardwareCardAndAccentSliders() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var api = new LocalApi(12456, "test-secret", () => true, new ResourceHandler());
+        using var ru = new ProcessingSettingsViewModel(false, api, () => { });
+        using var en = new ProcessingSettingsViewModel(true, api, () => { });
+        Assert.Equal("Диагностика устройства", ru.Title);
+        Assert.Equal("Device diagnostics", en.Title);
+        Assert.False(string.IsNullOrWhiteSpace(ru.Hint));
+        Assert.False(string.IsNullOrWhiteSpace(en.Hint));
+
+        var view = new ProcessingSettingsView { DataContext = ru };
+        var window = new Window { Content = view, Width = 1100, Height = 860, RequestedThemeVariant = ThemeVariant.Dark };
+        try
+        {
+            window.Show();
+            await ru.RefreshAsync();
+            window.UpdateLayout();
+
+            var diagnostics = view.FindControl<DiagnosticsView>("DiagnosticsHeader")!;
+            var headerBlock = diagnostics.FindControl<StackPanel>("HeaderBlock")!;
+            var titleText = diagnostics.FindControl<TextBlock>("TitleText")!;
+            var hintText = diagnostics.FindControl<TextBlock>("HintText")!;
+            var repeatButton = diagnostics.FindControl<Button>("RepeatButton")!;
+            var statusBadge = diagnostics.FindControl<Border>("StatusBadge")!;
+
+            Assert.Equal("Диагностика устройства", titleText.Text);
+            Assert.Equal(ru.Hint, hintText.Text);
+            Assert.Contains("muted", hintText.Classes);
+            Assert.DoesNotContain(diagnostics.GetVisualDescendants().OfType<Border>(), b => b.Classes.Contains("card"));
+
+            Point headerCenter = headerBlock.TranslatePoint(new Point(0, headerBlock.Bounds.Height / 2), window)!.Value;
+            Point repeatCenter = repeatButton.TranslatePoint(new Point(0, repeatButton.Bounds.Height / 2), window)!.Value;
+            Point badgeCenter = statusBadge.TranslatePoint(new Point(0, statusBadge.Bounds.Height / 2), window)!.Value;
+            Assert.True(Math.Abs(headerCenter.Y - repeatCenter.Y) <= 4.0,
+                $"Кнопка Повторить не отцентрирована: header={headerCenter.Y:F1}, button={repeatCenter.Y:F1}.");
+            Assert.True(Math.Abs(headerCenter.Y - badgeCenter.Y) <= 4.0,
+                $"Бейдж статуса не отцентрирован: header={headerCenter.Y:F1}, badge={badgeCenter.Y:F1}.");
+
+            var panels = view.FindControl<Grid>("Panels")!;
+            double headerBottom = diagnostics.TranslatePoint(new Point(0, diagnostics.Bounds.Height), window)!.Value.Y;
+            double panelsTop = panels.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+            Assert.True(panelsTop - headerBottom >= 20, $"Слишком малый отступ после заголовка: {panelsTop - headerBottom:F1}.");
+
+            var resources = view.FindControl<Grid>("ResourcesPanel")!;
+            var options = view.FindControl<Grid>("Options")!;
+            var stationCard = view.FindControl<Border>("StationCard")!;
+            double resourcesBottom = resources.TranslatePoint(new Point(0, resources.Bounds.Height), window)!.Value.Y;
+            double optionsBottom = options.TranslatePoint(new Point(0, options.Bounds.Height), window)!.Value.Y;
+            Assert.True(Math.Abs(resources.Bounds.Height - options.Bounds.Height) <= 1.5,
+                $"Разная высота блоков: left={resources.Bounds.Height:F1}, right={options.Bounds.Height:F1}.");
+            Assert.True(Math.Abs(resourcesBottom - optionsBottom) <= 1.5,
+                $"Нижние границы блоков не совпадают: left={resourcesBottom:F1}, right={optionsBottom:F1}.");
+
+            var laterButton = view.FindControl<Button>("LaterButton")!;
+            var saveButton = view.FindControl<Button>("Save")!;
+            Assert.True(laterButton.IsVisible);
+            Assert.Equal(HorizontalAlignment.Left, laterButton.HorizontalAlignment);
+            Assert.Equal(HorizontalAlignment.Right, saveButton.HorizontalAlignment);
+            Assert.DoesNotContain(stationCard, laterButton.GetVisualAncestors());
+            Assert.DoesNotContain(stationCard, saveButton.GetVisualAncestors());
+            double saveTop = saveButton.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+            double laterTop = laterButton.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+            Assert.True(saveTop > optionsBottom);
+            Assert.True(laterTop > resourcesBottom);
+
+            foreach (var variant in new[] { ThemeVariant.Dark, ThemeVariant.Light })
+            {
+                window.RequestedThemeVariant = variant;
+                window.UpdateLayout();
+                Assert.True(window.TryFindResource("AccentBrush", variant, out object? accentObj));
+                var expectedColor = Assert.IsAssignableFrom<ISolidColorBrush>(accentObj).Color;
+                var sliders = stationCard.GetVisualDescendants().OfType<Slider>().ToArray();
+                Assert.Equal(3, sliders.Length);
+                foreach (var slider in sliders)
+                {
+                    var strip = slider.GetVisualDescendants().OfType<SegmentStrip>().Single();
+                    Assert.Equal(expectedColor, Assert.IsAssignableFrom<ISolidColorBrush>(strip.Fill).Color);
+                }
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет кнопку переключения режима, её локализацию и стабильный состав карточки станции в обоих режимах.</summary>
+    [Fact]
+    public Task ModeSwitchButtonAndStableStationLayout() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var api = new LocalApi(12456, "test-secret", () => true, new ResourceHandler());
+        using var ru = new ProcessingSettingsViewModel(false, api, () => { });
+        using var en = new ProcessingSettingsViewModel(true, api, () => { });
+        var view = new ProcessingSettingsView { DataContext = ru };
+        var window = new Window { Content = view, Width = 1100, Height = 860 };
+        try
+        {
+            window.Show();
+            await ru.RefreshAsync();
+            await en.RefreshAsync();
+            window.UpdateLayout();
+
+            Assert.Empty(view.GetVisualDescendants().OfType<RadioButton>());
+            var switchButton = view.FindControl<Button>("ModeSwitch")!;
+            var stationCard = view.FindControl<Border>("StationCard")!;
+            Assert.Equal(HorizontalAlignment.Stretch, switchButton.HorizontalAlignment);
+            Assert.False(ru.Local);
+            Assert.Equal("Переключить на локальный режим", switchButton.Content);
+            Assert.Equal("Switch to local", en.SwitchModeLabel);
+
+            int remoteButtons = stationCard.GetVisualDescendants().OfType<Button>()
+                .Count(b => b.GetType() == typeof(Button) && b.IsVisible);
+            int remoteSliders = stationCard.GetVisualDescendants().OfType<Slider>().Count(s => s.IsVisible);
+            int remoteChecks = stationCard.GetVisualDescendants().OfType<CheckBox>().Count(c => c.IsVisible);
+            Assert.Equal(1, remoteButtons);
+            Assert.Equal(3, remoteSliders);
+            Assert.Equal(0, remoteChecks);
+
+            switchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.UpdateLayout();
+            Assert.True(ru.Local);
+            Assert.Equal("Переключить на сервер", switchButton.Content);
+            en.ToggleMode();
+            Assert.Equal("Switch to server", en.SwitchModeLabel);
+
+            Assert.Equal(remoteButtons, stationCard.GetVisualDescendants().OfType<Button>()
+                .Count(b => b.GetType() == typeof(Button) && b.IsVisible));
+            Assert.Equal(remoteSliders, stationCard.GetVisualDescendants().OfType<Slider>().Count(s => s.IsVisible));
+            Assert.Equal(remoteChecks, stationCard.GetVisualDescendants().OfType<CheckBox>().Count(c => c.IsVisible));
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет форматирование коротких имён моделей и fallback для нестандартных имён.</summary>
+    [Theory]
+    [InlineData("qwen3-1.7b", "Qwen3 1.7B Q4_K_M", "Qwen 3 1.7B")]
+    [InlineData("qwen3-4b", "Qwen3 4B Q4_K_M", "Qwen 3 4B")]
+    [InlineData("qwen2.5-7b", "Qwen2.5 7B Q4_K_M", "Qwen 2.5 7B")]
+    [InlineData("qwen3-8b", "Qwen3 8B Q4_K_M", "Qwen 3 8B")]
+    [InlineData("qwen3-14b", "Qwen3 14B Q8_0", "Qwen 3 14B")]
+    [InlineData("qwen2.5-3b", "qwen2.5-3b-q4_k_m", "Qwen 2.5 3B")]
+    [InlineData("custom", "Llama 3.1 8B Q4_K_M", "Llama 3.1 8B")]
+    public void ShortModelNameFormattingAndFallback(string id, string name, string expected)
+    {
+        Assert.Equal(expected, ProcessingSettingsViewModel.FormatShortModelName(id, name));
+    }
+
+    /// <summary>Проверяет обычную подпись ползунка модели и её динамическое обновление на русском и английском.</summary>
+    [Fact]
+    public Task DynamicModelSliderLabelMatchesOtherSliders() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var api = new LocalApi(12456, "test-secret", () => true, new ResourceHandler());
+        using var ru = new ProcessingSettingsViewModel(false, api, () => { });
+        using var en = new ProcessingSettingsViewModel(true, api, () => { });
+        var view = new ProcessingSettingsView { DataContext = ru };
+        var window = new Window { Content = view, Width = 1100, Height = 860 };
+        try
+        {
+            window.Show();
+            await ru.RefreshAsync();
+            await en.RefreshAsync();
+            window.UpdateLayout();
+
+            var packages = view.GetVisualDescendants().OfType<ModelPackagesView>().Single();
+            var label = packages.FindControl<TextBlock>("ModelTitle")!;
+            Assert.DoesNotContain("h2", label.Classes);
+            Assert.Equal("Модель коррекции (Qwen 3 4B)", label.Text);
+
+            ru.Index = 0;
+            window.UpdateLayout();
+            Assert.Equal("Модель коррекции (Qwen 3 1.7B)", label.Text);
+
+            ru.Index = 2;
+            window.UpdateLayout();
+            Assert.Equal("Модель коррекции (Qwen 3 8B)", label.Text);
+
+            Assert.Equal("Correction model (Qwen 3 4B)", en.ModelLabel);
+            en.Index = 0;
+            Assert.Equal("Correction model (Qwen 3 1.7B)", en.ModelLabel);
+        }
+        finally { window.Close(); }
+    });
+
     [Fact]
     /// <summary>Передаёт поисковый запрос в теле POST и применяет фильтры реестра редакций с экранированием.</summary>
     public Task CatalogSearchAndRegistryFilters() => AvaloniaHeadlessFixture.RunAsync(async () =>

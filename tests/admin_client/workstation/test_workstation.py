@@ -49,9 +49,13 @@ def test_recommendation(tmp_path, monkeypatch, system, arch, cpu, flags):
     monkeypatch.setattr(ws, "_sample", lambda: 0.1)
     monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: 8)
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=16 << 30, available=9 << 30))
-    monkeypatch.setattr(ws.shutil, "disk_usage", lambda root: SimpleNamespace(free=100 << 30))
+    monkeypatch.setattr(ws.shutil, "disk_usage", lambda root: SimpleNamespace(free=100 << 30, total=200 << 30))
+    assert ws.diagnose(tmp_path)["disk_total"] == 200 << 30
     assert ws.diagnose(tmp_path)["recommended_model"] == "qwen3-4b"
     assert ws.diagnose(tmp_path)["recommended_location"] == "local"
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=16 << 30, available=3400 << 20))
+    assert ws.diagnose(tmp_path)["recommended_location"] == "server"
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=16 << 30, available=9 << 30))
     settings.save(tmp_path, "local", "qwen3-4b", 1)
     settings.save_benchmark(tmp_path, "qwen3-4b", 200, 4 << 30, True)
     assert ws.diagnose(tmp_path)["recommended_location"] == "server"

@@ -244,6 +244,7 @@ public sealed class NetworkTests
                     """,
                 "/api/local/monitoring" => """{"stale":false,"captured_at":"2026-12-01T00:00:00Z"}""",
                 "/api/local/monitoring/topology" => SampleTopologyJson,
+                "/api/local/workstation" => """{"configured":true,"effective_location":"server","effective_model":"qwen3-4b","models":[]}""",
                 "/api/local/agent-requests" => "[]",
                 "/api/local/audit/logs" => """{"items":[]}""",
                 _ => throw new InvalidOperationException($"Unexpected request: {path}")
