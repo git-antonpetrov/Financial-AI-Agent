@@ -4,27 +4,30 @@
              x:Class="FinancialAdmin.Desktop.ApprovalDialog" x:ClassModifier="internal"
              Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}"
              x:DataType="local:RequestsViewModel" MaxWidth="720">
-  <Grid RowDefinitions="Auto,*,Auto,Auto" Margin="16" RowSpacing="10" IsEnabled="{Binding !Busy}">
-    <Border Classes="error" IsVisible="{Binding #Warning.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-      <ScrollViewer MaxHeight="96"><TextBlock x:Name="Warning" AutomationProperties.LiveSetting="Polite"/></ScrollViewer>
-    </Border>
-    <ScrollViewer Grid.Row="1">
-      <ItemsControl ItemsSource="{Binding Batch}">
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="local:DecisionRow">
-            <Border Classes="card" Margin="0,0,0,10"><StackPanel Spacing="8">
-              <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
-              <TextBlock Classes="muted" Text="{Binding Reason}" TextWrapping="Wrap"/>
-              <Button Click="Choose" Content="{Binding FileLabel}" ToolTip.Tip="{Binding FilePath}"/>
-            </StackPanel></Border>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
-    </ScrollViewer>
-    <TextBox Grid.Row="2" Text="{Binding Comment}" MaxLength="500" Watermark="{Binding Text.Comment}" AutomationProperties.Name="{Binding Text.Comment}"/>
-    <Grid Grid.Row="3" ColumnDefinitions="*,Auto">
-      <Button HorizontalAlignment="Left" Classes="accent" Content="{Binding Text.ConfirmApproval}" Click="Confirm" IsEnabled="{Binding CanConfirm}"/>
-      <Button Grid.Column="1" Content="{Binding Text.Back}" Click="Cancel"/>
+  <Grid>
+    <Grid x:Name="ApprovalContent" RowDefinitions="*,Auto,Auto" Margin="16" RowSpacing="10" IsEnabled="{Binding !Busy}">
+      <ScrollViewer Grid.Row="0">
+        <ItemsControl ItemsSource="{Binding Batch}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="local:DecisionRow">
+              <Border Classes="card" Margin="0,0,0,10"><StackPanel Spacing="8">
+                <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                <TextBlock Classes="muted" Text="{Binding Reason}" TextWrapping="Wrap"/>
+                <Button Click="Choose" Content="{Binding FileLabel}" ToolTip.Tip="{Binding FilePath}"/>
+              </StackPanel></Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+      <TextBox Grid.Row="1" Text="{Binding Comment}" MaxLength="500" Watermark="{Binding Text.Comment}" AutomationProperties.Name="{Binding Text.Comment}"/>
+      <Grid Grid.Row="2" ColumnDefinitions="*,Auto">
+        <Button HorizontalAlignment="Left" Classes="accent" Content="{Binding Text.ConfirmApproval}" Click="Confirm" IsEnabled="{Binding CanConfirm}"/>
+        <Button Grid.Column="1" Content="{Binding Text.Back}" Click="Cancel"/>
+      </Grid>
     </Grid>
+    <Border x:Name="ApprovalNotice" Classes="banner error" VerticalAlignment="Top" HorizontalAlignment="Center"
+            Margin="16,12,16,0" MaxWidth="640" ZIndex="30" Opacity="0" IsHitTestVisible="False">
+      <ScrollViewer MaxHeight="96"><TextBlock x:Name="Warning" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/></ScrollViewer>
+    </Border>
   </Grid>
 </UserControl>

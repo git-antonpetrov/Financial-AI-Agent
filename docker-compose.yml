@@ -530,7 +530,7 @@ services:
       - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 128m
+    mem_limit: 256m
     cpus: 0.5
     pids_limit: 48
     restart: "no"

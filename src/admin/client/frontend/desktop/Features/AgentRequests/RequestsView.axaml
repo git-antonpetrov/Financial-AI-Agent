@@ -3,13 +3,10 @@
              xmlns:local="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.RequestsView" x:ClassModifier="internal"
              x:DataType="local:RequestsViewModel">
-  <Grid RowDefinitions="Auto,Auto,Auto,*">
+  <Grid x:Name="RequestsContent" RowDefinitions="Auto,Auto,Auto,*">
     <StackPanel>
-      <Border Classes="error" Margin="0,0,0,10" IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-        <TextBlock Text="{Binding Message}" AutomationProperties.LiveSetting="Polite"/>
-      </Border>
-    <TextBlock Classes="heading" Text="{Binding Text.RequestsTitle}"/>
-    <TextBlock Classes="muted" FontSize="16" Text="{Binding Text.RequestsHint}" TextWrapping="Wrap" Margin="0,12,0,26"/>
+      <TextBlock Classes="heading" Text="{Binding Text.RequestsTitle}"/>
+      <TextBlock Classes="muted" FontSize="16" Text="{Binding Text.RequestsHint}" TextWrapping="Wrap" Margin="0,12,0,26"/>
     </StackPanel>
     <Grid Grid.Row="1" ColumnDefinitions="*,Auto" IsEnabled="{Binding !Busy}">
       <WrapPanel>

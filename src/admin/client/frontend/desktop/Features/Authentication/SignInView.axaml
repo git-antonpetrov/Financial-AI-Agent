@@ -4,10 +4,6 @@
              x:Class="FinancialAdmin.Desktop.SignInView" x:DataType="ui:SignInViewModel">
     <ScrollViewer>
         <StackPanel VerticalAlignment="Center" Width="428" Margin="0,12" Spacing="12">
-          <Border Classes="error" x:Name="SignInError"
-                  IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-              <TextBlock Text="{Binding Message}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-          </Border>
           <Border Classes="card" x:Name="LoginCard">
             <StackPanel Spacing="12">
                 <TextBlock FontSize="25" FontWeight="SemiBold" Text="{Binding Text.AdministratorLogin}"/>

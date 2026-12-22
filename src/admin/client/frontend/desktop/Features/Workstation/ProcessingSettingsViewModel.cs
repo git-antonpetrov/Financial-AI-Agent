@@ -53,6 +53,9 @@ internal sealed class ProcessingSettingsViewModel(
     public string SwitchModeLabel => Local
         ? (English ? "Switch to server" : "Переключить на сервер")
         : (English ? "Switch to local" : "Переключить на локальный режим");
+    public string StationNote => English
+        ? "If you choose local recognition, a recognition model will be installed on this workstation."
+        : "При выборе локального распознавания на эту станцию будет установлена модель для распознавания.";
     public string LocalLimit => Range(English ? "Concurrent files on this computer" : "Одновременно на этом компьютере", Files);
     public string TransferLimit => Range(Text.Transfer, Transfers);
     public string ServerLimit => Range(Text.Remote, Server);

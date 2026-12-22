@@ -199,6 +199,10 @@ public sealed class DocumentTests
             Assert.Equal(1, remoteButtons);
             Assert.Equal(3, remoteSliders);
             Assert.Equal(0, remoteChecks);
+            var note = view.FindControl<TextBlock>("StationNote")!;
+            Assert.True(note.IsVisible);
+            Assert.Equal("При выборе локального распознавания на эту станцию будет установлена модель для распознавания.", note.Text);
+            Assert.Equal("If you choose local recognition, a recognition model will be installed on this workstation.", en.StationNote);
 
             switchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             window.UpdateLayout();
@@ -207,6 +211,7 @@ public sealed class DocumentTests
             en.ToggleMode();
             Assert.Equal("Switch to server", en.SwitchModeLabel);
 
+            Assert.True(note.IsVisible);
             Assert.Equal(remoteButtons, stationCard.GetVisualDescendants().OfType<Button>()
                 .Count(b => b.GetType() == typeof(Button) && b.IsVisible));
             Assert.Equal(remoteSliders, stationCard.GetVisualDescendants().OfType<Slider>().Count(s => s.IsVisible));
@@ -261,6 +266,57 @@ public sealed class DocumentTests
             Assert.Equal("Correction model (Qwen 3 4B)", en.ModelLabel);
             en.Index = 0;
             Assert.Equal("Correction model (Qwen 3 1.7B)", en.ModelLabel);
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет отсутствие локального баннера в RequestsView и автоскрытие верхнего тоста в ApprovalDialog без сдвига контента.</summary>
+    [Fact]
+    public Task RequestsAndApprovalErrorBannersDoNotShiftContent() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new DocumentsHandler();
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var requests = new RequestsViewModel(false, api);
+        var requestsView = new RequestsView { DataContext = requests };
+        var window = new Window { Width = 900, Height = 640, Content = requestsView };
+        try
+        {
+            window.Show();
+            await requests.RefreshAsync();
+            window.UpdateLayout();
+
+            var content = requestsView.FindControl<Grid>("RequestsContent")!;
+            Assert.Null(requestsView.FindControl<Border>("RequestsNotice"));
+            double beforeY = content.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+
+            requests.Message = "Ошибка обработки";
+            window.UpdateLayout();
+            Assert.Equal(beforeY, content.TranslatePoint(new Point(0, 0), window)!.Value.Y, 1);
+
+            requests.Batch = [requests.Rows[0]];
+            var dialog = new ApprovalDialog { DataContext = requests };
+            Assert.Equal(TimeSpan.FromMilliseconds(2500), dialog.ToastDuration);
+            dialog.ToastDuration = TimeSpan.FromMilliseconds(120);
+            dialog.ToastFadeDuration = TimeSpan.FromMilliseconds(35);
+            window.Content = dialog;
+            window.UpdateLayout();
+
+            var approvalContent = dialog.FindControl<Grid>("ApprovalContent")!;
+            var approvalNotice = dialog.FindControl<Border>("ApprovalNotice")!;
+            var warning = dialog.FindControl<TextBlock>("Warning")!;
+            double dialogBeforeY = approvalContent.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+
+            dialog.ShowToast("Ошибка согласования");
+            await Task.Delay(70);
+            window.UpdateLayout();
+            Assert.Equal("Ошибка согласования", warning.Text);
+            Assert.Equal(1, approvalNotice.Opacity, 2);
+            Assert.True(approvalNotice.IsHitTestVisible);
+            Assert.Equal(dialogBeforeY, approvalContent.TranslatePoint(new Point(0, 0), window)!.Value.Y, 1);
+
+            await Task.Delay(220);
+            Assert.Equal(0, approvalNotice.Opacity, 2);
+            Assert.False(approvalNotice.IsHitTestVisible);
         }
         finally { window.Close(); }
     });

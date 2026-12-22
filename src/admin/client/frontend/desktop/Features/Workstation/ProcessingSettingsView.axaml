@@ -80,33 +80,37 @@
         <Grid x:Name="Options" Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="12">
           <TextBlock Classes="h2" Text="{Binding Station}"/>
           <Border x:Name="StationCard" Grid.Row="1" Classes="card" Padding="20,14" VerticalAlignment="Stretch">
-            <StackPanel Spacing="12">
-              <Button x:Name="ModeSwitch" Content="{Binding SwitchModeLabel}" Click="ToggleMode"
-                      HorizontalAlignment="Stretch" MinHeight="40" IsEnabled="{Binding !Busy}"/>
-              <ui:ModelPackagesView/>
-              <StackPanel Spacing="6" IsEnabled="{Binding !Busy}">
-                <TextBlock Text="{Binding LocalLimit}" TextWrapping="Wrap"/>
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                  <Slider Theme="{DynamicResource StationSlider}" x:Name="FilesSlider" Minimum="{Binding Files.Min}" Maximum="{Binding Files.Max}"
-                          Value="{Binding Files.Value, Mode=TwoWay}" IsEnabled="{Binding Files.Editable}"
-                          AutomationProperties.Name="{Binding LocalLimit}"/>
-                  <Border Grid.Column="1" Classes="value">
-                    <TextBlock Text="{Binding #FilesSlider.Value}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                  </Border>
-                </Grid>
+            <Grid RowDefinitions="Auto,*,Auto">
+              <StackPanel Spacing="12">
+                <Button x:Name="ModeSwitch" Content="{Binding SwitchModeLabel}" Click="ToggleMode"
+                        HorizontalAlignment="Stretch" MinHeight="40" IsEnabled="{Binding !Busy}"/>
+                <ui:ModelPackagesView/>
+                <StackPanel Spacing="6" IsEnabled="{Binding !Busy}">
+                  <TextBlock Text="{Binding LocalLimit}" TextWrapping="Wrap"/>
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <Slider Theme="{DynamicResource StationSlider}" x:Name="FilesSlider" Minimum="{Binding Files.Min}" Maximum="{Binding Files.Max}"
+                            Value="{Binding Files.Value, Mode=TwoWay}" IsEnabled="{Binding Files.Editable}"
+                            AutomationProperties.Name="{Binding LocalLimit}"/>
+                    <Border Grid.Column="1" Classes="value">
+                      <TextBlock Text="{Binding #FilesSlider.Value}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                    </Border>
+                  </Grid>
+                </StackPanel>
+                <StackPanel Spacing="6" IsEnabled="{Binding !Busy}">
+                  <TextBlock Text="{Binding TransferLimit}" TextWrapping="Wrap"/>
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <Slider Theme="{DynamicResource StationSlider}" x:Name="TransfersSlider" Minimum="{Binding Transfers.Min}" Maximum="{Binding Transfers.Max}"
+                            Value="{Binding Transfers.Value, Mode=TwoWay}" IsEnabled="{Binding Transfers.Editable}"
+                            AutomationProperties.Name="{Binding TransferLimit}"/>
+                    <Border Grid.Column="1" Classes="value">
+                      <TextBlock Text="{Binding #TransfersSlider.Value}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                    </Border>
+                  </Grid>
+                </StackPanel>
               </StackPanel>
-              <StackPanel Spacing="6" IsEnabled="{Binding !Busy}">
-                <TextBlock Text="{Binding TransferLimit}" TextWrapping="Wrap"/>
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                  <Slider Theme="{DynamicResource StationSlider}" x:Name="TransfersSlider" Minimum="{Binding Transfers.Min}" Maximum="{Binding Transfers.Max}"
-                          Value="{Binding Transfers.Value, Mode=TwoWay}" IsEnabled="{Binding Transfers.Editable}"
-                          AutomationProperties.Name="{Binding TransferLimit}"/>
-                  <Border Grid.Column="1" Classes="value">
-                    <TextBlock Text="{Binding #TransfersSlider.Value}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                  </Border>
-                </Grid>
-              </StackPanel>
-            </StackPanel>
+              <TextBlock x:Name="StationNote" Grid.Row="2" Classes="muted" Text="{Binding StationNote}"
+                         TextWrapping="Wrap" Margin="0,12,0,0"/>
+            </Grid>
           </Border>
         </Grid>
       </Grid>

@@ -17,11 +17,16 @@ internal sealed partial class Shell : Window
 {
     private readonly CancellationTokenSource stop = new();
     private readonly ShellViewModel navigation = new();
+    private readonly TimeSpan splashDuration;
+    private PageViewModel? observedModel;
+    private CancellationTokenSource? toastCts;
+    private string? systemToastKind;
     private SignInView? suspendedLogin;
     private Sidecar? host;
     private LocalApi? api;
     private ApplicationState? state;
     private bool busy;
+    private bool splashActive;
     private bool modelInstallRequired;
     private ModelInstallRequest? pendingModelInstall;
     private int section;
@@ -38,23 +43,96 @@ internal sealed partial class Shell : Window
         or UploadFormViewModel { Submitting: true }
         or EnrollmentViewModel { Submitting: true }
         or ModelInstallViewModel { Active: true };
-    internal bool Busy => busy || Submitting || navigation.Active?.Busy == true;
+    internal bool Busy => busy || splashActive || Submitting || navigation.Active?.Busy == true;
     internal int? BackendProcessId => host?.ProcessId;
+    internal TimeSpan ToastDuration { get; set; } = TimeSpan.FromMilliseconds(2500);
+    internal TimeSpan ToastFadeDuration { get; set; } = TimeSpan.FromMilliseconds(170);
 
-    public Shell()
+    public Shell() : this(null, TimeSpan.FromSeconds(2)) { }
+
+    internal Shell(LocalApi service, TimeSpan? splashDuration = null) : this(service, splashDuration ?? TimeSpan.Zero) { }
+
+    private Shell(LocalApi? service, TimeSpan splashDuration)
     {
+        api = service;
+        this.splashDuration = splashDuration;
         InitializeComponent();
         LayoutRoot.SizeChanged += (_, args) =>
         {
             if (args.WidthChanged) ResizeNavigation();
         };
         Main.SizeChanged += (_, args) => Grid.SetRow(Commands, args.NewSize.Width < 565 ? 1 : 0);
+        if (splashDuration > TimeSpan.Zero)
+        {
+            splashActive = true;
+            SplashOverlay.IsVisible = true;
+            SplashOverlay.IsHitTestVisible = true;
+            SplashOverlay.Opacity = 0;
+        }
+        else
+        {
+            SplashOverlay.IsVisible = false;
+            SplashOverlay.IsHitTestVisible = false;
+            SplashOverlay.Opacity = 0;
+        }
         UpdateLabels();
-        Status.Text = Text.Loading;
-        Opened += async (_, _) => await RefreshAsync();
+        Opened += async (_, _) => await StartAsync();
     }
 
-    internal Shell(LocalApi service) : this() => api = service;
+    /// <summary>Удерживает стартовую заставку не меньше заданного времени и плавно переходит к первому экрану.</summary>
+    private async Task StartAsync()
+    {
+        if (splashDuration <= TimeSpan.Zero)
+        {
+            await RefreshAsync();
+            return;
+        }
+        splashActive = true;
+        SplashOverlay.IsVisible = true;
+        SplashOverlay.IsHitTestVisible = true;
+        var minimum = Task.Delay(splashDuration, stop.Token);
+        try
+        {
+            var fadeIn = FadeAsync(SplashOverlay, 0, 1, TimeSpan.FromMilliseconds(180), stop.Token);
+            await RefreshAsync();
+            await fadeIn;
+            await minimum;
+            if (stop.IsCancellationRequested) return;
+            SplashOverlay.IsHitTestVisible = false;
+            await FadeAsync(SplashOverlay, 1, 0, TimeSpan.FromMilliseconds(220), stop.Token);
+            if (stop.IsCancellationRequested) return;
+            SplashOverlay.IsVisible = false;
+            if (Page.Content is Control active) Animate(active);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            SplashOverlay.Opacity = 0;
+            SplashOverlay.IsVisible = false;
+            SplashOverlay.IsHitTestVisible = false;
+            splashActive = false;
+            UpdateNavigation();
+        }
+    }
+
+    /// <summary>Плавно изменяет прозрачность элемента и фиксирует итоговое значение после завершения анимации.</summary>
+    internal static async Task FadeAsync(Control target, double from, double to, TimeSpan duration, CancellationToken token)
+    {
+        target.Opacity = from;
+        var animation = new Animation
+        {
+            Duration = duration,
+            FillMode = FillMode.Forward,
+            Children =
+            {
+                new KeyFrame { Cue = new Cue(0), Setters = { new Setter(OpacityProperty, from) } },
+                new KeyFrame { Cue = new Cue(1), Setters = { new Setter(OpacityProperty, to) } }
+            }
+        };
+        await animation.RunAsync(target, token);
+        token.ThrowIfCancellationRequested();
+        target.Opacity = to;
+    }
 
     private void ResizeNavigation()
     {
@@ -170,7 +248,20 @@ internal sealed partial class Shell : Window
         UpdateNavigation();
         AutomationProperties.SetName(Side, Text.Section);
         AutomationProperties.SetName(Menu, Text.Sidebar);
-        Status.Text = !Connected ? Text.Failed : "";
+        SplashCaption.Text = english ? "Preparing workstation…" : "Подготовка рабочей станции…";
+        if (systemToastKind == "failed")
+        {
+            if (Connected) HideToast();
+            else ToastText.Text = Text.Failed;
+        }
+        else if (systemToastKind == "denied")
+        {
+            ToastText.Text = Text.Denied;
+        }
+        else if (systemToastKind == "cert_installed")
+        {
+            ToastText.Text = english ? "Certificate installed. Please sign in again." : "Сертификат установлен. Войди снова.";
+        }
         ResizeNavigation();
         BuildMenu();
         UpdateHealth();
@@ -285,6 +376,8 @@ internal sealed partial class Shell : Window
             _ => throw new ArgumentOutOfRangeException(nameof(route))
         };
         var (view, model) = entry;
+        HideToast();
+        AttachModel(model);
         navigation.Select(route, model);
         if (SignedIn) model.Expired += Expire;
         view.DataContext = DataContext = model;
@@ -301,7 +394,6 @@ internal sealed partial class Shell : Window
         if (route == Route.Login) suspendedLogin = null;
         Page.Content = view;
         Animate(view);
-        PageNotice.IsVisible = model is not (RequestsViewModel or EnrollmentViewModel or SignInViewModel or ModelInstallViewModel);
         UpdateLabels();
         model.UpdateState(state);
         _ = model switch
@@ -389,19 +481,108 @@ internal sealed partial class Shell : Window
         suspendedLogin = null;
     }
 
+    /// <summary>Подписывает глобальный тост на уведомления активной модели страницы.</summary>
+    private void AttachModel(PageViewModel? model)
+    {
+        if (observedModel != null) observedModel.PropertyChanged -= OnModelPropertyChanged;
+        observedModel = model;
+        if (observedModel != null) observedModel.PropertyChanged += OnModelPropertyChanged;
+    }
+
+    /// <summary>Показывает глобальный тост при изменении сообщения активной страницы.</summary>
+    private void OnModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (sender is PageViewModel model && model == observedModel && e.PropertyName == nameof(PageViewModel.Message)
+            && !string.IsNullOrEmpty(model.Message))
+        {
+            systemToastKind = null;
+            ShowToast(model.Message, model.IsError);
+        }
+    }
+
+    /// <summary>Показывает системное уведомление в глобальном верхнем тосте.</summary>
+    private void SetStatus(string text, bool isError = true, string? kind = null)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            systemToastKind = null;
+            return;
+        }
+        systemToastKind = kind;
+        ShowToast(text, isError);
+    }
+
+    /// <summary>Показывает глобальный верхний тост поверх окна с плавным появлением и автоскрытием.</summary>
+    internal void ShowToast(string text, bool isError)
+    {
+        if (stop.IsCancellationRequested || string.IsNullOrEmpty(text)) return;
+        CancelToast();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        toastCts = cts;
+        ToastText.Text = text;
+        ToastBanner.Classes.Set("error", isError);
+        _ = RunToastAsync(cts);
+    }
+
+    /// <summary>Управляет жизненным циклом тоста: fade-in, удержание и fade-out без сброса модели страницы.</summary>
+    private async Task RunToastAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            ToastBanner.IsHitTestVisible = true;
+            await FadeAsync(ToastBanner, ToastBanner.Opacity, 1, ToastFadeDuration, cts.Token);
+            if (ToastDuration > TimeSpan.Zero)
+                await Task.Delay(ToastDuration, cts.Token);
+            ToastBanner.IsHitTestVisible = false;
+            await FadeAsync(ToastBanner, ToastBanner.Opacity, 0, ToastFadeDuration, cts.Token);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (toastCts == cts)
+            {
+                ToastBanner.IsHitTestVisible = false;
+                ToastBanner.Opacity = 0;
+                systemToastKind = null;
+                toastCts = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    /// <summary>Скрывает активный тост и сбрасывает его состояние.</summary>
+    private void HideToast()
+    {
+        CancelToast();
+        ToastBanner.IsHitTestVisible = false;
+        ToastBanner.Opacity = 0;
+        systemToastKind = null;
+    }
+
+    /// <summary>Отменяет активный таймер или анимацию тоста.</summary>
+    private void CancelToast()
+    {
+        var previous = toastCts;
+        toastCts = null;
+        if (previous == null) return;
+        try { previous.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
     /// <summary>Обновляет форму после установки сертификата и удаляет старые данные входа.</summary>
     private void CertificateInstalled()
     {
         if (SignedIn) return;
         history.Clear();
         Open(Route.Login, remember: false, resetSession: true);
-        Status.Text = english ? "Certificate installed. Please sign in again." : "Сертификат установлен. Войди снова.";
+        SetStatus(english ? "Certificate installed. Please sign in again." : "Сертификат установлен. Войди снова.",
+            isError: false, kind: "cert_installed");
     }
 
     private void Expire()
     {
         Disconnect();
-        Status.Text = Text.Denied;
+        SetStatus(Text.Denied, isError: true, kind: "denied");
     }
 
     private void ChangeLanguage(object? sender, RoutedEventArgs args)
@@ -413,7 +594,7 @@ internal sealed partial class Shell : Window
         english = !english;
         UpdateLabels();
         if (navigation.Current is { } route) Open(route, report: section, preservedOutcome: preservedOutcome);
-        if (!LanguagePreference.Save(english)) Status.Text = Text.Failed;
+        if (!LanguagePreference.Save(english)) SetStatus(Text.Failed, isError: true, kind: "failed");
     }
 
     private void ChangeTheme(object? sender, RoutedEventArgs args) =>
@@ -476,7 +657,6 @@ internal sealed partial class Shell : Window
         if (busy || Submitting || stop.IsCancellationRequested) return false;
         busy = true;
         UpdateNavigation();
-        Status.Text = Text.Loading;
         try
         {
             bool subscribe = state == null;
@@ -512,19 +692,18 @@ internal sealed partial class Shell : Window
             if (subscribe) _ = current.ObserveAsync(snapshot, Apply, stop.Token);
             else if (previous != null && navigation.Active == previous) await previous.RefreshAsync();
             if (!Connected || current != api) return false;
-            Status.Text = "";
+            if (systemToastKind == "failed") HideToast();
             return true;
         }
         catch (ApiException) when (body != null)
         {
-            Status.Text = "";
             throw;
         }
         catch (Exception error) when (Unavailable(error))
         {
             if (api == null || !api.Reachable || state == null || action?.EndsWith("/logout") == true)
                 Disconnect();
-            Status.Text = body != null ? Text.Denied : Text.Failed;
+            SetStatus(body != null ? Text.Denied : Text.Failed, isError: true, kind: body != null ? "denied" : "failed");
             return false;
         }
         finally
@@ -547,13 +726,15 @@ internal sealed partial class Shell : Window
         {
             if (failed == null || api != failed || failed.Reachable) return;
             Disconnect();
-            Status.Text = Text.Failed;
+            SetStatus(Text.Failed, isError: true, kind: "failed");
         });
     }
 
     /// <summary>Завершает сеанс и очищает сохранённые поля при потере связи.</summary>
     private void Disconnect()
     {
+        AttachModel(null);
+        HideToast();
         modelInstallRequired = false;
         pendingModelInstall = null;
         ClearSuspendedLogin();
@@ -637,6 +818,7 @@ internal sealed partial class Shell : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        CancelToast();
         stop.Cancel();
         Disconnect();
         base.OnClosed(e);

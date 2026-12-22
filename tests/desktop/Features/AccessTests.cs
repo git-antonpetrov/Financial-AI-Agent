@@ -225,7 +225,7 @@ public sealed class AccessTests
                 finally { handler.Resume.TrySetResult(); }
                 await installing;
                 Assert.True(shell.FindControl<Button>("Language")!.IsEnabled);
-                Assert.False(string.IsNullOrEmpty(shell.FindControl<TextBlock>("Status")!.Text));
+                Assert.False(string.IsNullOrEmpty(shell.FindControl<TextBlock>("ToastText")!.Text));
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
                 Assert.True(handler.CertificateInstalled);
                 Assert.Empty(shell.OwnedWindows);
@@ -1144,6 +1144,309 @@ public sealed class AccessTests
                 shell.Close();
             }
         }));
+
+    /// <summary>Проверяет отображение, удержание не меньше заданного времени и плавный уход стартовой заставки Shell.</summary>
+    [Fact]
+    public Task ShellSplashScreenHoldsMinimumDurationAndFadesOut() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ShellHandler { Authenticated = false, Configured = true };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler), TimeSpan.FromMilliseconds(220));
+            try
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                shell.Show();
+                var splash = shell.FindControl<Border>("SplashOverlay")!;
+                Assert.True(splash.IsVisible);
+
+                await Task.Delay(70);
+                Assert.True(splash.IsVisible);
+
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                sw.Stop();
+                Assert.True(sw.ElapsedMilliseconds >= 200, $"Заставка исчезла слишком быстро: {sw.ElapsedMilliseconds} мс.");
+                Assert.False(splash.IsVisible);
+                Assert.Equal(0, splash.Opacity);
+                Assert.IsType<SignInView>(shell.FindControl<ContentControl>("Page")!.Content);
+            }
+            finally { shell.Close(); }
+        }));
+
+    /// <summary>Проверяет отсутствие верхнего ProgressBar в Shell и EnrollmentView, а также отсутствие текста Loading в Status.</summary>
+    [Fact]
+    public Task NoTopProgressBarOrLoadingStatusInShellAndEnrollment() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ShellHandler { Authenticated = false, Configured = true };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                var toastText = shell.FindControl<TextBlock>("ToastText")!;
+                var toastBanner = shell.FindControl<Border>("ToastBanner")!;
+                Assert.DoesNotContain("Загрузка", toastText.Text ?? "");
+                Assert.DoesNotContain("Loading", toastText.Text ?? "");
+                Assert.Equal(0, toastBanner.Opacity);
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.Empty(shell.GetVisualDescendants().OfType<ProgressBar>());
+
+                shell.Navigate(Route.Enrollment);
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var enrollment = Assert.IsType<EnrollmentView>(shell.FindControl<ContentControl>("Page")!.Content);
+                Assert.Empty(enrollment.GetVisualDescendants().OfType<ProgressBar>());
+            }
+            finally { shell.Close(); }
+        }));
+
+    /// <summary>Проверяет единый глобальный верхний тост в Shell: отсутствие сдвига контента, перезапуск таймера и автоскрытие через 2,5 с.</summary>
+    [Fact]
+    public Task GlobalToastAppearsAtWindowTopWithoutLayoutShiftResetsTimerAndAutoHides() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ShellHandler { Authenticated = false, Configured = true };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                Assert.Equal(TimeSpan.FromMilliseconds(2500), shell.ToastDuration);
+                shell.ToastDuration = TimeSpan.FromMilliseconds(150);
+                shell.ToastFadeDuration = TimeSpan.FromMilliseconds(35);
+                shell.Show();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                shell.UpdateLayout();
+
+                var toastBanner = shell.FindControl<Border>("ToastBanner")!;
+                var toastText = shell.FindControl<TextBlock>("ToastText")!;
+                var page = shell.FindControl<ContentControl>("Page")!;
+                double pageY = page.TranslatePoint(new Point(0, 0), shell)!.Value.Y;
+
+                var signIn = Assert.IsType<SignInView>(page.Content);
+                var signInModel = Assert.IsType<SignInViewModel>(signIn.DataContext);
+                var loginCard = signIn.FindControl<Border>("LoginCard")!;
+                Assert.Null(signIn.FindControl<Border>("SignInError"));
+                double loginY = loginCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y;
+
+                signInModel.Message = "Ошибка входа";
+                await Task.Delay(70);
+                shell.UpdateLayout();
+                Assert.Equal("Ошибка входа", toastText.Text);
+                Assert.Equal(1, toastBanner.Opacity, 2);
+                Assert.True(toastBanner.IsHitTestVisible);
+                Assert.Contains("error", toastBanner.Classes);
+                Assert.Equal(pageY, page.TranslatePoint(new Point(0, 0), shell)!.Value.Y, 1);
+                Assert.Equal(loginY, loginCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y, 1);
+
+                await Task.Delay(80);
+                signInModel.Message = "Повторная ошибка";
+                await Task.Delay(90);
+                Assert.Equal("Повторная ошибка", toastText.Text);
+                Assert.Equal(1, toastBanner.Opacity, 2);
+
+                await Task.Delay(220);
+                Assert.Equal(0, toastBanner.Opacity, 2);
+                Assert.False(toastBanner.IsHitTestVisible);
+                Assert.Equal("Повторная ошибка", signInModel.Message);
+
+                shell.Navigate(Route.Enrollment);
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                shell.UpdateLayout();
+                var enrollment = Assert.IsType<EnrollmentView>(page.Content);
+                var enrollmentModel = Assert.IsType<EnrollmentViewModel>(enrollment.DataContext);
+                var enrollmentCard = enrollment.FindControl<Border>("EnrollmentCard")!;
+                Assert.Null(enrollment.FindControl<Border>("EnrollmentNotice"));
+                double enrollmentY = enrollmentCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y;
+
+                enrollmentModel.Message = "Ошибка сертификата";
+                await Task.Delay(70);
+                shell.UpdateLayout();
+                Assert.Equal("Ошибка сертификата", toastText.Text);
+                Assert.Equal(1, toastBanner.Opacity, 2);
+                Assert.Equal(enrollmentY, enrollmentCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y, 1);
+
+                await Task.Delay(260);
+                Assert.Equal(0, toastBanner.Opacity, 2);
+                Assert.False(toastBanner.IsHitTestVisible);
+
+                shell.ToastFadeDuration = TimeSpan.FromMilliseconds(120);
+                shell.ShowToast("Отменяемая ошибка", isError: true);
+                shell.Navigate(Route.Login);
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                await Task.Delay(160);
+                Assert.Equal(0, toastBanner.Opacity, 2);
+                Assert.False(toastBanner.IsHitTestVisible);
+            }
+            finally { shell.Close(); }
+        }));
+
+    /// <summary>Проверяет размещение кнопок и чекбокса в блоке HasPending в один ряд без переноса на RU и EN.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task EnrollmentPendingActionsStayOnSingleRow(bool english) => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new AccessHandler();
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var model = new EnrollmentViewModel(english, api);
+        var view = new EnrollmentView { DataContext = model };
+        var window = new Window { Width = 1100, Height = 700, Content = view };
+        try
+        {
+            window.Show();
+            await model.RefreshAsync();
+            await model.RequestAsync();
+            window.UpdateLayout();
+
+            var save = view.FindControl<Button>("SaveRequestButton")!;
+            var copy = view.FindControl<Button>("CopyFingerprintButton")!;
+            var replaceCheck = view.FindControl<CheckBox>("ReplaceCheckBox")!;
+            var create = view.FindControl<Button>("ReplaceRequestButton")!;
+            Control[] row = [save, copy, replaceCheck, create];
+            Assert.All(row, control => Assert.True(control.IsEffectivelyVisible));
+
+            double[] centersY = row.Select(c => c.TranslatePoint(new Point(0, c.Bounds.Height / 2), window)!.Value.Y).ToArray();
+            Assert.True(centersY.Max() - centersY.Min() <= 4.0,
+                $"Контролы ряда действий перенеслись на разные строки: {string.Join(", ", centersY.Select(y => y.ToString("F1")))}.");
+
+            double saveRight = save.TranslatePoint(new Point(save.Bounds.Width, 0), window)!.Value.X;
+            double copyLeft = copy.TranslatePoint(new Point(0, 0), window)!.Value.X;
+            double copyRight = copy.TranslatePoint(new Point(copy.Bounds.Width, 0), window)!.Value.X;
+            double checkLeft = replaceCheck.TranslatePoint(new Point(0, 0), window)!.Value.X;
+            double checkRight = replaceCheck.TranslatePoint(new Point(replaceCheck.Bounds.Width, 0), window)!.Value.X;
+            double createLeft = create.TranslatePoint(new Point(0, 0), window)!.Value.X;
+            Assert.True(saveRight <= copyLeft + 1);
+            Assert.True(copyRight <= checkLeft + 1);
+            Assert.True(checkRight <= createLeft + 1);
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет запрет букв, лимит в 6 цифр, санитизацию вставки и безопасный Backspace в SecondFactorView (SignInView и PairingView).</summary>
+    [Fact]
+    public Task SecondFactorRejectsLettersLimitsDigitsAndHandlesBackspace() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new AccessHandler();
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var login = new SignInViewModel(false, api, _ => Task.FromResult(false));
+        var signIn = new SignInView { DataContext = login };
+        var pairing = new PairingView { DataContext = login };
+        var window = new Window { Width = 700, Height = 640 };
+        try
+        {
+            window.Show();
+            await login.PairAsync("fixture");
+            foreach (var (host, box) in new (Control, TextBox)[]
+            {
+                (signIn, signIn.FindControl<SecondFactorView>("Factor")!.Code),
+                (pairing, pairing.FirstFactor.Code)
+            })
+            {
+                window.Content = host;
+                window.UpdateLayout();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.True(box.Focus());
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+                Assert.Equal('●', box.PasswordChar);
+
+                window.KeyTextInput("a");
+                window.KeyTextInput("Ж");
+                window.KeyTextInput("-");
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.True(string.IsNullOrEmpty(box.Text));
+
+                window.KeyTextInput("1");
+                window.KeyTextInput("2");
+                window.KeyTextInput("a");
+                window.KeyTextInput("3456");
+                window.KeyTextInput("7");
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.Equal("123456", box.Text);
+
+                box.Text = "123 456";
+                Assert.Equal("123456", box.Text);
+                box.Text = "123-456";
+                Assert.Equal("123456", box.Text);
+                box.Text = "12ab34";
+                Assert.Equal("1234", box.Text);
+
+                for (int i = 0; i < 6; i++)
+                {
+                    window.KeyPress(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, null);
+                    window.KeyRelease(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, null);
+                }
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.True(string.IsNullOrEmpty(box.Text));
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет SegmentStrip вместо ProgressBar в ModelInstallView, отступы и остановку таймера при закрытии окна.</summary>
+    [Fact]
+    public Task ModelInstallUsesSegmentStripWithSpacingAndStopsTimerOnClose() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new ModelInstallFlowHandler { Authenticated = false, Configured = true, Installed = false, HoldInstall = true };
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var model = new ModelInstallViewModel(false, api,
+            new ModelInstallRequest("qwen3-4b", "Qwen 3 4B", 2, 2), () => { }, () => { })
+        {
+            PollIntervalMs = 50
+        };
+        var view = new ModelInstallView { DataContext = model };
+        var window = new Window { Width = 800, Height = 640, Content = view };
+        SegmentStrip strip;
+        try
+        {
+            window.Show();
+            Task running = model.StartInstallAsync();
+            await handler.InstallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            window.UpdateLayout();
+
+            Assert.Empty(view.GetVisualDescendants().OfType<ProgressBar>());
+            strip = view.FindControl<SegmentStrip>("DownloadProgress")!;
+            Assert.True(strip.Indeterminate);
+            Assert.True(strip.AnimationActive);
+
+            var determinate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.PropertyChanged += (_, _) =>
+            {
+                if (!model.Indeterminate && model.Progress >= 50) determinate.TrySetResult();
+            };
+            await determinate.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            window.UpdateLayout();
+            Assert.False(strip.Indeterminate);
+            Assert.Equal(50, strip.Level, 1);
+            Assert.False(strip.AnimationActive);
+
+            var header = view.FindControl<StackPanel>("InstallHeader")!;
+            var stage = view.FindControl<TextBlock>("StageLabel")!;
+            var progressSection = view.FindControl<StackPanel>("ProgressSection")!;
+            var actions = view.FindControl<Grid>("InstallActions")!;
+            double headerBottom = header.TranslatePoint(new Point(0, header.Bounds.Height), window)!.Value.Y;
+            double stageTop = stage.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+            double stripBottom = progressSection.TranslatePoint(new Point(0, progressSection.Bounds.Height), window)!.Value.Y;
+            double actionsTop = actions.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+            Assert.True(stageTop - headerBottom >= 18, $"Малый отступ над блоком загрузки: {stageTop - headerBottom:F1}.");
+            Assert.True(actionsTop - stripBottom >= 18, $"Малый отступ под блоком загрузки: {actionsTop - stripBottom:F1}.");
+
+            handler.ProgressFile = "";
+            var backToIndeterminate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            model.PropertyChanged += (_, _) =>
+            {
+                if (model.Indeterminate) backToIndeterminate.TrySetResult();
+            };
+            await backToIndeterminate.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(strip.AnimationActive);
+
+            handler.ReleaseInstall();
+            await running;
+        }
+        finally
+        {
+            handler.ReleaseInstall();
+            window.Close();
+        }
+        Assert.False(strip.AnimationActive);
+    });
 
     /// <summary>Имитирует локальный API для сквозного потока диагностики, сохранения и установки модели Qwen.</summary>
     private sealed class ModelInstallFlowHandler : HttpMessageHandler

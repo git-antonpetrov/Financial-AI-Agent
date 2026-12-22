@@ -4,27 +4,25 @@
              x:Class="FinancialAdmin.Desktop.ModelInstallView" x:DataType="ui:ModelInstallViewModel">
   <ScrollViewer>
     <StackPanel MaxWidth="640" VerticalAlignment="Center" Spacing="14" Margin="0,12">
-      <Border Classes.error="{Binding IsError}"
-              IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-        <TextBlock Text="{Binding Message}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-      </Border>
-      <Border Classes="card">
-        <StackPanel Spacing="14">
-          <StackPanel Spacing="4">
+      <Border x:Name="InstallCard" Classes="card">
+        <StackPanel Spacing="0">
+          <StackPanel x:Name="InstallHeader" Spacing="4">
             <TextBlock Classes="heading" Text="{Binding Title}"/>
             <TextBlock Classes="muted" Text="{Binding Subtitle}"/>
           </StackPanel>
-          <TextBlock x:Name="StageLabel" Text="{Binding StageText}" TextWrapping="Wrap"
-                     AutomationProperties.LiveSetting="Polite"/>
-          <ProgressBar x:Name="DownloadProgress" Minimum="0" Maximum="100" Value="{Binding Progress}"
-                       IsIndeterminate="{Binding Indeterminate}" Height="8"
-                       Foreground="{DynamicResource AccentBrush}"/>
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding HasFile}">
-            <TextBlock x:Name="FileName" Classes="muted" Text="{Binding CurrentFile}" TextTrimming="CharacterEllipsis"/>
-            <TextBlock x:Name="TransferText" Grid.Column="1" Classes="muted" Text="{Binding TransferDetails}"
-                       IsVisible="{Binding HasTransferDetails}"/>
-          </Grid>
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="0,6,0,0">
+          <StackPanel x:Name="ProgressSection" Spacing="10" Margin="0,20,0,22">
+            <TextBlock x:Name="StageLabel" Text="{Binding StageText}" TextWrapping="Wrap"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <ui:SegmentStrip x:Name="DownloadProgress" Min="0" Max="100" Level="{Binding Progress}"
+                             Indeterminate="{Binding Indeterminate}" Height="16"
+                             Fill="{DynamicResource AccentBrush}" Rail="{DynamicResource Outline}"/>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding HasFile}">
+              <TextBlock x:Name="FileName" Classes="muted" Text="{Binding CurrentFile}" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="TransferText" Grid.Column="1" Classes="muted" Text="{Binding TransferDetails}"
+                         IsVisible="{Binding HasTransferDetails}"/>
+            </Grid>
+          </StackPanel>
+          <Grid x:Name="InstallActions" ColumnDefinitions="*,Auto" ColumnSpacing="10">
             <Button x:Name="BackButton" Grid.Column="0" HorizontalAlignment="Left" Content="{Binding BackLabel}"
                     IsEnabled="{Binding CanReturn}" Click="BackClicked"/>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">

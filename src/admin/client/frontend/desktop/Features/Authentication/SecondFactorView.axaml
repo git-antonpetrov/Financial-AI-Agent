@@ -4,6 +4,6 @@
              x:Class="FinancialAdmin.Desktop.SecondFactorView" x:DataType="ui:SignInViewModel">
     <StackPanel Spacing="5">
         <TextBlock Classes="muted" FontSize="13" Text="{Binding Text.OtpCode}"/>
-        <TextBox x:Name="Otp" PasswordChar="●" TextChanging="FilterCode" FontSize="17" AutomationProperties.Name="2FA" IsUndoEnabled="False"/>
+        <TextBox x:Name="Otp" PasswordChar="●" FontSize="17" AutomationProperties.Name="2FA" IsUndoEnabled="False"/>
     </StackPanel>
 </UserControl>
