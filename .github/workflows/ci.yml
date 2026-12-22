@@ -86,7 +86,7 @@ jobs:
 
   build-desktop-macos:
     name: macOS desktop client
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

@@ -240,7 +240,7 @@ def test_unix_backend_copies_only_internal_links(tmp_path: Path) -> None:
         (source / "Versions" / "Current").symlink_to("3.11", target_is_directory=True)
     except OSError:
         pytest.skip("Создание символических ссылок недоступно в текущей среде без повышенных прав.")
-    (source / "Python").symlink_to("Versions/Current/Python")
+    (source / "Python").symlink_to(Path("Versions") / "Current" / "Python")
     target = tmp_path / "copy"
     backend_build._copy_unix_backend(source, target)
     packaging.verify_bundle_contents(target)
