@@ -149,6 +149,29 @@ def _prepare_processor(
     return target_manifest
 
 
+def _copy_unix_backend(source: Path, destination: Path) -> None:
+    """Заменяет внутренние ссылки PyInstaller копиями и отклоняет выход за пределы сборки и циклы."""
+    if source.is_symlink():
+        raise ValueError("Каталог сборки не должен быть ссылкой")
+    root = source.resolve(strict=True)
+
+    def copy_directory(directory: Path, target: Path, parents: set[Path]) -> None:
+        """Копирует файлы и каталоги, проверяя путь каждой зависимости до чтения содержимого."""
+        target.mkdir()
+        for entry in directory.iterdir():
+            resolved = entry.resolve(strict=True)
+            if not resolved.is_relative_to(root) or resolved in parents:
+                raise ValueError(f"Недопустимая ссылка PyInstaller: {entry.name}")
+            if resolved.is_dir():
+                copy_directory(resolved, target / entry.name, parents | {resolved})
+            elif resolved.is_file():
+                shutil.copy2(resolved, target / entry.name)
+            else:
+                raise ValueError(f"Неизвестный тип файла PyInstaller: {entry.name}")
+
+    copy_directory(root, destination, {root})
+
+
 def build_backend(
     *,
     rid: str | None = None,
@@ -204,6 +227,7 @@ def build_backend(
         spec_args = ["--", "--with-processor", "--processor-manifest", str(processor_manifest)]
 
     with TemporaryDirectory(prefix="pyinstaller-backend-") as work_dir:
+        dist = output_dir if target_rid == "win-x64" else Path(work_dir) / "dist"
         cmd = [
             python_exe,
             "-m",
@@ -211,13 +235,15 @@ def build_backend(
             "--noconfirm",
             "--clean",
             "--distpath",
-            str(output_dir),
+            str(dist),
             "--workpath",
             work_dir,
             str(SPEC_PATH),
             *spec_args,
         ]
         subprocess.run(cmd, cwd=CLIENT_ROOT / "backend", check=True)
+        if target_rid != "win-x64":
+            _copy_unix_backend(dist / "backend", output_dir / "backend")
 
     verify_bundle_contents(output_dir)
     write_manifest(

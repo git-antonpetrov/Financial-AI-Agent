@@ -230,6 +230,32 @@ def test_symlinks_rejected_in_verify_and_write_manifest_mocked(
     assert "символическая ссылка" in str(manifest_exc.value)
 
 
+def test_unix_backend_copies_only_internal_links(tmp_path: Path) -> None:
+    """Проверяет копирование библиотек PyInstaller и отказ при цикле или внешней ссылке."""
+    source = tmp_path / "dist"
+    version = source / "Versions" / "3.11"
+    version.mkdir(parents=True)
+    (version / "Python").write_bytes(b"library")
+    try:
+        (source / "Versions" / "Current").symlink_to("3.11", target_is_directory=True)
+    except OSError:
+        pytest.skip("Создание символических ссылок недоступно в текущей среде без повышенных прав.")
+    (source / "Python").symlink_to("Versions/Current/Python")
+    target = tmp_path / "copy"
+    backend_build._copy_unix_backend(source, target)
+    packaging.verify_bundle_contents(target)
+    assert (target / "Python").read_bytes() == b"library"
+    assert (target / "Versions" / "Current" / "Python").read_bytes() == b"library"
+
+    (source / "loop").symlink_to(".", target_is_directory=True)
+    with pytest.raises(ValueError, match="loop"):
+        backend_build._copy_unix_backend(source, tmp_path / "cycle")
+    (source / "loop").unlink()
+    (source / "outside").symlink_to(target / "Python")
+    with pytest.raises(ValueError, match="outside"):
+        backend_build._copy_unix_backend(source, tmp_path / "escape")
+
+
 def test_symlinks_rejected_in_verify_and_write_manifest_real(tmp_path: Path) -> None:
     """Проверяет отклонение реального симлинка на файловой системе, если ОС позволяет его создать."""
     external = tmp_path / "outside.txt"

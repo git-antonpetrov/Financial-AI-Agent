@@ -26,7 +26,7 @@
 | Подпись загрузки | RSA-PSS в TPM | Заблокирована | Заблокирована |
 | Проверка квитанции | Общая проверка подписи сервера | Сквозная проверка недоступна | Сквозная проверка недоступна |
 | Локальная обработка | Комплект установщика или подписанный пакет | Нет проверенного комплекта | Нет проверенного комплекта |
-| Установка | Установщик Windows | Комплект .app, установка не подтверждена | Каталог с .desktop, установка не подтверждена |
+| Установка | Установщик NSIS | Пакет .pkg с приложением .app | Пакет .deb с файлом .desktop |
 
 Для подписанных пакетов выбор платформы и интерпретатора задаёт [адаптер среды](../document_processing/packages/runtime.py). В Windows запускается `runtime/python.exe`, в Unix — `runtime/bin/python3`. Подписанный манифест должен совпасть с платформой и архитектурой станции. Доступность локальной обработки зависит от проверки пакета и контрольного прогона.
 
@@ -149,7 +149,7 @@ artifacts/client/<rid>/<configuration>/
   backend/    # Python sidecar (+ processor/ при --with-processor) и manifest.json
   frontend/   # автономная публикация Avalonia и manifest.json
   bundle/     # готовый комплект оболочки и sidecar и manifest.json
-  installer/  # установщик Windows NSIS и manifest.json
+  installer/  # установщик NSIS, пакет macOS (.pkg) или пакет Debian (.deb)
 ```
 
 Поддерживаемые значения `<rid>`: `win-x64`, `osx-arm64`, `linux-x64`. Поддерживаемые конфигурации: `Release`, `Debug`. Общий модуль [shared/packaging.py](scripts/shared/packaging.py) проверяет чистоту комплекта (отсутствие `.env`, ключей, `.pdb`, `__pycache__`, профилей состояния и тестовых артефактов) и записывает детерминированный `manifest.json` с SHA-256 всех файлов.
@@ -180,14 +180,18 @@ python src/admin/client/scripts/frontend/build.py --rid win-x64 --configuration 
 - **Комплект macOS arm64** (`artifacts/client/osx-arm64/<Configuration>/bundle/Finance AI Admin.app`):
 
 ```bash
-./src/admin/client/scripts/macos/build.sh --configuration Release
+bash src/admin/client/scripts/macos/build.sh --configuration Release --installer
 ```
 
 - **Комплект Linux x64** (`artifacts/client/linux-x64/<Configuration>/bundle/` с `finance-ai-admin.desktop` и проверкой `ldd`):
 
 ```bash
-./src/admin/client/scripts/linux/build.sh --configuration Release
+bash src/admin/client/scripts/linux/build.sh --configuration Release --installer
 ```
+
+На macOS для создания `FinancialAdmin-arm64.pkg` требуется `pkgbuild`, на Linux для `FinancialAdmin-amd64.deb` требуется `dpkg-deb`. Чтобы собрать только комплект в `bundle/`, опусти `--installer`.
+
+[Основной CI](../../../.github/workflows/ci.yml) на Windows x64, macOS arm64 и Linux x64 собирает и тестирует Avalonia, публикует оболочку, запускает профильные тесты Python, собирает автономный бэкенд и установщик. Артефакты предназначены для проверки сборки. Для выпуска требуется отдельная приёмка на целевой системе.
 
 ### Рабочие сценарии и диагностика запуска
 

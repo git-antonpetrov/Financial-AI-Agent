@@ -16,7 +16,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # Starlette TestClient использует httpx2 в обоих прогонах pytest.
+  # Starlette TestClient использует httpx2 во всех прогонах pytest.
   TEST_HTTPX2: "httpx2==2.16.2"
 
 jobs:
@@ -84,10 +84,10 @@ jobs:
         timeout-minutes: 35
         run: python tests/smoke/smoke_core.py
 
-  test-documents-macos:
-    name: Document extraction and local backend on macOS ARM64
+  build-desktop-macos:
+    name: macOS desktop client
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -100,18 +100,45 @@ jobs:
             src/admin/client/backend/requirements.txt
             requirements.txt
       - run: python -c "import platform; assert (platform.system(), platform.machine()) == ('Darwin', 'arm64')"
-      - run: >-
-          python -m pip install -r src/admin/document_processing/requirements.txt
-          -r src/admin/client/backend/requirements.txt "$(grep '^httpx==' requirements.txt)" "$TEST_HTTPX2" pytest
-      # Изолирует общий пакет от серверных фикстур и зависимостей tests/conftest.py.
-      - run: >-
-          python -m pytest --noconftest
-          tests/document_processing/test_source_formats.py tests/document_processing/test_visual_formats.py tests/document_processing/test_office_formats.py
-          tests/admin_client/workstation tests/admin_client/documents/test_pipeline.py
-          tests/admin_client/api/test_registry.py tests/admin_client/documents/test_jobs.py
-          tests/admin_client/documents/test_upload.py
-          tests/admin_client/test_architecture.py
-          tests/admin_client/test_packaging.py
+      # Отдельное окружение исключает зависимости тестов из сборки PyInstaller.
+      - &client-tests
+        name: Test document extraction and local backend
+        shell: bash
+        run: |
+          python -m venv .cache/client-tests
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            test_python=.cache/client-tests/Scripts/python.exe
+          else
+            test_python=.cache/client-tests/bin/python
+          fi
+          "$test_python" -m pip install -r src/admin/document_processing/requirements.txt \
+            -r src/admin/client/backend/requirements.txt "$(grep '^httpx==' requirements.txt)" "$TEST_HTTPX2" pytest
+          "$test_python" -m pytest --noconftest \
+            tests/document_processing/test_source_formats.py tests/document_processing/test_visual_formats.py \
+            tests/document_processing/test_office_formats.py tests/admin_client/workstation \
+            tests/admin_client/documents/test_pipeline.py tests/admin_client/api/test_registry.py \
+            tests/admin_client/documents/test_jobs.py tests/admin_client/documents/test_upload.py \
+            tests/admin_client/test_architecture.py tests/admin_client/test_packaging.py
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build macOS desktop project
+        run: dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release
+      - name: Run desktop unit tests
+        run: dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
+      - name: Build standalone backend, publish Avalonia and package macOS installer
+        run: |
+          python -m pip install -r src/admin/client/backend/requirements.txt pyinstaller==6.22.3
+          bash src/admin/client/scripts/macos/build.sh --configuration Release --installer --python python
+          stage=artifacts/client/osx-arm64/Release
+          test -f "$stage/frontend/manifest.json"
+          test -x "$stage/frontend/FinancialAdmin"
+          python tests/smoke/smoke_workstation.py "$stage/bundle/Finance AI Admin.app/Contents/Resources/backend/admin-backend"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FinancialAdmin-osx-arm64
+          path: artifacts/client/osx-arm64/Release/installer/FinancialAdmin-arm64.pkg
+          if-no-files-found: error
 
   build-desktop:
     name: Windows desktop client
@@ -128,6 +155,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - *client-tests
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
@@ -194,12 +225,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - *client-tests
       - name: Build Linux desktop project
         run: dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release
       - name: Run desktop unit tests
         run: dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
-      - name: Publish Avalonia desktop frontend (linux-x64)
+      - name: Build standalone backend, publish Avalonia and package Linux installer
         run: |
-          python src/admin/client/scripts/frontend/build.py --rid linux-x64 --configuration Release
-          test -f artifacts/client/linux-x64/Release/frontend/manifest.json
-          test -f artifacts/client/linux-x64/Release/frontend/FinancialAdmin
+          python -m pip install -r src/admin/client/backend/requirements.txt pyinstaller==6.22.3
+          bash src/admin/client/scripts/linux/build.sh --configuration Release --installer --python python
+          stage=artifacts/client/linux-x64/Release
+          test -f "$stage/frontend/manifest.json"
+          test -x "$stage/frontend/FinancialAdmin"
+          python tests/smoke/smoke_workstation.py "$stage/bundle/backend/admin-backend"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FinancialAdmin-linux-x64
+          path: artifacts/client/linux-x64/Release/installer/FinancialAdmin-amd64.deb
+          if-no-files-found: error

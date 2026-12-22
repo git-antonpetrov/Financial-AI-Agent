@@ -5,6 +5,7 @@ set -euo pipefail
 CONFIGURATION="Release"
 PYTHON_BIN="${PYTHON:-python3}"
 NO_RESTORE=0
+INSTALLER=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -23,6 +24,10 @@ while [[ $# -gt 0 ]]; do
             fi
             PYTHON_BIN="$2"
             shift 2
+            ;;
+        --installer)
+            INSTALLER=1
+            shift
             ;;
         --no-restore)
             NO_RESTORE=1
@@ -125,3 +130,26 @@ fi
     --stage bundle
 
 echo "Комплект Linux x64 готов: $BUNDLE_DIR"
+
+if [[ "$INSTALLER" -eq 1 ]]; then
+    mkdir -p "$STAGE_BASE/installer"
+    package_root="$(mktemp -d "$STAGE_BASE/package.XXXXXXXX")"
+    trap 'rm -rf "$package_root"' EXIT
+    version="$("$PYTHON_BIN" -c 'import json, sys; print(json.load(sys.stdin)["app_version"])' < "$BUNDLE_DIR/manifest.json")"
+    package="$STAGE_BASE/installer/FinancialAdmin-amd64.deb"
+    mkdir -p "$package_root"/{DEBIAN,opt,usr/share/applications}
+    chmod 755 "$package_root"
+    cp -R "$BUNDLE_DIR" "$package_root/opt/finance-ai-admin"
+    sed 's|^Exec=.*|Exec=/opt/finance-ai-admin/FinancialAdmin|' "$BUNDLE_DIR/finance-ai-admin.desktop" \
+        > "$package_root/usr/share/applications/finance-ai-admin.desktop"
+    cat >"$package_root/DEBIAN/control" <<EOF
+Package: finance-ai-admin
+Version: $version
+Architecture: amd64
+Maintainer: Financial AI Agent <git-antonpetrov@users.noreply.github.com>
+Depends: libc6, libstdc++6, libx11-6, libice6, libsm6, libfontconfig1, libxext6, libxrender1, libicu74 | libicu72 | libicu76 | libicu78
+Description: Finance AI Admin desktop client
+EOF
+    dpkg-deb --root-owner-group --build "$package_root" "$package"
+    dpkg-deb --info "$package"
+fi

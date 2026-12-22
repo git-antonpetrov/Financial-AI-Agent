@@ -5,6 +5,7 @@ set -euo pipefail
 CONFIGURATION="Release"
 PYTHON_BIN="${PYTHON:-python3}"
 NO_RESTORE=0
+INSTALLER=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -23,6 +24,10 @@ while [[ $# -gt 0 ]]; do
             fi
             PYTHON_BIN="$2"
             shift 2
+            ;;
+        --installer)
+            INSTALLER=1
+            shift
             ;;
         --no-restore)
             NO_RESTORE=1
@@ -70,6 +75,9 @@ FRONTEND_ARGS=(
     --configuration "$CONFIGURATION"
     --output "$FRONTEND_DIR"
 )
+if [[ "$INSTALLER" -eq 1 ]]; then
+    FRONTEND_ARGS+=(--single-file)
+fi
 if [[ "$NO_RESTORE" -eq 1 ]]; then
     FRONTEND_ARGS+=(--no-restore)
 fi
@@ -127,6 +135,11 @@ cat >"$APP_DIR/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
+if [[ "$INSTALLER" -eq 1 ]]; then
+    codesign --force --deep --sign - "$APP_DIR"
+    codesign --verify --strict --deep "$APP_DIR"
+fi
+
 "$PYTHON_BIN" "$SCRIPTS_ROOT/shared/packaging.py" verify-and-manifest \
     --root "$BUNDLE_DIR" \
     --manifest "$BUNDLE_DIR/manifest.json" \
@@ -135,3 +148,16 @@ EOF
     --stage bundle
 
 echo "Комплект macOS arm64 готов: $APP_DIR"
+
+if [[ "$INSTALLER" -eq 1 ]]; then
+    mkdir -p "$STAGE_BASE/installer"
+    package_root="$(mktemp -d "$STAGE_BASE/package.XXXXXXXX")"
+    trap 'rm -rf "$package_root"' EXIT
+    version="$("$PYTHON_BIN" -c 'import json, sys; print(json.load(sys.stdin)["app_version"])' < "$BUNDLE_DIR/manifest.json")"
+    package="$STAGE_BASE/installer/FinancialAdmin-arm64.pkg"
+    chmod 755 "$package_root"
+    ditto "$APP_DIR" "$package_root/Finance AI Admin.app"
+    pkgbuild --root "$package_root" --install-location /Applications --identifier org.financialai.admin \
+        --version "$version" "$package"
+    pkgutil --payload-files "$package" | grep -F 'Finance AI Admin.app/Contents/MacOS/FinancialAdmin'
+fi
