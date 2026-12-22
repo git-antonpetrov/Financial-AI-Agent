@@ -3,16 +3,28 @@
              xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
              x:Class="FinancialAdmin.Desktop.SignInView" x:DataType="ui:SignInViewModel">
     <ScrollViewer>
-      <Border Classes="card" VerticalAlignment="Center" MaxWidth="460" Padding="28" Margin="12">
-        <StackPanel Classes="form">
-            <TextBlock Classes="heading" Text="{Binding Text.Login}"/>
-            <TextBox x:Name="Password" PasswordChar="●" Watermark="{Binding Text.Password}" IsUndoEnabled="False"
-                     AutomationProperties.Name="{Binding Text.Password}" KeyDown="Advance"/>
-            <ui:SecondFactorView x:Name="Factor"/>
-            <Button x:Name="SignIn" Classes="accent" HorizontalAlignment="Stretch" MinHeight="42" Content="{Binding Text.Login}" Click="Submit" IsDefault="True" IsEnabled="{Binding !Busy}"/>
-            <Button x:Name="Pair" Content="{Binding Text.Pair}" Click="StartPairing" IsEnabled="{Binding !Busy}"/>
-            <ui:PairingView DataContext="{Binding Pairing}"/>
-        </StackPanel>
-      </Border>
+        <Border Classes="card" VerticalAlignment="Center" HorizontalAlignment="Center" Width="428" Margin="0,12">
+            <StackPanel Spacing="12">
+                <TextBlock FontSize="25" FontWeight="SemiBold" Text="{Binding Text.AdministratorLogin}"/>
+                <StackPanel Spacing="5">
+                    <TextBlock Classes="muted" FontSize="13" Text="{Binding Text.Password}"/>
+                    <Grid ColumnDefinitions="*,40" ColumnSpacing="8">
+                        <TextBox x:Name="Password" PasswordChar="●" IsUndoEnabled="False"
+                                 AutomationProperties.Name="{Binding Text.Password}" KeyDown="Advance"/>
+                        <Button x:Name="Reveal" Click="TogglePassword" Grid.Column="1" Padding="8" Width="40" Height="40"
+                                ToolTip.Tip="{Binding Text.Reveal}" AutomationProperties.Name="{Binding Text.Reveal}">
+                            <Path x:Name="Eye" Width="15" Height="11" Stretch="Uniform" StrokeThickness="1.2" Data="M1 7Q8 -4 15 7M5 7A3 3 0 1 0 11 7A3 3 0 1 0 5 7" Stroke="{DynamicResource Ink}"/>
+                        </Button>
+                    </Grid>
+                </StackPanel>
+                <ui:SecondFactorView x:Name="Factor"/>
+                <Button x:Name="SignIn" Classes="accent" HorizontalAlignment="Stretch" MinHeight="42"
+                        Content="{Binding Text.ConnectButton}" Click="Submit" IsDefault="True" IsEnabled="{Binding !Busy}"/>
+                <Grid ColumnDefinitions="3*,5*" ColumnSpacing="10">
+                    <Button x:Name="Pair" HorizontalAlignment="Stretch" Content="{Binding Text.Pair}" Click="StartPairing" IsEnabled="{Binding !Busy}"/>
+                    <Button x:Name="Certificate" Grid.Column="1" HorizontalAlignment="Stretch" Content="{Binding Text.Enrollment}" Click="Enroll" IsEnabled="{Binding !Busy}"/>
+                </Grid>
+            </StackPanel>
+        </Border>
     </ScrollViewer>
 </UserControl>

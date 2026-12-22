@@ -2,35 +2,48 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
              x:Class="FinancialAdmin.Desktop.ProcessingSettingsView" x:DataType="ui:ProcessingSettingsViewModel">
-<ScrollViewer>
-        <StackPanel Classes="form">
-            <TextBlock Classes="heading" Text="{Binding Text.Station}"/>
-            <TextBlock Text="{Binding Text.Setup}" IsVisible="{Binding Initial}" TextWrapping="Wrap"/>
-            <ui:DiagnosticsView/>
-            <StackPanel IsEnabled="{Binding !Busy}" Spacing="8">
-                <CheckBox x:Name="LocalMode" Content="{Binding Text.Local}" IsChecked="{Binding Local}"/>
-                <TextBlock Text="{Binding Location}"/>
-                <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-                    <StackPanel>
-                        <TextBlock Text="{Binding Text.Local}"/>
-                        <NumericUpDown Minimum="{Binding Files.Min}" Maximum="{Binding Files.Max}" Value="{Binding Files.Value}"
-                                       IsEnabled="{Binding Files.Editable}" AutomationProperties.Name="{Binding Text.Local}" FormatString="0"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="1">
-                        <TextBlock Text="{Binding Text.Transfer}"/>
-                        <NumericUpDown Minimum="{Binding Transfers.Min}" Maximum="{Binding Transfers.Max}" Value="{Binding Transfers.Value}"
-                                       IsEnabled="{Binding Transfers.Editable}" AutomationProperties.Name="{Binding Text.Transfer}" FormatString="0"/>
-                    </StackPanel>
-                </Grid>
-            </StackPanel>
+  <ScrollViewer>
+    <StackPanel Spacing="12" VerticalAlignment="Center">
+      <StackPanel.Styles>
+        <Style Selector="StackPanel.setup">
+          <Setter Property="MaxWidth" Value="648"/>
+        </Style>
+      </StackPanel.Styles>
+      <StackPanel Classes.setup="{Binding !SignedIn}" Spacing="12">
+        <TextBlock FontSize="22" FontWeight="SemiBold" Text="{Binding Title}" IsVisible="{Binding !SignedIn}" Margin="0,0,30,30"/>
+        <TextBlock Classes="heading" Text="{Binding Title}" IsVisible="{Binding SignedIn}"/>
+        <TextBlock Classes="muted" FontSize="16" Text="{Binding Hint}" IsVisible="{Binding SignedIn}" TextWrapping="Wrap" Margin="0,0,0,44"/>
+        <Border Classes="card"><ui:DiagnosticsView/></Border>
+        <Border Classes="card">
+          <StackPanel Spacing="8">
             <ui:ModelPackagesView/>
-            <Button x:Name="Save" Classes="accent" Content="{Binding Text.Save}" IsEnabled="{Binding !Busy}" Click="SaveClicked"/>
-            <StackPanel IsVisible="{Binding SignedIn}" IsEnabled="{Binding !Busy}" Spacing="6">
-                <TextBlock Text="{Binding Text.Remote}"/>
-                <NumericUpDown Minimum="{Binding Server.Min}" Maximum="{Binding Server.Max}" Value="{Binding Server.Value}"
-                               IsEnabled="{Binding Server.Editable}" AutomationProperties.Name="{Binding Text.Remote}" FormatString="0"/>
-                <Button Content="{Binding Text.SaveServer}" IsEnabled="{Binding Server.Editable}" Click="SaveServer"/>
+            <StackPanel IsEnabled="{Binding !Busy}" Spacing="8">
+              <Grid ColumnDefinitions="95,*" ColumnSpacing="10">
+                <NumericUpDown Minimum="{Binding Files.Min}" Maximum="{Binding Files.Max}" Value="{Binding Files.Value}"
+                               IsEnabled="{Binding Files.Editable}" AutomationProperties.Name="{Binding LocalLimit}" FormatString="0"/>
+                <TextBlock Grid.Column="1" Text="{Binding LocalLimit}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              </Grid>
+              <Grid ColumnDefinitions="95,*" ColumnSpacing="10">
+                <NumericUpDown Minimum="{Binding Transfers.Min}" Maximum="{Binding Transfers.Max}" Value="{Binding Transfers.Value}"
+                               IsEnabled="{Binding Transfers.Editable}" AutomationProperties.Name="{Binding TransferLimit}" FormatString="0"/>
+                <TextBlock Grid.Column="1" Text="{Binding TransferLimit}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              </Grid>
             </StackPanel>
-        </StackPanel>
-    </ScrollViewer>
+          </StackPanel>
+        </Border>
+        <Button x:Name="Save" Classes="accent" Content="{Binding SaveChoice}" IsEnabled="{Binding !Busy}" Click="SaveClicked"/>
+        <Button Content="{Binding Later}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" IsVisible="{Binding !SignedIn}" IsEnabled="{Binding !Busy}" Click="Defer"/>
+        <Border Classes="card" IsVisible="{Binding SignedIn}">
+          <StackPanel IsEnabled="{Binding !Busy}" Spacing="8">
+            <Grid ColumnDefinitions="95,*" ColumnSpacing="10">
+              <NumericUpDown Minimum="{Binding Server.Min}" Maximum="{Binding Server.Max}" Value="{Binding Server.Value}"
+                             IsEnabled="{Binding Server.Editable}" AutomationProperties.Name="{Binding ServerLimit}" FormatString="0"/>
+              <TextBlock Grid.Column="1" Text="{Binding ServerLimit}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            </Grid>
+            <Button Content="{Binding Text.SaveServer}" IsEnabled="{Binding Server.Editable}" Click="SaveServer"/>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
 </UserControl>

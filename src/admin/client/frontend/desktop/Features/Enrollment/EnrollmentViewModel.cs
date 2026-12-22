@@ -5,6 +5,7 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
 {
     private const string Endpoint = "/api/local/security/enrollment";
     private bool signedIn;
+    internal Action? Installed { get; init; }
     public DesktopText Text => DesktopText.For(English);
     public string Status { get; private set; } = "";
     public bool CanRenew { get; private set; }
@@ -18,13 +19,14 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
     public override void UpdateState(ApplicationState state) => signedIn = state.Authenticated;
     public override Task RefreshAsync() => RunAsync(LoadAsync);
 
+    /// <summary>Отдельно отражает наличие действующего сертификата и ожидающего запроса.</summary>
     private async Task LoadAsync()
     {
         var data = await Api.GetAsync(Endpoint);
         Token.ThrowIfCancellationRequested();
         bool supported = data.GetProperty("supported").GetBoolean();
         bool active = data.GetProperty("active").GetBoolean();
-        Status = !supported ? Text.Unavailable : active ? Text.Active : Text.Pending;
+        Status = !supported ? Text.Unavailable : active ? Text.Active : Text.NoCertificate;
         if (data.TryGetProperty("reason", out var reason)) Status += " " + reason.GetString();
         if (active && data.TryGetProperty("expires_at", out var expiry)
             && DateTimeOffset.TryParse(expiry.GetString(), out var date))
@@ -77,6 +79,7 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
         Message = Text.Saved;
     });
 
+    /// <summary>Уведомляет об успешной установке до повторного чтения состояния сертификата.</summary>
     internal Task InstallAsync(string? id, Func<Task<Stream>> open) => RunAsync(async () =>
     {
         if (id == null || id != Id) return;
@@ -88,6 +91,11 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
         {
             request_id = id, certificate_pem = System.Text.Encoding.UTF8.GetString(buffer, 0, count)
         }, Token);
-        await LoadAsync();
+        Token.ThrowIfCancellationRequested();
+        Id = Fingerprint = Pem = null;
+        Replace = false;
+        Changed(null);
+        Installed?.Invoke();
+        if (!Token.IsCancellationRequested && (signedIn || Installed == null)) await LoadAsync();
     });
 }

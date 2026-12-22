@@ -2,25 +2,29 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.ApprovalDialog" x:ClassModifier="internal"
+             Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}"
              x:DataType="local:RequestsViewModel" Width="620" Height="520" WindowStartupLocation="CenterOwner" Title="{Binding Text.Approve}">
-  <Grid RowDefinitions="*,Auto,Auto" Margin="16" RowSpacing="10">
+  <Grid RowDefinitions="*,Auto,Auto,Auto" Margin="16" RowSpacing="10" IsEnabled="{Binding !Busy}">
     <ScrollViewer>
-      <ItemsControl ItemsSource="{Binding Selection}">
+      <ItemsControl ItemsSource="{Binding Batch}">
         <ItemsControl.ItemTemplate>
           <DataTemplate x:DataType="local:DecisionRow">
-            <StackPanel Margin="0,8">
+            <Border Classes="card" Margin="0,0,0,10"><StackPanel Spacing="8">
               <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
-              <Button Click="Choose" Content="{Binding FileLabel}"/>
-            </StackPanel>
+              <TextBlock Classes="muted" Text="{Binding Reason}" TextWrapping="Wrap"/>
+              <Button Click="Choose" Content="{Binding FileLabel}" ToolTip.Tip="{Binding FilePath}"/>
+            </StackPanel></Border>
           </DataTemplate>
         </ItemsControl.ItemTemplate>
       </ItemsControl>
     </ScrollViewer>
     <TextBox Grid.Row="1" Text="{Binding Comment}" MaxLength="500" Watermark="{Binding Text.Comment}" AutomationProperties.Name="{Binding Text.Comment}"/>
     <WrapPanel Grid.Row="2">
-      <Button Content="{Binding Text.Approve}" Click="Confirm"/>
+      <Button Classes="accent" Content="{Binding Text.ConfirmApproval}" Click="Confirm" IsEnabled="{Binding CanConfirm}"/>
       <Button Content="{Binding Text.Back}" Click="Cancel"/>
-      <TextBlock x:Name="Warning" Margin="10,6"/>
     </WrapPanel>
+    <ScrollViewer Grid.Row="3" MaxHeight="96">
+      <TextBlock x:Name="Warning" TextWrapping="Wrap"/>
+    </ScrollViewer>
   </Grid>
 </Window>

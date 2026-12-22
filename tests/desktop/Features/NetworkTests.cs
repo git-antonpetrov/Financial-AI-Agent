@@ -30,6 +30,59 @@ public sealed class NetworkTests
         }
         """;
 
+    /// <summary>Выбирает верхний наблюдаемый маршрут на общей линии с документированным.</summary>
+    [Fact]
+    public void ObservedLinkWinsOnOverlappingSegments()
+    {
+        var layout = new NetworkLayout(JsonSerializer.Deserialize<JsonElement>(SampleTopologyJson));
+        var observed = layout.Links.Single(item => item.Route.Port == 443);
+        var documented = layout.Links.Single(item => item.Route.Port == 80);
+        layout.Links[layout.Links.IndexOf(documented)] = documented with { Points = observed.Points };
+        Point midpoint = observed.Points.Zip(observed.Points.Skip(1),
+            (a, b) => new Point((a.X + b.X) / 2, (a.Y + b.Y) / 2))
+            .First(point => ReferenceEquals(layout.Hit(point, 1, true), observed));
+        Assert.Same(observed, layout.Hit(midpoint, 1));
+    }
+
+    /// <summary>Проверяет подсказку на связи интерфейсов и сохранение выбора при обновлении снимка.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InterfaceLineHasLocalizedTooltip(bool english) => AvaloniaHeadlessFixture.Run(() =>
+    {
+        var report = JsonSerializer.Deserialize<JsonElement>("""
+            {"available":true,"zones":[
+                {"name":"edge_net","nodes":[{"id":"a","container":"api","network":"edge_net","state":"running"}]},
+                {"name":"admin_net","nodes":[{"id":"b","container":"api","network":"admin_net","state":"running"}]}
+            ],"routes":[]}
+            """);
+        var layout = new NetworkLayout(report);
+        var path = Assert.Single(layout.Interfaces).Points;
+        var point = path.Zip(path.Skip(1), (a, b) => new Point((a.X + b.X) / 2, (a.Y + b.Y) / 2))
+            .First(p => layout.Hit(p, 1, true) is NetworkLayout.InterfaceLink);
+        var map = new NetworkView();
+        var window = new Window { Width = 950, Height = 740, Content = map };
+        try
+        {
+            window.Show();
+            map.SetLanguage(english);
+            map.UpdateReport(report);
+            window.UpdateLayout();
+            var screen = new Point(point.X * map.Zoom + map.Offset.X, point.Y * map.Zoom + map.Offset.Y);
+            window.MouseMove(screen);
+            string expected = english ? "Interfaces of the same container: api" : "Интерфейсы одного контейнера: api";
+            Assert.Equal(expected, ToolTip.GetTip(map)?.ToString());
+            window.MouseDown(screen, MouseButton.Left);
+            window.MouseUp(screen, MouseButton.Left);
+            map.UpdateReport(report);
+            Assert.Equal(expected, map.Details);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
     [Theory]
     [InlineData("""{"available":true,"zones":[null],"routes":[]}""")]
     [InlineData("""{"available":true,"zones":[],"routes":[null]}""")]
@@ -101,8 +154,11 @@ public sealed class NetworkTests
             Assert.Equal(offset, map.Offset);
             Assert.Equal(zoom, map.Zoom);
 
-            Point lane = layout.Links[0].Points[1];
-            window.MouseMove(Screen(lane + new Vector(0, 30)));
+            // Выбирает середину реального сегмента между карточками независимо от направления стрелки.
+            var path = layout.Links.Single(link => link.Route.Port == 443).Points;
+            Point lane = path.Zip(path.Skip(1), (a, b) => new Point((a.X + b.X) / 2, (a.Y + b.Y) / 2))
+                .First(point => layout.Hit(point, 1) is NetworkLayout.Link { Route.Port: 443 });
+            window.MouseMove(Screen(lane));
             string hint = ToolTip.GetTip(map)?.ToString() ?? "";
             Assert.Contains("443", hint);
             Assert.Contains(english ? "Request" : "Запрос", hint);
@@ -111,6 +167,20 @@ public sealed class NetworkTests
             window.KeyReleaseQwerty(PhysicalKey.Home, RawInputModifiers.None);
             Assert.Equal(previousZoom, map.Zoom);
             Assert.Equal(originalOffset, map.Offset);
+
+            var filter = map.FindControl<CheckBox>("ObservedOnly")!;
+            filter.IsChecked = true;
+            map.UpdateReport(report);
+            Assert.True(filter.IsChecked);
+            Assert.Single(layout.Links, link => link.Route.Observed > 0);
+            Assert.Equal(1, map.VisibleRouteCount);
+            Assert.Equal(3, map.NodeCount);
+            AvaloniaHeadlessFixture.Click(map, "ActualSize");
+            Assert.Equal(1, map.Zoom);
+            AvaloniaHeadlessFixture.Click(map, "FitMap");
+            Assert.Equal(previousZoom, map.Zoom);
+            filter.IsChecked = false;
+            Assert.Equal(3, map.VisibleRouteCount);
 
             map.UpdateReport(JsonSerializer.Deserialize<JsonElement>("""{"available":false,"zones":[],"routes":[]}"""));
             Assert.Equal(0, map.NodeCount);

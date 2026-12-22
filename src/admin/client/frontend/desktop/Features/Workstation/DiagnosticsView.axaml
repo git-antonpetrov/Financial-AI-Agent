@@ -2,8 +2,13 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
              x:Class="FinancialAdmin.Desktop.DiagnosticsView" x:DataType="ui:ProcessingSettingsViewModel">
-<StackPanel Spacing="6">
-        <TextBlock Text="{Binding Summary}" TextWrapping="Wrap"/>
-        <Button Content="{Binding Text.Diagnose}" Click="Diagnose" IsEnabled="{Binding !Busy}"/>
-    </StackPanel>
+  <StackPanel Spacing="9" IsEnabled="{Binding !Busy}">
+    <TextBlock Classes="h2" Text="{Binding Recommendation}" TextWrapping="Wrap"/>
+    <TextBlock Classes="muted" Text="{Binding Summary}" TextWrapping="Wrap"/>
+    <WrapPanel>
+      <RadioButton x:Name="LocalMode" Content="{Binding LocalLabel}" IsChecked="{Binding Local, Mode=TwoWay}" Margin="0,0,12,0"/>
+      <RadioButton Content="{Binding Text.Remote}" IsChecked="{Binding Remote, Mode=TwoWay}"/>
+    </WrapPanel>
+    <Button Content="{Binding Text.Diagnose}" Click="Diagnose"/>
+  </StackPanel>
 </UserControl>

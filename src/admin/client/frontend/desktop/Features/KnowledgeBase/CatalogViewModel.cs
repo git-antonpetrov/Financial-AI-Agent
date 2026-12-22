@@ -3,7 +3,16 @@ using System.Globalization;
 namespace FinancialAdmin.Desktop;
 
 internal enum CatalogMode { Catalog, Registry, History }
-internal sealed record DocumentEntry(string Key, string Title, string Description, Guid? Revision = null);
+internal sealed record StatusFilter(int Index, string Label, bool Active);
+internal sealed record DocumentEntry(string Key, string Title, string Description, Guid? Revision = null,
+    string Status = "", string Filename = "", string Hash = "", bool Completed = false)
+{
+    public string? DetailsLabel { get; init; }
+    public bool IsRevision => Revision != null;
+    public bool HasStatus => Status.Length > 0;
+    public bool HasFilename => Filename.Length > 0;
+    public bool HasHash => Hash.Length > 0;
+}
 
 /// <summary>Фиксирует фильтры при поиске и сохраняет выбор при обновлении той же страницы.</summary>
 internal sealed partial class CatalogViewModel(bool english, LocalApi api) : PageViewModel(english, api)
@@ -30,26 +39,33 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
     public string[] SourceOptions => [Text.Source, Text.Manual, Text.ByAgent, Text.Unknown];
     public string[] AgentOptions => [Text.Agent, "main", "bank", "invest", "digital"];
     public string[] JustifiedOptions => [Text.Justified, Text.Yes, Text.No];
-    public string[] StatusOptions => [Text.Status, Text.Checking, Text.Processing, Text.Completed, Text.Error, Text.Repealed, Text.Old];
+    public StatusFilter[] StatusFilters => StatusOptions.Select((label, index) => new StatusFilter(index, label, Status == index)).ToArray();
+    private string[] StatusOptions => [Text.All, Text.Checking, Text.Processing, Text.Completed, Text.Error, Text.Repealed, Text.Old];
     public DocumentEntry[] Rows { get; private set; } = [];
     public DocumentEntry? Selected { get; set; }
     public bool CanBack => offset > 0;
     public bool CanNext => offset + Limit < total;
     public string Range => Rows.Length == 0 ? $"0 / {total}" : $"{offset + 1}–{offset + Rows.Length} / {total}";
 
+    /// <summary>Очищает фильтры текущей вкладки и возвращает её на первую страницу.</summary>
     internal Task ResetAsync()
     {
-        Status = Source = Agent = Justified = 0;
-        Query = Request = Uploader = From = Until = "";
-        Changed(nameof(Status));
-        Changed(nameof(Source));
-        Changed(nameof(Agent));
-        Changed(nameof(Justified));
-        Changed(nameof(Query));
-        Changed(nameof(Request));
-        Changed(nameof(Uploader));
-        Changed(nameof(From));
-        Changed(nameof(Until));
+        if (Busy || Token.IsCancellationRequested) return Task.CompletedTask;
+        if (IsCatalog)
+        {
+            Status = 0;
+            Query = "";
+            Changed(nameof(Status));
+            Changed(nameof(Query));
+            Changed(nameof(StatusFilters));
+        }
+        else if (IsRegistry)
+        {
+            Source = Agent = Justified = 0;
+            Request = Uploader = From = Until = "";
+            foreach (string property in new[] { nameof(Source), nameof(Agent), nameof(Justified), nameof(Request),
+                nameof(Uploader), nameof(From), nameof(Until) }) Changed(property);
+        }
         return LoadAsync(Mode);
     }
 
@@ -113,7 +129,7 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
         Changed(nameof(Rows));
         Selected = rows.FirstOrDefault(item => item.Key == selected) ?? rows.FirstOrDefault();
         foreach (var property in new[] { nameof(Selected), nameof(IsRegistry), nameof(IsCatalog), nameof(IsHistory),
-            nameof(CanBack), nameof(CanNext), nameof(Range) }) Changed(property);
+            nameof(StatusFilters), nameof(CanBack), nameof(CanNext), nameof(Range) }) Changed(property);
         if (Rows.Length == 0) Message = Text.Empty;
     }
 
@@ -123,10 +139,14 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
         string Join(params string[] fields) => string.Join(" · ", fields.Select(Field).Where(s => s.Length > 0));
         return mode switch
         {
-            CatalogMode.Registry => new(Field("revision_id"), Field("filename"), State(item), item.GetProperty("revision_id").GetGuid()),
+            CatalogMode.Registry => new(Field("revision_id"), Field("filename"), State(item), item.GetProperty("revision_id").GetGuid()) { DetailsLabel = Text.Details },
             CatalogMode.History => new(Field("id"), Join("created_at", "actor", "action"),
                 Join("agent_name", "collection", "targets", "target_count", "reason", "receipt_id")),
-            _ => new(Field("id"), Join("filename", "agent_name", "status"), Join("short_name", "system_name", "created_at", "file_hash"))
+            _ => new(Field("id"), new[] { Field("system_name"), Field("short_name"), Field("filename") }
+                    .FirstOrDefault(value => value.Length > 0) ?? "—",
+                string.Join("   ·   ", new[] { "#" + Field("id"), Text.Group(Field("agent_name")), Field("created_at"), Field("short_name") }
+                    .Where(value => value.Length > 0)),
+                Status: Text.DocumentStatus(Field("status")), Filename: Field("filename"), Hash: Field("file_hash"), Completed: Field("status") == "completed")
         };
     }
 }

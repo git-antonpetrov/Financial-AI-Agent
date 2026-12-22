@@ -2,5 +2,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
              x:Class="FinancialAdmin.Desktop.SecondFactorView" x:DataType="ui:SignInViewModel">
-<TextBox x:Name="Otp" PasswordChar="●" MaxLength="6" Watermark="2FA" AutomationProperties.Name="2FA" IsUndoEnabled="False"/>
+    <StackPanel Spacing="5">
+        <TextBlock Classes="muted" FontSize="13" Text="{Binding Text.OtpCode}"/>
+        <TextBox x:Name="Otp" PasswordChar="●" TextChanging="FilterCode" FontSize="17" AutomationProperties.Name="2FA" IsUndoEnabled="False"/>
+    </StackPanel>
 </UserControl>

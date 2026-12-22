@@ -8,4 +8,10 @@ namespace FinancialAdmin.Desktop;
 internal sealed partial class DocumentHistoryView : UserControl
 {
     public DocumentHistoryView() => InitializeComponent();
+
+    private async void ShowDetails(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: DocumentEntry { Revision: Guid id } } && DataContext is CatalogViewModel model)
+            await model.ShowRevisionAsync(id);
+    }
 }

@@ -1,3 +1,6 @@
+using Avalonia;
+using Avalonia.Media;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using System.ComponentModel;
 using System.Globalization;
 using Avalonia.Automation;
@@ -17,10 +20,11 @@ internal sealed partial class Shell : Window
     private LocalApi? api;
     private ApplicationState? state;
     private bool busy;
-    private bool selecting;
+    private int section;
+    private bool compact;
     private bool collapsed;
     private Dictionary<string, UploadSource> sources = [];
-    private readonly Stack<Route> history = new();
+    private readonly Stack<(Route Route, int Section)> history = new();
     private bool english = LanguagePreference.Read();
     private DesktopText Text => DesktopText.For(english);
 
@@ -34,7 +38,11 @@ internal sealed partial class Shell : Window
     public Shell()
     {
         InitializeComponent();
-        SizeChanged += (_, _) => ResizeNavigation();
+        LayoutRoot.SizeChanged += (_, args) =>
+        {
+            if (args.WidthChanged) ResizeNavigation();
+        };
+        Main.SizeChanged += (_, args) => Grid.SetRow(Commands, args.NewSize.Width < 565 ? 1 : 0);
         UpdateLabels();
         Opened += async (_, _) => await RefreshAsync();
     }
@@ -43,10 +51,79 @@ internal sealed partial class Shell : Window
 
     private void ResizeNavigation()
     {
-        Side.IsVisible = Bounds.Width >= 940 && !collapsed;
-        Brand.IsVisible = Bounds.Width >= 840;
-        Menu.IsVisible = Bounds.Width >= 940;
-        Routes.IsVisible = !Side.IsVisible;
+        bool narrow = LayoutRoot.Bounds.Width is > 0 and < 940;
+        bool changed = compact != (collapsed || narrow);
+        compact = collapsed || narrow;
+        Rail.IsVisible = SignedIn;
+        Rail.Width = compact ? 68 : 226;
+        Brand.IsVisible = AccountRow.IsVisible = !compact;
+        Health.Padding = compact ? new Thickness(3, 5) : new Thickness(12);
+        Welcome.IsVisible = !SignedIn;
+        Settings.IsVisible = SignedIn;
+        Reload.IsVisible = SignedIn || !Connected;
+        ThemeButton.IsVisible = SignedIn;
+        Home.IsVisible = Back.IsVisible = SignedIn || navigation.Current == Route.Enrollment;
+        Main.Margin = new Thickness(narrow ? 14 : 32, 23, SignedIn ? 16 : 32, 19);
+        Chevron.RenderTransform = new RotateTransform(compact ? 180 : 0);
+        Menu.IsEnabled = !narrow;
+        if (changed) BuildMenu();
+    }
+
+    private void OpenSettings(object? sender, RoutedEventArgs args) => Navigate(Route.Station);
+
+    private void BuildMenu()
+    {
+        Side.Children.Clear();
+        if (!SignedIn) return;
+        Add(Route.Overview, Text.Overview, "M1 1H8V8H1ZM12 1H19V8H12ZM1 12H8V19H1ZM12 12H19V19H12Z");
+        Group(english ? "Monitoring" : "Наблюдение");
+        Add(Route.Monitoring, english ? "Resources" : "Ресурсы", "M1 10H5L8 2L12 18L15 10H19", 1);
+        Add(Route.Monitoring, english ? "Containers" : "Контейнеры", "M1 5L10 1L19 5V15L10 19L1 15ZM1 5L10 9L19 5M10 9V19", 2);
+        Add(Route.Network, english ? "Networks and links" : "Сети и связи", "M7 1H13V7H7ZM10 7V10M4 14V10H16V14M1 14H7V20H1ZM13 14H19V20H13Z");
+        Add(Route.Monitoring, english ? "Container logs" : "Логи контейнеров", "M1 2H19V18H1ZM5 7L8 10L5 13M11 13H15", 3);
+        Add(Route.Monitoring, english ? "Checks" : "Проверки", "M1 5L4 8L8 2M11 6H19M1 14L4 17L8 11M11 15H19", 4);
+        Add(Route.Monitoring, english ? "Enclave" : "Анклав", "M4 9H16V19H4ZM6 9V6A4 4 0 0 1 14 6V9M10 13V15", 6);
+        Group(english ? "Documents" : "Документы");
+        Add(Route.Catalog, Text.Catalog, "M2 2H8V18H2ZM12 3L16 2L19 17L15 18Z");
+        Add(Route.Uploads, english ? "Upload to RAG" : "Загрузка в RAG", "M10 13V1M4 7L10 1L16 7M1 12V18H19V12");
+        Add(Route.Requests, english ? "RAG requests" : "Заявки RAG", "M10 1V5M5 5H15Q18 5 18 8V15Q18 18 15 18H5Q2 18 2 15V8Q2 5 5 5M0 10V13M20 10V13M7 10V12M13 10V12M8 15H12");
+        Group(english ? "Administration" : "Управление");
+        Add(Route.Audit, english ? "Audit log" : "Журнал аудита", "M4 2H16V18H4ZM7 6H13M7 10H13M7 14H11");
+        Add(Route.Enrollment, english ? "Certificate" : "Сертификат", "M10 1L18 4V9Q18 15 10 20Q2 15 2 9V4ZM6 10L9 13L14 7");
+
+        void Group(string name)
+        {
+            var label = new TextBlock { Text = compact ? "" : name, FontSize = 12, Margin = new Thickness(10, 14, 0, 5) };
+            label.Classes.Add("muted");
+            Side.Children.Add(label);
+        }
+
+        void Add(Route route, string name, string path, int report = 0)
+        {
+            bool selected = route == navigation.Current && report == section;
+            var row = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 11 };
+            var icon = new Avalonia.Controls.Shapes.Path
+            {
+                Data = Geometry.Parse(path), StrokeThickness = 1.25, Stretch = Stretch.Uniform,
+                Width = 15, Height = 15, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+            };
+            icon.Bind(Avalonia.Controls.Shapes.Shape.StrokeProperty, new DynamicResourceExtension(selected ? "Ink" : "Muted"));
+            row.Children.Add(icon);
+            if (!compact)
+            {
+                var label = new TextBlock { Text = name, FontSize = 13 };
+                if (!selected) label.Classes.Add("muted");
+                row.Children.Add(label);
+            }
+            var button = new Button { Content = row, Height = 37, Padding = new Thickness(10, 6),
+                HorizontalContentAlignment = compact ? Avalonia.Layout.HorizontalAlignment.Center : Avalonia.Layout.HorizontalAlignment.Left,
+                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch };
+            if (!selected) button.Classes.Add("flat");
+            AutomationProperties.SetName(button, name);
+            ToolTip.SetTip(button, name);
+            button.Click += (_, _) => Open(route, report: report);
+            Side.Children.Add(button);
+        }
     }
 
     private void ToggleSide(object? sender, RoutedEventArgs e)
@@ -59,40 +136,86 @@ internal sealed partial class Shell : Window
 
     private void GoBack(object? sender, RoutedEventArgs e)
     {
-        if (!Submitting && history.TryPop(out var previous)) Open(previous, remember: false);
+        if (!Submitting && history.TryPop(out var previous)) Open(previous.Route, remember: false, report: previous.Section);
     }
 
     private void UpdateLabels()
     {
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(english ? "en-US" : "ru-RU");
-        Language.Content = english ? "Русский" : "English";
-        ThemeButton.Content = Text.Theme;
-        Reload.Content = Text.Reload;
+        Language.Content = english ? "RU" : "EN";
+        var reports = new MonitoringText(english);
+        RuntimeReport.Content = reports.Sections[0];
+        CertificateReport.Content = reports.Sections[5];
+        WelcomeSettings.Header = Text.Station;
+        WelcomeTheme.Header = Text.Theme;
+        WelcomeRefresh.Header = Text.Reload;
+        Settings.Content = english ? "Settings" : "Настройки";
+        ToolTip.SetTip(ThemeButton, Text.Theme);
+        ToolTip.SetTip(Reload, Text.Reload);
+        AutomationProperties.SetName(ThemeButton, Text.Theme);
+        AutomationProperties.SetName(Reload, Text.Reload);
         Logout.Content = Text.Logout;
-        Home.Content = Text.Home;
-        Back.Content = Text.Back;
+        Home.Content = "⌂  " + Text.Home;
+        Back.Content = "‹   " + Text.Back;
         UpdateNavigation();
         AutomationProperties.SetName(Side, Text.Section);
         AutomationProperties.SetName(Menu, Text.Sidebar);
-        AutomationProperties.SetName(Routes, Text.Section);
-        Status.Text = !Connected ? Text.Failed : SignedIn ? Text.Ready : Text.Connected;
-        selecting = true;
-        var items = ShellViewModel.Routes(SignedIn, Text);
-        Side.ItemsSource = Routes.ItemsSource = items.Values.ToArray();
-        Side.SelectedIndex = Routes.SelectedIndex = navigation.Current is { } route ? items.Keys.ToList().IndexOf(route) : -1;
-        selecting = false;
+        Status.Text = !Connected ? Text.Failed : "";
+        ResizeNavigation();
+        BuildMenu();
+        UpdateHealth();
     }
 
-    private void RouteChanged(object? sender, SelectionChangedEventArgs args)
+    private void OpenRuntime(object? sender, RoutedEventArgs args) => OpenReport(0);
+
+    private void OpenCertificates(object? sender, RoutedEventArgs args) => OpenReport(5);
+
+    private void OpenReport(int index)
     {
-        int index = sender == Side ? Side.SelectedIndex : Routes.SelectedIndex;
-        if (selecting || index < 0 || !Connected) return;
-        if (Submitting)
+        Health.Flyout?.Hide();
+        Open(Route.Monitoring, report: index);
+    }
+
+    /// <summary>Открывает действие для актуального предупреждения о продлении.</summary>
+    private async void ResolveRenewal(object? sender, RoutedEventArgs args)
+    {
+        if (busy || Submitting || !SignedIn) return;
+        if (state?.Renewal?.Warning == "relogin_required") await RefreshAsync("/api/local/auth/logout");
+        else if (state?.Renewal?.Warning == "renewal_failed") Navigate(Route.Enrollment);
+    }
+
+    /// <summary>Синхронизирует индикаторы и предупреждения с текущим сеансом.</summary>
+    private void UpdateHealth()
+    {
+        RenewalNotice.Text = SignedIn ? state?.Renewal?.Warning switch
         {
-            UpdateLabels();
-            return;
-        }
-        Navigate(ShellViewModel.Routes(SignedIn, Text).Keys.ElementAt(index));
+            "relogin_required" => english ? "Sign in again to renew your certificate." : "Для продления сертификата войди снова.",
+            "renewal_failed" => english ? "Device certificate renewal failed. Check certificate." : "Не удалось продлить сертификат устройства. Проверь сертификат.",
+            _ => null
+        } : null;
+        RenewalWarning.IsVisible = RenewalNotice.Text != null;
+        if (!SignedIn || state == null) return;
+        Account.Text = state.Role is "admin" or "administrator" or null or ""
+            ? english ? "Administrator" : "Администратор" : state.Role;
+        bool active = state.Renewal?.InProgress == true || state.Jobs?.Any(job => job.Status is not
+            ("done" or "completed" or "cancelled" or "error" or "skipped" or "unknown")) == true;
+        string? connection = state.Connection?.State;
+        LocalState.Bind(Border.BackgroundProperty, new DynamicResourceExtension(connection switch
+        {
+            "connected" => "AccentBrush", "checking" or "unknown" or "stale" or null => "Muted", _ => "FailureBrush"
+        }));
+        RemoteState.Bind(Border.BackgroundProperty, new DynamicResourceExtension(state.MtlsVerified switch
+        {
+            true => "AccentBrush", false => "FailureBrush", _ => "Muted"
+        }));
+        WorkState.Bind(Border.BackgroundProperty, new DynamicResourceExtension(active ? "AccentBrush" : "Outline"));
+        string detail = string.Join(Environment.NewLine, Text.Legend, Text.State(connection),
+            $"{Text.Last} · {state.Connection?.LastSuccessAt?.ToLocalTime().ToString("g") ?? Text.Unknown}",
+            $"{Text.Verify} · {state.MtlsVerified switch { true => Text.Active, false => Text.Unavailable, _ => Text.Unknown }}",
+            active ? (english ? "Working" : "Выполняется задача") : Text.State("idle"));
+        HealthSummary.Text = detail;
+        ToolTip.SetTip(Health, detail);
+        AutomationProperties.SetName(Health, detail);
     }
 
     internal void Navigate(Route route) => Open(route);
@@ -100,29 +223,32 @@ internal sealed partial class Shell : Window
     private void UpdateNavigation()
     {
         bool enabled = !busy && !Submitting;
-        Side.IsEnabled = Home.IsEnabled = Routes.IsEnabled = enabled && Connected;
+        Side.IsEnabled = Home.IsEnabled = Settings.IsEnabled = Health.IsEnabled = Brand.IsEnabled = enabled && Connected;
         Back.IsEnabled = enabled && Connected && history.Count > 0;
-        Language.IsEnabled = Reload.IsEnabled = Logout.IsEnabled = enabled;
+        Welcome.IsEnabled = Language.IsEnabled = Reload.IsEnabled = Logout.IsEnabled = enabled;
     }
 
-    private void Open(Route route, Guid? revision = null, bool remember = true, bool resetSession = false)
+    private void Open(Route route, Guid? revision = null, bool remember = true, bool resetSession = false, int report = 0)
     {
         if (Submitting && !resetSession) return;
+        if (resetSession && Page.Content is SignInView input) input.ClearFields();
         if (api == null || state == null || !ShellViewModel.Routes(SignedIn, Text).ContainsKey(route)) return;
-        if (remember && navigation.Current is { } current && current != route) history.Push(current);
+        if (remember && navigation.Current is { } current && (current != route || section != report)) history.Push((current, section));
+        section = report;
         if (Page.Content is NetworkView old) old.Clear();
         void Revision(Guid id) => Open(Route.Catalog, id);
         (Control, PageViewModel) entry = route switch
         {
-            Route.Login => (new SignInView(), new SignInViewModel(english, api, LoginAsync)),
-            Route.Overview => (new OverviewView(), new OverviewViewModel(english, api) { Navigate = Navigate }),
-            Route.Enrollment => (new EnrollmentView(), new EnrollmentViewModel(english, api)),
+            Route.Login => (Page.Content as SignInView ?? new SignInView { OpenEnrollment = ShowEnrollment }, new SignInViewModel(english, api, LoginAsync)),
+            Route.Overview => (new OverviewView(), new OverviewViewModel(english, api) { Navigate = Navigate, OpenReport = index => Open(Route.Monitoring, report: index) }),
+            Route.Enrollment => (new EnrollmentView(), new EnrollmentViewModel(english, api)
+                { Installed = CertificateInstalled }),
             Route.Station => (new ProcessingSettingsView(), new ProcessingSettingsViewModel(english, api,
                 () => Navigate(SignedIn ? Route.Overview : Route.Login))),
             Route.Uploads => (new UploadFormView(), new UploadFormViewModel(english, api)
-                { OpenRevision = Revision, Sources = sources, SubmissionChanged = UpdateNavigation }),
+                { OpenRevision = Revision, OpenCatalog = () => Navigate(Route.Catalog), Sources = sources, SubmissionChanged = UpdateNavigation }),
             Route.Requests => (new RequestsView(), new RequestsViewModel(english, api)
-                { OpenRevision = Revision, Sources = sources, SubmissionChanged = UpdateNavigation }),
+                { OpenRevision = Revision, OpenQueue = () => Navigate(Route.Uploads), Sources = sources, SubmissionChanged = UpdateNavigation }),
             Route.Catalog => (new CatalogView(), new CatalogViewModel(english, api)
                 { OpenRevision = Revision, OpenRequests = () => Navigate(Route.Requests) }),
             Route.Audit => (new AuditView(), new AuditViewModel(english, api)),
@@ -134,7 +260,18 @@ internal sealed partial class Shell : Window
         navigation.Select(route, model);
         if (SignedIn) model.Expired += Expire;
         view.DataContext = DataContext = model;
+        if (view is MonitoringView monitor)
+        {
+            monitor.SelectSection(section);
+            monitor.SectionChanged += index =>
+            {
+                if (navigation.Active != model) return;
+                section = index;
+                BuildMenu();
+            };
+        }
         Page.Content = view;
+        PageNotice.IsVisible = model is not (RequestsViewModel or EnrollmentViewModel);
         UpdateLabels();
         model.UpdateState(state);
         _ = revision is { } id && model is CatalogViewModel catalog ? catalog.ShowRevisionAsync(id) : model.RefreshAsync();
@@ -145,6 +282,56 @@ internal sealed partial class Shell : Window
         var view = new NetworkView();
         view.SetLanguage(english);
         return (view, new NetworkMapViewModel(english, service, view.UpdateReport));
+    }
+
+    /// <summary>Открывает сертификат поверх входа и сохраняет введённые поля только до установки.</summary>
+    private async void ShowEnrollment()
+    {
+        if (api == null || navigation.Active is not SignInViewModel login || login.Busy) return;
+        bool installed = false;
+        var view = new EnrollmentView { Margin = new Thickness(20) };
+        view.DialogProgress.IsVisible = true;
+        var dialog = new Window
+        {
+            Title = Text.Enrollment,
+            Width = 620,
+            SizeToContent = SizeToContent.Height,
+            MaxHeight = 650,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            RequestedThemeVariant = ActualThemeVariant,
+            Background = Background,
+            Foreground = Foreground,
+            Content = view
+        };
+        using var model = new EnrollmentViewModel(english, api)
+        {
+            Installed = () =>
+            {
+                installed = true;
+                if (dialog.IsVisible) dialog.Close();
+            }
+        };
+        dialog.DataContext = model;
+        dialog.Opened += async (_, _) => await model.RefreshAsync();
+        dialog.Closing += (_, args) =>
+        {
+            if (model.Busy && !installed && !login.Token.IsCancellationRequested) args.Cancel = true;
+        };
+        using var lifetime = login.Token.Register(() => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (dialog.IsVisible) dialog.Close();
+        }));
+        await dialog.ShowDialog(this);
+        if (installed && !login.Token.IsCancellationRequested) CertificateInstalled();
+    }
+
+    /// <summary>Обновляет форму после установки сертификата и удаляет старые данные входа.</summary>
+    private void CertificateInstalled()
+    {
+        if (SignedIn) return;
+        history.Clear();
+        Open(Route.Login, remember: false, resetSession: true);
+        Status.Text = english ? "Certificate installed. Please sign in again." : "Сертификат установлен. Войди снова.";
     }
 
     private void Expire()
@@ -158,7 +345,7 @@ internal sealed partial class Shell : Window
         if (Submitting) return;
         english = !english;
         UpdateLabels();
-        if (navigation.Current is { } route) Navigate(route);
+        if (navigation.Current is { } route) Open(route, report: section);
         if (!LanguagePreference.Save(english)) Status.Text = Text.Failed;
     }
 
@@ -186,15 +373,25 @@ internal sealed partial class Shell : Window
     {
         if (state != null && next.InstanceId == state.InstanceId && next.Sequence < state.Sequence) return;
         var reset = state?.SessionId != next.SessionId || SignedIn != next.Authenticated;
+        var previousRenewal = state?.Renewal;
         state = next;
         Logout.IsVisible = next.Authenticated;
         if (reset)
         {
+            Health.Flyout?.Hide();
+            HealthSummary.Text = Account.Text = "";
             sources = [];
             history.Clear();
             Open(SignedIn ? Route.Overview : Route.Login, remember: false, resetSession: true);
         }
-        else navigation.Active?.UpdateState(next);
+        else
+        {
+            navigation.Active?.UpdateState(next);
+            if (navigation.Active is EnrollmentViewModel enrollment && next.Renewal is { State: "renewed" } renewed
+                && (previousRenewal?.State != "renewed" || previousRenewal.LastSuccessAt != renewed.LastSuccessAt))
+                _ = enrollment.RefreshAsync();
+        }
+        UpdateHealth();
     }
 
     private async Task<bool> RefreshAsync(string? action = null, object? body = null)
@@ -245,12 +442,12 @@ internal sealed partial class Shell : Window
             }
             else if (previous != null && navigation.Active == previous) await previous.RefreshAsync();
             if (!Connected || current != api) return false;
-            Status.Text = SignedIn ? Text.Ready : Text.Connected;
+            Status.Text = "";
             return true;
         }
         catch (ApiException) when (body != null)
         {
-            Status.Text = Text.Denied;
+            Status.Text = "";
             throw;
         }
         catch (Exception error) when (Unavailable(error))
@@ -292,7 +489,7 @@ internal sealed partial class Shell : Window
         navigation.Dispose();
         if (Page.Content is NetworkView network) network.Clear();
         Page.Content = DataContext = null;
-        Logout.IsVisible = Routes.IsEnabled = false;
+        Logout.IsVisible = false;
         if (api != null)
         {
             api.ReachabilityChanged -= ReachabilityChanged;
@@ -302,6 +499,11 @@ internal sealed partial class Shell : Window
         host?.Dispose();
         host = null;
         state = null;
+        UpdateHealth();
+        Health.Flyout?.Hide();
+        HealthSummary.Text = Account.Text = "";
+        ResizeNavigation();
+        Side.Children.Clear();
         UpdateNavigation();
     }
 

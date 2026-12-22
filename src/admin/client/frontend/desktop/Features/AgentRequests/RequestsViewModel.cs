@@ -11,11 +11,15 @@ internal sealed class DecisionRow(long id, string agent, string title, string re
     public event PropertyChangedEventHandler? PropertyChanged;
     public long Id => id;
     public string Agent => agent;
+    public required DocumentText Text { get; init; }
+    public string Group => $"{Text.Group(Agent)}   ·   #{Id}";
+    public required string Name { get; init; }
     public string Title => title;
     public string Reason => reason;
     public string Details => details;
     public RevisionLink[] Revisions => revisions;
     public bool Pending => pending;
+    public bool StartsProcessed { get; internal set; }
     public string? FilePath { get; private set; }
     public string FileLabel => FilePath == null ? choose : Path.GetFileName(FilePath);
     public bool Chosen
@@ -29,10 +33,13 @@ internal sealed class DecisionRow(long id, string agent, string title, string re
         }
     }
 
-    internal void SetFile(string path)
+    /// <summary>Обновляет имя и доступность подтверждения пакета.</summary>
+    internal void SetFile(string? path)
     {
         FilePath = path;
         PropertyChanged?.Invoke(this, new(nameof(FileLabel)));
+        PropertyChanged?.Invoke(this, new(nameof(FilePath)));
+        changed();
     }
 }
 
@@ -43,9 +50,14 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
     public Dictionary<string, UploadSource> Sources { get; init; } = [];
     internal Action? SubmissionChanged { get; init; }
     internal bool Submitting { get; private set; }
+    internal Action? OpenQueue { get; init; }
     public Action<Guid>? OpenRevision { get; set; }
     public DecisionRow[] Rows { get; private set; } = [];
+    public bool NoPending { get; private set; }
     public DecisionRow[] Selection => Rows.Where(row => row.Chosen).ToArray();
+    public DecisionRow[] Batch { get; internal set; } = [];
+    public bool CanConfirm => Batch.Length > 0 && Batch.All(row => row.FilePath != null);
+    internal bool ApprovalAccepted { get; private set; }
     public string Count => $"{Text.Selected} · {Selection.Length}";
     public bool CanDecide => Selection.Length > 0;
     public string Comment { get; set; } = "";
@@ -54,23 +66,38 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
     public override void Dispose()
     {
         base.Dispose();
+        ClearBatch();
         Rows = [];
         Comment = Outcome = "";
         OpenRevision = null;
+    }
+
+    /// <summary>Удаляет привязки к локальным файлам и комментарий после закрытия окна решения.</summary>
+    internal void ClearBatch()
+    {
+        foreach (var row in Batch) row.SetFile(null);
+        Batch = [];
+        Comment = "";
+        Changed(nameof(Comment));
+        Changed(nameof(CanConfirm));
     }
 
     private void UpdateCount()
     {
         Changed(nameof(Count));
         Changed(nameof(CanDecide));
+        Changed(nameof(CanConfirm));
     }
 
     public override Task RefreshAsync() => RunAsync(ReadAsync);
 
+    /// <summary>Разделяет ожидающие и обработанные заявки, сохраняя порядок внутри групп.</summary>
     private async Task ReadAsync()
     {
         var selected = Selection.ToDictionary(row => (row.Id, row.Agent), row => row.FilePath);
         Rows = [];
+        NoPending = false;
+        Changed(nameof(NoPending));
         Changed(nameof(Rows));
         UpdateCount();
         var response = await Api.GetAsync(Route);
@@ -88,12 +115,12 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
             var status = Field("status");
             var title = $"#{id} · {agent} · {Local("document_name")}";
             string decision = status switch { "pending" => Text.Pending, "approved" => Text.Approved, "rejected" => Text.Rejected, _ => status };
-            var details = $"{decision}   {Field("approved_by")} {Field("approved_at")} {Field("rejected_by")} {Field("rejected_at")}";
+            var details = $"{decision}   {Field("approved_by")} {Field("approved_at")} {Field("rejected_by")} {Field("rejected_at")}".Trim();
             RevisionLink[] links = item.TryGetProperty("linked_revisions", out var revisions) && revisions.ValueKind == JsonValueKind.Array
                 ? revisions.EnumerateArray().Select(link => new RevisionLink(link.GetProperty("revision_id").GetGuid(),
                     $"{link.GetProperty("document_id")} · {link.GetProperty("revision_id")}")).ToArray() : [];
             var row = new DecisionRow(id, agent, title, Local("justification"), details, links, status == "pending",
-                Text.ChooseOne, UpdateCount);
+                Text.ChooseOne, UpdateCount) { Text = Text, Name = Local("document_name") };
             if (row.Pending && selected.TryGetValue((id, agent), out var path))
             {
                 row.Chosen = true;
@@ -102,8 +129,10 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
             return row;
         }).ToArray();
         if (rows.Any(row => row.Id <= 0) || rows.DistinctBy(row => row.Id).Count() != rows.Length) throw new JsonException();
-        Rows = rows;
-        if (Rows.Length == 0) Message = Text.Empty;
+        Rows = rows.OrderByDescending(row => row.Pending).ToArray();
+        if (Rows.FirstOrDefault(row => !row.Pending) is { } first) first.StartsProcessed = true;
+        NoPending = !Rows.Any(row => row.Pending);
+        Changed(nameof(NoPending));
         Changed(nameof(Rows));
         UpdateCount();
     }
@@ -127,9 +156,12 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
         return accepted;
     }
 
-    internal Task DecideAsync(bool approve) => RunAsync(async () =>
+    /// <summary>Оставляет диалог с файлами открытым, пока ни одна заявка не одобрена.</summary>
+    internal Task DecideAsync(bool approve, DecisionRow[]? batch = null) => RunAsync(async () =>
     {
-        var selection = Selection;
+        ApprovalAccepted = false;
+        var selection = batch ?? Selection;
+        if (selection.Any(row => !row.Pending || !Rows.Contains(row))) { Message = Text.Invalid; return; }
         Outcome = "";
         Changed(nameof(Outcome));
         if (selection.Length == 0 || approve && selection.Any(row =>
@@ -140,22 +172,29 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
         }
         Submitting = true;
         SubmissionChanged?.Invoke();
-        try { await SubmitAsync(selection, approve); }
+        bool queued;
+        try { queued = await SubmitAsync(selection, approve); }
         finally
         {
             Submitting = false;
             if (!Token.IsCancellationRequested) SubmissionChanged?.Invoke();
         }
         Token.ThrowIfCancellationRequested();
-        await ReadAsync();
+        if (approve && !ApprovalAccepted) return;
+        if (approve) ClearBatch();
+        if (queued && OpenQueue != null) OpenQueue();
+        else await ReadAsync();
     });
 
-    private async Task SubmitAsync(DecisionRow[] selection, bool approve)
+    /// <summary>Разрешает переход в очередь только после постановки каждого файла подтверждённого пакета.</summary>
+    private async Task<bool> SubmitAsync(DecisionRow[] selection, bool approve)
     {
         var ids = selection.Select(row => row.Id).ToArray();
         var result = await Api.PostAsync(Route + (approve ? "/approve" : "/reject"), new { request_ids = ids }, Token);
         Token.ThrowIfCancellationRequested();
         var accepted = Accepted(result, ids, approve);
+        ApprovalAccepted = approve && accepted.Count > 0;
+        int queued = 0;
         var outcomes = new List<string>();
         var conflicts = result.TryGetProperty("results", out var items) && items.ValueKind == JsonValueKind.Array
             ? items.EnumerateArray().Where(item => item.TryGetProperty("error", out var code) && code.ToString() == "already_processed")
@@ -176,6 +215,7 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
                         string job = await upload.SubmitAsync(Api, Token);
                         Token.ThrowIfCancellationRequested();
                         Sources[job] = upload;
+                        queued++;
                         status += " · " + Text.Queued + " " + job;
                     }
                     catch (Exception ex) when (ex is IOException or HttpRequestException or UnauthorizedAccessException
@@ -189,5 +229,6 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
             Outcome = string.Join(Environment.NewLine, outcomes);
             Changed(nameof(Outcome));
         }
+        return queued == selection.Length && result.GetProperty("status").GetString() == "ok";
     }
 }

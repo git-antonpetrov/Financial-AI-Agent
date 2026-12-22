@@ -15,6 +15,7 @@ internal sealed class CertificatesViewModel : ReportRows
         Label = text.Enrollment;
         Hint = text.CertificatesHint;
         foreach (var cert in data.Certificates ?? [])
-            Rows.Add(new(cert.Name, text.Status(cert.Status), Date(cert.ExpiresAt), cert.Status != "valid"));
+            Rows.Add(new(cert.Name, text.Status(cert.Status), Warning: cert.Status != "valid",
+                Good: cert.Status == "valid", Aside: Date(cert.ExpiresAt)));
     }
 }

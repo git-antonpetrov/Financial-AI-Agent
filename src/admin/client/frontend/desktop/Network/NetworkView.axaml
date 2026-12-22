@@ -1,7 +1,34 @@
 <UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="FinancialAdmin.Desktop.NetworkView" x:ClassModifier="internal">
-    <Border x:Name="SelectionPanel" Classes="card" VerticalAlignment="Bottom" HorizontalAlignment="Right"
+    <Grid>
+        <StackPanel x:Name="Toolbar" VerticalAlignment="Top" Spacing="10">
+            <TextBlock x:Name="Title" Classes="heading"/>
+            <TextBlock x:Name="Subtitle" Classes="muted" TextWrapping="Wrap"/>
+            <DockPanel Margin="0,16,0,0">
+                <Button x:Name="RefreshMap" DockPanel.Dock="Right"/>
+                <TextBlock Classes="muted" x:Name="Stamp" VerticalAlignment="Center"/>
+            </DockPanel>
+            <WrapPanel>
+                <Button x:Name="ActualSize" Content="100%" Padding="11,6"/>
+                <Button x:Name="FitMap" Margin="8,0" Padding="11,6"/>
+                <CheckBox x:Name="ObservedOnly"/>
+            </WrapPanel>
+            <WrapPanel>
+                <Border Background="{DynamicResource PanelSurface}" Padding="8,4" CornerRadius="4">
+                    <TextBlock x:Name="Observed" FontSize="12" Foreground="{DynamicResource AccentBrush}"/>
+                </Border>
+                <Border Background="{DynamicResource ButtonSurface}" Margin="8,0" Padding="8,4" CornerRadius="4">
+                    <TextBlock x:Name="Documented" FontSize="12" Classes="muted"/>
+                </Border>
+                <Border x:Name="UnexpectedBadge" Background="{DynamicResource PanelSurface}" Padding="8,4" CornerRadius="4">
+                    <TextBlock x:Name="Unexpected" FontSize="12" Foreground="{DynamicResource FailureBrush}"/>
+                </Border>
+            </WrapPanel>
+            <TextBlock x:Name="Notice" Classes="muted" TextWrapping="Wrap" IsVisible="False"/>
+        </StackPanel>
+        <Border x:Name="SelectionPanel" Classes="card" VerticalAlignment="Bottom" HorizontalAlignment="Right"
             Margin="8" MaxWidth="400" IsHitTestVisible="False" IsVisible="False">
         <TextBlock x:Name="Selection" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
     </Border>
+    </Grid>
 </UserControl>

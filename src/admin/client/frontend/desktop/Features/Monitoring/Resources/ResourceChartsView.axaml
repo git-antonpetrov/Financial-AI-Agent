@@ -3,21 +3,48 @@
              xmlns:ui="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.ResourceChartsView" x:ClassModifier="internal"
              x:DataType="ui:ResourceChartsViewModel">
-    <StackPanel Spacing="12">
-        <ui:DiagnosticRowsView/>
-        <ItemsControl ItemsSource="{Binding Charts}">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.meter:not(.muted)"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+        <Style Selector="TextBlock.meter.high"><Setter Property="Foreground" Value="{DynamicResource FailureBrush}"/></Style>
+    </UserControl.Styles>
+    <StackPanel>
+        <ItemsControl ItemsSource="{Binding Meters}">
             <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="ui:ResourceSeries">
-                    <StackPanel Margin="0,0,0,14" Spacing="4">
-                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
-                        <TextBlock Text="{Binding Details}" IsVisible="{Binding Details, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-                        <Grid IsVisible="{Binding HasSamples}" ColumnDefinitions="90,*">
-                            <TextBlock Text="{Binding Scale}" TextWrapping="Wrap"/>
-                            <ui:ResourcePlot Grid.Column="1" Height="80" AutomationProperties.Name="{Binding Title}"/>
-                        </Grid>
-                    </StackPanel>
+                <DataTemplate x:DataType="ui:UsageMeter">
+                    <Border Classes="card" Padding="24" Margin="0,0,0,12">
+                        <StackPanel Spacing="10">
+                            <DockPanel>
+                                <TextBlock Text="{Binding Label}" Classes="meter" Classes.high="{Binding High}" Classes.muted="{Binding Missing}" DockPanel.Dock="Right" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Title}" FontSize="15"/>
+                            </DockPanel>
+                            <ui:ResourcePlot Height="15" AutomationProperties.Name="{Binding Title}"/>
+                            <TextBlock Classes="muted" Text="{Binding Details}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
+        <ItemsControl ItemsSource="{Binding Groups}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ui:ChartPair">
+                    <Border Classes="card" Margin="0,0,0,12">
+                        <StackPanel Spacing="10">
+                            <WrapPanel>
+                                <TextBlock Classes="h2" Text="{Binding Title}" IsVisible="{Binding Title, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" Margin="0,0,18,0"/>
+                                <TextBlock Text="{Binding First.Title}" Margin="0,0,14,0" Foreground="{DynamicResource AccentBrush}"/>
+                                <TextBlock Text="{Binding Second.Title}" Foreground="{DynamicResource FailureBrush}"/>
+                            </WrapPanel>
+                            <ui:ResourcePlot IsVisible="{Binding HasSamples}" Height="86" AutomationProperties.Name="{Binding Description}"/>
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Classes="muted" FontSize="12" Margin="12,0,0,0" IsVisible="{Binding HasSamples}" Text="{Binding First.Scale, StringFormat='0 – {0}'}"/>
+                                <TextBlock Classes="muted" FontSize="12" Text="{Binding Caption}" TextWrapping="Wrap"/>
+                            </DockPanel>
+                            <TextBlock Classes="muted" FontSize="13" Text="{Binding Counters}" IsVisible="{Binding Counters, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock Classes="muted" Text="{Binding Hint}" IsVisible="{Binding Hint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" Margin="0,12" TextWrapping="Wrap"/>
     </StackPanel>
 </UserControl>

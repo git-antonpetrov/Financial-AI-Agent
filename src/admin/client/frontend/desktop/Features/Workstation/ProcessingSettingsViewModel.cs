@@ -34,6 +34,17 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
     public FileCount Files { get; private set; } = new();
     public FileCount Transfers { get; private set; } = new();
     public FileCount Server { get; private set; } = new();
+    public string Title => English ? "Document processing" : "Обработка документов";
+    public string Hint => English ? "Choose where to process documents before indexing." : "Выбери, где обрабатывать документы перед индексацией.";
+    public string Later => English ? "Set up later" : "Настроить позже";
+    public string SaveChoice => English ? "Save selection" : "Сохранить выбор";
+    public string LocalLabel => English ? "On this computer" : "На этом компьютере";
+    public string LocalLimit => Range(English ? "Concurrent files on this computer" : "Одновременно на этом компьютере", Files);
+    public string TransferLimit => Range(Text.Transfer, Transfers);
+    public string ServerLimit => Range(Text.Remote, Server);
+
+    private static string Range(string label, FileCount count) => count.Max > 0 ? $"{label} ({count.Min}–{count.Max})" : label;
+    public string Recommendation { get; private set; } = "";
     public string Summary { get; private set; } = "";
     public string[] Names { get; private set; } = [];
     public string Location => Local ? Text.Local : Text.Remote;
@@ -42,6 +53,17 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
     {
         get => local;
         set { if (local != value) { local = value; ResetSelection(); } }
+    }
+
+    internal void Defer()
+    {
+        if (!SignedIn && !Busy) saved();
+    }
+
+    public bool Remote
+    {
+        get => !Local;
+        set { if (value) Local = false; }
     }
 
     public bool Confirm
@@ -82,7 +104,9 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
             var item = models[Index];
             string status = !item.GetProperty("compatible").GetBoolean() ? Text.Unavailable
                 : item.GetProperty("installed").GetBoolean() ? Text.Installed : "";
-            string size = $"{item.GetProperty("size_bytes").GetInt64() / 1073741824d:N2} GiB";
+            double gib = item.GetProperty("size_bytes").GetInt64() / 1073741824d;
+            string size = English ? $"Estimated download — {gib:N2} GiB." : $"Примерный объём загрузки — {gib:N2} ГиБ.";
+            if (!Local) size += English ? " Server mode requires no download." : " В серверном режиме ничего скачивать не нужно.";
             if (status.Length > 0) size += $" · {status}";
             if (Local && item.TryGetProperty("provider", out var provider) && provider.GetString() == "huggingface")
                 size += $" · {Text.HubDownload}";
@@ -99,6 +123,7 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
         {
             Server = FileCount.Parse(await Api.GetAsync(ServerEndpoint), "server");
             Changed(nameof(Server));
+            Changed(nameof(ServerLimit));
         }
     });
 
@@ -115,7 +140,8 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
         }
         string recommended = data.GetProperty("recommended_location").GetString() == "local"
             ? Text.Local + " · " + data.GetProperty("recommended_model_name").GetString() : Text.Remote;
-        Summary = $"{Text.Recommended} · {recommended}\n{data.GetProperty("summary")}\n{data.GetProperty("benchmark")}";
+        Recommendation = $"{Text.Recommended} — {recommended}";
+        Summary = $"{data.GetProperty("summary")}\n{data.GetProperty("benchmark")}".Trim();
         Message = data.GetProperty("message").GetString() ?? "";
         models = data.GetProperty("models").EnumerateArray().ToArray();
         Names = models.Select(item => item.GetProperty("name").GetString() ?? "").ToArray();
@@ -130,6 +156,7 @@ internal sealed class ProcessingSettingsViewModel(bool english, LocalApi api, Ac
         if (Server.Read() is not int limit) { Message = Text.FileRange(Server.Min, Server.Max); return; }
         Server = FileCount.Parse(await Api.PostAsync(ServerEndpoint, new { limit }, Token), "server");
         Changed(nameof(Server));
+        Changed(nameof(ServerLimit));
         Message = Text.Saved;
     });
 

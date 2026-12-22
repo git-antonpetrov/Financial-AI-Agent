@@ -3,24 +3,29 @@
              xmlns:ui="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.LogsView" x:ClassModifier="internal"
              x:DataType="ui:LogsViewModel">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.muted.error"><Setter Property="Foreground" Value="{DynamicResource FailureBrush}"/></Style>
+    </UserControl.Styles>
     <StackPanel Spacing="10">
-        <TextBlock Text="{Binding Hint}" TextWrapping="Wrap"/>
+        <TextBlock Classes="muted" Text="{Binding Hint}" TextWrapping="Wrap"/>
         <TextBlock Text="{Binding Empty}" IsVisible="{Binding IsEmpty}"/>
-        <ItemsControl ItemsSource="{Binding Rows}">
-            <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="ui:DiagnosticRow">
-                    <Expander HorizontalAlignment="Stretch" Margin="0,0,0,4"
-                              IsExpanded="{Binding Expanded, Mode=TwoWay}">
-                        <Expander.Header>
-                            <WrapPanel>
-                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Margin="0,0,14,0" TextWrapping="Wrap"/>
-                                <TextBlock Text="{Binding Value}" TextWrapping="Wrap"/>
-                            </WrapPanel>
-                        </Expander.Header>
-                        <SelectableTextBlock Text="{Binding Details}" TextWrapping="Wrap"/>
-                    </Expander>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
+        <Border Classes="card" Padding="12" IsVisible="{Binding !IsEmpty}">
+            <ItemsControl ItemsSource="{Binding Rows}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="ui:DiagnosticRow">
+                        <Expander HorizontalAlignment="Stretch" Margin="0,0,0,4" Background="{DynamicResource PanelSurface}" BorderThickness="0"
+                                  IsExpanded="{Binding Expanded, Mode=TwoWay}">
+                            <Expander.Header>
+                                <WrapPanel>
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Margin="0,0,14,0" TextWrapping="Wrap"/>
+                                    <TextBlock Classes="muted" Classes.error="{Binding Warning}" Text="{Binding Value}" TextWrapping="Wrap"/>
+                                </WrapPanel>
+                            </Expander.Header>
+                            <SelectableTextBlock Text="{Binding Details}" TextWrapping="Wrap"/>
+                        </Expander>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
     </StackPanel>
 </UserControl>

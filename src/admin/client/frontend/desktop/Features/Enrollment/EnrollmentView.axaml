@@ -2,21 +2,33 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
              x:Class="FinancialAdmin.Desktop.EnrollmentView" x:DataType="ui:EnrollmentViewModel">
-<ScrollViewer>
-        <StackPanel Classes="form" IsEnabled="{Binding !Busy}">
-            <TextBlock Classes="heading" Text="{Binding Text.Enrollment}"/>
-            <TextBlock Text="{Binding Status}" TextWrapping="Wrap"/>
-            <Button Content="{Binding Text.Renew}" IsVisible="{Binding CanRenew}" Click="Renew"/>
-            <Button Content="{Binding Text.Request}" IsVisible="{Binding CanRequest}" Click="Request"/>
-            <StackPanel IsVisible="{Binding HasPending}" Spacing="8">
-                <TextBlock Text="{Binding Text.Pending}"/>
-                <SelectableTextBlock Text="{Binding Fingerprint}" TextWrapping="Wrap"/>
-                <SelectableTextBlock Text="{Binding Pem}" TextWrapping="Wrap"/>
-                <Button Content="{Binding Text.SaveRequest}" Click="SaveRequest"/>
-                <Button Content="{Binding Text.InstallCert}" Click="Install"/>
-                <CheckBox Content="{Binding Text.Replace}" IsChecked="{Binding Replace}"/>
-                <Button Content="{Binding Text.Request}" Click="Request" IsEnabled="{Binding Replace}"/>
+    <ScrollViewer>
+        <Border Classes="card" MaxWidth="680" VerticalAlignment="Center">
+            <StackPanel Classes="form" IsEnabled="{Binding !Busy}">
+                <TextBlock FontSize="24" FontWeight="SemiBold" Text="{Binding Text.Enrollment}"/>
+                <TextBlock Classes="muted" Text="{Binding Text.CertificateHint}"/>
+                <Border x:Name="DialogProgress" IsVisible="False">
+                    <ProgressBar IsVisible="{Binding Busy}" IsIndeterminate="True" Height="3"/>
+                </Border>
+                <TextBlock Text="{Binding Message}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                           IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                <TextBlock Text="{Binding Status}" TextWrapping="Wrap"/>
+                <Button Classes="accent" Content="{Binding Text.Renew}" IsVisible="{Binding CanRenew}" Click="Renew"/>
+                <Button Content="{Binding Text.Request}" IsVisible="{Binding CanRequest}" Click="Request"/>
+                <StackPanel IsVisible="{Binding HasPending}" Spacing="8">
+                    <TextBlock Text="{Binding Text.Pending}"/>
+                    <TextBlock Classes="muted" Text="{Binding Text.RequestHint}"/>
+                    <SelectableTextBlock Text="{Binding Fingerprint}" TextWrapping="Wrap"/>
+                    <SelectableTextBlock Text="{Binding Pem}" TextWrapping="Wrap"/>
+                    <WrapPanel>
+                        <Button Content="{Binding Text.SaveRequest}" Click="SaveRequest"/>
+                        <Button Content="{Binding Text.CopyFingerprint}" Click="CopyFingerprint"/>
+                    </WrapPanel>
+                    <Button Classes="accent" Content="{Binding Text.InstallCert}" Click="Install"/>
+                    <CheckBox Content="{Binding Text.Replace}" IsChecked="{Binding Replace}"/>
+                    <Button Content="{Binding Text.Request}" Click="Request" IsEnabled="{Binding Replace}"/>
+                </StackPanel>
             </StackPanel>
-        </StackPanel>
+        </Border>
     </ScrollViewer>
 </UserControl>

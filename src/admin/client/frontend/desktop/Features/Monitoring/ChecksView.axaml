@@ -3,5 +3,10 @@
              xmlns:ui="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.ChecksView" x:ClassModifier="internal"
              x:DataType="ui:ChecksViewModel">
-    <ui:DiagnosticRowsView/>
+    <StackPanel Spacing="12">
+        <TextBlock FontSize="18" Text="{Binding ProbeTitle}"/>
+        <ui:DiagnosticRowsView/>
+        <TextBlock FontSize="18" Text="{Binding CertificateTitle}"/>
+        <ui:CertificatesView DataContext="{Binding Certificates}"/>
+    </StackPanel>
 </UserControl>

@@ -13,14 +13,26 @@ internal sealed partial class ApprovalDialog : Window
     {
         if (sender is not Button { DataContext: DecisionRow row }) return;
         var files = await StorageProvider.OpenFilePickerAsync(new() { Title = row.Title });
-        if (files.FirstOrDefault()?.TryGetLocalPath() is string path) row.SetFile(path);
+        if (IsVisible && files.FirstOrDefault()?.TryGetLocalPath() is string path) row.SetFile(path);
     }
 
-    private void Confirm(object? sender, RoutedEventArgs e)
+    /// <summary>Сохраняет файлы и комментарий для повторной попытки при отказе.</summary>
+    private async void Confirm(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is not RequestsViewModel model) return;
-        if (model.Selection.All(row => row.FilePath is { } path && File.Exists(path) && UploadSource.ValidName(path))) Close(true);
-        else Warning.Text = model.Text.Invalid;
+        if (DataContext is not RequestsViewModel { Busy: false, CanConfirm: true } model) return;
+        Warning.Text = "";
+        await model.DecideAsync(true, model.Batch);
+        if (!IsVisible) return;
+        if (model.ApprovalAccepted || model.Token.IsCancellationRequested) Close();
+        else Warning.Text = string.IsNullOrEmpty(model.Message) ? model.Outcome : model.Message;
+    }
+
+    /// <summary>Не разрешает закрыть окно во время отправки до завершения сеанса.</summary>
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        if (DataContext is RequestsViewModel { Busy: true } model && !model.Token.IsCancellationRequested)
+            e.Cancel = true;
     }
 
     private void Cancel(object? sender, RoutedEventArgs e) => Close(false);

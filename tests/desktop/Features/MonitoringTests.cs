@@ -80,6 +80,17 @@ public sealed class MonitoringTests
             Assert.Equal(4, resources.Charts.Count);
             Assert.Equal(1024, resources.Charts[2].Maximum);
             Assert.Equal(512, Assert.Single(resources.Charts[2].Samples));
+            Assert.Equal(120, resources.Meters[0].Segments);
+            Assert.True(resources.Meters[0].High);
+            Assert.True(resources.Meters[1].Missing);
+            var traffic = resources.Groups[0];
+            Assert.True(traffic.HasSamples);
+            Assert.Contains("→", traffic.Caption);
+            Assert.Contains("↓", traffic.Counters);
+            Assert.Contains("↑", traffic.Counters);
+            Assert.Equal(30, traffic.Columns);
+            Assert.False(resources.Groups[1].HasSamples);
+            Assert.Equal(model.Text.NoSamples, resources.Groups[1].Caption);
             Assert.NotEmpty(view.GetVisualDescendants().OfType<ResourcePlot>());
 
             picker.SelectedIndex = 2;
@@ -116,6 +127,12 @@ public sealed class MonitoringTests
             picker.SelectedIndex = 4;
             var checks = Assert.IsType<ChecksViewModel>(model.Report);
             Assert.Equal(model.Text.Access, Assert.Single(checks.Rows).Title);
+
+            picker.SelectedIndex = 3;
+            Assert.Equal(model.Text.AllServices, model.SelectedService);
+            Assert.Equal(model.Text.AllLevels, model.SelectedLevel);
+            Assert.DoesNotContain("service=", handler.Query);
+            Assert.DoesNotContain("level=", handler.Query);
 
             picker.SelectedIndex = 5;
             var certificates = Assert.IsType<CertificatesViewModel>(model.Report);
@@ -166,7 +183,7 @@ public sealed class MonitoringTests
                     "core":{"healthy":true,"subgraphs":[{"name":"rag"}]}
                     """,
                 "/api/local/monitoring/resources" => """
-                    "host":{"disk_used":null,"disk_total":null,"peak_rx_tx_bps":1024},
+                    "host":{"cpu_percent":85,"disk_used":null,"disk_total":null,"peak_rx_tx_bps":1024},
                     "units":{"network_rate":"bytes_per_second"},"history":[{"rx_bps":512}]
                     """,
                 "/api/local/monitoring/services" => """

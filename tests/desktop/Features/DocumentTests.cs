@@ -43,6 +43,13 @@ public sealed class DocumentTests
             Assert.Contains("agent_name=bank", handler.Path);
             Assert.Contains("has_justification=true", handler.Path);
             Assert.Contains("source_type=agent_request", handler.Path);
+            await catalog.ResetAsync();
+            Assert.Equal("/api/local/documents/registry?limit=20&offset=0", handler.Path);
+            Assert.Equal("a & b", catalog.Query);
+            await catalog.LoadAsync(CatalogMode.Catalog);
+            await catalog.ResetAsync();
+            Assert.Equal("/api/local/documents?limit=20&offset=0", handler.Path);
+            Assert.Empty(catalog.Query);
         }
         finally
         {
@@ -132,10 +139,16 @@ public sealed class DocumentTests
             Assert.Equal(2, requests.Selection.Length);
             Assert.All(requests.Selection, row => Assert.Equal(file, row.FilePath));
 
-            await requests.DecideAsync(true);
+            requests.Batch = requests.Selection;
+            Assert.True(requests.CanConfirm);
+            await requests.DecideAsync(true, requests.Batch);
             var upload = Assert.Single(handler.Uploads);
             Assert.Equal("12", upload["request_ids"]);
-            Assert.Equal(requests.Comment, upload["operator_comment"]);
+            Assert.Equal("Согласовано комитетом", upload["operator_comment"]);
+            Assert.True(requests.ApprovalAccepted);
+            Assert.Empty(requests.Batch);
+            Assert.Empty(requests.Comment);
+            Assert.Null(Assert.Single(requests.Selection).FilePath);
             Assert.False(upload.ContainsKey("reason"));
             Assert.Contains(requests.Text.AlreadyProcessed, requests.Outcome);
             Assert.Equal(15, Assert.Single(requests.Selection).Id);
@@ -146,6 +159,37 @@ public sealed class DocumentTests
             window.Close();
             File.Delete(file);
         }
+    });
+
+    /// <summary>Сохраняет вложение до закрытия диалога при отказе по всем заявкам.</summary>
+    [Fact]
+    public Task RefusedApprovalKeepsFilesUntilCancelled() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new DocumentsHandler { RefuseApproval = true };
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var requests = new RequestsViewModel(false, api);
+        await requests.RefreshAsync();
+        var row = requests.Rows[0];
+        requests.Batch = [row];
+        Assert.False(requests.CanConfirm);
+        string file = Path.GetTempFileName();
+        try
+        {
+            row.SetFile(file);
+            requests.Comment = "Обоснование";
+            await requests.DecideAsync(true, requests.Batch);
+            Assert.False(requests.ApprovalAccepted);
+            Assert.True(requests.CanConfirm);
+            Assert.Equal(file, Assert.Single(requests.Batch).FilePath);
+            Assert.Equal("Обоснование", requests.Comment);
+            Assert.Empty(handler.Uploads);
+            Assert.Contains(requests.Text.AlreadyProcessed, requests.Outcome);
+            requests.ClearBatch();
+            Assert.Null(row.FilePath);
+            Assert.Empty(requests.Comment);
+            Assert.False(requests.CanConfirm);
+        }
+        finally { File.Delete(file); }
     });
 
     [Theory]
@@ -348,6 +392,7 @@ public sealed class DocumentTests
         internal readonly Guid Revision = Guid.Parse("12345678-1234-1234-1234-123456789abc");
         internal readonly List<Dictionary<string, string>> Uploads = [];
         internal bool RefuseVerification;
+        internal bool RefuseApproval;
         internal bool RefuseDownload;
         internal TaskCompletionSource? UploadStarted;
         internal TaskCompletionSource? HoldUpload;
@@ -379,6 +424,9 @@ public sealed class DocumentTests
                      {"id":12,"status":"pending","agent_name":"bank"},{"id":3,"status":"approved",
                       "linked_revisions":[{"document_id":"doc-1","revision_id":"12345678-1234-1234-1234-123456789abc","origin_id":"orig-1","uploaded_at":"2026-12-12T10:05:00Z"}]},
                      {"id":13,"agent_name":"invest","status":"rejected","rejected_by":"auditor_lead","rejected_at":"2026-12-12T10:30:00Z"}]
+                    """,
+                "/api/local/agent-requests/approve" when RefuseApproval => """
+                    {"status":"error","results":[{"request_id":15,"status":"rejected","error":"already_processed"}]}
                     """,
                 "/api/local/agent-requests/approve" => """
                     {"status":"partial","results":[{"request_id":12,"status":"approved","changed":true,"version":2,"error":null},{"request_id":15,"status":"rejected","changed":false,"version":2,"error":"already_processed"}]}

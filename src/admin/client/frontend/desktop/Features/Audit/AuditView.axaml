@@ -3,19 +3,45 @@
              xmlns:local="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.AuditView" x:ClassModifier="internal"
              x:DataType="local:AuditViewModel">
-  <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10">
-    <Button Content="{Binding Text.Verify}" Click="Refresh" IsEnabled="{Binding !Busy}"/>
-    <TextBlock Grid.Row="1" Text="{Binding Verification}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-    <ListBox Grid.Row="2" ItemsSource="{Binding Entries}">
-      <ListBox.ItemTemplate>
-        <DataTemplate x:DataType="local:AuditRow">
-          <StackPanel>
-            <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" FontWeight="SemiBold"/>
-            <TextBlock Text="{Binding Metadata}" TextWrapping="Wrap"/>
-            <SelectableTextBlock Text="{Binding Hashes}" TextWrapping="Wrap"/>
+  <ScrollViewer>
+    <StackPanel>
+    <TextBlock Classes="heading" Text="{Binding Text.AuditTitle}"/>
+    <TextBlock Classes="muted" FontSize="16" Text="{Binding Text.AuditHint}" TextWrapping="Wrap" Margin="0,12,0,26"/>
+      <Border Classes="card" Margin="0,0,0,12" MinHeight="110">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="h2" Text="{Binding Verification}" TextWrapping="Wrap" Classes.verified="{Binding Verified}">
+              <TextBlock.Styles>
+                <Style Selector="TextBlock.verified"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+              </TextBlock.Styles>
+            </TextBlock>
+            <TextBlock Classes="muted" Text="{Binding EventCount}" FontSize="13"/>
           </StackPanel>
-        </DataTemplate>
-      </ListBox.ItemTemplate>
-    </ListBox>
-  </Grid>
+          <Button Grid.Column="1" VerticalAlignment="Center" Content="{Binding Text.Verify}" Click="Refresh" IsEnabled="{Binding !Busy}"/>
+        </Grid>
+      </Border>
+      <ItemsControl ItemsSource="{Binding Entries}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="local:AuditRow">
+            <Border Classes="card" Margin="0,0,0,12" MinHeight="110">
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold"/>
+                  <Border Grid.Column="1" Padding="9,4" CornerRadius="4" Background="{DynamicResource ButtonSurface}">
+                    <TextBlock Text="{Binding Status}" FontSize="12" Classes.success="{Binding Success}">
+                      <TextBlock.Styles>
+                        <Style Selector="TextBlock.success"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+                      </TextBlock.Styles>
+                    </TextBlock>
+                  </Border>
+                </Grid>
+                <TextBlock Classes="muted" Text="{Binding Metadata}" FontSize="13" TextWrapping="Wrap"/>
+                <SelectableTextBlock Foreground="{DynamicResource Muted}" Text="{Binding Hashes}" FontSize="12" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+  </ScrollViewer>
 </UserControl>

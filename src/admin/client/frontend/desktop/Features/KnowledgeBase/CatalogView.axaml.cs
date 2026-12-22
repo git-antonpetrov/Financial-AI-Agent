@@ -10,6 +10,21 @@ internal sealed partial class CatalogView : UserControl
     public CatalogView() => InitializeComponent();
 
     private CatalogViewModel Model => (CatalogViewModel)DataContext!;
+    private async void QueryKeyDown(object? sender, Avalonia.Input.KeyEventArgs e)
+    {
+        if (e.Key != Avalonia.Input.Key.Enter || Model.Busy) return;
+        e.Handled = true;
+        await Model.LoadAsync(CatalogMode.Catalog);
+    }
+
+    private async void Filter(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: StatusFilter status } || Model.Busy) return;
+        Model.Status = status.Index;
+        await Model.LoadAsync(CatalogMode.Catalog);
+    }
+
+    private async void Refresh(object? sender, RoutedEventArgs e) => await Model.RefreshAsync();
     private async void Browse(object? sender, RoutedEventArgs e) => await Model.LoadAsync(CatalogMode.Catalog);
     private async void Registry(object? sender, RoutedEventArgs e) => await Model.LoadAsync(CatalogMode.Registry);
     private async void Events(object? sender, RoutedEventArgs e) => await Model.LoadAsync(CatalogMode.History);

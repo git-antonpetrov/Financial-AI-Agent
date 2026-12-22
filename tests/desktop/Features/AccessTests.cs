@@ -72,11 +72,25 @@ public sealed class AccessTests
                     Assert.DoesNotContain("private-error", login.Message, StringComparison.OrdinalIgnoreCase);
                 }
 
+                var page = shell.FindControl<ContentControl>("Page")!;
+                var form = Assert.IsType<SignInView>(page.Content);
+                Assert.False(shell.FindControl<Border>("Rail")!.IsVisible);
+                var password = form.FindControl<TextBox>("Password")!;
+                password.Text = "language-fixture";
+                var code = form.FindControl<SecondFactorView>("Factor")!.Code;
+                code.Text = "12-34 567";
+                Assert.Equal("123456", code.Text);
+                AvaloniaHeadlessFixture.Click(form, "Reveal");
+                Assert.True(password.RevealPassword);
                 bool initialEnglish = login.English;
                 AvaloniaHeadlessFixture.Click(shell, "Language");
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
                 var reopened = Assert.IsType<SignInViewModel>(shell.DataContext);
                 Assert.NotEqual(initialEnglish, reopened.English);
+                Assert.Same(form, page.Content);
+                Assert.Equal("language-fixture", password.Text);
+                Assert.False(password.RevealPassword);
+                Assert.Equal("123456", code.Text);
 
                 AvaloniaHeadlessFixture.Click(shell, "Language");
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
@@ -87,6 +101,74 @@ public sealed class AccessTests
             {
                 shell.Close();
             }
+        }));
+
+    /// <summary>Подтверждает привязку в отдельном окне и завершает сеанс по предупреждению о сертификате.</summary>
+    [Fact]
+    public Task FirstCodeAndCertificateWarning() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            using var handler = new ShellHandler { Authenticated = false, AllowLogin = true, Warning = "relogin_required" };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var form = Assert.IsType<SignInView>(shell.FindControl<ContentControl>("Page")!.Content);
+                var password = form.FindControl<TextBox>("Password")!;
+                password.Text = "preserved";
+                AvaloniaHeadlessFixture.Click(form, "Reveal");
+                Assert.True(password.RevealPassword);
+                AvaloniaHeadlessFixture.Click(form, "Certificate");
+                Assert.False(password.RevealPassword);
+                Assert.Equal(Assert.IsType<SignInViewModel>(form.DataContext).Text.Reveal,
+                    ToolTip.GetTip(form.FindControl<Button>("Reveal")!));
+                var certificate = Assert.Single(shell.OwnedWindows);
+                Assert.IsType<EnrollmentView>(certificate.Content);
+                Assert.Equal(shell.ActualThemeVariant, certificate.ActualThemeVariant);
+                Assert.True(Assert.IsType<EnrollmentViewModel>(certificate.DataContext).CanRequest);
+                certificate.Close();
+                Assert.Equal("preserved", password.Text);
+                var code = form.FindControl<SecondFactorView>("Factor")!.Code;
+                code.Text = "123456";
+                AvaloniaHeadlessFixture.Click(form, "Certificate");
+                var enrollment = Assert.IsType<EnrollmentViewModel>(Assert.Single(shell.OwnedWindows).DataContext);
+                await enrollment.RequestAsync();
+                await enrollment.InstallAsync(enrollment.Id, () => Task.FromResult<Stream>(new MemoryStream([1])));
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.True(handler.CertificateInstalled);
+                Assert.Empty(shell.OwnedWindows);
+                Assert.True(string.IsNullOrEmpty(password.Text));
+                Assert.True(string.IsNullOrEmpty(code.Text));
+                AvaloniaHeadlessFixture.Click(form, "Pair");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var dialog = Assert.IsType<PairingView>(Assert.Single(shell.OwnedWindows));
+                var login = Assert.IsType<SignInViewModel>(dialog.DataContext);
+                Assert.Equal(shell.ActualThemeVariant, dialog.ActualThemeVariant);
+                dialog.PairPassword.Text = "fixture";
+                AvaloniaHeadlessFixture.Click(dialog, "Reveal");
+                Assert.True(dialog.PairPassword.RevealPassword);
+                AvaloniaHeadlessFixture.Click(dialog, "Fetch");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.False(dialog.PairPassword.RevealPassword);
+                Assert.True(login.Pairing.Visible);
+                AvaloniaHeadlessFixture.Click(dialog, "Confirm");
+                Assert.Equal(login.Text.MissingOtp, login.Message);
+                Assert.True(login.Pairing.Visible);
+                dialog.FirstFactor.Code.Text = "123456";
+                AvaloniaHeadlessFixture.Click(dialog, "Confirm");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.True(shell.SignedIn);
+                Assert.Empty(shell.OwnedWindows);
+                Assert.Null(login.Pairing.Key);
+                Assert.True(string.IsNullOrEmpty(dialog.PairPassword.Text));
+                Assert.True(shell.RenewalWarning.IsVisible);
+                AvaloniaHeadlessFixture.Click(shell, "RenewalWarning");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.False(shell.SignedIn);
+                Assert.False(shell.RenewalWarning.IsVisible);
+            }
+            finally { shell.Close(); }
         }));
 
     [Fact]
@@ -115,6 +197,22 @@ public sealed class AccessTests
                 Assert.True(string.IsNullOrEmpty(signInView.FindControl<TextBox>("Password")!.Text));
                 Assert.True(string.IsNullOrEmpty(signInView.FindControl<SecondFactorView>("Factor")!.Code.Text));
 
+                shell.UpdateLayout();
+                var rail = shell.FindControl<Border>("Rail")!;
+                Assert.True(rail.IsVisible);
+                var width = rail.Width;
+                AvaloniaHeadlessFixture.Click(shell, "Menu");
+                Assert.True(rail.Width < width);
+                foreach (var name in new[] { "LocalState", "RemoteState", "WorkState" })
+                    Assert.True(shell.FindControl<Border>(name)!.IsEffectivelyVisible);
+                AvaloniaHeadlessFixture.Click(shell, "Menu");
+                Assert.Equal(width, rail.Width);
+                AvaloniaHeadlessFixture.Click(shell, "Settings");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.IsType<ProcessingSettingsView>(page.Content);
+                AvaloniaHeadlessFixture.Click(shell, "Back");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.IsType<OverviewView>(page.Content);
                 AvaloniaHeadlessFixture.Click(shell, "Logout");
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
 
@@ -150,6 +248,7 @@ public sealed class AccessTests
         using var enrollment = new EnrollmentViewModel(true, api);
 
         await enrollment.RefreshAsync();
+        Assert.Equal("No active certificate", enrollment.Status);
         await enrollment.RequestAsync();
         await enrollment.RequestAsync();
         Assert.True(enrollment.HasPending);
@@ -179,7 +278,8 @@ public sealed class AccessTests
         await enrollment.RefreshAsync();
 
         Assert.Contains(reason, enrollment.Status);
-        Assert.Contains(supported ? enrollment.Text.Pending : enrollment.Text.Unavailable, enrollment.Status);
+        Assert.Contains(supported ? "Нет действующего сертификата" : enrollment.Text.Unavailable, enrollment.Status);
+        Assert.DoesNotContain(enrollment.Text.Pending, enrollment.Status);
         Assert.Equal(supported, enrollment.CanRequest);
         Assert.False(enrollment.CanRenew);
         Assert.False(enrollment.HasPending);
@@ -366,6 +466,7 @@ public sealed class AccessTests
             await decision.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(2, handler.Uploads);
             Assert.Equal(2, requests.Sources.Count);
+            Assert.IsType<UploadFormViewModel>(shell.DataContext);
 
             handler.Deny = true;
             int monitoringCallsBefore = handler.MonitoringCalls;
@@ -402,6 +503,8 @@ public sealed class AccessTests
         internal readonly TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool Authenticated { get; set; } = true;
         internal bool AllowLogin { get; init; }
+        internal bool CertificateInstalled { get; private set; }
+        internal string? Warning { get; init; }
         internal bool Deny { get; set; }
         internal int Uploads { get; private set; }
         internal int MonitoringCalls { get; private set; }
@@ -413,6 +516,9 @@ public sealed class AccessTests
         {
             string route = request.RequestUri!.AbsolutePath;
             if (route == "/api/local/auth/login") CheckDestination(request);
+            if (route == "/api/local/security/enrollment/install") CertificateInstalled = true;
+            if (route == "/api/local/security/enrollment" && CertificateInstalled)
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             if (route == "/api/local/auth/logout")
             {
                 Authenticated = false;
@@ -450,6 +556,7 @@ public sealed class AccessTests
                 "/ipc/state" => new
                 {
                     authenticated = Authenticated,
+                    renewal = new { state = "idle", warning = Warning },
                     instance_id = "test",
                     session_id = Authenticated ? "test" : "anon",
                     sequence = 1,
@@ -482,6 +589,10 @@ public sealed class AccessTests
                     },
                     models = new[] { new { id = "qwen2.5-7b", name = "Qwen", actions_local = new[] { "install" }, cancellable = false } }
                 },
+                "/api/local/auth/2fa/pair" => new { secret = "fixture" },
+                "/api/local/security/enrollment/request" => new { request_id = "test", csr_sha256 = "test", csr_pem = "fixture" },
+                "/api/local/security/enrollment/install" => new { status = "ok" },
+                "/api/local/security/enrollment" => new { active = false, supported = true },
                 "/api/local/auth/login" => new { code = codes[login++], detail = "private-error" },
                 "/api/local/monitoring" => new { stale = false, captured_at = "2026-12-01T00:00:00Z" },
                 "/api/local/audit/logs" => new { items = Array.Empty<object>() },

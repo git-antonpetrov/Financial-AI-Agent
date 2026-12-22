@@ -38,23 +38,85 @@ internal sealed record UploadSource(string Path, string Agent, string Reason, st
 }
 
 /// <summary>Отображает одно задание Python, сохраняя выбор при обновлении прогресса.</summary>
-internal sealed class UploadJob(string id, string status) : INotifyPropertyChanged
+internal sealed class UploadJob(string id, string status, bool english) : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     public Guid? Revision { get; set; }
     public string Id => id;
     internal UploadSource? Source { get; set; }
-    public string Title => Source == null ? id : $"{Path.GetFileName(Source.Path)} · {id}";
+    public DocumentText Text { get; } = new(english);
+    public string Title => Source == null ? id : $"{Path.GetFileName(Source.Path)}   ·   {Text.Group(Source.Agent)}";
+    public bool CanCancel => Status is not ("server_processing" or "completed" or "done" or "cancelled" or "error" or "skipped" or "unknown");
+    public bool CanOpen => Revision != null || Status == "unknown";
+    private string T(string ru, string en) => english ? en : ru;
+    private readonly List<string> stages = [];
+    private string Message = "", State = "";
+    public string StatusLabel => Status switch
+    {
+        "receiving" => T("Приём файла", "Receiving file"),
+        "transferring" => T("Передача", "Transferring"),
+        "receipt" => T("Ожидание квитанции", "Awaiting receipt"),
+        "server_processing" => T("Обработка на сервере", "Server processing"),
+        "cancelled" => T("Отменено", "Cancelled"),
+        "unknown" => T("Статус неизвестен", "Status unknown"),
+        "processing" => T("В процессе", "Processing"),
+        "completed" => T("Завершено", "Completed"),
+        "done" => T("Отправлено", "Sent"),
+        "skipped" => T("Пропущено", "Skipped"),
+        "error" => T("Ошибка", "Error"),
+        _ => T("В ожидании", "Pending")
+    };
+
+    /// <summary>Обновляет цепочку этапов и состояние редакции из события локального обработчика.</summary>
+    internal void ApplyProgress(JsonElement update)
+    {
+        Status = update.GetProperty("status").GetString() ?? throw new JsonException();
+        Message = update.TryGetProperty("message", out var message) ? message.GetString() ?? "" : "";
+        if (Status == "processing" && stages.Count < 64 && Message.Length > 0 && !stages.Contains(Message))
+            stages.Add(Message);
+        if (Status == "unknown")
+            Message = T("Проверь статус в разделе «Редакции».", "Check the status under Revisions.");
+        if (!update.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object) return;
+        string Field(string name) => result.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
+        if (Status is "done" or "server_processing" or "completed")
+            Message = Field("processing_state") switch
+            {
+                "RAW" when result.TryGetProperty("fallback", out var fallback) && fallback.ValueKind == JsonValueKind.True
+                    => "Документ передан на сервер для завершения обработки",
+                "RAW" => "Оригинал отправлен на сервер",
+                "PROCESSED" => "Результат локальной обработки отправлен",
+                _ => Message
+            };
+        if (stages.Count < 64 && Field("stage") is { Length: > 0 } stage && stages.LastOrDefault() != stage) stages.Add(stage);
+        var reason = Field("fallback_reason") switch
+        {
+            "resources" => T("Недостаточно ресурсов", "Insufficient resources"),
+            "timeout" => T("Истекло время обработки", "Processing timed out"),
+            "mismatch" => T("Результат не соответствует документу", "Result mismatch"),
+            "incomplete" => T("Неполный результат", "Incomplete result"),
+            "obsolete_pipeline" => T("Устаревшая версия обработки", "Outdated processing version"),
+            _ => ""
+        };
+        State = reason.Length == 0 ? "" : "\n" + reason;
+        if (Field("server_status") is { Length: > 0 } state)
+            State += "\n" + T("Сервер · ", "Server · ") + Text.DocumentStatus(state);
+        if (Field("publication_status") is { Length: > 0 } publication)
+            State += "\n" + T("Публикация · ", "Publication · ") + Text.DocumentStatus(publication);
+        if (Guid.TryParse(Field("revision_id"), out var revision)) Revision = revision;
+        if (Revision != null) State += $"\n{Text.Details} · {Revision}";
+    }
+
     public string Status { get; private set; } = status;
-    private string details = "";
+
     public bool CanRetry => Source != null && Revision == null && Status is "cancelled" or "error";
     public bool CanStartNew => Source != null && Status is "completed" or "done" or "cancelled" or "error" or "skipped";
-    public string Description => $"{Status}   {details}";
+    public string Description => Text.TranslateProgress(Message);
+    public string StagesLabel => string.Join(" → ", stages.Select(Text.StageName)) + State;
 
     internal void Update(string next, string? info = null)
     {
         Status = next;
-        if (info != null) details = info;
+        if (info != null) Message = info;
         PropertyChanged?.Invoke(this, new(null));
     }
 }
@@ -64,9 +126,40 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
 {
     public DocumentText Text { get; } = new(english);
     public Dictionary<string, UploadSource> Sources { get; init; } = [];
+    public Action? OpenCatalog { get; init; }
     public Action<Guid>? OpenRevision { get; set; }
     public string[] Agents { get; } = ["main", "bank", "invest", "digital"];
     public string Agent { get; set; } = "main";
+    public string Group => Text.Group(Agent);
+    public string[] Groups => Agents.Select(Text.Group).ToArray();
+    public int GroupIndex
+    {
+        get => Array.IndexOf(Agents, Agent);
+        set
+        {
+            if (value < 0 || value >= Agents.Length) return;
+            Agent = Agents[value];
+            Changed(nameof(Group));
+        }
+    }
+
+    public bool Expanded { get; private set; }
+    public string ToggleLabel => Expanded ? Text.RemoveReason : Text.AddReason;
+    public string QueueTitle => $"{Text.SessionFiles}   ·   {Jobs.Count}";
+    public bool HasFiles => files.Length > 0;
+
+    internal void ToggleReason()
+    {
+        Expanded = !Expanded;
+        if (!Expanded)
+        {
+            Reason = Comment = "";
+            Changed(nameof(Reason));
+            Changed(nameof(Comment));
+        }
+        Changed(nameof(Expanded));
+        Changed(nameof(ToggleLabel));
+    }
     public string[] Languages { get; } = ["ru", "en"];
     public string Language { get; set; } = english ? "en" : "ru";
     public string Reason { get; set; } = "";
@@ -108,6 +201,7 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
     {
         files = paths;
         Changed(nameof(Names));
+        Changed(nameof(HasFiles));
     }
 
     public override void UpdateState(ApplicationState state)
@@ -119,6 +213,7 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
         {
             Jobs.Remove(old);
             Changed(nameof(Empty));
+            Changed(nameof(QueueTitle));
             Sources.Remove(old.Id);
         }
     }
@@ -130,9 +225,10 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
         var job = Jobs.FirstOrDefault(item => item.Id == id);
         if (job == null)
         {
-            job = new UploadJob(id, status) { Source = Sources.GetValueOrDefault(id) };
+            job = new UploadJob(id, status, English) { Source = Sources.GetValueOrDefault(id) };
             Jobs.Add(job);
             Changed(nameof(Empty));
+            Changed(nameof(QueueTitle));
             _ = ObserveAsync(job);
         }
         else
@@ -149,15 +245,8 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
             await foreach (var item in Api.ProgressAsync(job.Id, Token))
             {
                 Token.ThrowIfCancellationRequested();
-                string info = item.TryGetProperty("message", out var message) ? message.ToString() : "";
-                if (item.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object)
-                {
-                    if (result.TryGetProperty("revision_id", out var revision) && Guid.TryParse(revision.ToString(), out var id))
-                        job.Revision = id;
-                    foreach (var key in new[] { "stage", "processing_state", "fallback_reason", "server_status", "publication_status", "revision_id" })
-                        if (result.TryGetProperty(key, out var value)) info += "  " + value;
-                }
-                job.Update(item.GetProperty("status").GetString() ?? throw new JsonException(), info);
+                job.ApplyProgress(item);
+                job.Update(job.Status);
             }
         }
         catch (ApiException error) when (error.Status == 401)

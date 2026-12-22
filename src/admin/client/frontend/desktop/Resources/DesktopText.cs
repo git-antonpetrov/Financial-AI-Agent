@@ -32,6 +32,14 @@ internal sealed record DesktopText(bool English)
     public string MissingOtp => English ? "A 2FA code is required." : "Для входа нужен код 2FA.";
     public string WrongOtp => English ? "Invalid 2FA code." : "Неверный код 2FA.";
     public string ReusedOtp => English ? "Code already used. Wait 30 seconds." : "Код уже использован. Подожди 30 секунд.";
+    public string AdministratorLogin => English ? "Administrator sign-in" : "Вход администратора";
+    public string HidePassword => English ? "Hide password" : "Скрыть пароль";
+    public string CertificateHint => English ? "Check the expiration date or request a certificate." : "Проверь срок действия или создай запрос на выпуск.";
+    public string RequestHint => English ? "Send the request to the server operator and verify the SHA-256 fingerprint over trusted SSH." : "Передай запрос оператору сервера и сверь отпечаток SHA-256 через доверенный SSH.";
+    public string CopyFingerprint => English ? "Copy fingerprint" : "Скопировать отпечаток";
+    public string Reveal => English ? "Show password" : "Показать пароль";
+    public string ConnectButton => English ? "Connect" : "Подключиться";
+    public string OtpCode => English ? "2FA code" : "Код 2FA";
     public string Login => English ? "Sign in" : "Войти";
     public string Enrollment => English ? "Device certificate" : "Сертификат устройства";
     public string Station => English ? "Workstation" : "Рабочая станция";
@@ -46,7 +54,8 @@ internal sealed record DesktopText(bool English)
     public string User => English ? "Username" : "Логин";
     public string Password => English ? "Password" : "Пароль";
     public string Pair => English ? "Set up 2FA" : "Настроить 2FA";
-    public string PairHint => English ? "Scan the QR code or enter the key manually. Enter your password and code and sign in to confirm." : "Отсканируй QR или введи ключ вручную. Для подтверждения введи пароль и код и нажми «Войти».";
+    public string PairHint => English ? "Scan the QR code or enter the key manually. Enter the first code to confirm." : "Отсканируй QR-код или введи ключ вручную. Для подтверждения введи первый код из приложения.";
+    public string GetQr => English ? "Get QR code" : "Получить QR-код";
     public string Cancelled => English ? "Model installation cancelled." : "Установка модели отменена.";
     public string Cancel => English ? "Cancel" : "Отмена";
     public string Invalid => English ? "Check the password and 2FA code format." : "Проверь пароль и формат кода 2FA.";
@@ -64,6 +73,7 @@ internal sealed record DesktopText(bool English)
     public string InstallCert => English ? "Install PEM certificate" : "Установить сертификат PEM";
     public string Renew => English ? "Renew certificate" : "Продлить сертификат";
     public string Active => English ? "Active" : "Действует";
+    public string NoCertificate => English ? "No active certificate" : "Нет действующего сертификата";
     public string Unavailable => English ? "Unavailable" : "Недоступно";
     public string Pending => English ? "Awaiting issuance" : "Ожидает выдачи";
     public string Probe => English ? "Check connection" : "Проверить соединение";

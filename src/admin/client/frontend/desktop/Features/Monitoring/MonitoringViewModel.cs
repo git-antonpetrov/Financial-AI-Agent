@@ -14,6 +14,8 @@ internal sealed class MonitoringViewModel : PageViewModel
     private string? level;
 
     public MonitoringText Text { get; }
+    public FilterOption[] ServiceChoices => Services.Select(name => new FilterOption(name, name == (service ?? Text.AllServices))).ToArray();
+    public FilterOption[] LevelChoices => Levels.Select(name => new FilterOption(name, name == (level ?? Text.AllLevels))).ToArray();
     public string[] Levels { get; }
     public string[] Services { get; private set; }
     public string? SelectedService { get; set; }
@@ -23,14 +25,27 @@ internal sealed class MonitoringViewModel : PageViewModel
     public string Stamp { get; private set; } = "";
     public object? Report { get; private set; }
 
+    public string Heading => Text.Sections[Section];
+    public string Subtitle => Text.Hints[Section];
+
+    internal void InitializeSection(int index)
+    {
+        if (index < 0 || index >= Routes.Length || Busy) return;
+        section = index;
+        Changed(null);
+    }
+
     public int Section
     {
         get => section;
         set
         {
             if (value == section || value < 0 || value >= Routes.Length || Busy) return;
+            if (ShowFilters) ClearLogFilters();
             section = value;
             Changed();
+            Changed(nameof(Heading));
+            Changed(nameof(Subtitle));
             Changed(nameof(ShowFilters));
             SetReport(null, "");
             _ = ReadAsync(false);
@@ -47,11 +62,25 @@ internal sealed class MonitoringViewModel : PageViewModel
         timer.Tick += Tick;
     }
 
+    /// <summary>Сбрасывает выбор при выходе из журнала, сохраняя его при обновлении снимка.</summary>
+    private void ClearLogFilters()
+    {
+        service = level = null;
+        SelectedService = Text.AllServices;
+        SelectedLevel = Text.AllLevels;
+        Changed(nameof(SelectedService));
+        Changed(nameof(SelectedLevel));
+        Changed(nameof(ServiceChoices));
+        Changed(nameof(LevelChoices));
+    }
+
     public void ApplyFilters()
     {
         if (!ShowFilters || Busy) return;
         service = SelectedService == Text.AllServices ? null : SelectedService;
         level = SelectedLevel == Text.AllLevels ? null : SelectedLevel;
+        Changed(nameof(ServiceChoices));
+        Changed(nameof(LevelChoices));
         _ = ReadAsync(false);
     }
 
@@ -85,7 +114,7 @@ internal sealed class MonitoringViewModel : PageViewModel
                 1 => new ResourceChartsViewModel(Text, Read<ResourcesReport>(json)),
                 2 => new ServicesViewModel(Text, Read<ServicesReport>(json)),
                 3 => Logs(Read<LogsReport>(json)),
-                4 => new ChecksViewModel(Text, Read<ChecksReport>(json)),
+                4 => new ChecksViewModel(Text, Read<ChecksReport>(json), OpenEnrollment),
                 5 => new CertificatesViewModel(Text, Read<ChecksReport>(json), OpenEnrollment),
                 _ => new EnclaveViewModel(Text, Read<EnclaveReport>(json))
             };
@@ -115,6 +144,7 @@ internal sealed class MonitoringViewModel : PageViewModel
         {
             Services = choices;
             Changed(nameof(Services));
+            Changed(nameof(ServiceChoices));
             SelectedService = selected;
             Changed(nameof(SelectedService));
         }
@@ -145,3 +175,5 @@ internal sealed class MonitoringViewModel : PageViewModel
         SetReport(null, "");
     }
 }
+
+internal sealed record FilterOption(string Label, bool Selected);

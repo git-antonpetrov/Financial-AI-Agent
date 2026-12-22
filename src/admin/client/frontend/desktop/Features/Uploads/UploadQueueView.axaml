@@ -3,24 +3,39 @@
              xmlns:local="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.UploadQueueView" x:ClassModifier="internal"
              x:DataType="local:UploadFormViewModel">
-  <Grid RowDefinitions="Auto,*">
-    <WrapPanel>
-      <TextBlock Text="{Binding Text.Queue}" Margin="0,6,12,0"/>
-      <Button Content="{Binding Text.Cancel}" Click="Cancel"/>
-      <Button Content="{Binding Text.Retry}" Click="Retry" IsEnabled="{Binding Selected.CanRetry, FallbackValue=False}"/>
-      <Button Content="{Binding Text.Details}" Click="Open"/>
-      <Button Content="{Binding Text.New}" Click="Again" IsEnabled="{Binding Selected.CanStartNew, FallbackValue=False}"/>
-    </WrapPanel>
-    <TextBlock Grid.Row="1" Text="{Binding Text.Empty}" IsVisible="{Binding Empty}" Margin="12"/>
-    <ListBox IsVisible="{Binding !Empty}" Grid.Row="1" ItemsSource="{Binding Jobs}" SelectedItem="{Binding Selected}" AutomationProperties.Name="{Binding Text.Queue}">
+  <StackPanel Spacing="12">
+    <TextBlock FontSize="18" Text="{Binding QueueTitle}"/>
+    <Border Classes="card" MinHeight="152" IsVisible="{Binding Empty}">
+      <TextBlock Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center" Text="{Binding Text.NoFiles}"/>
+    </Border>
+    <ListBox MaxHeight="520" Background="Transparent" BorderThickness="0" SelectedItem="{Binding Selected}" ItemsSource="{Binding Jobs}" AutomationProperties.Name="{Binding Text.Queue}">
+      <ListBox.Styles>
+        <Style Selector="ListBoxItem">
+          <Setter Property="Padding" Value="0"/>
+          <Setter Property="Margin" Value="0,0,0,12"/>
+          <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        </Style>
+      </ListBox.Styles>
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="local:UploadJob">
-          <StackPanel>
-            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-            <TextBlock Text="{Binding Description}" TextWrapping="Wrap"/>
-          </StackPanel>
+          <Border Classes="card" Padding="20,16">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Id}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <TextBlock Grid.Column="1" Text="{Binding StatusLabel}"/>
+              </Grid>
+              <TextBlock Classes="muted" Text="{Binding Description}"/>
+              <TextBlock Classes="muted" Text="{Binding StagesLabel}"/>
+              <WrapPanel>
+                <Button Content="{Binding Text.Cancel}" Click="Cancel" IsVisible="{Binding CanCancel}"/>
+                <Button Content="{Binding Text.Retry}" Click="Retry" IsVisible="{Binding CanRetry}"/>
+                <Button Content="{Binding Text.Details}" Click="Open" IsVisible="{Binding CanOpen}"/>
+                <Button Content="{Binding Text.New}" Click="Again" IsVisible="{Binding CanStartNew}"/>
+              </WrapPanel>
+            </StackPanel>
+          </Border>
         </DataTemplate>
       </ListBox.ItemTemplate>
     </ListBox>
-  </Grid>
+  </StackPanel>
 </UserControl>

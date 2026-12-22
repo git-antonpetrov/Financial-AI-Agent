@@ -2,41 +2,60 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:FinancialAdmin.Desktop" x:ClassModifier="internal"
              x:Class="FinancialAdmin.Desktop.OverviewView" x:DataType="ui:OverviewViewModel">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.connected"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+    </UserControl.Styles>
     <ScrollViewer>
-        <StackPanel Spacing="14">
+        <StackPanel Spacing="12" Margin="0,0,16,16">
+            <TextBlock Text="{Binding Heading}" FontSize="32"/>
+            <TextBlock Text="{Binding Hint}" Classes="muted" FontSize="16" TextWrapping="Wrap" Margin="0,0,0,14"/>
             <DockPanel>
-                <TextBlock Classes="heading" Text="{Binding Text.Overview}"/>
-                <TextBlock HorizontalAlignment="Right" Text="{Binding Account}"/>
+                <TextBlock DockPanel.Dock="Right" Classes="muted" Classes.connected="{Binding Connected}" Text="{Binding Status}"
+                           VerticalAlignment="Center" ToolTip.Tip="{Binding Tooltip}"/>
+                <WrapPanel>
+                    <Button Margin="0,0,9,2" Content="{Binding UploadLabel}" Tag="Uploads" Click="Go"/>
+                    <Button Margin="0,0,9,2" Content="{Binding RequestLabel}" Tag="Requests" Click="Go"/>
+                    <Button Content="{Binding Text.Reload}" Click="Refresh" IsEnabled="{Binding !Busy}"/>
+                </WrapPanel>
             </DockPanel>
-            <WrapPanel>
-                <Button Content="{Binding Text.Uploads}" Tag="Uploads" Click="Go" Classes="accent"/>
-                <Button Content="{Binding Text.Requests}" Tag="Requests" Click="Go"/>
-                <Button Content="{Binding Text.Monitoring}" Tag="Monitoring" Click="Go"/>
-                <Button Content="{Binding Text.Probe}" Click="Probe" IsEnabled="{Binding !Busy}"/>
-            </WrapPanel>
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="{Binding ResourcesLabel}" Click="OpenResources"/>
+                <TextBlock Classes="muted" VerticalAlignment="Center" Text="{Binding Monitor.Stamp}" TextWrapping="Wrap"/>
+            </DockPanel>
+            <TextBlock Text="{Binding Monitor.Message}" TextWrapping="Wrap" IsVisible="{Binding Monitor.Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+            <ui:RuntimeOverviewView DataContext="{Binding Monitor.Report}" IsVisible="{Binding, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+            <TextBlock FontSize="20" Text="{Binding Text.Requests}"/>
+            <Border Classes="card">
+                <ItemsControl ItemsSource="{Binding Pending}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="ui:ActivityRow">
+                            <Grid ColumnDefinitions="2*,*" Margin="0,6">
+                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Detail}" Classes="muted" FontSize="13" HorizontalAlignment="Right"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Border>
+            <TextBlock FontSize="20" Text="{Binding ActivityLabel}"/>
+            <Border Classes="card">
+                <ItemsControl ItemsSource="{Binding Recent}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="ui:ActivityRow">
+                            <Grid ColumnDefinitions="2*,*" Margin="0,6">
+                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Detail}" Classes="muted" FontSize="13" HorizontalAlignment="Right"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Border>
             <Border Classes="card">
                 <StackPanel Spacing="8">
+                    <TextBlock Text="{Binding Account}"/>
                     <ui:ConnectionStatusView/>
                     <TextBlock Text="{Binding Queue}"/>
-                </StackPanel>
-            </Border>
-            <Border Classes="card">
-                <StackPanel Spacing="8">
-                    <TextBlock Text="{Binding Monitor.Stamp}"/>
-                    <TextBlock Text="{Binding Monitor.Message}" TextWrapping="Wrap"/>
-                    <ui:RuntimeOverviewView DataContext="{Binding Monitor.Report}"/>
-                </StackPanel>
-            </Border>
-            <Border Classes="card">
-                <StackPanel Spacing="8">
-                    <TextBlock Classes="heading" Text="{Binding Text.Requests}"/>
-                    <TextBlock Text="{Binding Pending}" TextWrapping="Wrap"/>
-                </StackPanel>
-            </Border>
-            <Border Classes="card">
-                <StackPanel Spacing="8">
-                    <TextBlock Classes="heading" Text="{Binding Text.Audit}"/>
-                    <TextBlock Text="{Binding Recent}" TextWrapping="Wrap"/>
+                    <Button Content="{Binding Text.Probe}" Click="Probe" IsEnabled="{Binding !Busy}"/>
                 </StackPanel>
             </Border>
         </StackPanel>

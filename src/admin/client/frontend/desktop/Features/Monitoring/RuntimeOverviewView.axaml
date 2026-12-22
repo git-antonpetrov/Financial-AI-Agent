@@ -3,5 +3,86 @@
              xmlns:ui="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.RuntimeOverviewView" x:ClassModifier="internal"
              x:DataType="ui:RuntimeOverviewViewModel">
-    <ui:DiagnosticRowsView/>
+    <UserControl.Styles>
+        <Style Selector="TextBlock.meter:not(.muted)"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+        <Style Selector="TextBlock.meter.high"><Setter Property="Foreground" Value="{DynamicResource FailureBrush}"/></Style>
+        <Style Selector="Border.badge">
+            <Setter Property="Background" Value="{DynamicResource ButtonSurface}"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="9,5"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+        </Style>
+        <Style Selector="Border.good"><Setter Property="Background" Value="#263D9E47"/></Style>
+        <Style Selector="Border.good TextBlock"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+        <Style Selector="Border.warn TextBlock"><Setter Property="Foreground" Value="{DynamicResource FailureBrush}"/></Style>
+    </UserControl.Styles>
+    <StackPanel Spacing="12">
+        <WrapPanel>
+            <Border Classes="badge" Classes.good="{Binding Healthy}"><TextBlock FontSize="12" Text="{Binding Runtime}"/></Border>
+            <Border Classes="badge" Classes.good="{Binding Isolated}"><TextBlock FontSize="12" Text="{Binding Isolation}"/></Border>
+            <Border Classes="badge"><TextBlock Classes="muted" FontSize="12" Text="{Binding Manifest}"/></Border>
+        </WrapPanel>
+        <TextBlock Classes="muted" Text="{Binding Dates}" TextWrapping="Wrap"/>
+        <ItemsControl ItemsSource="{Binding Metrics}" Margin="-5,6,-5,6">
+            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ui:DiagnosticRow">
+                    <Border Classes="tile" Padding="16,12" Margin="5">
+                        <StackPanel Spacing="13">
+                            <TextBlock Text="{Binding Title}" Classes="muted" FontSize="14" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding Value}" FontSize="23"/>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock Text="{Binding GraphHeading}" Classes="h2" IsVisible="{Binding HasGraphs}"/>
+        <Border Classes="card" Padding="24,18" IsVisible="{Binding HasGraphs}">
+            <ItemsControl ItemsSource="{Binding Graphs}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="ui:DiagnosticRow">
+                        <Grid ColumnDefinitions="*,2*" Margin="0,5">
+                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
+                                <Border Classes="badge"><TextBlock Text="{Binding Value}" Classes="muted" FontSize="12"/></Border>
+                                <Border Classes="badge" Classes.warn="{Binding Warning}"><TextBlock Text="{Binding Details}" Classes="muted" FontSize="12"/></Border>
+                                <Border Classes="badge"><TextBlock Text="{Binding Aside}" Classes="muted" FontSize="12"/></Border>
+                            </WrapPanel>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
+        <Border Classes="card" Padding="24,18" IsVisible="{Binding HasSummary}">
+            <ItemsControl ItemsSource="{Binding Summary}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="ui:DiagnosticRow">
+                        <Grid ColumnDefinitions="*,2*" Margin="0,5">
+                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
+                                <TextBlock Text="{Binding Details}" Classes="muted" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <Border Classes="badge" Classes.warn="{Binding Warning}">
+                                    <TextBlock Text="{Binding Value}" Classes="muted" FontSize="12"/>
+                                </Border>
+                            </WrapPanel>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
+        <ItemsControl ItemsSource="{Binding Gauges}" IsVisible="{Binding HasSummary}">
+            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ui:UsageMeter">
+                    <StackPanel Spacing="10" Margin="8">
+                        <DockPanel>
+                            <TextBlock Text="{Binding Label}" Classes="meter" Classes.high="{Binding High}" Classes.muted="{Binding Missing}" DockPanel.Dock="Right" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                        </DockPanel>
+                        <ui:ResourcePlot Height="15" AutomationProperties.Name="{Binding Title}"/>
+                    </StackPanel>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+    </StackPanel>
 </UserControl>

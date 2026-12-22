@@ -4,11 +4,44 @@ namespace FinancialAdmin.Desktop;
 internal sealed class MonitoringText(bool english)
 {
     public string[] Sections { get; } = english
-        ? ["Runtime and subgraphs", "Resources", "Services", "Logs", "API probes", "Certificates", "Enclave"]
-        : ["Ядро и подграфы", "Ресурсы", "Службы", "Журналы", "Проверки API", "Сертификаты", "Анклав"];
+        ? ["Runtime and subgraphs", "Resources", "Containers", "Container logs", "Checks", "Certificates", "Enclave"]
+        : ["Ядро и подграфы", "Ресурсы", "Контейнеры", "Логи контейнеров", "Проверки", "Сертификаты", "Анклав"];
+    public string SystemMemory => english ? "Memory" : "Оперативная память";
+    public string SinceStart => english ? "Processed since start" : "Обработано с запуска";
+    public string Api(bool active) => active ? english ? "API enabled" : "API включён"
+        : english ? "API disabled" : "API выключен";
+    public string CheckIssues => english ? "Check issues" : "Замечания проверок";
+    public string ManifestMismatch => english ? "Manifest mismatch" : "Манифест изменён";
+    public string Unconfirmed => english ? "Enclave · unconfirmed" : "Анклав · нет подтверждения";
+    public string UnknownManifest => english ? "Manifest · unavailable" : "Манифест · нет данных";
+    public string Duration(long? seconds) => seconds is long s
+        ? english ? $"{s / 86400} d {s / 3600 % 24} h {s / 60 % 60} min" : $"{s / 86400} д {s / 3600 % 24} ч {s / 60 % 60} мин"
+        : "—";
+    public string Mode => english ? "Process mode" : "Режим процесса";
+    public string ContainerSettings => english ? "Container settings reported by Docker" : "Параметры контейнера по данным Docker";
+    public string NoCheck => english ? "No health check" : "Без healthcheck";
+    public string Completed => english ? "Completed successfully" : "Успешно завершено";
+    public string Fault => english ? "Failed to complete" : "Ошибка завершения";
+    public string Reload => english ? "Refresh" : "Обновить";
+    public string Runtime => english ? "Runtime" : "Ядро";
+    public string Subgraphs => english ? "Subgraphs" : "Подграфы";
+    public string Cpu => english ? "Processor" : "Процессор";
+    public string Traffic => english ? "Network traffic" : "Сетевой трафик";
+    public string Counters => english ? "Interface counters" : "Счётчики интерфейсов";
+    public string NoSamples => english ? "No samples" : "Нет замеров";
+    public string ProbeTitle => english ? "Checks from the admin API" : "Проверки из административного API";
+    public string[] Hints => [
+        english ? "Runtime and recent activity." : "Состояние ядра и последние события.",
+        english ? "Host load and traffic over recent samples." : "Загрузка хоста и трафик по последним замерам.",
+        english ? "Project container states reported by Docker." : "Состояние контейнеров проекта по данным Docker.",
+        LogsHint,
+        english ? "Admin server connections and certificate lifetimes." : "Соединения административного сервера и сроки действия сертификатов.",
+        CertificatesHint,
+        english ? "Runtime mode and container restrictions." : "Режим запуска и ограничения контейнера ядра."
+    ];
     public string Enrollment => english ? "Workstation certificate" : "Сертификат станции";
     public string Section => english ? "Report" : "Отчёт";
-    public string AllServices => english ? "All services" : "Все службы";
+    public string AllServices => english ? "All containers" : "Все контейнеры";
     public string AllLevels => english ? "All levels" : "Все уровни";
     public string Apply => english ? "Apply" : "Применить";
     public string NoRecords => english ? "No records" : "Нет записей";
@@ -75,8 +108,8 @@ internal sealed class MonitoringText(bool english)
     public string Unit(string? unit) => unit switch
     {
         "percent" => "%",
-        "bytes" => english ? "B" : "Б",
-        "bytes_per_second" => english ? "B/s" : "Б/с",
+        "bytes" => "B",
+        "bytes_per_second" => english ? "B/s" : "B/с",
         "cores" => "vCPU",
         "seconds" => english ? "s" : "с",
         "milliseconds" => english ? "ms" : "мс",

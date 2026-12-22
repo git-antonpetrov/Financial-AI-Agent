@@ -3,26 +3,57 @@
              xmlns:ui="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.DiagnosticRowsView" x:ClassModifier="internal"
              x:DataType="ui:ReportRows">
-    <StackPanel Spacing="10">
-        <TextBlock Text="{Binding Hint}" TextWrapping="Wrap" FontSize="15"/>
+    <UserControl.Styles>
+        <Style Selector="Border.badge">
+            <Setter Property="Background" Value="{DynamicResource ButtonSurface}"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Padding" Value="9,5"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+        </Style>
+        <Style Selector="Border.good"><Setter Property="Background" Value="#263D9E47"/></Style>
+        <Style Selector="Border.good TextBlock, Border.good SelectableTextBlock"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+        <Style Selector="Border.warn TextBlock, Border.warn SelectableTextBlock"><Setter Property="Foreground" Value="{DynamicResource FailureBrush}"/></Style>
+    </UserControl.Styles>
+    <StackPanel>
+        <TextBlock Text="{Binding Hint}" Classes="muted" FontSize="13" Margin="0,0,0,12"
+                   IsVisible="{Binding Hint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
         <TextBlock Text="{Binding Empty}" IsVisible="{Binding IsEmpty}"/>
-        <ItemsControl ItemsSource="{Binding Rows}">
+        <ItemsControl ItemsSource="{Binding Containers}">
             <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="ui:DiagnosticRow">
-                    <Border Padding="14,10" Margin="0,0,0,6" CornerRadius="6" BorderThickness="1"
-                            BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}">
-                        <StackPanel Spacing="4">
-                            <WrapPanel>
-                                <TextBlock Text="⚠  " IsVisible="{Binding Warning}" FontWeight="Bold"/>
-                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,16,0"/>
-                                <TextBlock Text="{Binding Value}" TextWrapping="Wrap"/>
-                            </WrapPanel>
-                            <SelectableTextBlock Text="{Binding Details}" TextWrapping="Wrap"
-                                                 IsVisible="{Binding Details, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                    <Border Classes="card" Margin="0,0,0,12">
+                        <StackPanel Spacing="10">
+                            <Grid ColumnDefinitions="*,*">
+                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="16" TextWrapping="Wrap"/>
+                                <Border Grid.Column="1" Classes="badge" Classes.good="{Binding Good}" Classes.warn="{Binding Warning}">
+                                    <TextBlock Classes="muted" Text="{Binding Value}" FontSize="12"/>
+                                </Border>
+                            </Grid>
+                            <TextBlock Classes="muted" FontSize="13" Text="{Binding Details}"/>
+                            <SelectableTextBlock FontSize="13" Text="{Binding Networks}" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
+        <Border Classes="card" Padding="24,18" IsVisible="{Binding HasDetails}">
+            <ItemsControl ItemsSource="{Binding Details}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="ui:DiagnosticRow">
+                        <StackPanel Spacing="4" Margin="0,6">
+                            <Grid ColumnDefinitions="*,Auto,Auto">
+                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Margin="6,0" Text="{Binding Aside}" Classes="muted" FontSize="13" VerticalAlignment="Center"/>
+                                <Border Grid.Column="2" MaxWidth="240" Classes="badge" Classes.good="{Binding Good}" Classes.warn="{Binding Warning}">
+                                    <SelectableTextBlock Text="{Binding Value}" TextWrapping="Wrap" FontSize="12"/>
+                                </Border>
+                            </Grid>
+                            <SelectableTextBlock Text="{Binding Details}" Foreground="{DynamicResource Muted}" FontSize="13" TextWrapping="Wrap"
+                                                 IsVisible="{Binding Details, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
     </StackPanel>
 </UserControl>

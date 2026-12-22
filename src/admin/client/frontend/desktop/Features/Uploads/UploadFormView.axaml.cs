@@ -16,7 +16,17 @@ internal sealed partial class UploadFormView : UserControl
         var model = Model;
         var files = await TopLevel.GetTopLevel(this)!.StorageProvider.OpenFilePickerAsync(
             new() { AllowMultiple = true, Title = model.Text.Choose });
-        if (files.Count > 0) model.Select(files.Select(file => file.TryGetLocalPath()).OfType<string>().ToArray());
+        if (files.Count == 0 || model.Token.IsCancellationRequested) return;
+        var paths = files.Select(file => file.TryGetLocalPath()).OfType<string>().ToArray();
+        if (paths.Length != files.Count) { model.Message = model.Text.Invalid; return; }
+        model.Select(paths);
+        await model.SendAsync();
+    }
+
+    private void Toggle(object? sender, RoutedEventArgs e)
+    {
+        Model.ToggleReason();
+        if (Model.Expanded) ReasonField.Focus();
     }
 
     private async void Send(object? sender, RoutedEventArgs e) => await Model.SendAsync();

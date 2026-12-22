@@ -3,11 +3,109 @@ namespace FinancialAdmin.Desktop;
 /// <summary>Содержит подписи и сообщения для работы с документами.</summary>
 internal sealed class DocumentText(bool english)
 {
+    public string AuditTitle => english ? "Audit log" : "Журнал аудита";
+    public string AuditHint => english ? "Recent actions and verification of the audit chain." : "Последние действия и проверка целостности журнала.";
+    public string Events => english ? "Events" : "Событий";
+    public string RequestList => english ? "Pending among the 50 latest requests." : "На рассмотрении среди последних 50 заявок.";
+    public string NoPending => english ? "No pending requests in this selection" : "В этой выборке нет ожидающих заявок";
+    public string Processed => english ? "Processed requests" : "Обработанные заявки";
+    public string Accept => english ? "Accept" : "Принять";
+    public string RequestsTitle => english ? "RAG requests" : "Заявки RAG";
+    public string RequestsHint => english ? "Review the requests and attach documents before approval." : "Проверь обоснования и прикрепи документы перед одобрением.";
+    public string Refresh => english ? "Refresh" : "Обновить";
+    public string CatalogTitle => english ? "Knowledge base" : "База знаний";
+    public string CatalogHint => english ? "Documents and the history of indexing and deletion requests." : "Документы в базе и история поступления заявок на индексацию и удаление.";
+    public string EventsHint => english ? "These events confirm queue acceptance. Check the catalog for final status." : "События подтверждают приём в очередь. Итоговый статус смотри в каталоге.";
+    public string UploadTitle => english ? "Upload to RAG" : "Загрузка в RAG";
+    public string UploadHint => english ? "Add files to the knowledge base." : "Добавь документы в базу знаний.";
+    public string GroupHint => english ? "The group only labels the local queue. The upload reason is saved with the revision on the server." : "Группа действует только в локальной очереди и не влияет на выбор коллекции RAG. Основание сохраняется на сервере вместе с редакцией.";
+    public string Multiple => english ? "You can select several documents at once." : "Можно выбрать несколько документов одновременно.";
+    public string AddReason => english ? "Add upload reason" : "Добавить основание для загрузки";
+    public string RemoveReason => english ? "Remove reason" : "Убрать основание";
+    public string NoFiles => english ? "No files in progress" : "Нет файлов в обработке";
+    public string SessionFiles => english ? "Files in this session" : "Файлы этого сеанса";
+    public string Group(string name) => name switch
+    {
+        "main" => english ? "Main" : "Основная",
+        "bank" => english ? "Bank" : "Банк",
+        "invest" => english ? "Investments" : "Инвестиции",
+        "digital" => english ? "Digital ruble" : "Цифровой рубль",
+        _ => name
+    };
+
+    private string T(string ru, string en) => english ? en : ru;
+
+    public string DocumentStatus(string value) => value switch
+    {
+        "" => "",
+        "published" => T("Опубликовано", "Published"),
+        "unpublished" => T("Не опубликовано", "Unpublished"),
+        "applicable" => T("Применяется", "Applicable"),
+        "not_applicable" => T("Не применяется", "Not applicable"),
+        "informational" => T("Справочный материал", "For reference"),
+        "unknown" => T("Не определено", "Unknown"),
+        "registered" => T("Зарегистрировано", "Registered"),
+        "queued" => T("В очереди", "Queued"),
+        "verification" => T("Проверка файла", "Checking file"),
+        "failed" => T("Ошибка", "Failed"),
+        "checking" => T("Проверка", "Checking"),
+        "processing" => T("Обработка", "Processing"),
+        "completed" => T("Готово", "Completed"),
+        "error" => T("Ошибка", "Error"),
+        "repealed" => T("Отменён", "Repealed"),
+        "old_version" => T("Архив", "Archived"),
+        _ => value
+    };
+
+    public string StageName(string code) => code switch
+    {
+        "validation" => T("Проверка файла", "Checking file"),
+        "pdf_validation" => T("Проверка PDF", "Checking PDF"),
+        "extraction" => T("Извлечение", "Extraction"),
+        "structure" => T("Структура", "Structure"),
+        "ocr" => "OCR",
+        "tables" => T("Таблицы", "Tables"),
+        "correction" => T("Коррекция", "Correction"),
+        "quality" => T("Проверка качества", "Quality check"),
+        "revision" => T("Редакция", "Revision"),
+        "indexing" => T("Индексация", "Indexing"),
+        "publication" => T("Публикация", "Publication"),
+        "Передача результата" => T(code, "Sending the result…"),
+        "Передача оригинала на сервер" => T(code, "Sending the original to the server…"),
+        _ => DocumentStatus(code)
+    };
+
+    public string TranslateProgress(string message) => message switch
+    {
+        "Приём файла" => T(message, "Receiving file"),
+        "Ожидание обработки" => T(message, "Waiting for processing"),
+        "Ожидание передачи" => T(message, "Waiting for transfer"),
+        "Ожидание квитанции" => T(message, "Awaiting receipt"),
+        "Передача на сервер" => T(message, "Sending to server"),
+        "Принято сервером" => T(message, "Accepted by server"),
+        "Обработка на сервере" => T(message, "Server processing"),
+        "Передача завершена" => T(message, "Transfer completed"),
+        "Обработка завершена" => T(message, "Processing completed"),
+        "Обработчик занят" => T(message, "Processor busy"),
+        "Отменено" => T(message, "Cancelled"),
+        "Ошибка обработки" => T(message, "Processing failed"),
+        "Не удалось передать документ. Повторно выбери тот же файл." => T(message, "Transfer failed. Select the same file again."),
+        "В очереди..." => T(message, "In queue…"),
+        "Отправка файла..." => T(message, "Sending file…"),
+        "Оригинал отправлен на сервер" => T(message, "Original sent to the server"),
+        "Документ передан на сервер для завершения обработки" => T(message, "Document sent to the server to finish processing"),
+        "Результат локальной обработки отправлен" => T(message, "Local processing result sent"),
+        "Соединение прервано" => T(message, "Connection lost"),
+        "Ошибка загрузки" => T(message, "Upload failed"),
+        _ => StageName(message)
+    };
+
     public string Original => english ? "Select the original document" : "Укажи исходный документ";
     public string Choose => english ? "Choose files" : "Выбрать файлы";
     public string Agent => english ? "Collection" : "Коллекция";
     public string Reason => english ? "Upload reason" : "Основание загрузки";
     public string Comment => english ? "Operator comment" : "Комментарий оператора";
+    public string ConfirmApproval => english ? "Confirm and upload to RAG" : "Подтвердить и загрузить в RAG";
     public string Upload => english ? "Upload" : "Отправить";
     public string Cancel => english ? "Cancel job" : "Отменить задание";
     public string Retry => english ? "Retry" : "Повторить";
@@ -31,7 +129,7 @@ internal sealed class DocumentText(bool english)
     public string Author => english ? "Uploaded by" : "Загрузил";
     public string From => english ? "From (UTC)" : "С даты (UTC)";
     public string To => english ? "Until (UTC)" : "До даты (UTC)";
-    public string Find => english ? "Search" : "Поиск";
+    public string Find => english ? "Search" : "Найти";
     public string Catalog => english ? "Catalog" : "Каталог";
     public string History => english ? "RAG history" : "История RAG";
     public string Versions => english ? "Revisions" : "Редакции";
@@ -67,10 +165,10 @@ internal sealed class DocumentText(bool english)
     public string Legal => english ? "Legal effect" : "Юридическое действие";
     public string Processing => english ? "Processing" : "Обработка";
     public string Checking => english ? "Checking" : "Проверка";
-    public string Completed => english ? "Completed" : "Завершено";
+    public string Completed => english ? "Ready" : "Готово";
     public string Error => english ? "Error" : "Ошибка";
-    public string Repealed => english ? "Repealed" : "Отменено";
-    public string Old => english ? "Old version" : "Прежняя версия";
+    public string Repealed => english ? "Repealed" : "Отменён";
+    public string Old => english ? "Archive" : "Архив";
     public string Approved => english ? "Approved" : "Одобрено";
     public string Rejected => english ? "Rejected" : "Отклонено";
     public string Pending => english ? "Pending" : "На рассмотрении";

@@ -30,6 +30,18 @@ internal sealed partial class EnrollmentView : UserControl
         });
     }
 
+    private async void CopyFingerprint(object? sender, RoutedEventArgs e)
+    {
+        var model = Model;
+        if (model.Fingerprint is not { Length: > 0 } fingerprint || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
+        try { await clipboard.SetTextAsync(fingerprint); }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
+            or System.Runtime.InteropServices.COMException or NotSupportedException)
+        {
+            model.Message = model.Text.Failed;
+        }
+    }
+
     private async void Install(object? sender, RoutedEventArgs e)
     {
         var model = Model;

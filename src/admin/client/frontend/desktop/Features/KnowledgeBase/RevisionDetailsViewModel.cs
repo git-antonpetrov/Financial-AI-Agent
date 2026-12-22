@@ -22,7 +22,7 @@ internal sealed partial class CatalogViewModel
     {
         string Value(string key) => item.TryGetProperty(key, out var value)
             && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
-            ? value.GetString()! : Text.Empty;
+            ? Text.StageName(value.GetString()!) : Text.Empty;
         return $"{Text.Processing} · {Value("stage")}   {Text.Publication} · {Value("publication")}   {Text.Legal} · {Value("legal_status")}";
     }
 
@@ -67,13 +67,15 @@ internal sealed partial class CatalogViewModel
             return string.IsNullOrWhiteSpace(preferred) ? Field(key + (English ? "_ru" : "_en")) : preferred;
         }
         var source = Field("source_type") switch { "manual" => Text.Manual, "agent_request" => Text.ByAgent, _ => Text.Unknown };
-        string[] parts = [source, Field("uploaded_at"), Field("uploaded_by"), Field("agent_name"), Field("request_id"),
-            Field("request_status"), Field("request_version"), Local("document_name"),
+        string meta = string.Join("   ·   ", new[] { source, Field("uploaded_at"), Field("uploaded_by"),
+            Text.Group(Field("agent_name")), Field("request_id"), Field("request_status"), Field("request_version") }
+            .Where(s => s.Length > 0));
+        string[] parts = [meta, Local("document_name"),
             Field("justification_ru") is { Length: > 0 } ru ? "RU · " + ru : "",
             Field("justification_en") is { Length: > 0 } en ? "EN · " + en : "", Field("manual_reason"),
-            Field("manual_language"), Field("operator_comment"), Field("approved_by"), Field("approved_at"),
+            Field("manual_language"), Field("operator_comment") is { Length: > 0 } comment ? $"{Text.Comment} · {comment}" : "", Field("approved_by"), Field("approved_at"),
             Field("origin_id"), Field("upload_id")];
-        return string.Join(" · ", parts.Where(part => part.Length > 0));
+        return string.Join("\n", parts.Where(part => part.Length > 0));
     }
 
     internal Task CloseDetailsAsync()

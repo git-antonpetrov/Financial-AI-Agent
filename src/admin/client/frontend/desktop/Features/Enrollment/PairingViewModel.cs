@@ -10,7 +10,6 @@ internal sealed class PairingViewModel(bool english) : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     public string Hint => DesktopText.For(english).PairHint;
-    public string Cancel => DesktopText.For(english).Cancel;
     public string? Key { get; private set; }
     public Geometry? Qr { get; private set; }
     public bool Visible => !string.IsNullOrEmpty(Key);
