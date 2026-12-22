@@ -57,6 +57,7 @@ def main() -> None:
     with Path(destination).open("wb") as output, Path(destination + ".progress").open("x", encoding="ascii") as log:
         extract_file(
             Path(source), output, model_dir=WEIGHTS / "ocr", correction_dir=WEIGHTS / "correction", timeout=1800,
+            local_pdf_review=True,
             progress=lambda stage: print(stage, file=log, flush=True),
         )
 

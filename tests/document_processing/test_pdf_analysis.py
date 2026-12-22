@@ -18,6 +18,11 @@ def _recognize(png: bytes, number: int, region: BoundingBox) -> list[Block]:
     return [item, item]
 
 
+def _uncertain(png: bytes, number: int, region: BoundingBox) -> list[Block]:
+    """Имитирует полное покрытие области с сомнительным чтением."""
+    return [_recognize(png, number, region)[0].model_copy(update={"quality_flags": ("ocr_uncertain",)})]
+
+
 def _empty(*args):
     return []
 
@@ -33,7 +38,7 @@ def _fixture(path: Path) -> None:
         pdf.save(path)
 
 
-@pytest.mark.parametrize("engine", [_empty, _recognize])
+@pytest.mark.parametrize("engine", [_empty, _recognize, _uncertain])
 def test_retry(tmp_path: Path, engine) -> None:
     """Различает успешный и пустой ответ обработчика, сохраняя пустую страницу."""
     path = tmp_path / "hidden.pdf"
@@ -50,6 +55,50 @@ def test_retry(tmp_path: Path, engine) -> None:
     assert bool(doc.pages[1].problem_areas) == (engine is _empty)
     assert [b.raw_text for b in blocks] == (["Native"] if engine is _empty else ["Native", "OCR"])
     assert result.stages[-1].status == ("pending" if engine is _empty else "completed")
+    if engine is _uncertain:
+        assert "ocr_uncertain" in doc.warnings and "ocr_required" not in doc.warnings
+        assert doc.pages[1].coverage == 1 and doc.pages[1].retries[0].warning == "ocr_uncertain"
+        assert "ocr_uncertain" in blocks[-1].quality_flags
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_local_review_preserves_partial_page(tmp_path: Path, monkeypatch, recover: bool) -> None:
+    """Проверяет повторное чтение штрихов и сохранение координат оставшейся области."""
+    from src.admin.document_processing.ocr.pipeline import LocalOCR
+
+    path = tmp_path / "scan.pdf"
+    with pymupdf.open() as source:
+        page = source.new_page(width=200, height=100)
+        page.insert_text((20, 50), "First line    Other words")
+        raster = page.get_pixmap().tobytes("png")
+    with pymupdf.open() as scan:
+        page = scan.new_page(width=200, height=100)
+        page.insert_image(page.rect, stream=raster)
+        scan.save(path)
+    engine = LocalOCR(tmp_path, local_pdf_review=True)
+    calls = []
+
+    def recognize(png, number, region, *, table):
+        """Имитирует пропуск правой части строки при полном проходе."""
+        calls.append(region)
+        if len(calls) == 1:
+            left = region.model_copy(update={"right": 65})
+            return _recognize(png, number, left)
+        return _recognize(png, number, region) if recover else []
+
+    monkeypatch.setattr(engine, "recognize", recognize)
+    pages, blocks, notes = visual_formats.extract(path, "pdf", engine)
+    items = list(blocks)
+    assert len(calls) >= 2 and calls[1].left > calls[0].left
+    assert items[0].raw_text == "OCR"
+    assert "ocr_required" not in notes and "pdf_incomplete" not in notes
+    if recover:
+        assert pages[0].coverage == 1 and "ocr_uncertain" not in notes
+        assert len(items) == len(calls)
+    else:
+        assert 0 < pages[0].coverage < 1 and "ocr_uncertain" in notes
+        assert "ocr_gap" in items[1].quality_flags
+        assert items[1].bounding_box.model_dump() == pytest.approx(calls[1].model_dump())
 
 
 def test_truncated(tmp_path: Path) -> None:

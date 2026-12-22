@@ -116,7 +116,7 @@ CREATE TABLE IF NOT EXISTS document_registry.uploads (
     original_offset bigint NOT NULL DEFAULT 0 CHECK (original_offset >= 0),
     artifact_offset bigint NOT NULL DEFAULT 0 CHECK (artifact_offset >= 0),
     status text NOT NULL DEFAULT 'uploading'
-        CHECK (status IN ('uploading','queued','running','completed','failed')),
+        CHECK (status IN ('uploading','queued','running','needs_review','completed','failed','cancelled')),
     queued_at timestamptz,
     lease_until timestamptz,
     lease_token uuid,
@@ -250,6 +250,10 @@ ALTER TABLE document_registry.uploads
     ADD COLUMN IF NOT EXISTS retry_at timestamptz,
     ADD COLUMN IF NOT EXISTS uploaded_by text,
     ADD COLUMN IF NOT EXISTS request_snapshots bytea;
+ALTER TABLE document_registry.uploads
+    DROP CONSTRAINT IF EXISTS uploads_status_check,
+    ADD CONSTRAINT uploads_status_check
+        CHECK (status IN ('uploading','queued','running','needs_review','completed','failed','cancelled'));
 CREATE UNIQUE INDEX IF NOT EXISTS reserved_document_slot ON document_registry.uploads(slot)
     WHERE slot IS NOT NULL AND status='running';
 
@@ -313,7 +317,7 @@ GRANT SELECT, INSERT ON document_registry.document_origins TO admin_app;
 GRANT SELECT, INSERT, UPDATE (encrypted_data) ON document_registry.upload_chunks TO admin_app;
 GRANT SELECT ON document_registry.worker_settings TO vector_app, document_app;
 GRANT SELECT, UPDATE (file_limit) ON document_registry.worker_settings TO admin_app;
-GRANT UPDATE (progress,index_result,attempts,retry_at) ON document_registry.uploads TO admin_app;
+GRANT UPDATE (progress,index_result,attempts,retry_at,slot) ON document_registry.uploads TO admin_app;
 GRANT UPDATE (progress) ON document_registry.uploads TO document_app;
 GRANT SELECT ON document_registry.search_epoch TO admin_app;
 GRANT SELECT ON document_registry.acts, document_registry.legal_records, document_registry.legal_effects,

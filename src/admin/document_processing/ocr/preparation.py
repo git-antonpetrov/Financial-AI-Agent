@@ -129,7 +129,7 @@ def _geometry(mask: Image, size: tuple[int, int], scale: float, filters: list[st
     correction = np.diag([ratio, ratio, 1.0])
     correction[:2, 2] = -origin * ratio
     width, height = map(int, np.ceil(extent * ratio))
-    dy = np.linspace(-1, 1, width + 1, dtype=np.float32) ** 2 * bend * ratio
+    dy = np.linspace(-1, 1, width + 1, dtype=np.float32) ** 2 * np.float32(bend * ratio)
     dy -= dy.max()
     return correction @ matrix, (width, height), dy
 
@@ -186,9 +186,9 @@ def prepare(image: Image) -> Prepared:
     if dy.any():
         x = np.arange(size[0], dtype=np.float32)
         y = np.arange(size[1], dtype=np.float32)[:, None] + dy[None, :-1]
-        work = cv2.remap(
-            work, np.broadcast_to(x / matrix[0, 0], y.shape), y / matrix[1, 1], cv2.INTER_CUBIC, borderValue=255
-        )
+        x /= matrix[0, 0]
+        y /= matrix[1, 1]
+        work = cv2.remap(work, np.broadcast_to(x, y.shape), y, cv2.INTER_CUBIC, borderValue=255)
     elif not np.array_equal(matrix, np.eye(3)):
         work = cv2.warpPerspective(work, matrix, size, flags=cv2.INTER_CUBIC, borderValue=255)
     return Prepared(cv2.cvtColor(work, cv2.COLOR_GRAY2BGR), tuple(filters), np.linalg.inv(matrix), dy, (w, h))

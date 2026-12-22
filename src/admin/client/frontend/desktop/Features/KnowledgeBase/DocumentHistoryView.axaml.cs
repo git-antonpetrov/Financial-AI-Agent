@@ -14,4 +14,10 @@ internal sealed partial class DocumentHistoryView : UserControl
         if (sender is Button { DataContext: DocumentEntry { Revision: Guid id } } && DataContext is CatalogViewModel model)
             await model.ShowRevisionAsync(id);
     }
+
+    private async void CancelRevision(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: DocumentEntry { Revision: Guid id } } && DataContext is CatalogViewModel model)
+            await model.CancelRevisionAsync(id);
+    }
 }

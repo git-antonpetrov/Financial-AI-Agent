@@ -13,7 +13,8 @@
             <ItemsControl ItemsSource="{Binding Rows}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="ui:DiagnosticRow">
-                        <Expander HorizontalAlignment="Stretch" Margin="0,0,0,4" Background="{DynamicResource PanelSurface}" BorderThickness="0"
+                        <Expander HorizontalAlignment="Stretch" Margin="0,0,0,6" Background="{DynamicResource ButtonSurface}"
+                                  BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="6" Padding="12,8"
                                   IsExpanded="{Binding Expanded, Mode=TwoWay}">
                             <Expander.Header>
                                 <WrapPanel>

@@ -22,6 +22,7 @@ internal sealed partial class ProcessingSettingsView : UserControl
     private ProcessingSettingsViewModel Model => (ProcessingSettingsViewModel)DataContext!;
     private void ToggleMode(object? sender, RoutedEventArgs e) => Model.ToggleMode();
     private void Defer(object? sender, RoutedEventArgs e) => Model.Defer();
+    private void CancelSettings(object? sender, RoutedEventArgs e) => Model.Dismiss();
     private async void SaveClicked(object? sender, RoutedEventArgs e) => await Model.SubmitAsync("save");
     private async void SaveServer(object? sender, RoutedEventArgs e) => await Model.SaveServerAsync();
 }

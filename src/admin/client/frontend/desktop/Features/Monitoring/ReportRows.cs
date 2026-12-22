@@ -4,9 +4,10 @@ namespace FinancialAdmin.Desktop;
 
 /// <summary>Отделяет название, состояние и подробности для переноса длинных строк.</summary>
 internal sealed record DiagnosticRow(string Title, string Value, string Details = "", bool Warning = false,
-    bool Good = false, string Aside = "", string Networks = "")
+    bool Good = false, string Aside = "", string Networks = "", bool SingleLine = false, bool Framed = false)
 {
     public bool Expanded { get; set; }
+    public bool Standard => !SingleLine && !Framed;
 }
 
 /// <summary>Общие форматы времени, состояния контейнера и безопасной части события.</summary>

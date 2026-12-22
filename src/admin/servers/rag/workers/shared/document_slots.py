@@ -162,6 +162,15 @@ def finish(db: connection, job: Job, outcome: str, result: str | None = None) ->
                    lease_token=NULL,retry_at=NULL WHERE upload_id=%s AND lease_token=%s AND status='running'""",
                 (job.upload, job.token),
             )
+        elif outcome == "needs_review":
+            cur.execute(
+                """UPDATE document_registry.uploads
+                   SET status='needs_review', result_id=COALESCE(%s, result_id),
+                       pending_result=NULL, index_result=NULL, slot=NULL,
+                       lease_until=NULL, lease_token=NULL, retry_at=NULL, progress=NULL
+                   WHERE upload_id=%s AND lease_token=%s AND status='running'""",
+                (result, job.upload, job.token),
+            )
         elif outcome == "wait":
             cur.execute(
                 """UPDATE document_registry.uploads SET attempts=attempts-1,status='queued',slot=NULL,

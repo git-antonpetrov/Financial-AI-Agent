@@ -25,10 +25,12 @@
                         </StackPanel>
                     </Grid>
                 </StackPanel>
-                <Grid ColumnDefinitions="*,Auto">
-                    <Button Classes="accent" Content="{Binding Text.Renew}" IsVisible="{Binding CanRenew}" Click="Renew"/>
-                    <Button Classes="accent" Content="{Binding Text.Request}" IsVisible="{Binding CanRequest}" Click="Request"/>
-                    <Button Classes="accent" Content="{Binding Text.InstallCert}" IsVisible="{Binding HasPending}" Click="Install"/>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="RenewButton" Classes="accent" Content="{Binding Text.Renew}" IsVisible="{Binding CanRenew}" Click="Renew"/>
+                        <Button x:Name="RequestButton" Classes="accent" Content="{Binding Text.Request}" IsVisible="{Binding CanRequest}" Click="Request"/>
+                        <Button x:Name="InstallButton" Classes="accent" Content="{Binding Text.InstallCert}" IsVisible="{Binding HasPending}" Click="Install"/>
+                    </StackPanel>
                     <Button Grid.Column="1" x:Name="CancelButton" Content="{Binding Text.Cancel}" Click="Cancel" IsCancel="True"/>
                 </Grid>
             </StackPanel>

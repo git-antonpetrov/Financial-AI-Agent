@@ -168,6 +168,38 @@ def test_direct_cleans_staging(direct):
     assert not (installed / "old_dir").exists()
 
 
+def test_direct_publishes_initial_progress_before_download(direct, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Публикует начальный прогресс с именем файла и размером .part до начала скачивания."""
+    manager, _, _ = direct
+    staging = manager.root / "huggingface" / MODEL / "weights"
+    partial = staging / "ocr/sample.part"
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    partial.write_bytes(b"co")
+
+    events: list[tuple[str, object]] = []
+    manager.progress = lambda name, done, total: events.append(("progress", (name, done, total)))
+
+    def transfer(url: str, path: Path, offset: int, limit: int, progress) -> bool:
+        events.append(("download", (url.rsplit("/", 1)[1], offset)))
+        payload = url.rsplit("/", 1)[1].encode()
+        path.write_bytes(payload)
+        if progress:
+            progress(len(payload), len(payload))
+        return False
+
+    monkeypatch.setattr(packages.hub_download, "_transfer", transfer)
+    installed = manager.install(MODEL)
+    assert installed == manager.verify(MODEL)
+    assert events == [
+        ("progress", ("correction/qwen.gguf", 0, 0)),
+        ("download", (MODEL, 0)),
+        ("progress", ("correction/qwen.gguf", len(MODEL), len(MODEL))),
+        ("progress", ("ocr/sample", 2, 0)),
+        ("download", ("common", 2)),
+        ("progress", ("ocr/sample", len("common"), len("common"))),
+    ]
+
+
 def test_verify_tree_rejects_hardlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Отклоняет файл с дополнительной жёсткой ссылкой при проверке дерева пакета."""
     directory = tmp_path / "pkg"

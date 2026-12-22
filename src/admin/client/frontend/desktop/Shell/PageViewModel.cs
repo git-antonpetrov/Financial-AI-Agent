@@ -7,6 +7,7 @@ namespace FinancialAdmin.Desktop;
 internal abstract class PageViewModel(bool english, LocalApi api) : INotifyPropertyChanged, IDisposable
 {
     private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource? backgroundCts;
     private string message = "";
     public event PropertyChangedEventHandler? PropertyChanged;
     internal event Action? Expired;
@@ -44,10 +45,21 @@ internal abstract class PageViewModel(bool english, LocalApi api) : INotifyPrope
     public virtual Task RefreshAsync() => Task.CompletedTask;
     public virtual void UpdateState(ApplicationState state) { }
 
-    /// <summary>Исключает повтор команды и не передаёт внутренние сообщения сервера в интерфейс.</summary>
+    /// <summary>Отменяет активное фоновое обновление, не блокируя пользовательское действие.</summary>
+    protected void CancelBackground()
+    {
+        var current = backgroundCts;
+        backgroundCts = null;
+        if (current == null) return;
+        try { current.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>Исключает повтор пользовательской команды, отменяет активный фоновый запрос и не передаёт внутренние сообщения сервера в интерфейс.</summary>
     protected async Task RunAsync(Func<Task> action)
     {
         if (Busy || Token.IsCancellationRequested) return;
+        CancelBackground();
         Busy = true;
         Changed(nameof(Busy));
         Message = "";
@@ -72,8 +84,46 @@ internal abstract class PageViewModel(bool english, LocalApi api) : INotifyPrope
         }
     }
 
+    /// <summary>Выполняет фоновое обновление с защитой от параллельного входа без перевода экрана в состояние Busy.</summary>
+    protected async Task RunBackgroundAsync(Func<CancellationToken, Task> action)
+    {
+        if (Busy || backgroundCts != null || Token.IsCancellationRequested) return;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        backgroundCts = cts;
+        try
+        {
+            await action(cts.Token);
+            if (!cts.Token.IsCancellationRequested && IsError && !string.IsNullOrEmpty(Message))
+                Message = "";
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        catch (ApiException error) when (error.Status == 401)
+        {
+            if (cts.IsCancellationRequested) return;
+            Message = DesktopText.For(English).SessionDenied;
+            NotifyExpired();
+        }
+        catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException
+            or ApiException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException
+            or UnauthorizedAccessException or ArgumentException or OverflowException or NotSupportedException)
+        {
+            if (cts.IsCancellationRequested) return;
+            Message = error is ApiException { Status: 403 }
+                ? DesktopText.For(English).PermissionDenied
+                : DesktopText.For(English).RetryOperation;
+        }
+        finally
+        {
+            if (ReferenceEquals(backgroundCts, cts)) backgroundCts = null;
+            cts.Dispose();
+        }
+    }
+
     public virtual void Dispose()
     {
+        CancelBackground();
         lifetime.Cancel();
         Expired = null;
     }

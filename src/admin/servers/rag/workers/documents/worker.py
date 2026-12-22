@@ -15,7 +15,7 @@ import urllib3
 
 from src.common.storage.redis_factory import redis_connection_kwargs
 
-from src.admin.servers.rag.workers.documents.processor import ResourcesUnavailable, process
+from src.admin.servers.rag.workers.documents.processor import NeedsReviewError, ResourcesUnavailable, process
 from src.admin.servers.rag.workers.shared.document_slots import candidate, claim, finish, supervise
 from src.admin.servers.rag.workers.shared.worker_store import connect, open_store
 
@@ -80,6 +80,10 @@ def run_once(queue: Redis, client: Minio, root: Path) -> bool:
         except (ResourcesUnavailable, MemoryError):
             finish(db, job, "wait")
             return False
+        except NeedsReviewError as review:
+            if not review.finalized:
+                finish(db, job, "needs_review", review.result_id)
+            return True
         except Exception as exc:
             _LOG.warning("Сбой обработки документа (%s)", type(exc).__name__)
             finish(db, job, "retry")

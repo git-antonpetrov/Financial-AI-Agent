@@ -30,6 +30,19 @@ def test_registry_ipc(monkeypatch):
     assert api_client.get(path).json()["limits"]["server"]["value"] == 3
     revision = uuid4()
     item = f"/api/local/documents/registry/{revision}"
+    fragment = {"block_id": "b1", "span_start": 0, "span_end": 3, "text": "акт"}
+    body = {"review_result_id": str(uuid4()), "items": [fragment]}
+    confirm = item + "/confirm-review"
+    remote.document_request.reset_mock()
+    for invalid in ({"items": [fragment]}, {**body, "items": []},
+                    {**body, "items": [{**fragment, "text": "я" * 4097}]}):
+        assert api_client.post(confirm, json=invalid).status_code == 422
+    remote.document_request.assert_not_called()
+    remote.document_request.return_value.json.return_value = {"status": "queued"}
+    assert api_client.post(confirm, json=body).json() == {"status": "queued"}
+    remote.document_request.assert_called_once_with(
+        remote, "POST", f"/api/documents/registry/{revision}/confirm-review", json=body
+    )
     remote.document_request.return_value.iter_content.return_value = iter([b"doc", b"ument"])
     assert api_client.get(item + "/original").content == b"document"
     remote.document_request.return_value.close.assert_called_once()

@@ -4,12 +4,24 @@
         RequestedThemeVariant="Dark" Title="Finance AI Admin" Width="1205" Height="752" MinWidth="700" MinHeight="490">
     <Grid>
     <DockPanel x:Name="LayoutRoot">
-        <Border x:Name="Rail" DockPanel.Dock="Left" Padding="12,23,12,14" Width="226"
+        <Border x:Name="Rail" DockPanel.Dock="Left" Padding="12,23,12,14" Width="226" ClipToBounds="True"
                 BorderBrush="{DynamicResource Outline}" BorderThickness="0,0,1,0">
+            <Border.Transitions>
+                <Transitions>
+                    <DoubleTransition Property="Width" Duration="0:0:0.19" Easing="CubicEaseOut"/>
+                </Transitions>
+            </Border.Transitions>
             <Grid RowDefinitions="Auto,*,Auto">
                 <DockPanel Margin="0,0,0,22">
                     <Button x:Name="Menu" DockPanel.Dock="Right" Click="ToggleSide" Classes="flat" Width="37">
-                        <Path x:Name="Chevron" Data="M7 0L2 5L7 10" Stroke="{DynamicResource Muted}" StrokeThickness="1.4"/>
+                        <Path x:Name="Chevron" Data="M7 0L2 5L7 10" Stroke="{DynamicResource Muted}" StrokeThickness="1.4"
+                              RenderTransformOrigin="50%,50%" RenderTransform="rotate(0deg)">
+                            <Path.Transitions>
+                                <Transitions>
+                                    <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.19" Easing="CubicEaseOut"/>
+                                </Transitions>
+                            </Path.Transitions>
+                        </Path>
                     </Button>
                     <Button x:Name="Brand" Classes="flat" Padding="4" HorizontalAlignment="Left" Click="GoHome"
                             AutomationProperties.Name="Finance AI">
@@ -22,12 +34,14 @@
                 <Button Grid.Row="2" x:Name="Health" HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Stretch" Padding="12" Margin="0,8,0,0">
                     <Button.Flyout>
-                        <Flyout>
-                            <StackPanel Spacing="10" MaxWidth="330">
-                                <TextBlock x:Name="HealthSummary" TextWrapping="Wrap"/>
-                                <Button x:Name="RuntimeReport" Click="OpenRuntime"/>
-                                <Button x:Name="CertificateReport" Click="OpenCertificates"/>
-                            </StackPanel>
+                        <Flyout Placement="TopEdgeAlignedLeft">
+                            <Border x:Name="HealthFlyoutBorder" Padding="4" MinWidth="260" MaxWidth="320">
+                                <StackPanel Spacing="10">
+                                    <TextBlock x:Name="HealthConnection" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="HealthDetails" FontSize="13" LineHeight="20" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="HealthSummary" Classes="muted" FontSize="12" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
                         </Flyout>
                     </Button.Flyout>
                     <StackPanel Spacing="12">

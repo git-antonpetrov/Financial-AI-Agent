@@ -17,7 +17,6 @@
       <Button Grid.Column="1" Content="{Binding Text.Refresh}" Click="Refresh" VerticalAlignment="Top"/>
     </Grid>
     <StackPanel Grid.Row="2" Margin="0,6,0,10">
-      <TextBlock FontSize="13" Classes="muted" Text="{Binding Text.RequestList}"/>
       <ScrollViewer MaxHeight="100" IsVisible="{Binding Outcome, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
         <SelectableTextBlock Text="{Binding Outcome}" TextWrapping="Wrap"/>
       </ScrollViewer>

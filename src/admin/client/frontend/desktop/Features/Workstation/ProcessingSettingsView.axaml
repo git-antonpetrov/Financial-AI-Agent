@@ -117,6 +117,8 @@
       <Grid x:Name="ActionsBar" ColumnDefinitions="*,*" IsEnabled="{Binding !Busy}" Margin="0,4,0,0">
         <Button x:Name="LaterButton" Grid.Column="0" HorizontalAlignment="Left" Content="{Binding Later}"
                 IsVisible="{Binding CanDefer}" Click="Defer"/>
+        <Button x:Name="CancelButton" Grid.Column="0" HorizontalAlignment="Left" Content="{Binding Text.Cancel}"
+                IsVisible="{Binding CanDismiss}" Click="CancelSettings"/>
         <Button x:Name="Save" Grid.Column="1" HorizontalAlignment="Right" Classes="accent"
                 Content="{Binding SaveChoice}" Click="SaveClicked"/>
       </Grid>

@@ -36,8 +36,8 @@ internal sealed class ModelInstallViewModel(
         : $"Загрузка и проверка {ModelTitle} перед продолжением работы.";
     public string CancelLabel => Text.Cancel;
     public string RetryLabel => English ? "Retry" : "Повторить";
-    public string BackLabel => English ? "Back to diagnostics" : "Вернуться к диагностике";
     public bool Installing => installing;
+    public bool Failed => Outcome == ModelInstallOutcome.Failed;
     internal bool Active => installing || cancelling || returning;
     public bool Indeterminate { get; private set; } = true;
     public double Progress { get; private set; }
@@ -47,7 +47,7 @@ internal sealed class ModelInstallViewModel(
     public bool HasFile => CurrentFile.Length > 0;
     public bool HasTransferDetails => TransferDetails.Length > 0;
     public bool CanCancel => installing && !cancelling;
-    public bool CanRetry => !installing && !finished;
+    public bool CanRetry => !installing && !finished && !cancelling && !returning;
     public bool CanReturn => !cancelling && !returning;
 
     /// <summary>Автоматически запускает установку модели при открытии экрана, если автозапуск разрешён.</summary>
@@ -65,16 +65,26 @@ internal sealed class ModelInstallViewModel(
         }
         else if (outcome == ModelInstallOutcome.Failed)
         {
-            StageText = Text.Failed;
-            Message = Text.Failed;
+            MarkFailed(Text.Failed, Text.Failed);
         }
         NotifyAll();
+    }
+
+    /// <summary>Фиксирует ошибку установки, останавливает бегущую анимацию и заполняет ленту целиком.</summary>
+    private void MarkFailed(string stageText, string message)
+    {
+        Outcome = ModelInstallOutcome.Failed;
+        Indeterminate = false;
+        Progress = 100;
+        StageText = stageText;
+        Message = message;
     }
 
     /// <summary>Запускает или повторяет загрузку и проверку выбранной локальной модели.</summary>
     internal Task StartInstallAsync()
     {
-        if (installing || finished || Token.IsCancellationRequested) return activeInstall ?? Task.CompletedTask;
+        if (installing || cancelling || returning || finished || Token.IsCancellationRequested)
+            return activeInstall ?? Task.CompletedTask;
         activeInstall = ExecuteInstallAsync();
         return activeInstall;
     }
@@ -118,9 +128,7 @@ internal sealed class ModelInstallViewModel(
             if (Token.IsCancellationRequested) return;
             if (!IsModelInstalled(result, request.ModelId))
             {
-                Outcome = ModelInstallOutcome.Failed;
-                StageText = Text.Failed;
-                Message = Text.Failed;
+                MarkFailed(Text.Failed, Text.Failed);
                 return;
             }
             finished = true;
@@ -137,30 +145,25 @@ internal sealed class ModelInstallViewModel(
             if (await cancellation.Task)
             {
                 Outcome = ModelInstallOutcome.Cancelled;
+                Indeterminate = false;
                 StageText = Text.Cancelled;
                 Inform(Text.Cancelled);
             }
             else
             {
-                Outcome = ModelInstallOutcome.Failed;
-                StageText = Text.Failed;
-                Message = Text.Failed;
+                MarkFailed(Text.Failed, Text.Failed);
             }
         }
         catch (ApiException error) when (error.Status == 401)
         {
-            Outcome = ModelInstallOutcome.Failed;
-            StageText = Text.SessionDenied;
-            Message = Text.SessionDenied;
+            MarkFailed(Text.SessionDenied, Text.SessionDenied);
             NotifyExpired();
         }
         catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException
             or ApiException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
             if (Token.IsCancellationRequested) return;
-            Outcome = ModelInstallOutcome.Failed;
-            StageText = Text.Failed;
-            Message = Text.Failed;
+            MarkFailed(Text.Failed, Text.Failed);
         }
         finally
         {
@@ -172,7 +175,7 @@ internal sealed class ModelInstallViewModel(
             SubmissionChanged?.Invoke();
         }
 
-        if (succeeded && !Token.IsCancellationRequested) completed();
+        if (succeeded && !returning && !Token.IsCancellationRequested) completed();
     }
 
     /// <summary>Запрашивает текущий прогресс скачивания файла или статус проверки пакета, игнорируя разовые сбои опроса.</summary>
@@ -261,12 +264,13 @@ internal sealed class ModelInstallViewModel(
         return confirmed;
     }
 
-    /// <summary>Останавливает активную загрузку перед возвратом на экран диагностики устройства.</summary>
-    internal async Task ReturnToDiagnosticsAsync()
+    /// <summary>Отменяет активную загрузку, откатывает станцию на сервер и закрывает экран установки.</summary>
+    internal async Task CancelAndExitAsync()
     {
         if (Token.IsCancellationRequested || cancelling || returning) return;
         returning = true;
         NotifyAll();
+        SubmissionChanged?.Invoke();
         try
         {
             if (installing)
@@ -274,15 +278,35 @@ internal sealed class ModelInstallViewModel(
                 var current = activeInstall;
                 bool cancelled = await CancelAsync();
                 if (current != null && (cancelled || current.IsCompleted)) await current;
-                if (installing || finished || Token.IsCancellationRequested) return;
+            }
+            if (!installing && !finished && !Token.IsCancellationRequested)
+            {
+                try
+                {
+                    await Api.PostAsync(Endpoint, new
+                    {
+                        action = "save",
+                        model = request.ModelId,
+                        location = "server",
+                        limit = request.Limit,
+                        transfer_limit = request.TransferLimit
+                    }, Token);
+                }
+                catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException
+                    or ApiException or JsonException or InvalidOperationException or KeyNotFoundException)
+                {
+                    // Ошибка сохранения не должна запирать пользователя на экране установки.
+                }
             }
         }
         finally
         {
             returning = false;
             NotifyAll();
+            SubmissionChanged?.Invoke();
         }
-        backToDiagnostics();
+        if (finished && !Token.IsCancellationRequested) completed();
+        else if (!installing && !finished && !Token.IsCancellationRequested) backToDiagnostics();
     }
 
     /// <summary>Строго подтверждает наличие установленного пакета в ответе локального сервиса.</summary>

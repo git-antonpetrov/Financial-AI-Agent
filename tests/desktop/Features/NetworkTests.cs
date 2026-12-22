@@ -44,6 +44,30 @@ public sealed class NetworkTests
         Assert.Same(observed, layout.Hit(midpoint, 1));
     }
 
+    /// <summary>Прокладывает прямую вертикальную стрелку без петель между вертикально соседними узлами одной сети.</summary>
+    [Fact]
+    public void VerticallyAdjacentNodesUseStraightArrow()
+    {
+        var report = JsonSerializer.Deserialize<JsonElement>("""
+            {
+              "available":true,"tcp_status":"ok",
+              "zones":[{"name":"runtime_pg_net","nodes":[
+                {"id":"rt","container":"agent-runtime","network":"runtime_pg_net","state":"running","health":"healthy"},
+                {"id":"pg","container":"postgres-db","network":"runtime_pg_net","state":"running","health":"healthy"}
+              ]}],
+              "routes":[
+                {"from_id":"rt","to_id":"pg","port":5432,"observed":1,"expected":true,"from_network":"runtime_pg_net","to_network":"runtime_pg_net"}
+              ]
+            }
+            """);
+        var layout = new NetworkLayout(report);
+        var link = Assert.Single(layout.Links);
+        Assert.Equal(2, link.Points.Length);
+        Assert.Equal(link.Points[0].X, link.Points[1].X);
+        Assert.Equal(layout.Tiles["rt"].Bounds.Bottom, link.Points[0].Y);
+        Assert.Equal(layout.Tiles["pg"].Bounds.Top, link.Points[1].Y);
+    }
+
     /// <summary>Проверяет подсказку на связи интерфейсов и сохранение выбора при обновлении снимка.</summary>
     [Theory]
     [InlineData(false)]
@@ -225,6 +249,96 @@ public sealed class NetworkTests
                 shell.Close();
             }
         }));
+
+    /// <summary>Проверяет отсутствие Stamp, выравнивание панели управления картой и фоновое обновление без Busy.</summary>
+    [Fact]
+    public Task NetworkToolbarRemovesStampAlignsControlsAndRunsBackgroundRefresh() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new TopologyShellHandler();
+        using var api = new LocalApi(12456, "network-secret", () => true, handler);
+        var map = new NetworkView();
+        using var model = new NetworkMapViewModel(false, api, map.UpdateReport);
+        map.DataContext = model;
+        var window = new Window { Width = 960, Height = 640, Content = map };
+        try
+        {
+            window.Show();
+            bool busyChanged = false;
+            model.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(PageViewModel.Busy)) busyChanged = true;
+            };
+            await model.LoadAsync(false, background: true);
+            Assert.False(model.Busy);
+            Assert.False(busyChanged);
+
+            window.UpdateLayout();
+            Assert.Null(map.FindControl<TextBlock>("Stamp"));
+
+            var actualSize = map.FindControl<Button>("ActualSize")!;
+            var fitMap = map.FindControl<Button>("FitMap")!;
+            var observedOnly = map.FindControl<CheckBox>("ObservedOnly")!;
+            var refreshMap = map.FindControl<Button>("RefreshMap")!;
+
+            double CenterY(Control control) => control.TranslatePoint(new Point(0, control.Bounds.Height / 2), window)!.Value.Y;
+            double LeftX(Control control) => control.TranslatePoint(new Point(0, 0), window)!.Value.X;
+
+            double expectedY = CenterY(actualSize);
+            Assert.True(Math.Abs(expectedY - CenterY(fitMap)) <= 3.0);
+            Assert.True(Math.Abs(expectedY - CenterY(observedOnly)) <= 3.0);
+            Assert.True(Math.Abs(expectedY - CenterY(refreshMap)) <= 3.0);
+            Assert.True(LeftX(actualSize) < LeftX(fitMap));
+            Assert.True(LeftX(fitMap) < LeftX(observedOnly));
+            Assert.True(LeftX(observedOnly) < LeftX(refreshMap));
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>Проверяет, что ручное обновление карты сети отменяет зависший фоновый тик и применяет свежий снимок.</summary>
+    [Fact]
+    public Task NetworkManualRefreshCancelsPendingBackgroundRefresh() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool cancelled = false;
+        int updates = 0;
+        using var handler = new BlockingTopologyHandler(entered, () => cancelled = true);
+        using var api = new LocalApi(12456, "network-secret", () => true, handler);
+        using var model = new NetworkMapViewModel(false, api, _ => updates++);
+
+        Task bg = model.LoadAsync(false, background: true);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(model.Busy);
+
+        await model.RefreshAsync();
+        await bg.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(cancelled);
+        Assert.Equal(1, updates);
+    });
+
+    /// <summary>Имитирует задержку фонового запроса топологии и быстрый ответ на ручное обновление.</summary>
+    private sealed class BlockingTopologyHandler(TaskCompletionSource entered, Action onCancelled) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            if (string.IsNullOrEmpty(request.RequestUri!.Query))
+            {
+                entered.TrySetResult();
+                try { await Task.Delay(Timeout.Infinite, token); }
+                catch (OperationCanceledException)
+                {
+                    onCancelled();
+                    throw;
+                }
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(SampleTopologyJson, Encoding.UTF8, "application/json")
+            };
+        }
+    }
 
     /// <summary>Имитирует локальный API для открытия страницы карты сети в Shell.</summary>
     private sealed class TopologyShellHandler : HttpMessageHandler

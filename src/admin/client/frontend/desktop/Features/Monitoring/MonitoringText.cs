@@ -3,6 +3,7 @@ namespace FinancialAdmin.Desktop;
 /// <summary>Тексты отчётов и фильтров в выбранной локали приложения.</summary>
 internal sealed class MonitoringText(bool english)
 {
+    public bool English => english;
     public string[] Sections { get; } = english
         ? ["Runtime and subgraphs", "Resources", "Containers", "Container logs", "Checks", "Certificates", "Enclave"]
         : ["Ядро и подграфы", "Ресурсы", "Контейнеры", "Логи контейнеров", "Проверки", "Сертификаты", "Анклав"];
@@ -43,9 +44,16 @@ internal sealed class MonitoringText(bool english)
     public string Section => english ? "Report" : "Отчёт";
     public string AllServices => english ? "All containers" : "Все контейнеры";
     public string AllLevels => english ? "All levels" : "Все уровни";
+    public string LevelInfo => english ? "Info" : "Информация";
+    public string LevelWarning => english ? "Warning" : "Предупреждение";
+    public string LevelError => english ? "Error" : "Ошибка";
     public string Apply => english ? "Apply" : "Применить";
     public string NoRecords => english ? "No records" : "Нет записей";
     public string Missing => english ? "Unavailable" : "Нет данных";
+    public string AllNormal => english ? "All normal" : "Всё в порядке";
+    public string HighLoad => english ? "High load" : "Высокая нагрузка";
+    public string AllChecksPassed => english ? "All checks passed" : "Всё в порядке";
+    public string IssuesDetected => english ? "Issues detected" : "Есть проблемы";
     public string Stale => english ? "Stale data" : "Данные устарели";
     public string Snapshot => english ? "Host snapshot" : "Снимок хоста";
     public string LogsHint => english
@@ -82,7 +90,7 @@ internal sealed class MonitoringText(bool english)
     public string Memory => english ? "Memory" : "Память";
     public string Disk => english ? "Disk" : "Диск";
     public string Receive => english ? "Received" : "Принято";
-    public string Send => english ? "Sent" : "Передано";
+    public string Send => english ? "Sent" : "Отправлено";
     public string Access => english ? "RAG · catalog access" : "RAG · доступ к каталогу";
 
     public string Flag(bool? value) => value switch
@@ -108,8 +116,8 @@ internal sealed class MonitoringText(bool english)
     public string Unit(string? unit) => unit switch
     {
         "percent" => "%",
-        "bytes" => "B",
-        "bytes_per_second" => english ? "B/s" : "B/с",
+        "bytes" => english ? "B" : "Б",
+        "bytes_per_second" => english ? "B/s" : "Б/с",
         "cores" => "vCPU",
         "seconds" => english ? "s" : "с",
         "milliseconds" => english ? "ms" : "мс",

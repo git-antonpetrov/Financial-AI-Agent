@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Media.Transformation;
 using Avalonia.Animation;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using System.ComponentModel;
@@ -149,7 +150,7 @@ internal sealed partial class Shell : Window
         ThemeButton.IsVisible = SignedIn;
         Home.IsVisible = Back.IsVisible = SignedIn || navigation.Current == Route.Enrollment;
         Main.Margin = new Thickness(narrow ? 14 : 32, 23, SignedIn ? 16 : 32, 19);
-        Chevron.RenderTransform = new RotateTransform(compact ? 180 : 0);
+        Chevron.RenderTransform = TransformOperations.Parse(compact ? "rotate(180deg)" : "rotate(0deg)");
         Menu.IsEnabled = !narrow;
         if (changed) BuildMenu();
     }
@@ -231,9 +232,6 @@ internal sealed partial class Shell : Window
     {
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(english ? "en-US" : "ru-RU");
         Language.Content = english ? "RU" : "EN";
-        var reports = new MonitoringText(english);
-        RuntimeReport.Content = reports.Sections[0];
-        CertificateReport.Content = reports.Sections[5];
         WelcomeSettings.Header = Text.Station;
         WelcomeTheme.Header = Text.Theme;
         WelcomeRefresh.Header = Text.Reload;
@@ -267,17 +265,6 @@ internal sealed partial class Shell : Window
         UpdateHealth();
     }
 
-    private void OpenRuntime(object? sender, RoutedEventArgs args) => OpenReport(0);
-
-    private void OpenCertificates(object? sender, RoutedEventArgs args) => OpenReport(5);
-
-    private void OpenReport(int index)
-    {
-        if (modelInstallRequired) return;
-        Health.Flyout?.Hide();
-        Open(Route.Monitoring, report: index);
-    }
-
     /// <summary>Открывает действие для актуального предупреждения о продлении.</summary>
     private async void ResolveRenewal(object? sender, RoutedEventArgs args)
     {
@@ -299,23 +286,28 @@ internal sealed partial class Shell : Window
         if (!SignedIn || state == null) return;
         Account.Text = state.Role is "admin" or "administrator" or null or ""
             ? english ? "Administrator" : "Администратор" : state.Role;
-        bool active = state.Renewal?.InProgress == true || state.Jobs?.Any(job => job.Status is not
-            ("done" or "completed" or "cancelled" or "error" or "skipped" or "unknown")) == true;
+        bool active = state.Renewal?.InProgress == true || state.Jobs?.Any(job => !LocalApi.IsUploadTerminal(job.Status)) == true;
         string? connection = state.Connection?.State;
-        LocalState.Bind(Border.BackgroundProperty, new DynamicResourceExtension(connection switch
+        string connectionBrush = connection switch
         {
             "connected" => "AccentBrush", "checking" or "unknown" or "stale" or null => "Muted", _ => "FailureBrush"
-        }));
+        };
+        LocalState.Bind(Border.BackgroundProperty, new DynamicResourceExtension(connectionBrush));
         RemoteState.Bind(Border.BackgroundProperty, new DynamicResourceExtension(state.MtlsVerified switch
         {
             true => "AccentBrush", false => "FailureBrush", _ => "Muted"
         }));
         WorkState.Bind(Border.BackgroundProperty, new DynamicResourceExtension(active ? "AccentBrush" : "Outline"));
-        string detail = string.Join(Environment.NewLine, Text.Legend, Text.State(connection),
+        string connectionLabel = Text.State(connection);
+        string details = string.Join(Environment.NewLine,
             $"{Text.Last} · {state.Connection?.LastSuccessAt?.ToLocalTime().ToString("g") ?? Text.Unknown}",
             $"{Text.Verify} · {state.MtlsVerified switch { true => Text.Active, false => Text.Unavailable, _ => Text.Unknown }}",
             active ? (english ? "Working" : "Выполняется задача") : Text.State("idle"));
-        HealthSummary.Text = detail;
+        HealthConnection.Text = "●  " + connectionLabel;
+        HealthConnection.Bind(TextBlock.ForegroundProperty, new DynamicResourceExtension(connectionBrush));
+        HealthDetails.Text = details;
+        HealthSummary.Text = Text.Legend;
+        string detail = string.Join(Environment.NewLine, Text.Legend, connectionLabel, details);
         ToolTip.SetTip(Health, detail);
         AutomationProperties.SetName(Health, detail);
     }
@@ -334,7 +326,8 @@ internal sealed partial class Shell : Window
 
     /// <summary>Переключает страницу и сохраняет форму входа только на время проверки сертификата.</summary>
     private void Open(Route route, Guid? revision = null, bool remember = true, bool resetSession = false, int report = 0,
-        JsonElement? station = null, ModelInstallRequest? requiredInstall = null, ModelInstallOutcome? preservedOutcome = null)
+        JsonElement? station = null, ModelInstallRequest? requiredInstall = null, ModelInstallOutcome? preservedOutcome = null,
+        CatalogMode? preservedCatalogMode = null)
     {
         if (Submitting && !resetSession) return;
         if (resetSession)
@@ -357,19 +350,18 @@ internal sealed partial class Shell : Window
         (Control, PageViewModel) entry = route switch
         {
             Route.Login => (Page.Content as SignInView ?? suspendedLogin ?? new SignInView { OpenEnrollment = () => Navigate(Route.Enrollment) }, new SignInViewModel(english, api, LoginAsync)),
-            Route.Overview => (new OverviewView(), new OverviewViewModel(english, api) { Navigate = Navigate, OpenReport = index => Open(Route.Monitoring, report: index) }),
+            Route.Overview => (new OverviewView(), new OverviewViewModel(english, api)),
             Route.Enrollment => (new EnrollmentView
                 { Cancelled = ReturnFromEnrollment }, new EnrollmentViewModel(english, api)
                 { Installed = CertificateInstalled, SubmissionChanged = UpdateNavigation }),
             Route.Station => (new ProcessingSettingsView(), new ProcessingSettingsViewModel(english, api,
-                CompleteStationSetup, StartModelInstall, CompleteStationSetup, deferBlocked: modelInstallRequired)),
+                CompleteStationSetup, StartModelInstall, CompleteStationSetup, deferBlocked: modelInstallRequired,
+                cancelled: ReturnFromStation)),
             Route.ModelInstall => CreateModelInstall(api, preservedOutcome),
-            Route.Uploads => (new UploadFormView(), new UploadFormViewModel(english, api)
-                { OpenRevision = Revision, OpenCatalog = () => Navigate(Route.Catalog), Sources = sources, SubmissionChanged = UpdateNavigation }),
+            Route.Uploads => CreateUploads(api, Revision),
             Route.Requests => (new RequestsView(), new RequestsViewModel(english, api)
                 { OpenRevision = Revision, OpenQueue = () => Navigate(Route.Uploads), Sources = sources, SubmissionChanged = UpdateNavigation }),
-            Route.Catalog => (new CatalogView(), new CatalogViewModel(english, api)
-                { OpenRevision = Revision, OpenRequests = () => Navigate(Route.Requests) }),
+            Route.Catalog => CreateCatalog(api, Revision, preservedCatalogMode),
             Route.Audit => (new AuditView(), new AuditViewModel(english, api)),
             Route.Monitoring => (new MonitoringView(), new MonitoringViewModel(english, api) { OpenEnrollment = () => Navigate(Route.Enrollment) }),
             Route.Network => CreateMap(api),
@@ -400,14 +392,40 @@ internal sealed partial class Shell : Window
         {
             ProcessingSettingsViewModel settings when station is { } data => settings.LoadInitialAsync(data),
             CatalogViewModel catalog when revision is { } id => catalog.ShowRevisionAsync(id),
+            CatalogViewModel catalog when preservedCatalogMode is { } mode => catalog.LoadAsync(mode),
             _ => model.RefreshAsync()
         };
+    }
+
+    /// <summary>Создаёт экран загрузки в RAG.</summary>
+    private (Control, PageViewModel) CreateUploads(LocalApi service, Action<Guid> openRevision)
+    {
+        var model = new UploadFormViewModel(english, service)
+        {
+            OpenRevision = openRevision,
+            OpenCatalog = () => Navigate(Route.Catalog),
+            Sources = sources,
+            SubmissionChanged = UpdateNavigation
+        };
+        return (new UploadFormView(), model);
+    }
+
+    /// <summary>Создаёт экран базы знаний с восстановлением активной вкладки после смены языка.</summary>
+    private (Control, PageViewModel) CreateCatalog(LocalApi service, Action<Guid> openRevision, CatalogMode? preservedCatalogMode)
+    {
+        var model = new CatalogViewModel(english, service)
+        {
+            OpenRevision = openRevision,
+            OpenRequests = () => Navigate(Route.Requests)
+        };
+        if (preservedCatalogMode is { } mode) model.InitializeMode(mode);
+        return (new CatalogView(), model);
     }
 
     /// <summary>Создаёт экран установки модели, сохраняя прежний исход при переключении языка.</summary>
     private (Control, PageViewModel) CreateModelInstall(LocalApi service, ModelInstallOutcome? preservedOutcome)
     {
-        var model = new ModelInstallViewModel(english, service, pendingModelInstall!, CompleteModelInstall, ReturnToDiagnostics)
+        var model = new ModelInstallViewModel(english, service, pendingModelInstall!, CompleteModelInstall, CancelModelInstall)
         {
             SubmissionChanged = UpdateNavigation,
             AutoStart = preservedOutcome == null
@@ -443,7 +461,6 @@ internal sealed partial class Shell : Window
     {
         modelInstallRequired = true;
         pendingModelInstall = request;
-        history.Clear();
         Open(Route.ModelInstall, remember: false);
     }
 
@@ -459,11 +476,21 @@ internal sealed partial class Shell : Window
     /// <summary>Завершает обязательную установку локальной модели и переводит пользователя дальше.</summary>
     private void CompleteModelInstall() => CompleteStationSetup();
 
-    /// <summary>Возвращает пользователя с экрана установки на диагностику без снятия блокировки перехода дальше.</summary>
-    private void ReturnToDiagnostics()
+    /// <summary>Снимает блокировку установки модели и возвращает пользователя на предыдущий экран или главный маршрут.</summary>
+    private void CancelModelInstall()
     {
-        history.Clear();
-        Open(Route.Station, remember: false);
+        modelInstallRequired = false;
+        pendingModelInstall = null;
+        if (history.TryPop(out var previous)) Open(previous.Route, remember: false, report: previous.Section);
+        else Open(SignedIn ? Route.Overview : Route.Login, remember: false);
+    }
+
+    /// <summary>Возвращает пользователя с экрана настроек станции на предыдущий экран или главный маршрут.</summary>
+    private void ReturnFromStation()
+    {
+        if (Submitting || modelInstallRequired) return;
+        if (history.TryPop(out var previous)) Open(previous.Route, remember: false, report: previous.Section);
+        else Open(SignedIn ? Route.Overview : Route.Login, remember: false);
     }
 
     /// <summary>Возвращает пользователя на экран, откуда он открыл проверку сертификата.</summary>
@@ -591,9 +618,14 @@ internal sealed partial class Shell : Window
         ModelInstallOutcome? preservedOutcome = navigation.Active is ModelInstallViewModel install && !install.Active
             ? install.Outcome
             : null;
+        CatalogMode? preservedCatalogMode = navigation.Active is CatalogViewModel currentCatalog
+            ? currentCatalog.Mode
+            : null;
         english = !english;
         UpdateLabels();
-        if (navigation.Current is { } route) Open(route, report: section, preservedOutcome: preservedOutcome);
+        if (navigation.Current is { } route)
+            Open(route, report: section, preservedOutcome: preservedOutcome,
+                preservedCatalogMode: preservedCatalogMode);
         if (!LanguagePreference.Save(english)) SetStatus(Text.Failed, isError: true, kind: "failed");
     }
 
@@ -633,7 +665,7 @@ internal sealed partial class Shell : Window
         if (reset)
         {
             Health.Flyout?.Hide();
-            HealthSummary.Text = Account.Text = "";
+            HealthConnection.Text = HealthDetails.Text = HealthSummary.Text = Account.Text = "";
             sources = [];
             history.Clear();
             var initial = requiredInstall != null
@@ -756,7 +788,7 @@ internal sealed partial class Shell : Window
         state = null;
         UpdateHealth();
         Health.Flyout?.Hide();
-        HealthSummary.Text = Account.Text = "";
+        HealthConnection.Text = HealthDetails.Text = HealthSummary.Text = Account.Text = "";
         ResizeNavigation();
         Side.Children.Clear();
         UpdateNavigation();

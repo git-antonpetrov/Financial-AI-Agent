@@ -34,9 +34,8 @@ internal sealed partial class MonitoringView : UserControl
 
     private void Filter(object? sender, Avalonia.Interactivity.RoutedEventArgs args)
     {
-        if (DataContext is not MonitoringViewModel model || sender is not Button { Content: string value } button) return;
-        if (button.Tag is "service") ServiceFilter.SelectedItem = value;
-        else LevelFilter.SelectedItem = value;
+        if (DataContext is not MonitoringViewModel model || sender is not Button { Content: string value }) return;
+        LevelFilter.SelectedItem = value;
         model.ApplyFilters();
     }
 }

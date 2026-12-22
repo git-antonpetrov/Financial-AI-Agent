@@ -12,46 +12,53 @@
           <WrapPanel>
             <Button Classes.accent="{Binding IsCatalog}" Content="{Binding Text.Catalog}" Click="Browse"/>
             <Button Classes.accent="{Binding IsRegistry}" Content="{Binding Text.Versions}" Click="Registry"/>
-            <Button Classes.accent="{Binding IsHistory}" Content="{Binding Text.History}" Click="Events"/>
           </WrapPanel>
           <Button Grid.Column="1" Content="{Binding Text.Refresh}" Click="Refresh" VerticalAlignment="Top"/>
         </Grid>
-        <StackPanel IsVisible="{Binding IsCatalog}" Spacing="12" Margin="0,8,0,0">
+        <StackPanel IsVisible="{Binding IsCatalog}" Spacing="12" Margin="0,8,0,6">
           <TextBlock Classes="muted" FontSize="13" Text="{Binding Text.Query}"/>
           <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
             <TextBox Text="{Binding Query}" KeyDown="QueryKeyDown" MaxLength="100" AutomationProperties.Name="{Binding Text.Query}"/>
             <Button Grid.Column="1" Content="{Binding Text.Find}" Click="Search"/>
             <Button Grid.Column="2" Content="{Binding Text.Reset}" Click="Reset"/>
           </Grid>
-          <ItemsControl ItemsSource="{Binding StatusFilters}">
-            <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="local:StatusFilter">
-                <Button Content="{Binding Label}" Classes.accent="{Binding Active}" Click="Filter" Margin="0,0,8,6"/>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <ItemsControl ItemsSource="{Binding StatusFilters}">
+              <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="local:StatusFilter">
+                  <Button Content="{Binding Label}" Classes.accent="{Binding Active}" Click="Filter" Margin="0,0,8,6"/>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+              <Button Content="{Binding Text.Back}" Click="Previous" IsEnabled="{Binding CanBack}"/>
+              <Button Content="{Binding Text.Next}" Click="Next" IsEnabled="{Binding CanNext}"/>
+            </StackPanel>
+          </Grid>
         </StackPanel>
-        <WrapPanel IsVisible="{Binding IsRegistry}">
-          <ComboBox Width="166" Margin="0,0,8,8" ItemsSource="{Binding SourceOptions}" SelectedIndex="{Binding Source}" AutomationProperties.Name="{Binding Text.Source}"/>
-          <ComboBox Width="166" Margin="0,0,8,8" ItemsSource="{Binding AgentOptions}" SelectedIndex="{Binding Agent}" AutomationProperties.Name="{Binding Text.Agent}"/>
-          <TextBox Width="166" Margin="0,0,8,8" Text="{Binding Request}" Watermark="{Binding Text.Request}" AutomationProperties.Name="{Binding Text.Request}"/>
-          <ComboBox Width="166" Margin="0,0,8,8" ItemsSource="{Binding JustifiedOptions}" SelectedIndex="{Binding Justified}" AutomationProperties.Name="{Binding Text.Justified}"/>
-          <TextBox Width="166" Margin="0,0,8,8" Text="{Binding Uploader}" Watermark="{Binding Text.Author}" AutomationProperties.Name="{Binding Text.Author}"/>
-          <TextBox Width="166" Margin="0,0,8,8" Text="{Binding From}" Watermark="{Binding Text.From}" AutomationProperties.Name="{Binding Text.From}"/>
-          <TextBox Width="166" Margin="0,0,8,8" Text="{Binding Until}" Watermark="{Binding Text.To}" AutomationProperties.Name="{Binding Text.To}"/>
-          <Button Content="{Binding Text.Find}" Click="Search"/>
-          <Button Content="{Binding Text.Reset}" Click="Reset"/>
-        </WrapPanel>
-        <TextBlock Classes="muted" IsVisible="{Binding IsHistory}" Text="{Binding Text.EventsHint}" TextWrapping="Wrap"/>
-        <Grid ColumnDefinitions="*,Auto" Margin="0,6,0,6">
-          <TextBlock Classes="muted" Text="{Binding Range}" VerticalAlignment="Center"/>
-          <WrapPanel Grid.Column="1">
-            <Button Content="{Binding Text.Back}" Click="Previous" IsEnabled="{Binding CanBack}"/>
-            <Button Content="{Binding Text.Next}" Click="Next" IsEnabled="{Binding CanNext}"/>
-            <Button Content="{Binding Text.Details}" Click="Details" IsVisible="{Binding IsRegistry}"/>
-          </WrapPanel>
-        </Grid>
+        <StackPanel IsVisible="{Binding IsRegistry}" Spacing="10" Margin="0,8,0,6">
+          <Grid x:Name="RegistryFiltersGrid" ColumnDefinitions="*,*,*,*,*,*,*" ColumnSpacing="8">
+            <ComboBox Grid.Column="0" HorizontalAlignment="Stretch" ItemsSource="{Binding SourceOptions}" SelectedIndex="{Binding Source}" AutomationProperties.Name="{Binding Text.Source}"/>
+            <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding AgentOptions}" SelectedIndex="{Binding Agent}" AutomationProperties.Name="{Binding Text.Agent}"/>
+            <TextBox Grid.Column="2" HorizontalAlignment="Stretch" Text="{Binding Request}" Watermark="{Binding Text.Request}" AutomationProperties.Name="{Binding Text.Request}"/>
+            <ComboBox Grid.Column="3" HorizontalAlignment="Stretch" ItemsSource="{Binding JustifiedOptions}" SelectedIndex="{Binding Justified}" AutomationProperties.Name="{Binding Text.Justified}"/>
+            <TextBox Grid.Column="4" HorizontalAlignment="Stretch" Text="{Binding Uploader}" Watermark="{Binding Text.Author}" AutomationProperties.Name="{Binding Text.Author}"/>
+            <TextBox Grid.Column="5" HorizontalAlignment="Stretch" Text="{Binding From}" Watermark="{Binding Text.From}" AutomationProperties.Name="{Binding Text.From}"/>
+            <TextBox Grid.Column="6" HorizontalAlignment="Stretch" Text="{Binding Until}" Watermark="{Binding Text.To}" AutomationProperties.Name="{Binding Text.To}"/>
+          </Grid>
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <Button Content="{Binding Text.Find}" Click="Search"/>
+              <Button Content="{Binding Text.Reset}" Click="Reset"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <Button Content="{Binding Text.Back}" Click="Previous" IsEnabled="{Binding CanBack}"/>
+              <Button Content="{Binding Text.Next}" Click="Next" IsEnabled="{Binding CanNext}"/>
+              <Button Content="{Binding Text.Details}" Click="Details"/>
+            </StackPanel>
+          </Grid>
+        </StackPanel>
         <local:DocumentHistoryView/>
       </StackPanel>
     </ScrollViewer>

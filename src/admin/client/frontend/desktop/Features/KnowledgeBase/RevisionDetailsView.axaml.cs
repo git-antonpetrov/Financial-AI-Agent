@@ -15,6 +15,7 @@ internal sealed partial class RevisionDetailsView : UserControl
     private async void Next(object? sender, RoutedEventArgs e) => await Model.OriginsAsync(1);
     private async void Reprocess(object? sender, RoutedEventArgs e) => await Model.QueueAsync(false);
     private async void Reindex(object? sender, RoutedEventArgs e) => await Model.QueueAsync(true);
+    private async void ConfirmReview(object? sender, RoutedEventArgs e) => await Model.ConfirmReviewAsync();
     private void Requests(object? sender, RoutedEventArgs e) => Model.OpenRequests?.Invoke();
 
     private async void Save(object? sender, RoutedEventArgs e)

@@ -41,11 +41,24 @@
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="ui:DiagnosticRow">
                         <StackPanel Spacing="4" Margin="0,6">
-                            <Grid ColumnDefinitions="*,Auto,Auto">
+                            <Grid ColumnDefinitions="*,Auto,Auto" IsVisible="{Binding Standard}">
                                 <TextBlock Text="{Binding Title}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                                 <TextBlock Grid.Column="1" Margin="6,0" Text="{Binding Aside}" Classes="muted" FontSize="13" VerticalAlignment="Center"/>
                                 <Border Grid.Column="2" MaxWidth="240" Classes="badge" Classes.good="{Binding Good}" Classes.warn="{Binding Warning}">
                                     <SelectableTextBlock Text="{Binding Value}" TextWrapping="Wrap" FontSize="12"/>
+                                </Border>
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16" IsVisible="{Binding SingleLine}">
+                                <TextBlock Text="{Binding Title}" VerticalAlignment="Center"/>
+                                <Border Grid.Column="1" Classes="badge" HorizontalAlignment="Right">
+                                    <SelectableTextBlock Text="{Binding Value}" TextWrapping="NoWrap" FontSize="12"/>
+                                </Border>
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16" IsVisible="{Binding Framed}">
+                                <TextBlock Text="{Binding Title}" VerticalAlignment="Top" Margin="0,10,0,0"/>
+                                <Border Grid.Column="1" HorizontalAlignment="Right" BorderBrush="{DynamicResource Outline}" BorderThickness="1"
+                                        CornerRadius="6" Padding="12,10" Background="{DynamicResource ButtonSurface}">
+                                    <SelectableTextBlock Text="{Binding Value}" TextWrapping="Wrap" TextAlignment="Right" FontSize="13"/>
                                 </Border>
                             </Grid>
                             <SelectableTextBlock Text="{Binding Details}" Foreground="{DynamicResource Muted}" FontSize="13" TextWrapping="Wrap"

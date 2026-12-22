@@ -17,7 +17,7 @@ from src.admin.document_processing import Document
 from src.admin.document_processing.contracts.upload import CHUNK_SIZE, Manifest, Receipt, Request
 
 from src.admin.servers.shared.documents.registry import DocumentConflict
-from src.admin.servers.shared.documents.store import DocumentStore
+from src.admin.servers.shared.documents.store import DocumentStore, ReviewRequiredError
 
 
 class UploadConflict(ValueError):
@@ -91,8 +91,13 @@ class _Parts:
         output.seek(0)
 
 
-def materialize(store: DocumentStore, revision_id: str, result_id: str) -> None:
-    """Проверяет PDF и сохраняет результат клиента только под занятым местом."""
+def materialize(store: DocumentStore, revision_id: str, result_id: str) -> bool:
+    """Проверяет PDF и сохраняет результат клиента только под занятым местом.
+
+    Возвращает:
+        True, если результат сохранён со статусом needs_review и ожидает подтверждения оператора,
+        иначе False.
+    """
     db = store.registry.db
     parts = _Parts(db, store.registry.cipher)
     with TemporaryFile() as artifact:
@@ -105,7 +110,7 @@ def materialize(store: DocumentStore, revision_id: str, result_id: str) -> None:
             )
             row = cur.fetchone()
             if not row:
-                return
+                return False
             identifier = str(row["upload_id"])
             manifest = parts._manifest(row)
             parts._assemble(identifier, "artifact", artifact, manifest.artifact_size, manifest.artifact_sha256)
@@ -115,16 +120,36 @@ def materialize(store: DocumentStore, revision_id: str, result_id: str) -> None:
             actual_format=manifest.actual_format,
             original_sha256=manifest.original_sha256,
         )
+        needs_review = False
         with store.original(revision_id) as original:
-            store.validate(document, original, artifact, manifest.quality_report)
+            try:
+                store.validate(document, original, artifact, manifest.quality_report)
+            except ReviewRequiredError:
+                needs_review = True
+                original.seek(0)
+                artifact.seek(0)
+                store.validate(document, original, artifact, manifest.quality_report, allow_review=True)
         artifact.seek(0)
-        store.save(revision_id, artifact, result_id=result_id)
+        if needs_review:
+            store.save(revision_id, artifact, result_id=result_id, allow_review=True)
+        else:
+            store.save(revision_id, artifact, result_id=result_id)
         with db, db.cursor() as cur:
-            cur.execute(
-                """UPDATE document_registry.uploads SET result_id=pending_result,pending_result=NULL
-                           WHERE upload_id=%s AND pending_result=%s AND status='running'""",
-                (identifier, result_id),
-            )
+            if needs_review:
+                cur.execute(
+                    """UPDATE document_registry.uploads
+                       SET result_id=pending_result, pending_result=NULL, index_result=NULL,
+                           status='needs_review', slot=NULL, lease_token=NULL, lease_until=NULL,
+                           retry_at=NULL, progress=NULL
+                       WHERE upload_id=%s AND pending_result=%s AND status='running'""",
+                    (identifier, result_id),
+                )
+            else:
+                cur.execute(
+                    """UPDATE document_registry.uploads SET result_id=pending_result,pending_result=NULL
+                               WHERE upload_id=%s AND pending_result=%s AND status='running'""",
+                    (identifier, result_id),
+                )
             if cur.rowcount != 1:
                 raise UploadConflict("Обработка прервана")
             cur.execute(
@@ -132,6 +157,7 @@ def materialize(store: DocumentStore, revision_id: str, result_id: str) -> None:
                            WHERE upload_id=%s AND kind='artifact'""",
                 (identifier,),
             )
+        return needs_review
 
 
 class UploadQueue(_Parts):
@@ -547,7 +573,9 @@ class UploadQueue(_Parts):
             self._assemble(identifier, "original", original, manifest.original_size, manifest.original_sha256)
             if manifest.processing_state == "PROCESSED":
                 self._assemble(identifier, "artifact", artifact, manifest.artifact_size, manifest.artifact_sha256)
-                self.store.validate(document, original, artifact, manifest.quality_report, obsolete=True)
+                self.store.validate(
+                    document, original, artifact, manifest.quality_report, obsolete=True, allow_review=True
+                )
                 original.seek(0)
             if existing is not None:
                 target_doc = str(existing["document_id"])
@@ -570,7 +598,8 @@ class UploadQueue(_Parts):
                 else:
                     cur.execute(
                         """SELECT 1 FROM document_registry.uploads
-                           WHERE revision_id=%s AND upload_id<>%s AND status IN ('queued', 'running') LIMIT 1""",
+                           WHERE revision_id=%s AND upload_id<>%s
+                             AND status IN ('queued', 'running', 'needs_review') LIMIT 1""",
                         (target_rev, identifier),
                     )
                     has_active = cur.fetchone() is not None

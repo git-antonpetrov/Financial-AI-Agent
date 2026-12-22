@@ -38,6 +38,37 @@ class Visual:
         covered = _mask(crop.shape, rects, sx, sy)
         return not cv2.countNonZero(cv2.subtract(crop, covered))
 
+    def gaps(
+        self, region: BoundingBox, boxes: list[BoundingBox], width: float, height: float
+    ) -> tuple[list[BoundingBox], float]:
+        """Группирует оставшиеся штрихи в строки и измеряет долю покрытых штрихов области."""
+        if self.glyphs is None:
+            return [region], 0.0
+        rows, cols = self.glyphs.shape
+        sx, sy = cols / width, rows / height
+        x, y = round(region.left * sx), round(region.top * sy)
+        crop = self.glyphs[y : round(region.bottom * sy), x : round(region.right * sx)]
+        total = cv2.countNonZero(crop) if crop.size else 0
+        if not total:
+            return ([], 1.0) if boxes and crop.size else ([region], 0.0)
+        rects = [(b.left - x / sx, b.top - y / sy, b.right - x / sx, b.bottom - y / sy) for b in boxes]
+        missing = cv2.subtract(crop, _mask(crop.shape, rects, sx, sy))
+        coverage = 1 - cv2.countNonZero(missing) / total
+        kernel = np.ones((2 * round(2 * sy) + 1, 2 * round(5 * sx) + 1), np.uint8)
+        contours, _ = cv2.findContours(cv2.dilate(missing, kernel), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if len(contours) > 256:
+            contours = [cv2.findNonZero(missing)]
+        gaps = [
+            BoundingBox(
+                left=max(region.left, (x + a) / sx),
+                top=max(region.top, (y + b) / sy),
+                right=min(region.right, (x + a + w) / sx),
+                bottom=min(region.bottom, (y + b + h) / sy),
+            )
+            for a, b, w, h in map(cv2.boundingRect, contours)
+        ]
+        return sorted(gaps, key=lambda box: (box.top, box.left)), coverage
+
 
 def _grids(ink: np.ndarray, sx: float, sy: float) -> tuple[np.ndarray, list[_PixelRect]]:
     """Выделяет связанные сетки минимум с двумя строками или двумя столбцами."""

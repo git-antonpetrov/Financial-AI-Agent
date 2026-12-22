@@ -11,7 +11,7 @@ from cryptography.exceptions import InvalidTag
 import psycopg2
 import pytest
 
-from src.admin.servers.shared.documents.registry import Artifact, Registry, StaleGenerationError
+from src.admin.servers.shared.documents.registry import Artifact, Registry, ReviewConflictError, StaleGenerationError
 from src.admin.document_processing.contracts import Block, Result, Stage
 from tests.helpers.pg_support import _connection
 
@@ -73,7 +73,10 @@ def _register(
     )
 
 
-def _save(admin: Registry, doc: str, rev: str, *, failed: bool = False, broken: bool = False) -> str:
+def _save(
+    admin: Registry, doc: str, rev: str, *, failed: bool = False, broken: bool = False,
+    review_source: tuple[str, str] | None = None,
+) -> str:
     """Сохраняет результат вместе с отказом обработки или обрывом потока при необходимости."""
     rid = str(uuid4())
     digest = sha256(b"result").hexdigest()
@@ -89,8 +92,43 @@ def _save(admin: Registry, doc: str, rev: str, *, failed: bool = False, broken: 
             raise RuntimeError("обрыв потока")
 
     status = "failed" if failed else "completed"
-    admin.save_result(rev, rid, objects, blocks(), Result(stages=(Stage(name="extract", status=status),)))
+    admin.save_result(
+        rev, rid, objects, blocks(), Result(stages=(Stage(name="extract", status=status),)),
+        review_source=review_source,
+    )
     return rid
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_review_transaction(registries: tuple[Registry, Registry], cancelled: bool) -> None:
+    """Проверяет атомарность регистрации результата и постановки на индексацию после проверки."""
+    admin, worker = registries
+    doc, rev, upload = (str(uuid4()) for _ in range(3))
+    _register(admin, doc, rev)
+    source = _save(admin, doc, rev, failed=True)
+    with admin.db, admin.db.cursor() as cur:
+        cur.execute(
+            """INSERT INTO document_registry.uploads
+               (upload_id, receipt_id, owner_hash, encrypted_manifest, document_id,
+                revision_id, result_id, status, queued_at)
+               VALUES (%s,%s,'owner','test',%s,%s,%s,'needs_review',now())""",
+            (upload, str(uuid4()), doc, rev, source),
+        )
+        if cancelled:
+            cur.execute("UPDATE document_registry.uploads SET status='cancelled' WHERE upload_id=%s", (upload,))
+    if cancelled:
+        with pytest.raises(ReviewConflictError):
+            _save(admin, doc, rev, review_source=(upload, source))
+        with pytest.raises(ValueError, match="Нет готового результата"):
+            worker.start_index(rev)
+        expected = ("cancelled", source)
+    else:
+        result = _save(admin, doc, rev, review_source=(upload, source))
+        assert worker.start_index(rev)[1] == result
+        expected = ("queued", result)
+    with admin.db, admin.db.cursor() as cur:
+        cur.execute("SELECT status, result_id FROM document_registry.uploads WHERE upload_id=%s", (upload,))
+        assert cur.fetchone() == expected
 
 
 def test_registry_lifecycle(registries: tuple[Registry, Registry]) -> None:

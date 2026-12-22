@@ -24,6 +24,10 @@ internal sealed class ApiException(int status, JsonElement data) : Exception(
 /// <summary>Ограничивает все запросы защищённым локальным API, включая поток событий.</summary>
 internal sealed partial class LocalApi : IDisposable
 {
+    /// <summary>Определяет завершение передачи и автоматического наблюдения за серверной обработкой.</summary>
+    internal static bool IsUploadTerminal(string? value) =>
+        value is "done" or "completed" or "cancelled" or "error" or "skipped" or "unknown" or "needs_review";
+
     private readonly HttpClient client;
     private readonly Func<bool> running;
     private int pending;
@@ -74,12 +78,13 @@ internal sealed partial class LocalApi : IDisposable
     }
 
     /// <summary>Ограничивает время чтения диагностических маршрутов и локального статуса mTLS.</summary>
-    internal async Task<JsonElement> GetAsync(string path)
+    internal async Task<JsonElement> GetAsync(string path, CancellationToken token = default)
     {
         bool monitoring = path.StartsWith("/api/local/monitoring", StringComparison.Ordinal);
         if (!monitoring && path is not (HealthRoute or "/api/local/agent-requests" or "/api/local/audit/logs?limit=5"))
-            return await SendAsync(HttpMethod.Get, path, null, default);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(path == HealthRoute ? 10 : 25));
+            return await SendAsync(HttpMethod.Get, path, null, token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(path == HealthRoute ? 10 : 25));
         return await SendAsync(HttpMethod.Get, path, null, deadline.Token);
     }
 
@@ -175,7 +180,7 @@ internal sealed partial class LocalApi : IDisposable
                     break;
                 }
                 yield return stream.Current;
-                if (stream.Current.GetProperty("status").GetString() is "done" or "completed" or "skipped" or "error" or "cancelled" or "unknown")
+                if (LocalApi.IsUploadTerminal(stream.Current.GetProperty("status").GetString()))
                     yield break;
             }
         }

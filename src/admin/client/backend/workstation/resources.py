@@ -24,12 +24,12 @@ def resources_available(settings: dict, source_bytes: int) -> bool:
     from src.admin.document_processing.correction.models import QWEN_MODELS
 
     model = settings["model"]
-    peak = QWEN_MODELS[model][1] + _GIB
+    required = QWEN_MODELS[model][1] + _GIB
     measured = settings.get("measurement", {})
     if measured.get("model") == model and measured.get("stable"):
-        peak = max(peak, measured["peak"])
+        required = max(required, measured["peak"])
     return (
-        psutil.virtual_memory().available >= peak + 2 * _GIB
+        psutil.virtual_memory().available >= required
         and _disk_available(source_bytes)
         and psutil.cpu_percent(interval=0.2) < 95
     )

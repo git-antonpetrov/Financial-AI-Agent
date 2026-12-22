@@ -19,14 +19,17 @@ NETWORK_PRIORITY = (
 _PRIORITY_INDEX = {name: index for index, name in enumerate(NETWORK_PRIORITY)}
 
 
+_ONE_SHOT_SERVICES = frozenset({"root-ca", "document-storage-init"})
+
+
 def is_service_fault(service: dict[str, Any]) -> bool:
-    """Определяет неисправность контейнера с учётом штатного однократного завершения root-ca."""
+    """Определяет неисправность контейнера с учётом штатного однократного завершения init-контейнеров."""
     if service.get("health") == "unhealthy":
         return True
     if service.get("state") == "running":
         return False
     return not (
-        service.get("service") == "root-ca"
+        service.get("service") in _ONE_SHOT_SERVICES
         and service.get("state") == "exited"
         and service.get("exit_code") == 0
     )

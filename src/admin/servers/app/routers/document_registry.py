@@ -8,8 +8,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.concurrency import run_in_threadpool
 
+from src.admin.servers.app.db import database
 from src.admin.servers.app.routers.document_upload import (
     Registry,
     open_registry_store,
@@ -17,7 +19,17 @@ from src.admin.servers.app.routers.document_upload import (
     resolve_encryption_key,
 )
 from src.admin.servers.app.security import CurrentUser, Permission, require_permission
-from src.admin.servers.app.services.document_admin import OriginFilter, details, overview, restart
+from src.admin.servers.app.services.document_admin import (
+    OriginFilter,
+    ReviewConflictError,
+    cancel_revision,
+    confirm_review,
+    details,
+    overview,
+    restart,
+)
+from src.admin.servers.shared.db import audit
+from src.common.logging import log_warning
 
 
 def _no_cache(response: Response) -> None:
@@ -49,6 +61,47 @@ class Limit(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     limit: int = Field(strict=True, ge=1, le=32)
+
+
+class ReviewItemConfirm(BaseModel):
+    """Передаёт подтверждённый оператором фрагмент текста внутри конкретного блока."""
+
+    model_config = ConfigDict(extra="forbid")
+    block_id: str = Field(min_length=1, max_length=256)
+    span_start: int = Field(strict=True, ge=0)
+    span_end: int = Field(strict=True, ge=0)
+    text: str = Field(max_length=4096)
+
+    @model_validator(mode="after")
+    def check_span(self) -> "ReviewItemConfirm":
+        """Проверяет корректность порядка границ заменяемого фрагмента."""
+        if self.span_end < self.span_start:
+            raise ValueError("Конец фрагмента не может быть меньше начала")
+        return self
+
+
+class ConfirmReviewRequest(BaseModel):
+    """Передаёт набор подтверждённых оператором фрагментов для снятия статуса needs_review."""
+
+    model_config = ConfigDict(extra="forbid")
+    review_result_id: UUID
+    items: list[ReviewItemConfirm] = Field(min_length=1, max_length=5000)
+
+
+async def _audit_revision(actor: str, revision_id: str, action: str, **details: str | int) -> None:
+    """Фиксирует в журнале аудита действие с редакцией без раскрытия текста."""
+    try:
+        async with database.async_session() as db:
+            await audit.log_audit_event(
+                db,
+                actor=actor,
+                action=action,
+                status="SUCCESS",
+                resource=f"revision:{revision_id}",
+                details={"revision_id": revision_id, **details},
+            )
+    except Exception as exc:
+        log_warning("Audit", f"Не удалось записать аудит редакции: {type(exc).__name__}")
 
 
 @contextmanager
@@ -171,9 +224,61 @@ def original(revision: UUID) -> StreamingResponse:
     )
 
 
+def _run_confirm_review(revision_id: str, items: list[dict], review_result_id: str) -> str:
+    """Выполняет синхронное подтверждение проверки и строгую запись нового результата."""
+    with _session() as db:
+        try:
+            return confirm_review(open_registry_store(db), revision_id, items, review_result_id)
+        except LookupError:
+            raise HTTPException(404, "Редакция не найдена.") from None
+        except ReviewConflictError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/registry/{revision}/confirm-review")
+async def confirm_review_endpoint(
+    revision: UUID,
+    body: ConfirmReviewRequest,
+    current_user: CurrentUser = Depends(require_permission(Permission.DOCUMENTS_WRITE)),
+) -> dict:
+    """Подтверждает спорные фрагменты редакции и ставит чистый результат в очередь индексации."""
+    revision_id = str(revision)
+    payload = [item.model_dump() for item in body.items]
+    new_result_id = await run_in_threadpool(_run_confirm_review, revision_id, payload, str(body.review_result_id))
+    await _audit_revision(
+        current_user.username, revision_id, "DOCUMENT_REVIEW_CONFIRMED",
+        result_id=new_result_id, items_count=len(payload),
+    )
+    return {"status": "queued", "result_id": new_result_id}
+
+
+def _run_cancel(revision_id: str) -> str:
+    """Отменяет задание редакции в отдельном потоке."""
+    with _session() as db:
+        try:
+            return cancel_revision(db, revision_id)
+        except LookupError:
+            raise HTTPException(404, "Задание редакции не найдено.") from None
+        except ValueError:
+            raise HTTPException(409, "Задание уже нельзя отменить.") from None
+
+
+@router.post("/registry/{revision}/cancel")
+async def cancel(
+    revision: UUID,
+    current_user: CurrentUser = Depends(require_permission(Permission.DOCUMENTS_WRITE)),
+) -> dict:
+    """Фиксирует отмену задания редакции в журнале аудита."""
+    status = await run_in_threadpool(_run_cancel, str(revision))
+    await _audit_revision(current_user.username, str(revision), "DOCUMENT_REVISION_CANCELLED")
+    return {"status": status}
+
+
 @router.post("/registry/{revision}/{operation}", dependencies=_WRITE)
 def repeat(revision: UUID, operation: Literal["reprocess", "reindex"]) -> dict:
-    """Возвращает редакцию в общую очередь без изменения текущей публикации."""
+    """Возвращает редакцию в очередь."""
     with _session() as db:
         try:
             return {"status": restart(db, str(revision), operation == "reindex")}

@@ -24,6 +24,22 @@ class ServerLimit(BaseModel):
     limit: int = Field(strict=True, ge=1, le=32)
 
 
+class ReviewConfirmItem(BaseModel):
+    """Описывает подтверждённое исправление одного спорного фрагмента."""
+
+    block_id: str = Field(min_length=1, max_length=256)
+    span_start: int = Field(strict=True, ge=0)
+    span_end: int = Field(strict=True, ge=0)
+    text: str = Field(max_length=4096)
+
+
+class ReviewConfirmRequest(BaseModel):
+    """Передаёт список подтверждённых исправлений редакции."""
+
+    review_result_id: uuid.UUID
+    items: list[ReviewConfirmItem] = Field(min_length=1, max_length=5000)
+
+
 def _registry_request(client: Client, method: str, path: str, **options) -> requests.Response:
     """Скрывает детали отказа."""
     try:
@@ -129,6 +145,20 @@ def registry_original(client: Client, revision: uuid.UUID) -> StreamingResponse:
         media_type="application/octet-stream",
         background=BackgroundTask(response.close),
     )
+
+
+@router.post("/api/local/documents/registry/{revision}/confirm-review")
+def confirm_registry_review(client: Client, revision: uuid.UUID, payload: ReviewConfirmRequest) -> dict:
+    """Передаёт подтверждённые исправления спорных фрагментов редакции на сервер."""
+    return _registry_request(
+        client, "POST", f"registry/{revision}/confirm-review", json=payload.model_dump(mode="json")
+    ).json()
+
+
+@router.post("/api/local/documents/registry/{revision}/cancel")
+def cancel_registry_revision(client: Client, revision: uuid.UUID) -> dict:
+    """Отменяет обработку редакции на сервере."""
+    return _registry_request(client, "POST", f"registry/{revision}/cancel").json()
 
 
 @router.post("/api/local/documents/registry/{revision}/{action}")

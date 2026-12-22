@@ -3,17 +3,26 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+from tempfile import TemporaryFile
 
 from psycopg2.extras import RealDictCursor
 
-from src.admin.document_processing import Block
+from src.admin.document_processing import Block, Document, Result, write_artifact
+from src.admin.document_processing.contracts import MIN_CONFIDENCE, Correction
+from src.admin.document_processing.contracts.stages import GAP_MARKER
+from src.admin.document_processing.correction import guard
 
-from src.admin.servers.shared.documents.registry import Registry, index_text
+from src.admin.servers.rag.workers.shared.pdf_publication import review_previews
+from src.admin.servers.shared.documents.registry import Registry, ReviewConflictError, index_text
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.legal import validity as legal
 
 
 _MOSCOW = timezone(timedelta(hours=3))
+_REVIEW_WARNING_FLAGS = frozenset({"correction_uncertain", "ocr_uncertain"})
+_REVIEW_PENDING_STAGES = frozenset({"rules", "sage", "qwen", "verify", "ocr"})
+_SENTENCE_ENDINGS = frozenset(".!?;")
+_MAX_REVIEW_FRAGMENT_LEN = 260
 
 
 @dataclass(frozen=True)
@@ -129,16 +138,18 @@ def overview(
                        CASE
                            WHEN u.status = 'running' THEN 0
                            WHEN u.status = 'queued' THEN 1
+                           WHEN u.status = 'needs_review' THEN 2
                            WHEN u.status = 'completed' AND (
                                u.result_id IS NOT NULL
                                OR EXISTS (
                                    SELECT 1 FROM document_registry.processing_results pr
                                    WHERE pr.revision_id = r.revision_id AND pr.successful
                                )
-                           ) THEN 2
-                           WHEN u.status = 'failed' THEN 3
-                           WHEN u.status = 'completed' THEN 4
-                           ELSE 5
+                           ) THEN 3
+                           WHEN u.status = 'failed' THEN 4
+                           WHEN u.status = 'cancelled' THEN 5
+                           WHEN u.status = 'completed' THEN 6
+                           ELSE 7
                        END,
                        u.queued_at DESC NULLS LAST,
                        u.upload_id DESC
@@ -250,6 +261,222 @@ def _read_origins(
     return origins, origins_total
 
 
+def _block_text(block: Block) -> str:
+    """Возвращает актуальный текст блока, к которому привязаны смещения фрагментов."""
+    if block.corrected_text is not None:
+        return block.corrected_text
+    if block.normalized_text is not None:
+        return block.normalized_text
+    return block.raw_text
+
+
+def _sentence_span(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    max_len: int = _MAX_REVIEW_FRAGMENT_LEN,
+) -> tuple[int, int]:
+    """Выделяет одно предложение или короткое окно по границам слов вокруг спорного участка."""
+    length = len(text)
+    if length == 0:
+        return 0, 0
+    start = max(0, min(start, length))
+    end = max(start, min(end, length))
+
+    left = start
+    while left > 0:
+        ch = text[left - 1]
+        if ch == "\n":
+            break
+        if ch in _SENTENCE_ENDINGS and (left == length or text[left].isspace()):
+            break
+        left -= 1
+    while left < start and text[left].isspace():
+        left += 1
+
+    right = end
+    while right < length:
+        ch = text[right]
+        if ch == "\n":
+            break
+        if ch in _SENTENCE_ENDINGS:
+            right += 1
+            break
+        right += 1
+    while right > end and text[right - 1].isspace():
+        right -= 1
+
+    if right - left > max_len:
+        half = max(40, (max_len - (end - start)) // 2)
+        win_left = max(left, start - half)
+        win_right = min(right, end + half)
+        if win_left > left:
+            while win_left < start and not text[win_left - 1].isspace():
+                win_left += 1
+        if win_right < right:
+            while win_right > end and not text[win_right].isspace():
+                win_right -= 1
+        while win_left < start and text[win_left].isspace():
+            win_left += 1
+        while win_right > end and text[win_right - 1].isspace():
+            win_right -= 1
+        left, right = win_left, win_right
+
+    return left, right
+
+
+def _raw_fragment(
+    raw_text: str,
+    target_text: str,
+    span_start: int,
+    span_end: int,
+    needle: str | None = None,
+) -> str:
+    """Находит короткий соответствующий фрагмент в исходном raw_text блока."""
+    if raw_text == target_text:
+        return target_text[span_start:span_end]
+    if needle:
+        pos = raw_text.find(needle)
+        if pos >= 0:
+            raw_start, raw_end = _sentence_span(raw_text, pos, pos + len(needle))
+            return raw_text[raw_start:raw_end]
+    suggested = target_text[span_start:span_end]
+    if suggested and suggested in raw_text:
+        return suggested
+    if not raw_text:
+        return ""
+    total = max(1, len(target_text))
+    approx_start = int((span_start / total) * len(raw_text))
+    approx_end = max(approx_start + 1, int((span_end / total) * len(raw_text)))
+    raw_start, raw_end = _sentence_span(raw_text, approx_start, min(len(raw_text), approx_end))
+    return raw_text[raw_start:raw_end]
+
+
+def _merge_spans(
+    spans: list[tuple[int, int, str, str | None]],
+) -> list[tuple[int, int, str, str | None]]:
+    """Объединяет пересекающиеся фрагменты одного блока, сохраняя порядок смещений."""
+    if not spans:
+        return []
+    ordered = sorted(spans, key=lambda entry: (entry[0], entry[1]))
+    merged: list[tuple[int, int, str, str | None]] = [ordered[0]]
+    for start, end, reason, needle in ordered[1:]:
+        prev_start, prev_end, prev_reason, prev_needle = merged[-1]
+        if start <= prev_end:
+            combined_reason = "ocr_uncertain" if "ocr_uncertain" in (prev_reason, reason) else prev_reason
+            merged[-1] = (prev_start, max(prev_end, end), combined_reason, prev_needle or needle)
+        else:
+            merged.append((start, end, reason, needle))
+    return merged
+
+
+def _reading_span(block: Block, start: int, end: int) -> tuple[int, int] | None:
+    """Переносит границы чтения из оригинала через нормализацию и журнал замен."""
+    raw = block.raw_text
+    if block.normalized_text is not None and block.normalized_text != raw:
+        prefix = guard.normalize(raw[:start])
+        reading = guard.normalize(raw[start:end])
+        if not block.normalized_text.startswith(prefix + reading):
+            return None
+        start, end = len(prefix), len(prefix) + len(reading)
+    for change in block.corrections:
+        if not change.accepted or change.offset >= end:
+            continue
+        old_end = change.offset + len(change.original)
+        delta = len(change.replacement) - len(change.original)
+        if old_end <= start:
+            start += delta
+        else:
+            start = min(start, change.offset)
+        end = max(end, old_end) + delta
+    return (start, end) if start < end else None
+
+
+def _extract_review_items(block: Block) -> list[dict]:
+    """Извлекает короткие спорные фрагменты блока с точными границами замены."""
+    target_text = _block_text(block)
+    if not target_text.strip():
+        return []
+    verified = "operator_verified" in block.quality_flags
+    has_correction_flag = "correction_uncertain" in block.quality_flags
+    has_ocr_flag = "ocr_uncertain" in block.quality_flags
+    if verified and not has_correction_flag and not has_ocr_flag:
+        return []
+    if "ocr_gap" in block.quality_flags:
+        return [{
+            "item_id": f"{block.block_id}:0:{len(target_text)}",
+            "block_id": block.block_id,
+            "page_number": block.page_number,
+            "reason": "ocr_gap",
+            "recognized_text": "",
+            "suggested_text": "",
+            "span_start": 0,
+            "span_end": len(target_text),
+        }]
+
+    spans: list[tuple[int, int, str, str | None]] = []
+
+    raw_fragments: dict[int, str] = {}
+    cursor = 0
+    for reading in block.readings:
+        pos = block.raw_text.find(reading.text, cursor)
+        if pos < 0:
+            # Неоднозначное сопоставление не должно подтверждать другой участок блока.
+            return []
+        cursor = pos + len(reading.text)
+        if not reading.uncertain and (verified or reading.confidence >= MIN_CONFIDENCE):
+            continue
+        location = _reading_span(block, pos, cursor)
+        if location is None:
+            return []
+        start, end = _sentence_span(target_text, *location)
+        raw_start, raw_end = _sentence_span(block.raw_text, pos, cursor)
+        raw_fragments[start] = block.raw_text[raw_start:raw_end]
+        spans.append((start, end, "ocr_uncertain", reading.text))
+    if has_ocr_flag and not spans:
+        if block.readings or "\n" in target_text or len(target_text) > _MAX_REVIEW_FRAGMENT_LEN:
+            return []
+        spans.append((0, len(target_text), "ocr_uncertain", None))
+
+    correction_hits: list[tuple[int, int, str | None]] = []
+    if not verified:
+        for match in guard._MIXED.finditer(target_text):
+            correction_hits.append((match.start(), match.end(), match[0]))
+        for match in guard._WORD.finditer(target_text):
+            if guard._candidates(match[0]):
+                correction_hits.append((match.start(), match.end(), match[0]))
+    for change in block.corrections:
+        if not change.accepted and change.offset < len(target_text):
+            end = min(len(target_text), change.offset + max(1, len(change.original)))
+            correction_hits.append((change.offset, end, change.original))
+
+    if correction_hits:
+        for start, end, needle in correction_hits:
+            s, e = _sentence_span(target_text, start, end)
+            spans.append((s, e, "correction_uncertain", needle))
+    elif has_correction_flag:
+        s, e = _sentence_span(target_text, 0, min(len(target_text), 1))
+        spans.append((s, e, "correction_uncertain", None))
+
+    result_items: list[dict] = []
+    for span_start, span_end, reason, needle in _merge_spans(spans):
+        result_items.append(
+            {
+                "item_id": f"{block.block_id}:{span_start}:{span_end}",
+                "block_id": block.block_id,
+                "page_number": block.page_number,
+                "reason": reason,
+                "recognized_text": raw_fragments.get(span_start)
+                or _raw_fragment(block.raw_text, target_text, span_start, span_end, needle),
+                "suggested_text": target_text[span_start:span_end],
+                "span_start": span_start,
+                "span_end": span_end,
+            }
+        )
+    return result_items
+
+
 def details(
     store: DocumentStore,
     revision: str,
@@ -271,9 +498,12 @@ def details(
         issues=[],
         origins=[],
         origins_total=0,
+        review_items=[],
+        page_quality=[],
     )
     db = store.registry.db
     published = item.pop("_generation")
+    is_review = item.get("status") == "needs_review"
     with db, db.cursor(cursor_factory=RealDictCursor) as cur:
         origins, origins_total = _read_origins(
             cur,
@@ -285,14 +515,33 @@ def details(
         )
         item["origins"] = origins
         item["origins_total"] = origins_total
-        cur.execute(
-            """SELECT r.result_id FROM document_registry.processing_results r
-               WHERE r.revision_id=%s AND r.successful
-                 AND (%s IS NULL OR r.result_id=(
-                     SELECT result_id FROM document_registry.index_generations WHERE generation_id=%s))
-               ORDER BY r.ordinal DESC LIMIT 1""", (revision, published, published),
-        )
-        result = cur.fetchone()
+        if is_review:
+            cur.execute(
+                """SELECT r.result_id, r.successful FROM document_registry.processing_results r
+                   JOIN document_registry.uploads u USING(revision_id, result_id)
+                   WHERE r.revision_id=%s AND u.status='needs_review'
+                   ORDER BY u.queued_at DESC NULLS LAST, u.upload_id DESC LIMIT 1""",
+                (revision,),
+            )
+            result = cur.fetchone()
+        else:
+            cur.execute(
+                """SELECT r.result_id, r.successful FROM document_registry.processing_results r
+                   WHERE r.revision_id=%s AND r.successful
+                     AND (%s IS NULL OR r.result_id=(
+                         SELECT result_id FROM document_registry.index_generations WHERE generation_id=%s))
+                   ORDER BY r.ordinal DESC LIMIT 1""",
+                (revision, published, published),
+            )
+            result = cur.fetchone()
+            if result is None and published is None:
+                cur.execute(
+                    """SELECT r.result_id, r.successful FROM document_registry.processing_results r
+                       WHERE r.revision_id=%s
+                       ORDER BY r.ordinal DESC LIMIT 1""",
+                    (revision,),
+                )
+                result = cur.fetchone()
         cur.execute(
             """SELECT g.generation_id,l.act_id,a.jurisdiction,a.kind,a.issuer,a.number,a.act_date,
                       l.adopted,l.published,l.edition,l.valid_from,l.valid_to,l.repealed,l.issues
@@ -336,7 +585,22 @@ def details(
         )
         item["revisions"] = [dict(row) for row in cur]
     if result:
+        allow_review = is_review or not bool(result["successful"])
+
+        if is_review:
+            item["review_result_id"] = str(result["result_id"])
+
+        regions = {}
+        pdf = False
+
+        def remember_pages(header: Document) -> None:
+            """Передаёт исходное покрытие страниц независимо от подтверждения."""
+            nonlocal pdf
+            pdf = header.actual_format == "pdf"
+            item["page_quality"] = [{"page": page.number, "coverage": page.coverage} for page in header.pages]
+
         def consume(block: Block) -> None:
+            """Собирает текст и координаты спорных блоков по мере чтения."""
             if len(item["structure"]) < 300:
                 item["structure"].append(block.model_dump(include={
                     "block_type", "block_id", "parent_id", "page_number", "source_address", "quality_flags",
@@ -348,11 +612,201 @@ def details(
                 item["text"] = part[:100000]
                 if len(part) > 100000:
                     item["truncated"] = True
+            if is_review:
+                fragments = _extract_review_items(block)
+                box = block.bounding_box
+                if pdf and fragments and box and len(regions) < 256:
+                    key = str(len(item["review_items"]))
+                    regions[key] = (block.page_number, box.left, box.top, box.right, box.bottom)
+                item["review_items"].extend(fragments)
 
-        report = store.read(revision, str(result["result_id"]), consume)
+        report = store.read(
+            revision, str(result["result_id"]), consume, allow_review=allow_review, on_header=remember_pages
+        )
+        if regions:
+            with store.original(revision) as original:
+                previews = review_previews(original, regions)
+            images = {item["review_items"][int(i)]["block_id"]: image for i, image in previews.items()}
+            budget = 4 << 20
+            for fragment in item["review_items"]:
+                image = images.get(fragment["block_id"])
+                if image and len(image) <= budget:
+                    budget -= len(image)
+                    fragment["preview_png"] = image
         item["quality"] = report.model_dump(mode="json")
         item["issues"].extend(report.warnings)
     return item
+
+
+def _apply_block_review(block: Block, edits: list[dict]) -> Block:
+    """Применяет подтверждённые оператором фрагменты справа налево и отмечает блок проверенным."""
+    current_text = _block_text(block)
+    ordered = sorted(edits, key=lambda entry: (int(entry["span_start"]), int(entry["span_end"])))
+    prev_end = -1
+    for entry in ordered:
+        start = int(entry["span_start"])
+        end = int(entry["span_end"])
+        if start < 0 or end < start or end > len(current_text):
+            raise ValueError(f"Границы фрагмента выходят за пределы блока {block.block_id}.")
+        if start < prev_end:
+            raise ValueError(f"Пересекающиеся фрагменты в блоке {block.block_id}.")
+        prev_end = end
+
+    new_corrections = list(block.corrections)
+    updated_text = current_text
+    for entry in reversed(ordered):
+        start = int(entry["span_start"])
+        end = int(entry["span_end"])
+        replacement = str(entry["text"])
+        if "ocr_gap" in block.quality_flags and GAP_MARKER in replacement:
+            raise ValueError("Введи текст области или оставь поле пустым.")
+        original = updated_text[start:end]
+        if replacement != original:
+            new_corrections.append(
+                Correction(
+                    offset=start,
+                    original=original,
+                    replacement=replacement,
+                    method="operator_review",
+                    accepted=True,
+                )
+            )
+            updated_text = updated_text[:start] + replacement + updated_text[end:]
+
+    flags = [flag for flag in block.quality_flags if flag not in _REVIEW_WARNING_FLAGS]
+    if "operator_verified" not in flags:
+        flags.append("operator_verified")
+    readings = tuple(reading.model_copy(update={"uncertain": False}) for reading in block.readings)
+    return block.model_copy(
+        update={
+            "corrected_text": updated_text,
+            "corrections": tuple(new_corrections),
+            "quality_flags": tuple(flags),
+            "readings": readings,
+        }
+    )
+
+
+def confirm_review(store: DocumentStore, revision: str, items: list[dict], review_result_id: str) -> str:
+    """Применяет подтверждённые оператором правки, строго сохраняет результат и ставит его в индексацию."""
+    db = store.registry.db
+    with db, db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT 1 FROM document_registry.revisions WHERE revision_id=%s", (revision,))
+        if cur.fetchone() is None:
+            raise LookupError("Редакция не найдена.")
+        cur.execute(
+            """SELECT upload_id, status, result_id FROM document_registry.uploads
+               WHERE revision_id=%s
+               ORDER BY queued_at DESC NULLS LAST, upload_id DESC""",
+            (revision,),
+        )
+        uploads = cur.fetchall()
+        if not uploads:
+            raise LookupError("Задание редакции не найдено.")
+        if any(row["status"] in ("queued", "running") for row in uploads):
+            raise ReviewConflictError("Редакция уже находится в очереди или в обработке.")
+        review_row = next((row for row in uploads if row["status"] == "needs_review"), None)
+        if review_row is None:
+            raise ReviewConflictError("Редакция не ожидает подтверждения оператора.")
+        target_upload = str(review_row["upload_id"])
+        source_result_id = str(review_row["result_id"]) if review_row["result_id"] else None
+        if source_result_id != review_result_id:
+            raise ReviewConflictError("Результат изменился. Обнови карточку редакции.")
+
+    header, blocks, report = store.read_bundle(revision, source_result_id, allow_review=True)
+    expected = {
+        (item["block_id"], item["span_start"], item["span_end"])
+        for block in blocks
+        for item in _extract_review_items(block)
+    }
+    by_block: dict[str, list[dict]] = {}
+    for entry in items:
+        key = (entry["block_id"], entry["span_start"], entry["span_end"])
+        if key not in expected:
+            raise ValueError("Недопустимый или повторный фрагмент.")
+        expected.remove(key)
+        by_block.setdefault(entry["block_id"], []).append(entry)
+    if expected or not items:
+        raise ValueError("Подтверди все спорные фрагменты.")
+
+    updated_blocks = [
+        _apply_block_review(block, by_block[block.block_id]) if block.block_id in by_block else block
+        for block in blocks
+    ]
+    updated_pages = tuple(
+        page.model_copy(
+            update={
+                "problem_areas": tuple(
+                    area for area in page.problem_areas if area.reason not in _REVIEW_WARNING_FLAGS
+                ),
+                "retries": tuple(
+                    retry.model_copy(update={"warning": None})
+                    if retry.warning in _REVIEW_WARNING_FLAGS
+                    else retry
+                    for retry in page.retries
+                ),
+            }
+        )
+        for page in header.pages
+    )
+    updated_header = header.model_copy(
+        update={
+            "pages": updated_pages,
+            "warnings": tuple(w for w in header.warnings if w not in _REVIEW_WARNING_FLAGS),
+        }
+    )
+    updated_stages = tuple(
+        stage.model_copy(
+            update={
+                "status": "completed"
+                if stage.status == "pending" and stage.name in _REVIEW_PENDING_STAGES
+                else stage.status,
+                "warnings": tuple(w for w in stage.warnings if w not in _REVIEW_WARNING_FLAGS),
+            }
+        )
+        for stage in report.stages
+    )
+    updated_report = Result(
+        stages=updated_stages,
+        warnings=tuple(w for w in report.warnings if w not in _REVIEW_WARNING_FLAGS),
+    )
+
+    with TemporaryFile() as output:
+        with store.original(revision) as original:
+            write_artifact(output, original, updated_header, updated_blocks, updated_report)
+        output.seek(0)
+        return store.save(revision, output, review_source=(target_upload, source_result_id))
+
+
+def cancel_revision(db, revision: str) -> str:
+    """Отменяет задание в очереди или на проверке до начала обработки."""
+    with db, db.cursor() as cur:
+        cur.execute(
+            """SELECT upload_id, status FROM document_registry.uploads
+               WHERE revision_id=%s
+               ORDER BY queued_at DESC NULLS LAST, upload_id DESC
+               FOR UPDATE""",
+            (revision,),
+        )
+        rows = cur.fetchall()
+        if not rows:
+            raise LookupError
+        cancellable = [row[0] for row in rows if row[1] in ("queued", "needs_review")]
+        if not cancellable:
+            raise ValueError
+        cur.execute(
+            """UPDATE document_registry.uploads
+               SET status='cancelled', slot=NULL, lease_token=NULL, lease_until=NULL,
+                   index_result=NULL, pending_result=NULL, retry_at=NULL, progress=NULL
+               WHERE upload_id = ANY(%s::uuid[])""",
+            (cancellable,),
+        )
+        cur.execute(
+            """UPDATE document_registry.upload_chunks SET encrypted_data=NULL
+               WHERE upload_id = ANY(%s::uuid[])""",
+            (cancellable,),
+        )
+        return "cancelled"
 
 
 def restart(db, revision: str, reindex: bool) -> str:
@@ -368,7 +822,7 @@ def restart(db, revision: str, reindex: bool) -> str:
         rows = cur.fetchall()
         if not rows:
             raise LookupError
-        if any(row[1] not in ("failed", "completed") for row in rows):
+        if any(row[1] not in ("failed", "completed", "cancelled") for row in rows):
             raise ValueError
         target_upload = rows[0][0]
         result = None

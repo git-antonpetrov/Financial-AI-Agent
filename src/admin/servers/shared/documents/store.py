@@ -15,18 +15,30 @@ from minio.sse import SseCustomerKey, SseS3
 from src.admin.document_processing import Block, Document, Result, read_artifact, source_sha256
 from src.admin.document_processing.artifacts.presentation import present
 from src.admin.document_processing.contracts import MIN_CONFIDENCE
+from src.admin.document_processing.contracts.stages import GAP_MARKER
 from src.admin.document_processing.correction.guard import allowed, ambiguous, normalize
 
 from src.admin.servers.rag.workers.shared.pdf_publication import verify_pdf
 from src.admin.servers.shared.documents.registry import Artifact, Registry, Revision
 
 _BUFFER = 1024 * 1024
+_CORRECTION_STAGES = frozenset({"rules", "sage", "qwen", "verify"})
 
 
-def _verify_readings(block: Block) -> None:
-    """Отклоняет спорное чтение даже при успешном статусе всего документа."""
+class ReviewRequiredError(ValueError):
+    """Сообщает о сохранённой целостности результата, требующего подтверждения оператора."""
+
+
+def _verify_readings(block: Block, *, allow_review: bool = False, trusted_review: bool = False) -> bool:
+    """Проверяет жёсткие инварианты блока и выявляет спорные места для подтверждения."""
+    verified = "operator_verified" in block.quality_flags
+    if not trusted_review and (verified or any(change.method == "operator_review" for change in block.corrections)):
+        raise ValueError("Метки подтверждения доступны только при проверке редакции на сервере.")
+    needs_review = False
     if "correction_uncertain" in block.quality_flags:
-        raise ValueError("Не подтверждена коррекция текста.")
+        if not allow_review:
+            raise ReviewRequiredError("Не подтверждена коррекция текста.")
+        needs_review = True
     if block.normalized_text is not None or block.corrected_text is not None or block.corrections:
         text = block.raw_text
         if block.normalized_text is not None:
@@ -34,57 +46,115 @@ def _verify_readings(block: Block) -> None:
                 raise ValueError("Непроверенная нормализация текста.")
             text = block.normalized_text
         for change in block.corrections:
-            if change.accepted and not allowed(text, change.offset, change.original, change.replacement):
-                raise ValueError("Недопустимая коррекция текста.")
+            if change.accepted:
+                if not (verified and change.method == "operator_review") and not allowed(
+                    text, change.offset, change.original, change.replacement
+                ):
+                    raise ValueError("Недопустимая коррекция текста.")
             text = change.replay(text)
-        if ambiguous(text):
-            raise ValueError("Не подтверждена коррекция текста.")
-    if "ocr_uncertain" in block.quality_flags or any(
-        item.uncertain or item.confidence < MIN_CONFIDENCE for item in block.readings
-    ):
-        raise ValueError("Не подтверждена строка OCR.")
+        if not verified and ambiguous(text):
+            if not allow_review:
+                raise ReviewRequiredError("Не подтверждена коррекция текста.")
+            needs_review = True
+    has_ocr_flag = "ocr_uncertain" in block.quality_flags
+    has_uncertain_reading = any(
+        item.uncertain or (not verified and item.confidence < MIN_CONFIDENCE) for item in block.readings
+    )
+    if has_ocr_flag or has_uncertain_reading:
+        if not allow_review:
+            raise ReviewRequiredError("Не подтверждена строка OCR.")
+        needs_review = True
+    return needs_review
 
 
-def _verify_report(document: Document, result: Result, *, missing_correction: bool) -> None:
-    """Проверяет сигнал неопределённости OCR во всех форматах."""
-    risk = "correction_uncertain"
+def _verify_report(
+    document: Document,
+    result: Result,
+    *,
+    missing_correction: bool,
+    allow_review: bool = False,
+) -> bool:
+    """Разделяет жёсткие ошибки отчёта и сигналы неопределённости OCR/коррекции."""
+    needs_review = False
     statuses = {stage.name: stage.status for stage in result.stages}
-    if {"rules", "sage", "qwen", "verify"}.intersection(statuses) and (
-        missing_correction or statuses.get("rules") != "completed" or statuses.get("verify") != "completed"
-    ):
-        raise ValueError("Не завершена коррекция текста.")
+    if any(status in {"failed", "running"} for status in statuses.values()):
+        raise ValueError("Обработка документа завершилась ошибкой.")
+    hard_ocr = {"ocr_failed", "ocr_required"}
     if (
-        risk in document.warnings
-        or risk in result.warnings
+        hard_ocr.intersection(document.warnings)
+        or hard_ocr.intersection(result.warnings)
+        or any(hard_ocr.intersection(stage.warnings) for stage in result.stages)
         or any(
-            risk in stage.warnings
-            or (stage.name in {"rules", "sage", "qwen", "verify"} and stage.status not in {"completed", "skipped"})
-            for stage in result.stages
-        )
-    ):
-        raise ValueError("Не завершена коррекция текста.")
-    unresolved = {"ocr_uncertain", "ocr_failed", "ocr_required"}
-    if (
-        unresolved.intersection(document.warnings)
-        or unresolved.intersection(result.warnings)
-        or any(
-            unresolved.intersection(stage.warnings)
-            or (stage.name == "ocr" and stage.status not in {"completed", "skipped"})
-            for stage in result.stages
-        )
-        or any(
-            any(retry.warning in unresolved for retry in page.retries)
-            or any(area.reason in unresolved for area in page.problem_areas)
+            any(retry.warning in hard_ocr for retry in page.retries)
+            or any(area.reason in hard_ocr for area in page.problem_areas)
             for page in document.pages
         )
     ):
         raise ValueError("Не подтверждена полнота OCR.")
+    if _CORRECTION_STAGES.intersection(statuses):
+        rules_status = statuses.get("rules")
+        verify_status = statuses.get("verify")
+        if rules_status not in {"completed", "pending"} or verify_status not in {"completed", "pending"}:
+            raise ValueError("Не завершена коррекция текста.")
+        if missing_correction:
+            if not allow_review or (rules_status != "pending" and verify_status != "pending"):
+                raise ValueError("Не завершена коррекция текста.")
+            needs_review = True
+    if statuses.get("ocr") not in {None, "completed", "skipped", "pending"}:
+        raise ValueError("Не подтверждена полнота OCR.")
+    risk = "correction_uncertain"
+    has_correction_risk = (
+        risk in document.warnings
+        or risk in result.warnings
+        or any(
+            risk in stage.warnings
+            or (stage.name in _CORRECTION_STAGES and stage.status == "pending")
+            for stage in result.stages
+        )
+    )
+    if has_correction_risk:
+        if not allow_review:
+            raise ReviewRequiredError("Не завершена коррекция текста.")
+        needs_review = True
+    has_ocr_risk = (
+        "ocr_uncertain" in document.warnings
+        or "ocr_uncertain" in result.warnings
+        or statuses.get("ocr") == "pending"
+        or any("ocr_uncertain" in stage.warnings for stage in result.stages)
+        or any(
+            any(retry.warning == "ocr_uncertain" for retry in page.retries)
+            or any(area.reason == "ocr_uncertain" for area in page.problem_areas)
+            for page in document.pages
+        )
+    )
+    if has_ocr_risk:
+        if not allow_review:
+            raise ReviewRequiredError("Не подтверждена полнота OCR.")
+        needs_review = True
+    return needs_review
+
+
+def _record_gap(block: Block, gap_pages: set[int]) -> None:
+    """Разрешает неполное покрытие только при наличии проверяемой области на той же странице."""
+    if "ocr_gap" not in block.quality_flags:
+        return
+    verified = "operator_verified" in block.quality_flags
+    if (
+        not block.page_number or not block.bounding_box or block.table or block.readings
+        or block.raw_text != GAP_MARKER
+        or (not verified and "ocr_uncertain" not in block.quality_flags)
+        or (verified and (block.corrected_text is None or GAP_MARKER in block.corrected_text))
+    ):
+        raise ValueError("Не подтверждена область без текста OCR.")
+    gap_pages.add(block.page_number)
 
 
 def _contains_text(block: Block) -> bool:
     """Маркер рисунка или адрес ссылки не подтверждает извлечение текста страницы."""
     if block.block_type in {"image", "chart"} or "/link:" in (block.source_address or ""):
         return False
+    if "ocr_gap" in block.quality_flags and "operator_verified" in block.quality_flags:
+        return bool(block.corrected_text and block.corrected_text.strip())
     return bool(block.raw_text.strip() or (block.table and any(cell.text.strip() for cell in block.table.cells)))
 
 
@@ -198,10 +268,17 @@ class DocumentStore:
 
     @staticmethod
     def validate(
-        document: Document, original: BinaryIO, stream: BinaryIO, quality_report: Result, *, obsolete: bool = False
+        document: Document,
+        original: BinaryIO,
+        stream: BinaryIO,
+        quality_report: Result,
+        *,
+        obsolete: bool = False,
+        allow_review: bool = False,
     ) -> Document:
         """Сверяет результат с манифестом и оригиналом до регистрации редакции."""
         pages: set[int] = set()
+        gap_pages: set[int] = set()
         has_content = False
         missing = False
 
@@ -210,14 +287,15 @@ class DocumentStore:
             nonlocal has_content, missing
             missing |= block.corrected_text is None
             if not obsolete:
-                _verify_readings(block)
+                _verify_readings(block, allow_review=allow_review)
+                _record_gap(block, gap_pages)
             if _contains_text(block) or (document.actual_format != "pdf" and (block.raw_text.strip() or block.table)):
                 has_content = True
                 if block.page_number is not None:
                     pages.add(block.page_number)
 
         header, result, _ = read_artifact(stream, original, observe)
-        _verify_report(header, result, missing_correction=missing)
+        _verify_report(header, result, missing_correction=missing, allow_review=allow_review)
         if (
             header.document_id != document.document_id
             or header.filename != document.filename
@@ -227,7 +305,8 @@ class DocumentStore:
         ):
             raise ValueError("Манифест не соответствует результату обработки.")
         statuses = {stage.status for stage in result.stages}
-        if "completed" not in statuses or statuses - {"completed", "skipped"} or not has_content:
+        allowed_statuses = {"completed", "skipped", "pending"} if allow_review else {"completed", "skipped"}
+        if "completed" not in statuses or statuses - allowed_statuses or not has_content:
             raise ValueError("Нет завершённой обработки с содержимым.")
         for page in header.pages:
             if page.content_type in {"unreadable", "ambiguous"} or (
@@ -235,10 +314,18 @@ class DocumentStore:
             ):
                 raise ValueError("Результат содержит необработанные страницы.")
         if not obsolete:
-            verify_pdf(original, header, result, pages)
+            verify_pdf(original, header, result, pages, allow_review=allow_review, gap_pages=gap_pages)
         return header
 
-    def save(self, revision_id: str, stream: BinaryIO, *, result_id: str | None = None) -> str:
+    def save(
+        self,
+        revision_id: str,
+        stream: BinaryIO,
+        *,
+        result_id: str | None = None,
+        allow_review: bool = False,
+        review_source: tuple[str, str] | None = None,
+    ) -> str:
         """Фиксирует результат и его представления после проверки всех записей и объектов."""
         revision = self.registry.original(revision_id)
         result_id = str(uuid4() if result_id is None else UUID(result_id))
@@ -253,13 +340,18 @@ class DocumentStore:
             snapshot.seek(0)
             blocks = stack.enter_context(TemporaryFile())
             populated: set[int] = set()
+            gap_pages: set[int] = set()
             missing = False
+            review_needed = False
 
             def collect(block: Block) -> None:
                 """Раскладывает проверенный блок по представлениям для последующей обработки."""
-                nonlocal missing
+                nonlocal missing, review_needed
                 missing |= block.corrected_text is None
-                _verify_readings(block)
+                review_needed |= _verify_readings(
+                    block, allow_review=allow_review, trusted_review=review_source is not None
+                )
+                _record_gap(block, gap_pages)
                 if block.page_number and _contains_text(block):
                     populated.add(block.page_number)
                 blocks.write(block.model_dump_json().encode() + b"\n")
@@ -275,8 +367,10 @@ class DocumentStore:
 
             with self._open(revision.original) as source:
                 document, result, _ = read_artifact(snapshot, source, collect)
-                _verify_report(document, result, missing_correction=missing)
-                verify_pdf(source, document, result, populated)
+                review_needed |= _verify_report(
+                    document, result, missing_correction=missing, allow_review=allow_review
+                )
+                verify_pdf(source, document, result, populated, allow_review=allow_review, gap_pages=gap_pages)
             _check_header(document, revision)
             _line(files["quality"], warnings=document.warnings, result=result.model_dump())
             for view in present(blocks):
@@ -310,11 +404,25 @@ class DocumentStore:
             artifacts = [self._put(prefix, kind, data) for kind, data in files.items()]
             blocks.seek(0)
             self.registry.save_result(
-                revision_id, result_id, artifacts, (Block.model_validate_json(line) for line in blocks), result
+                revision_id,
+                result_id,
+                artifacts,
+                (Block.model_validate_json(line) for line in blocks),
+                result,
+                successful=False if review_needed else None,
+                review_source=review_source,
             )
         return result_id
 
-    def read(self, revision_id: str, result_id: str, consume: Callable[[Block], None]) -> Result:
+    def read(
+        self,
+        revision_id: str,
+        result_id: str,
+        consume: Callable[[Block], None],
+        *,
+        allow_review: bool = False,
+        on_header: Callable[[Document], None] | None = None,
+    ) -> Result:
         """Проверяет привязку заголовка перед выдачей блоков из указанного результата."""
         revision = self.registry.original(revision_id)
         artifacts = self.registry.artifacts(revision_id, result_id)
@@ -327,20 +435,61 @@ class DocumentStore:
             # До выдачи первого блока проверяются в том числе чтения в конце документа.
             snapshot.seek(0)
             populated: set[int] = set()
+            gap_pages: set[int] = set()
             missing = False
 
             def observe(block: Block) -> None:
                 """Сверяет чтения и учитывает страницы с содержимым."""
                 nonlocal missing
                 missing |= block.corrected_text is None
-                _verify_readings(block)
+                _verify_readings(block, allow_review=allow_review, trusted_review=True)
+                _record_gap(block, gap_pages)
                 if block.page_number and _contains_text(block):
                     populated.add(block.page_number)
 
             _, result, _ = read_artifact(snapshot, source, observe)
-            _verify_report(header, result, missing_correction=missing)
-            verify_pdf(source, header, result, populated)
+            _verify_report(header, result, missing_correction=missing, allow_review=allow_review)
+            verify_pdf(source, header, result, populated, allow_review=allow_review, gap_pages=gap_pages)
+            if on_header:
+                on_header(header)
             source.seek(0)
             snapshot.seek(0)
             _, result, _ = read_artifact(snapshot, source, consume)
         return result
+
+    def read_bundle(
+        self,
+        revision_id: str,
+        result_id: str,
+        *,
+        allow_review: bool = False,
+    ) -> tuple[Document, list[Block], Result]:
+        """Возвращает проверенные заголовок, список блоков и отчёт указанного результата."""
+        revision = self.registry.original(revision_id)
+        artifacts = self.registry.artifacts(revision_id, result_id)
+        artifact = next((item for item in artifacts if item.kind == "artifact"), None)
+        if artifact is None:
+            raise ValueError("Результат указанной редакции отсутствует.")
+        with self._open(artifact) as snapshot, self._open(revision.original) as source:
+            header = Document.model_validate_json(snapshot.readline(16 * _BUFFER))
+            _check_header(header, revision)
+            snapshot.seek(0)
+            populated: set[int] = set()
+            gap_pages: set[int] = set()
+            missing = False
+            blocks: list[Block] = []
+
+            def collect(block: Block) -> None:
+                """Проверяет блок и сохраняет его в список для последующего редактирования."""
+                nonlocal missing
+                missing |= block.corrected_text is None
+                _verify_readings(block, allow_review=allow_review, trusted_review=True)
+                _record_gap(block, gap_pages)
+                if block.page_number and _contains_text(block):
+                    populated.add(block.page_number)
+                blocks.append(block)
+
+            header, result, _ = read_artifact(snapshot, source, collect)
+            _verify_report(header, result, missing_correction=missing, allow_review=allow_review)
+            verify_pdf(source, header, result, populated, allow_review=allow_review, gap_pages=gap_pages)
+        return header, blocks, result

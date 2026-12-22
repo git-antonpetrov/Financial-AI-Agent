@@ -12,16 +12,11 @@ internal sealed class OverviewViewModel : PageViewModel
     }
 
     private readonly Avalonia.Threading.DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(30) };
-    public Action<int>? OpenReport { get; init; }
     public string Heading => English ? "Overview" : "Обзор";
     public string Hint => English ? "System status and recent activity." : "Состояние системы и последние события.";
-    public string UploadLabel => English ? "Upload documents" : "Загрузить документы";
-    public string RequestLabel => English ? "Review requests" : "Открыть заявки";
-    public string ResourcesLabel => English ? "View resources" : "К ресурсам";
     public string ActivityLabel => English ? "Recent activity" : "Последние события";
     public string Status { get; private set; } = "";
     public bool Connected { get; private set; }
-    public Action<Route>? Navigate { get; init; }
     public ActivityRow[] Pending { get; private set; } = [];
     public ActivityRow[] Recent { get; private set; } = [];
     public string Tooltip { get; private set; } = "";
@@ -56,30 +51,38 @@ internal sealed class OverviewViewModel : PageViewModel
         Tooltip = Connected || reason is null ? LastSuccess : $"{LastSuccess}\n{reason}";
         Renewal = $"{Text.Enrollment} · {Text.State(state.Renewal?.State)}";
         if (state.Renewal?.Warning is { } warning) Renewal += " · " + Text.State(warning);
-        Queue = $"{Text.Queue} · {state.Jobs?.Count(job => job.Status is not ("done" or "completed" or "cancelled" or "error" or "skipped" or "unknown")) ?? 0}";
+        Queue = $"{Text.Queue} · {state.Jobs?.Count(job => !LocalApi.IsUploadTerminal(job.Status)) ?? 0}";
         Changed(null);
     }
 
-    public override Task RefreshAsync() => Task.WhenAll(RefreshListsAsync(), Monitor.RefreshAsync());
+    public override Task RefreshAsync() => Task.WhenAll(RefreshListsAsync(background: false), Monitor.RefreshAsync());
 
-    private Task RefreshListsAsync() => RunAsync(async () =>
+    /// <summary>Обновляет списки заявок и событий в фоне без отключения кнопок.</summary>
+    internal Task RefreshListsBackgroundAsync() => RefreshListsAsync(background: true);
+
+    private Task RefreshListsAsync(bool background) => background
+        ? RunBackgroundAsync(RefreshListsCoreAsync)
+        : RunAsync(() => RefreshListsCoreAsync(Token));
+
+    /// <summary>Загружает списки заявок и последних событий с поддержкой отмены фонового запроса.</summary>
+    private async Task RefreshListsCoreAsync(CancellationToken cancellationToken)
     {
         timer.Stop();
         timer.Tick -= Tick;
-        await Task.WhenAll(LoadAsync(true), LoadAsync(false));
-        if (Token.IsCancellationRequested) return;
+        await Task.WhenAll(LoadAsync(true, cancellationToken), LoadAsync(false, cancellationToken));
+        if (Token.IsCancellationRequested || cancellationToken.IsCancellationRequested) return;
         timer.Tick += Tick;
         timer.Start();
-    });
+    }
 
-    private async void Tick(object? sender, EventArgs args) => await RefreshListsAsync();
+    private async void Tick(object? sender, EventArgs args) => await RefreshListsAsync(background: true);
 
-    private async Task LoadAsync(bool requests)
+    private async Task LoadAsync(bool requests, CancellationToken cancellationToken)
     {
         ActivityRow[] result;
         try
         {
-            var data = await Api.GetAsync(requests ? "/api/local/agent-requests" : "/api/local/audit/logs?limit=5");
+            var data = await Api.GetAsync(requests ? "/api/local/agent-requests" : "/api/local/audit/logs?limit=5", cancellationToken);
             var rows = requests
                 ? data.EnumerateArray().Where(item => item.GetProperty("status").GetString() == "pending")
                     .Take(3).Select(item => new ActivityRow(
@@ -93,12 +96,16 @@ internal sealed class OverviewViewModel : PageViewModel
                 : English ? "No recent events" : "Событий пока нет";
             result = rows.DefaultIfEmpty(new ActivityRow(empty, "")).ToArray();
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException
             or JsonException or KeyNotFoundException or InvalidOperationException or ApiException { Status: not 401 })
         {
             result = [new ActivityRow(Text.Unavailable, "")];
         }
-        if (Token.IsCancellationRequested) return;
+        if (Token.IsCancellationRequested || cancellationToken.IsCancellationRequested) return;
         if (requests) Pending = result;
         else Recent = result;
         Changed(requests ? nameof(Pending) : nameof(Recent));

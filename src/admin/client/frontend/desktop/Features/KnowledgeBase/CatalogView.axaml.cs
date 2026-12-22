@@ -7,7 +7,7 @@ namespace FinancialAdmin.Desktop;
 /// <summary>Связывает разметку с моделью раздела и системными диалогами.</summary>
 internal sealed partial class CatalogView : UserControl
 {
-    /// <summary>Смягчает переходы между каталогом, историей и страницей редакции.</summary>
+    /// <summary>Смягчает переходы между каталогом, редакциями и страницей редакции.</summary>
     public CatalogView()
     {
         InitializeComponent();
@@ -43,7 +43,6 @@ internal sealed partial class CatalogView : UserControl
     private async void Refresh(object? sender, RoutedEventArgs e) => await Model.RefreshAsync();
     private async void Browse(object? sender, RoutedEventArgs e) => await Model.LoadAsync(CatalogMode.Catalog);
     private async void Registry(object? sender, RoutedEventArgs e) => await Model.LoadAsync(CatalogMode.Registry);
-    private async void Events(object? sender, RoutedEventArgs e) => await Model.LoadAsync(CatalogMode.History);
     private async void Search(object? sender, RoutedEventArgs e) => await Model.LoadAsync(Model.Mode);
     private async void Reset(object? sender, RoutedEventArgs e) => await Model.ResetAsync();
     private async void Previous(object? sender, RoutedEventArgs e) => await Model.MoveAsync(-1);

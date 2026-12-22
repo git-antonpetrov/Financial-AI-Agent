@@ -12,12 +12,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-latest
+          - runner: macos-15
             rid: osx-arm64
           - runner: ubuntu-24.04
             rid: linux-x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       RID: ${{ matrix.rid }}
       CLIENT: src/admin/client

@@ -143,6 +143,9 @@ def _uncertain(block: Block) -> bool:
 
 def process(block: Block, method: Method, engine: Any, before: str = "", after: str = "") -> Block:
     """Возвращает проверенный блок, оставляя исходный текст и последовательность решений."""
+    if "ocr_gap" in block.quality_flags:
+        # Только оператор заменяет маркер, но конвейер требует итоговое поле для каждого блока.
+        return block.model_copy(update={"corrected_text": block.raw_text})
     if block.table is not None:
         return block
     text = next(value for value in (block.corrected_text, block.normalized_text, block.raw_text) if value is not None)

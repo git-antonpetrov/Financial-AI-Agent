@@ -4,7 +4,7 @@ using System.ComponentModel;
 namespace FinancialAdmin.Desktop;
 
 /// <summary>Сохраняет исходное основание для повторной передачи файла.</summary>
-internal sealed record UploadSource(string Path, string Agent, string Reason, string Language, string Comment, long? Request = null)
+internal sealed record UploadSource(string Path, string? Agent, string Reason, string Language, string Comment, long? Request = null)
 {
     /// <summary>Проверяет имя файла перед включением в заголовок multipart.</summary>
     internal static bool ValidName(string path) =>
@@ -21,7 +21,7 @@ internal sealed record UploadSource(string Path, string Agent, string Reason, st
         part.Headers.TryAddWithoutValidation("Content-Disposition", $"form-data; name=\"file\"; filename=\"{name}\"");
         body.Add(part);
         void Add(string key, string value) => body.Add(new StringContent(value), key);
-        Add("agent_name", Agent);
+        if (!string.IsNullOrWhiteSpace(Agent)) Add("agent_name", Agent);
         Add("source_type", Request.HasValue ? "agent_request" : "manual");
         if (Request.HasValue) Add("request_ids", Request.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
         else if (!string.IsNullOrWhiteSpace(Reason))
@@ -45,15 +45,19 @@ internal sealed class UploadJob(string id, string status, bool english) : INotif
     public string Id => id;
     internal UploadSource? Source { get; set; }
     public DocumentText Text { get; } = new(english);
-    public string Title => Source == null ? id : $"{Path.GetFileName(Source.Path)}   ·   {Text.Group(Source.Agent)}";
-    public bool CanCancel => Status is not ("server_processing" or "completed" or "done" or "cancelled" or "error" or "skipped" or "unknown");
+    public string Title => Source == null ? id : Path.GetFileName(Source.Path);
+    public bool CanCancel => Status != "server_processing" && !LocalApi.IsUploadTerminal(Status);
     public bool CanOpen => Revision != null || Status == "unknown";
     private string T(string ru, string en) => english ? en : ru;
     private readonly List<string> stages = [];
-    private string Message = "", State = "";
+    private string Message = "";
+    private string serverStatusCode = "";
+    private string publicationStatusCode = "";
+    private double maxProgress;
     public string StatusLabel => Status switch
     {
         "receiving" => T("Приём файла", "Receiving file"),
+        "needs_review" => Text.NeedsReview,
         "transferring" => T("Передача", "Transferring"),
         "receipt" => T("Ожидание квитанции", "Awaiting receipt"),
         "server_processing" => T("Обработка на сервере", "Server processing"),
@@ -67,56 +71,192 @@ internal sealed class UploadJob(string id, string status, bool english) : INotif
         _ => T("В ожидании", "Pending")
     };
 
+    /// <summary>Возвращает долю прогресса для известного кода этапа локальной обработки.</summary>
+    private static double? StageProgress(string stage) => stage switch
+    {
+        "checking" or "validation" => 12,
+        "extraction" => 25,
+        "ocr" => 42,
+        "structure" => 56,
+        "tables" => 64,
+        "correction" => 75,
+        "quality" or "pdf_validation" => 86,
+        "transferring" or "receipt" => 92,
+        _ => null
+    };
+
+    /// <summary>Сравнивает две подписи без учёта регистра и концевой пунктуации.</summary>
+    private static bool SameLabel(string left, string right) =>
+        string.Equals(left.Trim().TrimEnd('.'), right.Trim().TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Фиксирует достигнутую границу прогресса для текущего статуса без отката назад.</summary>
+    private void AdvanceProgress()
+    {
+        double floor = Status switch
+        {
+            "completed" or "done" or "skipped" => 100,
+            "server_processing" => serverStatusCode switch
+            {
+                "completed" or "done" => 100,
+                "running" or "processing" => 95,
+                _ => 92
+            },
+            "transferring" or "receipt" => 92,
+            _ => 0
+        };
+        if (floor > maxProgress) maxProgress = floor;
+    }
+
+    /// <summary>Добавляет уникальный этап обработки и продвигает достигнутый прогресс.</summary>
+    private void AddStage(string stage)
+    {
+        if (string.IsNullOrWhiteSpace(stage)) return;
+        if (StageProgress(stage) is { } step && step > maxProgress)
+            maxProgress = step;
+        if (stages.Count >= 64) return;
+        string label = Text.TranslateProgress(stage);
+        if (!stages.Contains(stage) && !stages.Any(existing => Text.TranslateProgress(existing) == label))
+            stages.Add(stage);
+    }
+
     /// <summary>Обновляет цепочку этапов и состояние редакции из события локального обработчика.</summary>
     internal void ApplyProgress(JsonElement update)
     {
         Status = update.GetProperty("status").GetString() ?? throw new JsonException();
         Message = update.TryGetProperty("message", out var message) ? message.GetString() ?? "" : "";
-        if (Status == "processing" && stages.Count < 64 && Message.Length > 0 && !stages.Contains(Message))
-            stages.Add(Message);
         if (Status == "unknown")
             Message = T("Проверь статус в разделе «Редакции».", "Check the status under Revisions.");
-        if (!update.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object) return;
-        string Field(string name) => result.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
-        if (Status is "done" or "server_processing" or "completed")
-            Message = Field("processing_state") switch
-            {
-                "RAW" when result.TryGetProperty("fallback", out var fallback) && fallback.ValueKind == JsonValueKind.True
-                    => "Документ передан на сервер для завершения обработки",
-                "RAW" => "Оригинал отправлен на сервер",
-                "PROCESSED" => "Результат локальной обработки отправлен",
-                _ => Message
-            };
-        if (stages.Count < 64 && Field("stage") is { Length: > 0 } stage && stages.LastOrDefault() != stage) stages.Add(stage);
-        var reason = Field("fallback_reason") switch
+        if (update.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object)
         {
-            "resources" => T("Недостаточно ресурсов", "Insufficient resources"),
-            "timeout" => T("Истекло время обработки", "Processing timed out"),
-            "mismatch" => T("Результат не соответствует документу", "Result mismatch"),
-            "incomplete" => T("Неполный результат", "Incomplete result"),
-            "obsolete_pipeline" => T("Устаревшая версия обработки", "Outdated processing version"),
-            _ => ""
-        };
-        State = reason.Length == 0 ? "" : "\n" + reason;
-        if (Field("server_status") is { Length: > 0 } state)
-            State += "\n" + T("Сервер · ", "Server · ") + Text.DocumentStatus(state);
-        if (Field("publication_status") is { Length: > 0 } publication)
-            State += "\n" + T("Публикация · ", "Publication · ") + Text.DocumentStatus(publication);
-        if (Guid.TryParse(Field("revision_id"), out var revision)) Revision = revision;
-        if (Revision != null) State += $"\n{Text.Details} · {Revision}";
+            string Field(string name) => result.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
+            string stage = Field("stage");
+            if (stage.Length > 0) AddStage(stage);
+            else if (Status == "processing" && Message.Length > 0) AddStage(Message);
+            serverStatusCode = Field("server_status");
+            publicationStatusCode = Field("publication_status");
+            if (Guid.TryParse(Field("revision_id"), out var revision)) Revision = revision;
+        }
+        else if (Status == "processing" && Message.Length > 0)
+        {
+            AddStage(Message);
+        }
+        AdvanceProgress();
+        PropertyChanged?.Invoke(this, new(null));
     }
 
     public string Status { get; private set; } = status;
+    public bool IsSuccess => Status is "completed" or "done";
+    public bool IsError => Status == "error";
 
     public bool CanRetry => Source != null && Revision == null && Status is "cancelled" or "error";
     public bool CanStartNew => Source != null && Status is "completed" or "done" or "cancelled" or "error" or "skipped";
-    public string Description => Text.TranslateProgress(Message);
-    public string StagesLabel => string.Join(" → ", stages.Select(Text.StageName)) + State;
+    public bool HasActions => CanOpen || CanCancel || CanRetry || CanStartNew;
 
+    /// <summary>Возвращает текущий процент выполнения задания для сегментной шкалы.</summary>
+    public double Progress => Status switch
+    {
+        "completed" or "done" or "skipped" or "error" or "needs_review" => 100,
+        "server_processing" => serverStatusCode switch
+        {
+            "completed" or "done" => 100,
+            "running" or "processing" => Math.Max(95, maxProgress),
+            _ => Math.Max(92, maxProgress)
+        },
+        "transferring" or "receipt" => Math.Max(92, maxProgress),
+        "cancelled" or "unknown" => maxProgress,
+        _ => maxProgress > 0 ? maxProgress : 8
+    };
+
+    /// <summary>Указывает, следует ли отображать бегущий индикатор до появления конкретного этапа.</summary>
+    public bool Indeterminate => Status switch
+    {
+        "transferring" or "receipt" or "server_processing" or "completed" or "done" or "skipped"
+            or "error" or "cancelled" or "unknown" or "needs_review" => false,
+        _ => maxProgress <= 0
+    };
+
+    /// <summary>Возвращает понятную подпись текущего этапа обработки документа.</summary>
+    public string StageLabel => Status switch
+    {
+        "needs_review" => T("Открой детали ревизии и проверь текст", "Open revision details to review the text"),
+        "transferring" => T("Передача на сервер", "Sending to server"),
+        "receipt" => T("Ожидание квитанции", "Awaiting receipt"),
+        "server_processing" => serverStatusCode switch
+        {
+            "queued" or "pending" => T("В очереди на сервере", "Queued on server"),
+            "running" or "processing" => T("Обрабатывается на сервере", "Processing on server"),
+            "completed" or "done" => publicationStatusCode == "published"
+                ? T("Опубликовано в базе знаний", "Published to knowledge base")
+                : T("Обработка завершена", "Processing completed"),
+            _ => T("Обработка на сервере", "Server processing")
+        },
+        "completed" or "done" => publicationStatusCode == "published"
+            ? T("Опубликовано в базе знаний", "Published to knowledge base")
+            : T("Обработка завершена", "Processing completed"),
+        "skipped" => publicationStatusCode == "published"
+            ? T("Опубликовано в базе знаний", "Published to knowledge base")
+            : T("Пропущено", "Skipped"),
+        "error" => T("Ошибка обработки", "Processing failed"),
+        "cancelled" => T("Отменено", "Cancelled"),
+        "unknown" => T("Проверь статус в разделе «Редакции»", "Check the status under Revisions"),
+        "processing" => stages.Count > 0
+            ? Text.TranslateProgress(stages[^1])
+            : Message.Length > 0
+                ? Text.TranslateProgress(Message)
+                : T("Обработка документа", "Processing document"),
+        "receiving" => stages.Count > 0
+            ? Text.TranslateProgress(stages[^1])
+            : T("Приём файла", "Receiving file"),
+        _ => stages.Count > 0
+            ? Text.TranslateProgress(stages[^1])
+            : Message.Length > 0
+                ? Text.TranslateProgress(Message)
+                : T("В очереди", "Queued")
+    };
+
+    /// <summary>Возвращает дополнительную подпись под шкалой без дублирования статуса и этапа.</summary>
+    public string DetailNote
+    {
+        get
+        {
+            if (Status is "error" or "cancelled")
+            {
+                string note = Text.TranslateProgress(Message);
+                return !string.IsNullOrWhiteSpace(note) && !SameLabel(note, StageLabel) && !SameLabel(note, StatusLabel)
+                    ? note
+                    : "";
+            }
+            if (string.IsNullOrWhiteSpace(publicationStatusCode)) return "";
+            if (publicationStatusCode == "published"
+                && SameLabel(StageLabel, T("Опубликовано в базе знаний", "Published to knowledge base")))
+                return "";
+            return publicationStatusCode switch
+            {
+                "published" => T("База знаний: опубликовано", "Knowledge base: published"),
+                "unpublished" => T("База знаний: не опубликовано", "Knowledge base: not published"),
+                _ => FormatPublicationNote(publicationStatusCode)
+            };
+        }
+    }
+
+    /// <summary>Указывает, есть ли дополнительная подпись для отображения под шкалой прогресса.</summary>
+    public bool HasDetailNote => DetailNote.Length > 0;
+
+    /// <summary>Форматирует нестандартный код публикации для компактной строки под шкалой.</summary>
+    private string FormatPublicationNote(string code)
+    {
+        string label = Text.DocumentStatus(code);
+        if (string.IsNullOrWhiteSpace(label)) return "";
+        string lower = label.ToLowerInvariant();
+        return T($"База знаний: {lower}", $"Knowledge base: {lower}");
+    }
+
+    /// <summary>Обновляет статус задания и уведомляет интерфейс об изменении свойств.</summary>
     internal void Update(string next, string? info = null)
     {
         Status = next;
         if (info != null) Message = info;
+        AdvanceProgress();
         PropertyChanged?.Invoke(this, new(null));
     }
 }
@@ -128,20 +268,6 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
     public Dictionary<string, UploadSource> Sources { get; init; } = [];
     public Action? OpenCatalog { get; init; }
     public Action<Guid>? OpenRevision { get; set; }
-    public string[] Agents { get; } = ["main", "bank", "invest", "digital"];
-    public string Agent { get; set; } = "main";
-    public string Group => Text.Group(Agent);
-    public string[] Groups => Agents.Select(Text.Group).ToArray();
-    public int GroupIndex
-    {
-        get => Array.IndexOf(Agents, Agent);
-        set
-        {
-            if (value < 0 || value >= Agents.Length) return;
-            Agent = Agents[value];
-            Changed(nameof(Group));
-        }
-    }
 
     public bool Expanded { get; private set; }
     public string ToggleLabel => Expanded ? Text.RemoveReason : Text.AddReason;
@@ -276,7 +402,7 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
     {
         if (files.Length == 0 || files.Any(path => !UploadSource.ValidName(path))) { Message = Text.Invalid; return; }
         string[] pending = files;
-        var batch = pending.Select(path => new UploadSource(path, Agent, Reason, Language, Comment)).ToArray();
+        var batch = pending.Select(path => new UploadSource(path, null, Reason, Language, Comment)).ToArray();
         await TransferAsync(async token =>
         {
             foreach (var source in batch)

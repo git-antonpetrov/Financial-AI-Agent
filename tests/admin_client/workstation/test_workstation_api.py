@@ -122,7 +122,7 @@ def test_live_resources(monkeypatch, failure):
 
     gib = 1 << 30
     settings = {"model": _MODEL, "measurement": {"model": _MODEL, "stable": True, "peak": 6 * gib}}
-    ram = {"ram": 2, "benchmark": 7}.get(failure, 10) * gib
+    ram = {"ram": 2, "benchmark": 5}.get(failure, 10) * gib
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=ram))
     monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 99 if failure == "cpu" else 40)
     free = gib if failure == "disk" else 3 * gib
@@ -320,3 +320,155 @@ def test_workstation_cancel_signed_package_cleans_incoming_and_part(client, tmp_
     assert not (packages_root / f"{blob_sha}.part").exists()
     assert (packages_root / "active").read_text(encoding="ascii") == active_version
     assert (active_dir / "keep.txt").read_text(encoding="utf-8") == "active-signed"
+
+
+@pytest.mark.parametrize(
+    "doc_warnings,report_warnings,stages,expected",
+    [
+        ((), (), [("extraction", "completed", ()), ("correction", "pending", ("correction_uncertain",))], None),
+        ((), ("ocr_uncertain",), [("extraction", "completed", ()), ("ocr", "pending", ())], None),
+        (("correction_uncertain",), (), [("extraction", "completed", ()), ("quality", "pending", ())], None),
+        ((), (), [("extraction", "completed", ()), ("correction", "failed", ("correction_uncertain",))], "incomplete"),
+        (("ocr_required",), (), [("extraction", "completed", ()), ("ocr", "pending", ("ocr_uncertain",))], "incomplete"),
+        ((), ("ocr_failed",), [("extraction", "completed", ())], "incomplete"),
+        ((), (), [("extraction", "completed", ()), ("ocr", "completed", ("ocr_required",))], "incomplete"),
+        ((), (), [("extraction", "completed", ()), ("correction", "pending", ())], "incomplete"),
+    ],
+)
+def test_processing_review_pending_vs_critical_fallback(
+    tmp_path: Path,
+    monkeypatch,
+    doc_warnings: tuple[str, ...],
+    report_warnings: tuple[str, ...],
+    stages: list[tuple[str, str, tuple[str, ...]]],
+    expected: str | None,
+) -> None:
+    """Оставляет PROCESSED при pending из-за спорных фрагментов и откатывает в RAW при критическом сбое."""
+    from contextlib import contextmanager
+
+    from src.admin.client.backend.documents import processing
+
+    source = tmp_path / "sample.pdf"
+    source.write_bytes(b"%PDF-1.4\n")
+    output = tmp_path / "output.jsonl"
+    output.write_bytes(b"{}\n")
+
+    @contextmanager
+    def fake_lease(self, model: str):
+        yield tmp_path
+
+    monkeypatch.setattr(processing.resources, "resources_available", lambda settings, size: True)
+    monkeypatch.setattr(processing.PackageManager, "lease", fake_lease)
+    monkeypatch.setattr(processing, "processor_command", lambda directory: ["processor"])
+    monkeypatch.setattr(processing.processor, "run", lambda *args, **kwargs: (0.1, 100))
+
+    document = SimpleNamespace(filename=source.name, actual_format="pdf", warnings=doc_warnings)
+    report = SimpleNamespace(
+        warnings=report_warnings,
+        stages=tuple(SimpleNamespace(name=name, status=status, warnings=warns) for name, status, warns in stages),
+    )
+    monkeypatch.setattr(processing, "read_artifact", lambda stream, original, cb: (document, report, None))
+
+    result = processing.process(
+        tmp_path,
+        source,
+        output,
+        "pdf",
+        {"model": _MODEL},
+        lambda *args: None,
+    )
+    assert result == expected
+
+
+def test_registry_proxy_cancel_and_confirm_review(monkeypatch) -> None:
+    """Проверяет проксирование cancel и confirm-review, валидацию тела и порядок маршрутов."""
+    import uuid
+
+    from src.admin.client.backend.api import dependencies
+    from src.admin.client.backend.api import documents as docs_api
+
+    calls: list[tuple[str, str, dict]] = []
+
+    class FakeResponse:
+        def __init__(self, payload: dict) -> None:
+            self._payload = payload
+
+        def json(self) -> dict:
+            return self._payload
+
+    def fake_document_request(client, method: str, path: str, **options):
+        calls.append((method, path, options))
+        if path.endswith("/cancel"):
+            return FakeResponse({"status": "cancelled"})
+        if path.endswith("/confirm-review"):
+            return FakeResponse({"status": "queued", "confirmed": len(options["json"]["items"])})
+        return FakeResponse({"status": "queued"})
+
+    monkeypatch.setattr(docs_api.documents, "document_request", fake_document_request)
+
+    app = FastAPI()
+    app.dependency_overrides[dependencies.remote_client] = lambda: SimpleNamespace()
+    app.include_router(docs_api.router)
+    revision = uuid.uuid4()
+
+    with TestClient(app) as test_client:
+        cancel_res = test_client.post(f"/api/local/documents/registry/{revision}/cancel")
+        assert cancel_res.status_code == 200
+        assert cancel_res.json() == {"status": "cancelled"}
+
+        confirm_payload = {
+            "review_result_id": str(uuid.uuid4()),
+            "items": [{"block_id": "blk-1", "span_start": 4, "span_end": 12, "text": "Исправлено"}]
+        }
+        confirm_res = test_client.post(
+            f"/api/local/documents/registry/{revision}/confirm-review",
+            json=confirm_payload,
+        )
+        assert confirm_res.status_code == 200
+        assert confirm_res.json() == {"status": "queued", "confirmed": 1}
+
+        bad_res = test_client.post(
+            f"/api/local/documents/registry/{revision}/confirm-review",
+            json={**confirm_payload, "items": [{"block_id": "", "span_start": -1, "span_end": 5, "text": "x"}]},
+        )
+        assert bad_res.status_code == 422
+
+        reprocess_res = test_client.post(f"/api/local/documents/registry/{revision}/reprocess")
+        assert reprocess_res.status_code == 200
+        assert test_client.post(f"/api/local/documents/registry/{revision}/unknown").status_code == 404
+
+    assert calls == [
+        ("POST", f"/api/documents/registry/{revision}/cancel", {}),
+        ("POST", f"/api/documents/registry/{revision}/confirm-review", {"json": confirm_payload}),
+        ("POST", f"/api/documents/registry/{revision}/reprocess", {}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "server_status,expected_status,expected_message",
+    [
+        ("needs_review", "needs_review", "Нужно подтверждение"),
+        ("cancelled", "cancelled", "Отменено"),
+    ],
+)
+def test_document_jobs_watch_finishes_on_review_and_cancel(
+    server_status: str, expected_status: str, expected_message: str
+) -> None:
+    """Завершает наблюдение за редакцией без ошибки и ожидания при needs_review и cancelled."""
+    import asyncio
+
+    from src.admin.client.backend.documents.jobs import DocumentJobs
+
+    jobs = DocumentJobs()
+    job = jobs.register("job-review")
+    jobs._revision = lambda revision, generation: {
+        "status": server_status,
+        "stage": "correction",
+        "publication": "unpublished",
+    }
+
+    asyncio.run(jobs._watch(job, {"revision_id": "rev-1"}, generation=1))
+    assert job.finished_at is not None
+    assert job.status == expected_status
+    assert job.events[-1]["message"] == expected_message
+    assert job.events[-1]["result"]["server_status"] == server_status

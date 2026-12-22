@@ -1,6 +1,8 @@
 """Сверяет реестр готового PDF с неизменяемым оригиналом перед публикацией."""
 
+from base64 import b64encode
 from contextlib import closing
+from io import BytesIO
 import json
 import math
 import os
@@ -43,12 +45,52 @@ def _inspect(path: str) -> None:
                             raise ValueError("Страница с содержимым помечена как пустая.")
 
 
+def _render(path: str) -> None:
+    """Вырезает фрагменты в координатах PDF и ограничивает объём ответа."""
+    if sys.platform == "linux":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_AS, (1024 << 20, 1024 << 20))
+
+    import pypdfium2
+
+    remaining = 4 << 20
+    images = {}
+    with closing(pypdfium2.PdfDocument(path)) as pdf:
+        for key, (number, left, top, right, bottom) in json.load(sys.stdin).items():
+            with closing(pdf[number - 1]) as page:
+                width, height = page.get_size()
+                crop = (max(0, left - 6), max(0, height - bottom - 6), max(0, width - right - 6), max(0, top - 6))
+                scale = min(3, 960 / (right - left + 12), 320 / (bottom - top + 12))
+                # Показывает тот же слой страницы, который поступает на OCR.
+                with closing(page.render(scale=scale, crop=crop, grayscale=True, draw_annots=False)) as bitmap:
+                    buffer = BytesIO()
+                    bitmap.to_pil().save(buffer, format="PNG")
+                    image = b64encode(buffer.getvalue()).decode("ascii")
+                    if len(image) > remaining:
+                        break
+                    remaining -= len(image)
+                    images[key] = image
+    json.dump(images, sys.stdout)
+
+
 if __name__ == "__main__":
-    _inspect(sys.argv[1])
+    if len(sys.argv) == 3 and sys.argv[2] == "preview":
+        _render(sys.argv[1])
+    else:
+        _inspect(sys.argv[1])
     sys.exit(0)
 
 
-def verify_pdf(original: BinaryIO, document: "Document", result: "Result", populated: set[int]) -> None:
+def verify_pdf(
+    original: BinaryIO,
+    document: "Document",
+    result: "Result",
+    populated: set[int],
+    *,
+    allow_review: bool = False,
+    gap_pages: set[int] | None = None,
+) -> None:
     """Блокирует неполные результаты независимо от заявленного успешного статуса."""
     original.seek(0)
     signature = original.read(5)
@@ -66,25 +108,49 @@ def verify_pdf(original: BinaryIO, document: "Document", result: "Result", popul
     warnings = set(document.warnings).union(result.warnings)
     for stage in result.stages:
         warnings.update(stage.warnings)
+    review_stages = {"ocr", "rules", "sage", "qwen", "verify"}
+    invalid_stage = any(
+        status
+        not in (
+            {"completed", "skipped", "pending"}
+            if allow_review and name in review_stages
+            else {"completed", "skipped"}
+        )
+        for name, status in stages.items()
+    )
+    blocking_warnings = (
+        {"ocr_required", "pdf_incomplete", "ocr_failed"}
+        if allow_review
+        else {"ocr_required", "pdf_incomplete", "ocr_failed", "ocr_uncertain"}
+    )
     if (
         signature != b"%PDF-"
         or not populated
         or not 1 <= len(document.pages) <= 10_000
         or stages.get("pdf_validation") != "completed"
-        or any(status not in {"completed", "skipped"} for status in stages.values())
-        or {"ocr_required", "pdf_incomplete", "ocr_failed", "ocr_uncertain"}.intersection(warnings)
+        or invalid_stage
+        or blocking_warnings.intersection(warnings)
     ):
         raise ValueError("Полнота PDF не подтверждена.")
     expected = []
+    ocr_allowed = {"completed", "pending"} if allow_review else {"completed"}
+    retry_blocking = {"ocr_failed"} if allow_review else {"ocr_failed", "ocr_uncertain"}
     for page in document.pages:
         blank = page.content_type == "blank"
+        gap = bool(gap_pages and page.number in gap_pages)
+        blocking_areas = (
+            any(area.reason != "ocr_uncertain" for area in page.problem_areas)
+            if allow_review
+            else bool(page.problem_areas)
+        )
         if (
             page.content_type in {"unreadable", "ambiguous"}
-            or page.problem_areas
+            or blocking_areas
             or (page.number in populated) == blank
             or (blank and (page.method != "none" or page.coverage != 1))
-            or (page.method in {"ocr", "mixed"} and (stages.get("ocr") != "completed" or page.coverage != 1))
-            or any(retry.warning in {"ocr_failed", "ocr_uncertain"} for retry in page.retries)
+            or (page.method in {"ocr", "mixed"} and stages.get("ocr") not in ocr_allowed)
+            or (page.method in {"ocr", "mixed"} and page.coverage != 1 and not gap)
+            or any(retry.warning in retry_blocking for retry in page.retries)
             or (
                 page.content_type in {"scanned", "outlined_text", "broken_text_layer"}
                 and page.method not in {"ocr", "mixed"}
@@ -93,6 +159,12 @@ def verify_pdf(original: BinaryIO, document: "Document", result: "Result", popul
         ):
             raise ValueError(f"Неполная страница PDF №{page.number}.")
         expected.append((page.width, page.height, blank))
+    _run_pdf(original, expected)
+
+
+def _run_pdf(original: BinaryIO, payload: list | dict, *, preview: bool = False) -> bytes:
+    """Изолирует разбор оригинала в отдельном процессе с ограничением времени."""
+    original.seek(0)
     with TemporaryDirectory() as directory:
         path = Path(directory) / "original.pdf"
         with path.open("wb") as output:
@@ -102,14 +174,25 @@ def verify_pdf(original: BinaryIO, document: "Document", result: "Result", popul
                 output.write(data)
         original.seek(0)
         try:
-            subprocess.run(
-                [sys.executable, "-P", str(Path(__file__).resolve()), str(path)],
+            command = [sys.executable, "-P", str(Path(__file__).resolve()), str(path)]
+            if preview:
+                command.append("preview")
+            return subprocess.run(
+                command,
                 env={k: os.environ[k] for k in ("SYSTEMROOT", "PATH", "PYTHONPATH", "TMP", "TEMP") if k in os.environ},
-                input=json.dumps(expected).encode(),
-                stdout=subprocess.DEVNULL,
+                input=json.dumps(payload).encode(),
+                stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                timeout=60,
+                timeout=15 if preview else 60,
                 check=True,
-            )
+            ).stdout
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             raise ValueError("Реестр страниц PDF не подтверждён по оригиналу.") from exc
+
+
+def review_previews(original: BinaryIO, regions: dict) -> dict[str, str]:
+    """Возвращает миниатюры без блокировки карточки при ошибке рендера."""
+    try:
+        return json.loads(_run_pdf(original, regions, preview=True))
+    except (ValueError, OSError):
+        return {}

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from src.admin.client.backend.workstation import concurrency, processor, settings
+from src.admin.client.backend.workstation import concurrency, processor, resources, settings
 from src.admin.client.backend.workstation import diagnostics as ws
 
 
@@ -189,3 +189,43 @@ def test_last_slot_race(tmp_path: Path) -> None:
         assert all(client.exitcode == 0 for client in clients)
         with concurrency.slot(tmp_path):
             pass
+
+
+def test_resources_available_threshold(monkeypatch) -> None:
+    """Проверяет границу ОЗУ «размер модели + 1 ГиБ» и учёт стабильного измерения."""
+    from src.admin.document_processing.correction.models import QWEN_MODELS
+
+    gib = 1 << 30
+    model = "qwen3-4b"
+    required = QWEN_MODELS[model][1] + gib
+    monkeypatch.setattr(resources.shutil, "disk_usage", lambda path: SimpleNamespace(free=10 * gib))
+    monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 20)
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=required))
+    assert resources.resources_available({"model": model}, 1024)
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=required - 1))
+    assert not resources.resources_available({"model": model}, 1024)
+
+    measured_peak = required + gib
+    measured_settings = {
+        "model": model,
+        "measurement": {"model": model, "stable": True, "peak": measured_peak},
+    }
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=measured_peak))
+    assert resources.resources_available(measured_settings, 1024)
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=measured_peak - 1))
+    assert not resources.resources_available(measured_settings, 1024)
+
+    unstable_settings = {
+        "model": model,
+        "measurement": {"model": model, "stable": False, "peak": measured_peak},
+    }
+    other_model_settings = {
+        "model": model,
+        "measurement": {"model": "qwen3-8b", "stable": True, "peak": measured_peak},
+    }
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=required))
+    assert resources.resources_available(unstable_settings, 1024)
+    assert resources.resources_available(other_model_settings, 1024)

@@ -262,6 +262,9 @@
     <Compile Include="..\..\tests\document_processing\test_document_registry.py">
       <Link>Document Processing\test_document_registry.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\document_processing\test_document_review_and_cancel.py">
+      <Link>Document Processing\test_document_review_and_cancel.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\document_processing\test_document_slots.py">
       <Link>Document Processing\test_document_slots.py</Link>
     </Compile>

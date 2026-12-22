@@ -10,17 +10,9 @@
             <TextBlock Text="{Binding Heading}" FontSize="32"/>
             <TextBlock Text="{Binding Hint}" Classes="muted" FontSize="16" TextWrapping="Wrap" Margin="0,0,0,14"/>
             <DockPanel>
-                <TextBlock DockPanel.Dock="Right" Classes="muted" Classes.connected="{Binding Connected}" Text="{Binding Status}"
+                <Button DockPanel.Dock="Right" Content="{Binding Text.Reload}" Click="Refresh" IsEnabled="{Binding !Busy}" VerticalAlignment="Center"/>
+                <TextBlock Classes="muted" Classes.connected="{Binding Connected}" Text="{Binding Status}"
                            VerticalAlignment="Center" ToolTip.Tip="{Binding Tooltip}"/>
-                <WrapPanel>
-                    <Button Margin="0,0,9,2" Content="{Binding UploadLabel}" Tag="Uploads" Click="Go"/>
-                    <Button Margin="0,0,9,2" Content="{Binding RequestLabel}" Tag="Requests" Click="Go"/>
-                    <Button Content="{Binding Text.Reload}" Click="Refresh" IsEnabled="{Binding !Busy}"/>
-                </WrapPanel>
-            </DockPanel>
-            <DockPanel>
-                <Button DockPanel.Dock="Right" Content="{Binding ResourcesLabel}" Click="OpenResources"/>
-                <TextBlock Classes="muted" VerticalAlignment="Center" Text="{Binding Monitor.Stamp}" TextWrapping="Wrap"/>
             </DockPanel>
             <TextBlock Text="{Binding Monitor.Message}" TextWrapping="Wrap" IsVisible="{Binding Monitor.Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
             <ui:RuntimeOverviewView DataContext="{Binding Monitor.Report}" IsVisible="{Binding, Converter={x:Static ObjectConverters.IsNotNull}}"/>
@@ -49,14 +41,6 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-            </Border>
-            <Border Classes="card">
-                <StackPanel Spacing="8">
-                    <TextBlock Text="{Binding Account}"/>
-                    <ui:ConnectionStatusView/>
-                    <TextBlock Text="{Binding Queue}"/>
-                    <Button Content="{Binding Text.Probe}" Click="Probe" IsEnabled="{Binding !Busy}"/>
-                </StackPanel>
             </Border>
         </StackPanel>
     </ScrollViewer>

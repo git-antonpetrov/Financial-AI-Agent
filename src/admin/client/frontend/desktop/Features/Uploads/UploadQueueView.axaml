@@ -3,35 +3,79 @@
              xmlns:local="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.UploadQueueView" x:ClassModifier="internal"
              x:DataType="local:UploadFormViewModel">
+  <UserControl.Styles>
+    <Style Selector="local|SegmentStrip.progress">
+      <Setter Property="Fill" Value="{DynamicResource AccentBrush}"/>
+    </Style>
+    <Style Selector="local|SegmentStrip.progress.failed">
+      <Setter Property="Fill" Value="{DynamicResource FailureBrush}"/>
+    </Style>
+  </UserControl.Styles>
   <StackPanel Spacing="12">
     <TextBlock FontSize="18" Text="{Binding QueueTitle}"/>
     <Border Classes="card" MinHeight="152" IsVisible="{Binding Empty}">
       <TextBlock Classes="muted" HorizontalAlignment="Center" VerticalAlignment="Center" Text="{Binding Text.NoFiles}"/>
     </Border>
-    <ListBox MaxHeight="520" Background="Transparent" BorderThickness="0" SelectedItem="{Binding Selected}" ItemsSource="{Binding Jobs}" AutomationProperties.Name="{Binding Text.Queue}">
+    <ListBox Background="Transparent" BorderThickness="0" SelectedItem="{Binding Selected}" ItemsSource="{Binding Jobs}"
+             ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="{Binding Text.Queue}">
       <ListBox.Styles>
         <Style Selector="ListBoxItem">
           <Setter Property="Padding" Value="0"/>
           <Setter Property="Margin" Value="0,0,0,12"/>
           <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+          <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+          <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+          <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+          <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+          <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter">
+          <Setter Property="Background" Value="Transparent"/>
+        </Style>
+        <Style Selector="ListBoxItem:selected:pointerover:focus /template/ ContentPresenter#PART_ContentPresenter">
+          <Setter Property="Background" Value="Transparent"/>
         </Style>
       </ListBox.Styles>
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="local:UploadJob">
           <Border Classes="card" Padding="20,16">
-            <StackPanel Spacing="8">
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Id}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                <TextBlock Grid.Column="1" Text="{Binding StatusLabel}"/>
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock Text="{Binding Title}" ToolTip.Tip="{Binding Id}" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                <Border Grid.Column="1" Background="{DynamicResource ButtonSurface}" Padding="9,4" CornerRadius="4" VerticalAlignment="Center">
+                  <TextBlock FontSize="12" Text="{Binding StatusLabel}" Classes.success="{Binding IsSuccess}" Classes.error="{Binding IsError}">
+                    <TextBlock.Styles>
+                      <Style Selector="TextBlock.success"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+                      <Style Selector="TextBlock.error"><Setter Property="Foreground" Value="{DynamicResource FailureBrush}"/></Style>
+                    </TextBlock.Styles>
+                  </TextBlock>
+                </Border>
               </Grid>
-              <TextBlock Classes="muted" Text="{Binding Description}"/>
-              <TextBlock Classes="muted" Text="{Binding StagesLabel}"/>
-              <WrapPanel>
+              <StackPanel Spacing="8">
+                <TextBlock Text="{Binding StageLabel}" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <local:SegmentStrip Classes="progress" Classes.failed="{Binding IsError}"
+                                    Min="0" Max="100" Level="{Binding Progress}"
+                                    Indeterminate="{Binding Indeterminate}" Height="16"
+                                    Rail="{DynamicResource Outline}"/>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding HasDetailNote}">
+                  <TextBlock Classes="muted" Text="{Binding DetailNote}" TextWrapping="Wrap"/>
+                </Grid>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasActions}">
+                <Button Content="{Binding Text.Details}" Click="Open" IsVisible="{Binding CanOpen}"/>
                 <Button Content="{Binding Text.Cancel}" Click="Cancel" IsVisible="{Binding CanCancel}"/>
                 <Button Content="{Binding Text.Retry}" Click="Retry" IsVisible="{Binding CanRetry}"/>
-                <Button Content="{Binding Text.Details}" Click="Open" IsVisible="{Binding CanOpen}"/>
                 <Button Content="{Binding Text.New}" Click="Again" IsVisible="{Binding CanStartNew}"/>
-              </WrapPanel>
+              </StackPanel>
             </StackPanel>
           </Border>
         </DataTemplate>

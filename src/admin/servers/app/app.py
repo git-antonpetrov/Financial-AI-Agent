@@ -89,6 +89,51 @@ config.redis_client = redis_client
 
 
 
+async def _ensure_document_upload_statuses(conn) -> None:
+    """Безопасно и идемпотентно обновляет CHECK-ограничение статусов document_registry.uploads.
+
+    В боевой схеме таблица принадлежит владельцу кластера PostgreSQL, а не роли admin_app.
+    При нехватке прав вложенная транзакция откатывается без остановки запуска, а ограничение
+    обновляется при следующем старте PostgreSQL через document_registry.sql.
+    """
+    try:
+        async with conn.begin_nested():
+            row = (
+                await conn.execute(
+                    text(
+                        """SELECT pg_get_constraintdef(c.oid)
+                           FROM pg_constraint c
+                           JOIN pg_class t ON t.oid = c.conrelid
+                           JOIN pg_namespace n ON n.oid = t.relnamespace
+                           WHERE n.nspname = 'document_registry'
+                             AND t.relname = 'uploads'
+                             AND c.conname = 'uploads_status_check'"""
+                    )
+                )
+            ).fetchone()
+            definition = str(row[0]) if row and row[0] is not None else ""
+            if "needs_review" in definition and "cancelled" in definition:
+                return
+            await conn.execute(
+                text(
+                    """ALTER TABLE document_registry.uploads
+                       DROP CONSTRAINT IF EXISTS uploads_status_check,
+                       ADD CONSTRAINT uploads_status_check
+                           CHECK (status IN (
+                               'uploading', 'queued', 'running',
+                               'needs_review', 'completed', 'failed', 'cancelled'
+                           ))"""
+                )
+            )
+            log_info("Database", "Обновлено ограничение статусов document_registry.uploads")
+    except Exception as exc:
+        log_warning(
+            "Database",
+            f"Пропущено обновление uploads_status_check при старте app-server "
+            f"(требуются права владельца таблицы): {type(exc).__name__}",
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Проверяет конфигурацию и готовит таблицы с правами индексатора до начала обработки запросов."""
@@ -121,6 +166,7 @@ async def lifespan(app: FastAPI):
                        ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now()"""
                 )
             )
+            await _ensure_document_upload_statuses(conn)
         await grant_vector_access(conn)
         await grant_rag_api_access(conn)
         log_info("Database", "Database tables created/verified")

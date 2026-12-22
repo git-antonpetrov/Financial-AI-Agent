@@ -5,14 +5,13 @@
             <TextBlock x:Name="Title" Classes="heading"/>
             <TextBlock x:Name="Subtitle" Classes="muted" TextWrapping="Wrap"/>
             <DockPanel Margin="0,16,0,0">
-                <Button x:Name="RefreshMap" DockPanel.Dock="Right"/>
-                <TextBlock Classes="muted" x:Name="Stamp" VerticalAlignment="Center"/>
+                <Button x:Name="RefreshMap" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="ActualSize" Content="100%" Padding="11,6" VerticalAlignment="Center"/>
+                    <Button x:Name="FitMap" Padding="11,6" VerticalAlignment="Center"/>
+                    <CheckBox x:Name="ObservedOnly" VerticalAlignment="Center" VerticalContentAlignment="Center"/>
+                </StackPanel>
             </DockPanel>
-            <WrapPanel>
-                <Button x:Name="ActualSize" Content="100%" Padding="11,6"/>
-                <Button x:Name="FitMap" Margin="8,0" Padding="11,6"/>
-                <CheckBox x:Name="ObservedOnly"/>
-            </WrapPanel>
             <WrapPanel>
                 <Border Background="{DynamicResource PanelSurface}" Padding="8,4" CornerRadius="4">
                     <TextBlock x:Name="Observed" FontSize="12" Foreground="{DynamicResource AccentBrush}"/>

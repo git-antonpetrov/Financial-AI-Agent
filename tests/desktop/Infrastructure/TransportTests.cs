@@ -241,8 +241,49 @@ public sealed class TransportTests
         Assert.Contains("Тестовое содержимое документа", observedBody);
         Assert.Contains("name=agent_name", observedBody.Replace("\"", ""));
         Assert.Contains("bank", observedBody);
+        Assert.Contains("name=source_type", observedBody.Replace("\"", ""));
+        Assert.Contains("manual", observedBody);
         Assert.Contains("Обновление тарифа", observedBody);
         Assert.Contains("Проверено", observedBody);
+    }
+
+    [Fact]
+    /// <summary>Отправляет ручной файл без agent_name, сохраняя source_type=manual.</summary>
+    public async Task UploadsManualFileWithoutAgentName()
+    {
+        const string secret = "upload-manual-secret";
+        var expectedJobId = Guid.NewGuid();
+        string? observedBody = null;
+        string tempFile = Path.Combine(Path.GetTempPath(), $"financial-admin-manual-{Guid.NewGuid():N}.txt");
+        await File.WriteAllTextAsync(tempFile, "Ручная загрузка", Encoding.UTF8);
+
+        try
+        {
+            await RunLoopbackServerAsync(
+                async context =>
+                {
+                    using var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8);
+                    observedBody = await reader.ReadToEndAsync();
+                    await WriteTextAsync(context.Response, 200, JsonSerializer.Serialize(new { job_id = expectedJobId }));
+                },
+                async port =>
+                {
+                    using var api = new LocalApi(port, secret, () => true);
+                    var source = new UploadSource(tempFile, null, "Регламент", "ru", "");
+                    string jobId = await source.SubmitAsync(api, CancellationToken.None);
+                    Assert.Equal(expectedJobId.ToString(), jobId);
+                });
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+
+        Assert.NotNull(observedBody);
+        Assert.DoesNotContain("name=agent_name", observedBody.Replace("\"", ""));
+        Assert.Contains("name=source_type", observedBody.Replace("\"", ""));
+        Assert.Contains("manual", observedBody);
+        Assert.Contains("Регламент", observedBody);
     }
 
     [Fact]

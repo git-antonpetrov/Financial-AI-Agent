@@ -58,8 +58,7 @@ internal sealed class RuntimeOverviewViewModel : ReportRows
 
         if (data.Summary is not { SnapshotAvailable: true } summary) return;
         var firstSummary = Rows.Count;
-        Rows.Add(new("Gramine Direct", text.Flag(summary.EnclaveActive),
-            $"{text.Manifest} · {text.Flag(data.Enclave?.Isolation?.ManifestVerified)}"));
+        Rows.Add(new("Gramine Direct", text.Flag(summary.EnclaveActive), Manifest));
         Rows.Add(new(text.Sections[2], $"{summary.ServicesRunning} / {summary.ServicesTotal}",
             $"{text.Faults} {summary.ServicesFaults}", summary.ServicesFaults > 0));
         Rows.Add(new(text.Sections[4], $"{summary.ChecksOk} / {summary.ChecksTotal}", Warning: summary.ChecksViolations > 0));

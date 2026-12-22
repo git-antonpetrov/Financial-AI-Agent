@@ -55,7 +55,7 @@ internal sealed partial class NetworkView : UserControl
         };
         timer.Tick += async (_, _) =>
         {
-            if (DataContext is NetworkMapViewModel model) await model.LoadAsync(false);
+            if (DataContext is NetworkMapViewModel model) await model.LoadAsync(false, background: true);
         };
         Loaded += (_, _) => timer.Start();
         Unloaded += (_, _) => timer.Stop();
@@ -275,8 +275,6 @@ internal sealed partial class NetworkView : UserControl
         UnexpectedBadge.IsVisible = catalog;
         Documented.Text = catalog ? T("┄┄  По документации", "┄┄  Documented")
             : T("Справочник недоступен", "Catalog unavailable");
-        Stamp.Text = DateTimeOffset.TryParse(report?.CapturedAt, out var stamp)
-            ? T("Снимок хоста", "Host snapshot") + $"  ·  {stamp.LocalDateTime:g}" : "";
         Notice.Text = report switch
         {
             null => "",

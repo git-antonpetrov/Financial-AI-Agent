@@ -7,11 +7,16 @@ internal sealed class NetworkMapViewModel(bool english, LocalApi api, Action<Jso
     /// <summary>Запрашивает новый снимок по команде пользователя.</summary>
     public override Task RefreshAsync() => LoadAsync(true);
 
-    /// <summary>Читает снимок по таймеру без принудительного опроса хоста.</summary>
-    internal Task LoadAsync(bool refresh) => RunAsync(async () =>
+    /// <summary>Читает снимок топологии; при фоновом вызове не переводит экран в состояние Busy.</summary>
+    internal Task LoadAsync(bool refresh, bool background = false) => background
+        ? RunBackgroundAsync(ct => LoadCoreAsync(refresh, ct))
+        : RunAsync(() => LoadCoreAsync(refresh, Token));
+
+    /// <summary>Выполняет запрос топологии с учётом отмены устаревшего фонового вызова.</summary>
+    private async Task LoadCoreAsync(bool refresh, CancellationToken cancellationToken)
     {
-        var report = await Api.GetAsync("/api/local/monitoring/topology" + (refresh ? "?refresh=true" : ""));
-        Token.ThrowIfCancellationRequested();
+        var report = await Api.GetAsync("/api/local/monitoring/topology" + (refresh ? "?refresh=true" : ""), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         show(report);
-    });
+    }
 }

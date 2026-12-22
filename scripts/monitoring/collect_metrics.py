@@ -35,6 +35,7 @@ _EXPECTED_TCP = {
     ("agent-runtime", "caddy-rag", 443),
     ("rag-connector", "caddy-rag", 443),
     ("agent-runtime", "postgres-db", 5432),
+    ("document-worker", "postgres-db", 5432),
     ("pgadmin", "postgres-db", 5432),
     ("agent-runtime", "vertex-egress", 443),
     *((client, peer, port) for client in ("app-server", "rag-api", "vector-worker") for peer, port in (
@@ -42,8 +43,11 @@ _EXPECTED_TCP = {
     )),
     ("app-server", "redis", 6379),
     ("rag-api", "redis", 6379),
+    ("document-worker", "redis", 6379),
+    ("vector-worker", "redis", 6379),
     ("app-server", "minio", 9000),
     ("vector-worker", "minio", 9000),
+    ("document-worker", "minio", 9000),
 }
 
 # Docker форматирует только нужные поля. Вывод проб нужен только для моста Gramine.

@@ -26,7 +26,8 @@ internal sealed class ProcessingSettingsViewModel(
     Action saved,
     Action<ModelInstallRequest>? installRequired = null,
     Action? deferred = null,
-    bool deferBlocked = false) : PageViewModel(english, api)
+    bool deferBlocked = false,
+    Action? cancelled = null) : PageViewModel(english, api)
 {
     private const string Endpoint = "/api/local/workstation";
     private const string ServerEndpoint = "/api/local/documents/processing-limit";
@@ -40,6 +41,7 @@ internal sealed class ProcessingSettingsViewModel(
     public bool SignedIn { get; private set; }
     public bool Initial { get; private set; }
     public bool CanDefer => !SignedIn && Initial && !deferBlocked;
+    public bool CanDismiss => SignedIn && !deferBlocked;
     public FileCount Files { get; private set; } = new();
     public FileCount Transfers { get; private set; } = new();
     public FileCount Server { get; private set; } = new();
@@ -105,6 +107,12 @@ internal sealed class ProcessingSettingsViewModel(
         if (CanDefer && !Busy) (deferred ?? saved)();
     }
 
+    /// <summary>Закрывает экран настроек без сохранения и возвращает пользователя на предыдущий экран.</summary>
+    internal void Dismiss()
+    {
+        if (CanDismiss && !Busy) (cancelled ?? saved)();
+    }
+
     public bool Remote
     {
         get => !Local;
@@ -163,6 +171,7 @@ internal sealed class ProcessingSettingsViewModel(
         SignedIn = state.Authenticated;
         Changed(nameof(SignedIn));
         Changed(nameof(CanDefer));
+        Changed(nameof(CanDismiss));
     }
 
     /// <summary>Принимает снимок запуска без повторной диагностики оборудования.</summary>

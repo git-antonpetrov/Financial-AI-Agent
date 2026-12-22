@@ -4,44 +4,20 @@
              x:Class="FinancialAdmin.Desktop.UploadFormView" x:ClassModifier="internal"
              x:DataType="local:UploadFormViewModel">
   <ScrollViewer>
-    <StackPanel>
+    <StackPanel Margin="0,0,12,0">
     <TextBlock Classes="heading" Text="{Binding Text.UploadTitle}"/>
     <TextBlock Classes="muted" FontSize="16" Text="{Binding Text.UploadHint}" TextWrapping="Wrap" Margin="0,12,0,26"/>
-      <TextBlock Classes="muted" Text="{Binding Text.GroupHint}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-      <ListBox Background="Transparent" BorderThickness="0" ItemsSource="{Binding Groups}" SelectedIndex="{Binding GroupIndex}"
-               IsEnabled="{Binding !Busy}" AutomationProperties.Name="{Binding Text.Agent}" Margin="0,0,0,12">
-        <ListBox.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ListBox.ItemsPanel>
-        <ListBox.Styles>
-          <Style Selector="ListBoxItem">
-            <Setter Property="Padding" Value="2,10"/>
-            <Setter Property="Margin" Value="0,0,20,0"/>
-            <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
-            <Setter Property="Template">
-              <ControlTemplate>
-                <Border Padding="{TemplateBinding Padding}" BorderThickness="0,0,0,2" BorderBrush="{TemplateBinding BorderBrush}" Background="Transparent">
-                  <ContentPresenter Content="{TemplateBinding Content}"/>
-                </Border>
-              </ControlTemplate>
-            </Setter>
-          </Style>
-          <Style Selector="ListBoxItem:selected">
-            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
-            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
-          </Style>
-        </ListBox.Styles>
-      </ListBox>
       <Border Classes="card">
         <StackPanel Spacing="12">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
             <StackPanel Spacing="12">
-              <TextBlock FontSize="20" FontWeight="SemiBold" Text="{Binding Group}"/>
+              <TextBlock FontSize="20" FontWeight="SemiBold" Text="{Binding Text.UploadFilesTitle}"/>
               <TextBlock Classes="muted" Text="{Binding Text.Multiple}" TextWrapping="Wrap"/>
             </StackPanel>
             <Button Grid.Column="1" VerticalAlignment="Center" Classes="accent" Content="{Binding Text.Choose}" Click="Choose" IsEnabled="{Binding !Busy}"/>
           </Grid>
           <Button Content="{Binding ToggleLabel}" Click="Toggle" IsEnabled="{Binding !Busy}"/>
           <StackPanel IsVisible="{Binding Expanded}" IsEnabled="{Binding !Busy}" Spacing="8">
-            <TextBlock Classes="muted" Text="{Binding Text.Hint}" TextWrapping="Wrap"/>
             <Grid ColumnDefinitions="*,Auto">
               <TextBlock Classes="muted" Text="{Binding Text.Reason}"/>
               <TextBlock Classes="muted" Grid.Column="1" Text="{Binding #ReasonField.Text.Length, StringFormat='{}{0} / 500'}"/>
@@ -50,11 +26,6 @@
               <TextBox x:Name="ReasonField" Text="{Binding Reason}" Watermark="{Binding Text.Reason}" AutomationProperties.Name="{Binding Text.Reason}" MaxLength="500"/>
               <ComboBox Grid.Column="1" ItemsSource="{Binding Languages}" SelectedItem="{Binding Language}" AutomationProperties.Name="{Binding Text.Language}"/>
             </Grid>
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Classes="muted" Text="{Binding Text.Comment}"/>
-              <TextBlock Classes="muted" Grid.Column="1" Text="{Binding #CommentField.Text.Length, StringFormat='{}{0} / 500'}"/>
-            </Grid>
-            <TextBox x:Name="CommentField" Text="{Binding Comment}" Watermark="{Binding Text.Comment}" AutomationProperties.Name="{Binding Text.Comment}" MaxLength="500"/>
           </StackPanel>
           <TextBlock IsVisible="{Binding HasFiles}" Text="{Binding Names}" TextWrapping="Wrap" MaxHeight="80"/>
           <Button IsVisible="{Binding HasFiles}" Content="{Binding Text.Upload}" Click="Send" IsEnabled="{Binding !Busy}"/>

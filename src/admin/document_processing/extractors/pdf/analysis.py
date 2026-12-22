@@ -6,6 +6,7 @@ from math import sqrt
 from typing import TypeAlias
 
 from ...contracts import Block, BoundingBox, Page, Preparation, ProblemArea, Retry, Table
+from ...contracts.stages import GAP_MARKER
 from ...ocr.pipeline import LocalOCR, label_figures
 from ...pipeline.progress import mark
 from .inventory import check_size
@@ -204,6 +205,10 @@ def analyze_page(
     unresolved = []
     retries = []
     recognized = False
+    local_review = isinstance(ocr, LocalOCR) and ocr.local_pdf_review
+    remaining_attempts = 32
+    has_gaps = False
+    recognized_boxes = []
     for area in areas:
         if ocr is None:
             unresolved.append(area)
@@ -211,13 +216,55 @@ def analyze_page(
         try:
             found = _read_area(page, area, ocr)
             covered = [item.bounding_box for item in found if item.block_type not in {"image", "chart"}]
-            if found and not visual.covers(area.region, covered, w, h):
+            if found and not visual.covers(area.region, covered, w, h) and (
+                not local_review or area.reason == "scanned_table"
+            ):
                 found = []
         except MemoryError:
             raise
         except Exception:
             found = []
         box = area.region
+        if local_review and area.reason != "scanned_table":
+            covered = [item.bounding_box for item in found if item.block_type not in {"image", "chart"}]
+            gaps, _ = visual.gaps(box, covered, w, h)
+            for gap in gaps[:remaining_attempts]:
+                remaining_attempts -= 1
+                try:
+                    extra = _read_area(page, ProblemArea(region=gap, reason="missing_text"), ocr)
+                except MemoryError:
+                    raise
+                except Exception:
+                    extra = []
+                lines = [item for item in extra if item.block_type not in {"image", "chart"}]
+                found.extend(lines)
+                covered.extend(item.bounding_box for item in lines)
+                retries.append(
+                    Retry(
+                        engine="ocr",
+                        region=gap,
+                        preparation=Preparation(dpi=round(72 * min(4, sqrt(
+                            16000000 / ((gap.right - gap.left) * (gap.bottom - gap.top))
+                        )))),
+                        confidence=min((i.confidence for i in lines if i.confidence is not None), default=None),
+                        warning="ocr_uncertain" if not lines else None,
+                    )
+                )
+            if gaps:
+                gaps, _ = visual.gaps(box, covered, w, h)
+                has_gaps |= bool(gaps)
+                found.extend(
+                    Block(
+                        block_id="gap",
+                        reading_order=0,
+                        page_number=number,
+                        bounding_box=gap,
+                        raw_text=GAP_MARKER,
+                        source_address=f"ocr:{number}:{gap.left}:{gap.top}",
+                        quality_flags=("ocr_uncertain", "ocr_gap"),
+                    )
+                    for gap in gaps
+                )
         if found and area.reason == "scanned_table":
             partial = [
                 i
@@ -245,8 +292,23 @@ def analyze_page(
         if found:
             recognized = True
             items.extend(found)
-        if not found or uncertain:
+            recognized_boxes.extend(
+                item.bounding_box for item in found
+                if item.block_type not in {"image", "chart"} and "ocr_gap" not in item.quality_flags
+            )
+        if uncertain and "ocr_uncertain" not in notes:
+            notes.append("ocr_uncertain")
+        if not found and (not local_review or area.reason == "scanned_table"):
             unresolved.append(area)
+    coverage = 1 if recognized and not unresolved else visual.coverage
+    if has_gaps:
+        # Подсказки оператора не участвуют в измерении покрытия автоматического OCR.
+        native_boxes = [
+            _bbox(rect, page) for rect in layer.boxes if not layer.broken and pymupdf.Rect(rect).intersects(page.rect)
+        ]
+        _, coverage = visual.gaps(full, native_boxes + recognized_boxes, w, h)
+        if not coverage:
+            unresolved.append(ProblemArea(region=full, reason="ocr_required"))
     if unresolved:
         notes.append("ocr_required")
     elif recognized:
@@ -271,7 +333,7 @@ def analyze_page(
             orientation=page.rotation,
             content_type=kind,
             method=method,
-            coverage=1 if recognized and not unresolved else visual.coverage,
+            coverage=coverage,
             retries=tuple(retries),
             problem_areas=tuple(unresolved),
         ),

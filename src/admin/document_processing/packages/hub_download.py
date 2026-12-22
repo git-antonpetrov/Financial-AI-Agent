@@ -5,7 +5,7 @@ from hashlib import file_digest
 from pathlib import Path
 import re
 import stat
-from time import monotonic
+from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -15,6 +15,8 @@ from ..ocr.models import MODELS
 
 _HUB = "https://huggingface.co/"
 _CHUNK = 1 << 20
+_MAX_ATTEMPTS = 4
+_MAX_RETRY_DELAY = 4
 _Progress = Callable[[int, int], None]
 
 
@@ -105,10 +107,16 @@ def _transfer(url: str, path: Path, offset: int, limit: int, progress: _Progress
     return bool(offset)
 
 
+def _is_retryable_http(code: int) -> bool:
+    """Определяет временные коды ответа HTTP, допускающие повторную попытку."""
+    return code == 429 or 500 <= code < 600
+
+
 def download(url: str, digest: str, path: Path, progress: _Progress | None = None) -> None:
     """Под внешней блокировкой публикует файл только после проверки SHA-256.
 
-    При сетевом отказе сохраняет .part. Повреждённую часть один раз заменяет
+    Повторяет загрузку до 4 раз при временных сетевых ошибках и ответах HTTP 429/5xx,
+    сохраняя .part и пересчитывая смещение. Повреждённую часть один раз заменяет
     полной загрузкой. Прогресс указан в байтах, неизвестный размер равен нулю.
     """
     if not url.startswith(_HUB) or not re.fullmatch("[0-9a-f]{64}", digest):
@@ -119,27 +127,37 @@ def download(url: str, digest: str, path: Path, progress: _Progress | None = Non
     if 0 < _regular_size(path) <= limit and _matches(path, digest):
         partial.unlink(missing_ok=True)
         return
-    offset = _regular_size(partial)
-    if offset > limit:
-        partial.unlink()
-        offset = 0
-    if offset and _matches(partial, digest):
-        partial.replace(path)
-        return
     for _ in range(2):
-        try:
-            resumed = _transfer(url, partial, offset, limit, progress)
-        except HTTPError as error:
-            error.close()
-            if error.code != 416 or not offset:
+        resumed = False
+        for attempt in range(_MAX_ATTEMPTS):
+            offset = _regular_size(partial)
+            if offset > limit:
+                partial.unlink()
+                offset = 0
+            if offset and _matches(partial, digest):
+                partial.replace(path)
+                return
+            try:
+                resumed = _transfer(url, partial, offset, limit, progress)
+            except HTTPError as error:
+                error.close()
+                if error.code == 416 and offset:
+                    resumed = True
+                    break
+                if _is_retryable_http(error.code) and attempt + 1 < _MAX_ATTEMPTS:
+                    sleep(min(2**attempt, _MAX_RETRY_DELAY))
+                    continue
                 raise OSError(f"Загрузка модели недоступна (HTTP {error.code})") from None
-            resumed = True
-        else:
+            except OSError:
+                if attempt + 1 >= _MAX_ATTEMPTS:
+                    raise
+                sleep(min(2**attempt, _MAX_RETRY_DELAY))
+                continue
             if _matches(partial, digest):
                 partial.replace(path)
                 return
-        partial.unlink()
+            break
+        partial.unlink(missing_ok=True)
         if not resumed:
             break
-        offset = 0
     raise ValueError(f"Неверная сумма SHA-256 для {path.name}")

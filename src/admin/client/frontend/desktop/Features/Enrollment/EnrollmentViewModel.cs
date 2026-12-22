@@ -37,7 +37,7 @@ internal sealed class EnrollmentViewModel(bool english, LocalApi api) : PageView
         CanRenew = signedIn && supported && active && data.TryGetProperty("renewal_due", out var due) && due.GetBoolean();
         Id = Fingerprint = Pem = null;
         Replace = false;
-        bool request = supported && (!active || !signedIn);
+        bool request = supported;
         if (request && data.TryGetProperty("pending", out var pending) && pending.ValueKind == JsonValueKind.Object)
             SetPending(pending);
         CanRequest = request && !HasPending;

@@ -8,6 +8,7 @@ from .layout import BoundingBox
 from .primitives import Label, Method, Ratio, Record
 
 MIN_CONFIDENCE = 0.8
+GAP_MARKER = "[Нераспознанная область]"
 
 
 class Preparation(Record):

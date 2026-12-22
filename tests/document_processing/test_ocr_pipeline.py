@@ -101,20 +101,20 @@ def _frame(png, number, box):
     ]
 
 
-def test_frames(tmp_path: Path):
-    """Не теряет спорное чтение второго кадра и не завершает OCR документа."""
+def test_frames(tmp_path: Path) -> None:
+    """Отличает спорное чтение второго кадра от отсутствующего текста."""
     path = tmp_path / "pages.tiff"
     image = Image.new("RGB", (200, 200), "white")
     image.save(path, save_all=True, append_images=[image])
     out = BytesIO()
     doc = extract_file(path, out, ocr=_frame)
-    assert "ocr_required" in doc.warnings
+    assert "ocr_uncertain" in doc.warnings and "ocr_required" not in doc.warnings
     assert not doc.pages[0].problem_areas and doc.pages[1].problem_areas
     out.seek(0)
     blocks = []
     with path.open("rb") as original:
         _, result, _ = read_artifact(out, original, blocks.append)
-    assert result.stages[-1].status == "pending"
+    assert result.stages[-1].status == "completed"
     assert [(b.source_address, b.page_number) for b in blocks] == [("frame:0", 1), ("frame:1", 2)]
     assert blocks[1].confidence == 0.7
 

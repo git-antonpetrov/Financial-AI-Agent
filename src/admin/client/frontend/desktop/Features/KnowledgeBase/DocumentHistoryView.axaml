@@ -3,22 +3,42 @@
              xmlns:local="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.DocumentHistoryView" x:ClassModifier="internal"
              x:DataType="local:CatalogViewModel">
-  <ListBox ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected}" AutomationProperties.Name="{Binding Text.Catalog}" BorderThickness="0" Background="Transparent">
+  <ListBox ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected}" AutomationProperties.Name="{Binding Text.Catalog}"
+           ScrollViewer.VerticalScrollBarVisibility="Disabled" BorderThickness="0" Background="Transparent">
     <ListBox.Styles>
       <Style Selector="ListBoxItem">
         <Setter Property="Padding" Value="0"/>
         <Setter Property="Margin" Value="0,0,0,10"/>
         <Setter Property="CornerRadius" Value="8"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Background" Value="Transparent"/>
+      </Style>
+      <Style Selector="ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+      </Style>
+      <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+      </Style>
+      <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+      </Style>
+      <Style Selector="ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+      </Style>
+      <Style Selector="ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+      </Style>
+      <Style Selector="ListBoxItem:selected:pointerover:focus /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
       </Style>
     </ListBox.Styles>
     <ListBox.ItemTemplate>
       <DataTemplate x:DataType="local:DocumentEntry">
         <Border Classes="card">
           <StackPanel Spacing="12">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold"/>
-              <Border Grid.Column="1" IsVisible="{Binding HasStatus}" Background="{DynamicResource ButtonSurface}" Padding="9,4" CornerRadius="4">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+              <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Border Grid.Column="1" IsVisible="{Binding HasStatus}" Background="{DynamicResource ButtonSurface}" Padding="9,4" CornerRadius="4" VerticalAlignment="Center">
                 <TextBlock FontSize="12" Text="{Binding Status}" Classes.completed="{Binding Completed}">
                   <TextBlock.Styles>
                     <Style Selector="TextBlock.completed"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
@@ -26,8 +46,33 @@
                 </TextBlock>
               </Border>
             </Grid>
-            <TextBlock Classes="muted" Text="{Binding Description}" FontSize="13" TextWrapping="Wrap"/>
-            <Button IsVisible="{Binding IsRevision}" Content="{Binding DetailsLabel}" Click="ShowDetails"/>
+            <TextBlock Classes="muted" IsVisible="{Binding HasDescription}" Text="{Binding Description}" FontSize="13" TextWrapping="Wrap"/>
+            <ItemsControl IsVisible="{Binding HasDetails}" ItemsSource="{Binding Details}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Spacing="8"/>
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="local:KeyValueRow">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <TextBlock Classes="muted" Text="{Binding Label}" VerticalAlignment="Center"/>
+                    <Border Grid.Column="1" Background="{DynamicResource ButtonSurface}" Padding="9,4" CornerRadius="4" VerticalAlignment="Center">
+                      <TextBlock FontSize="12" Text="{Binding Value}" Classes.good="{Binding Good}" Classes.warning="{Binding Warning}">
+                        <TextBlock.Styles>
+                          <Style Selector="TextBlock.good"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+                          <Style Selector="TextBlock.warning"><Setter Property="Foreground" Value="{DynamicResource FailureBrush}"/></Style>
+                        </TextBlock.Styles>
+                      </TextBlock>
+                    </Border>
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding IsRevision}">
+              <Button Grid.Column="0" IsVisible="{Binding CanCancel}" Content="{Binding CancelLabel}" Click="CancelRevision" HorizontalAlignment="Left"/>
+              <Button Grid.Column="1" Classes="accent" Content="{Binding DetailsLabel}" Click="ShowDetails" HorizontalAlignment="Right"/>
+            </Grid>
             <TextBlock IsVisible="{Binding HasFilename}" Text="{Binding Filename}" TextWrapping="Wrap"/>
             <SelectableTextBlock IsVisible="{Binding HasHash}" Foreground="{DynamicResource Muted}" Text="{Binding Hash}" FontSize="12" TextWrapping="Wrap"/>
           </StackPanel>

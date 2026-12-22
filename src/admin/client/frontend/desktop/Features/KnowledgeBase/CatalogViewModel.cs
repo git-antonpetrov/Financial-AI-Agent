@@ -2,14 +2,20 @@ using System.Globalization;
 
 namespace FinancialAdmin.Desktop;
 
-internal enum CatalogMode { Catalog, Registry, History }
+internal enum CatalogMode { Catalog, Registry }
 internal sealed record StatusFilter(int Index, string Label, bool Active);
+internal sealed record KeyValueRow(string Label, string Value, bool Good = false, bool Warning = false);
 internal sealed record DocumentEntry(string Key, string Title, string Description, Guid? Revision = null,
     string Status = "", string Filename = "", string Hash = "", bool Completed = false)
 {
     public string? DetailsLabel { get; init; }
+    public string? CancelLabel { get; init; }
+    public bool CanCancel { get; init; }
+    public KeyValueRow[] Details { get; init; } = [];
     public bool IsRevision => Revision != null;
     public bool HasStatus => Status.Length > 0;
+    public bool HasDescription => Description.Length > 0;
+    public bool HasDetails => Details.Length > 0;
     public bool HasFilename => Filename.Length > 0;
     public bool HasHash => Hash.Length > 0;
 }
@@ -26,7 +32,16 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
     public CatalogMode Mode { get; private set; }
     public bool IsRegistry => Mode == CatalogMode.Registry;
     public bool IsCatalog => Mode == CatalogMode.Catalog;
-    public bool IsHistory => Mode == CatalogMode.History;
+
+    /// <summary>Устанавливает исходную вкладку до первичной загрузки данных, например после смены языка.</summary>
+    internal void InitializeMode(CatalogMode mode)
+    {
+        if (Mode == mode) return;
+        Mode = mode;
+        Changed(nameof(Mode));
+        Changed(nameof(IsCatalog));
+        Changed(nameof(IsRegistry));
+    }
     public string Query { get; set; } = "";
     public int Status { get; set; }
     public int Source { get; set; }
@@ -116,7 +131,6 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
         string suffix = mode switch
         {
             CatalogMode.Registry => "/registry",
-            CatalogMode.History => "/history",
             _ => query.Length > 0 ? "/search" : ""
         };
         string url = $"{Route}{suffix}?limit={Limit}&offset={start}{filter}";
@@ -128,25 +142,37 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
         (Mode, offset, filters, search, Rows) = (mode, start, filter, query, rows);
         Changed(nameof(Rows));
         Selected = rows.FirstOrDefault(item => item.Key == selected) ?? rows.FirstOrDefault();
-        foreach (var property in new[] { nameof(Selected), nameof(IsRegistry), nameof(IsCatalog), nameof(IsHistory),
+        foreach (var property in new[] { nameof(Selected), nameof(IsRegistry), nameof(IsCatalog),
             nameof(StatusFilters), nameof(CanBack), nameof(CanNext), nameof(Range) }) Changed(property);
         if (Rows.Length == 0) Inform(Text.Empty);
     }
 
+    /// <summary>Отменяет обработку редакции на сервере и обновляет текущий список.</summary>
+    internal Task CancelRevisionAsync(Guid id) => RunAsync(async () =>
+    {
+        await Api.PostAsync($"{Route}/registry/{id:D}/cancel", token: Token);
+        await ReadAsync(Mode, offset, filters, search);
+    });
+
     private DocumentEntry Entry(CatalogMode mode, JsonElement item)
     {
         string Field(string key) => item.TryGetProperty(key, out var value) ? value.ToString() : "";
-        string Join(params string[] fields) => string.Join(" · ", fields.Select(Field).Where(s => s.Length > 0));
+        string rawStatus = Field("status");
         return mode switch
         {
-            CatalogMode.Registry => new(Field("revision_id"), Field("filename"), State(item), item.GetProperty("revision_id").GetGuid()) { DetailsLabel = Text.Details },
-            CatalogMode.History => new(Field("id"), Join("created_at", "actor", "action"),
-                Join("agent_name", "collection", "targets", "target_count", "reason", "receipt_id")),
+            CatalogMode.Registry => new(Field("revision_id"), Field("filename"), "", item.GetProperty("revision_id").GetGuid(),
+                Status: Text.DocumentStatus(rawStatus), Completed: rawStatus is "completed" or "done")
+            {
+                DetailsLabel = Text.HistoryDetails,
+                CancelLabel = Text.CancelRevision,
+                CanCancel = rawStatus is "queued" or "needs_review",
+                Details = BuildStatusRows(item)
+            },
             _ => new(Field("id"), new[] { Field("system_name"), Field("short_name"), Field("filename") }
                     .FirstOrDefault(value => value.Length > 0) ?? "—",
                 string.Join("   ·   ", new[] { "#" + Field("id"), Text.Group(Field("agent_name")), Field("created_at"), Field("short_name") }
                     .Where(value => value.Length > 0)),
-                Status: Text.DocumentStatus(Field("status")), Filename: Field("filename"), Hash: Field("file_hash"), Completed: Field("status") == "completed")
+                Status: Text.DocumentStatus(rawStatus), Filename: Field("filename"), Hash: Field("file_hash"), Completed: rawStatus == "completed")
         };
     }
 }

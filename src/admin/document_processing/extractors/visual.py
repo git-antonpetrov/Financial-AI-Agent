@@ -40,7 +40,7 @@ def _raster(path: Path, fmt: str, spool: BinaryIO, ocr: OCR | None) -> _Output:
 
     pages = []
     order = 0
-    pending = False
+    notices: set[str] = set()
     with warnings.catch_warnings(), Image.open(path, formats=[fmt.upper()]) as image:
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         while True:
@@ -95,7 +95,8 @@ def _raster(path: Path, fmt: str, spool: BinaryIO, ocr: OCR | None) -> _Output:
                     found.append(item)
                 has_text = any(item.block_type not in {"image", "chart"} and item.raw_text.strip() for item in found)
                 ok = has_text and not any("ocr_uncertain" in item.quality_flags for item in found)
-                pending |= not ok
+                if not ok:
+                    notices.add("ocr_uncertain" if has_text else "ocr_required")
                 if not found:
                     found.append(
                         Block(
@@ -129,7 +130,7 @@ def _raster(path: Path, fmt: str, spool: BinaryIO, ocr: OCR | None) -> _Output:
                 )
                 pages[-1] = page.model_copy(
                     update={
-                        "coverage": int(ok),
+                        "coverage": int(has_text),
                         "method": "ocr" if has_text else "none",
                         "content_type": "scanned" if has_text else "image_only",
                         "retries": (retry,),
@@ -142,7 +143,7 @@ def _raster(path: Path, fmt: str, spool: BinaryIO, ocr: OCR | None) -> _Output:
                 break
 
     if ocr:
-        return tuple(pages), _read(spool), ("ocr_required",) if pending else ()
+        return tuple(pages), _read(spool), tuple(sorted(notices))
     spool.close()
     blocks = (
         Block(

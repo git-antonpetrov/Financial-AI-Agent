@@ -239,9 +239,35 @@ internal sealed class MapRouting(Rect[] obstacles, double width, double height, 
             if (source == target && from == to) continue;
             Point start = Port(source, from, spread);
             Point tip = Port(target, to, -spread);
-            Point a = start + Direction(from) * clearance;
-            Point b = tip + Direction(to) * clearance;
+            double facingGap = FacingGap(source, from, target, to);
+            double edgeClearance = facingGap > 0 ? Math.Min(clearance, facingGap / 2) : clearance;
+            Point a = start + Direction(from) * edgeClearance;
+            Point b = tip + Direction(to) * edgeClearance;
             double bias = preferMiddle && (from != Side.Right || to != Side.Left) ? 105 : 0;
+
+            if (facingGap > 0)
+            {
+                if (from is Side.Bottom or Side.Top)
+                {
+                    double minX = Math.Max(source.Left, target.Left) + 16;
+                    double maxX = Math.Min(source.Right, target.Right) - 16;
+                    if (minX <= maxX)
+                    {
+                        double x = Math.Clamp((minX + maxX) / 2 + spread * 2, minX, maxX);
+                        Offer([new(x, start.Y), new(x, tip.Y)], bias);
+                    }
+                }
+                else
+                {
+                    double minY = Math.Max(source.Top, target.Top) + 12;
+                    double maxY = Math.Min(source.Bottom, target.Bottom) - 12;
+                    if (minY <= maxY)
+                    {
+                        double y = Math.Clamp((minY + maxY) / 2 + spread, minY, maxY);
+                        Offer([new(start.X, y), new(tip.X, y)], bias);
+                    }
+                }
+            }
 
             Offer([start, a, new(a.X, b.Y), b, tip], bias);
             Offer([start, a, new(b.X, a.Y), b, tip], bias);
@@ -300,6 +326,16 @@ internal sealed class MapRouting(Rect[] obstacles, double width, double height, 
         Side.Right => new(box.Right, box.Top + box.Height / 2 + shift),
         Side.Top => new(box.Left + box.Width / 2 + shift * 2, box.Top),
         _ => new(box.Left + box.Width / 2 + shift * 2, box.Bottom)
+    };
+
+    /// <summary>Возвращает положительный зазор между встречными гранями двух карточек или ноль.</summary>
+    private static double FacingGap(Rect source, Side from, Rect target, Side to) => (from, to) switch
+    {
+        (Side.Bottom, Side.Top) when target.Top > source.Bottom => target.Top - source.Bottom,
+        (Side.Top, Side.Bottom) when source.Top > target.Bottom => source.Top - target.Bottom,
+        (Side.Right, Side.Left) when target.Left > source.Right => target.Left - source.Right,
+        (Side.Left, Side.Right) when source.Left > target.Right => source.Left - target.Right,
+        _ => 0
     };
 
     /// <summary>Указывает направление от границы карточки наружу.</summary>

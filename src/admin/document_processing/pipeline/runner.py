@@ -184,6 +184,7 @@ def extract_file(
     model_dir: Path | None = None,
     correction_dir: Path | None = None,
     checkpoint_dir: Path | None = None,
+    local_pdf_review: bool = False,
     progress: Callable[[str], None] | None = None,
 ) -> Document:
     """Извлекает документ с локальными моделями или переданным обработчиком областей."""
@@ -194,7 +195,7 @@ def extract_file(
 
         if ocr is not None:
             raise ValueError("Одновременно заданы обработчик и каталог моделей OCR")
-        ocr = LocalOCR(model_dir.resolve(strict=True))
+        ocr = LocalOCR(model_dir.resolve(strict=True), local_pdf_review=local_pdf_review)
     if not isfinite(timeout) or timeout <= 0:
         raise ValueError("Нужно положительное время ожидания")
     if not path.is_file() or not 0 < path.stat().st_size <= MAX_SOURCE:

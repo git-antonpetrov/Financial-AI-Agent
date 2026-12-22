@@ -463,15 +463,19 @@ class PackageManager:
                 for parent in path.relative_to(staging).parents:
                     _plain(staging / parent)
                 _plain(path)
-                _plain(path.with_name(path.name + ".part"))
+                part = path.with_name(path.name + ".part")
+                _plain(part)
                 if not path.exists():
                     self._reuse(name, digest, path)
 
                 def notify(done: int, total: int, label: str = name) -> None:
+                    """Передаёт прогресс загрузки файла и проверяет запрос отмены."""
                     self._check_cancelled()
                     if self.progress:
                         self.progress(label, done, total)
 
+                existing_part_size = part.stat().st_size if part.is_file() else 0
+                notify(existing_part_size, 0)
                 hub_download.download(url, digest, path, notify)
             self._check_cancelled()
             expected = {name: digest for name, (_, digest) in files.items()}

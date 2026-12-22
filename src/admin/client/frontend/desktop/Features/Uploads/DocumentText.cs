@@ -15,9 +15,9 @@ internal sealed class DocumentText(bool english)
     public string Refresh => english ? "Refresh" : "Обновить";
     public string CatalogTitle => english ? "Knowledge base" : "База знаний";
     public string CatalogHint => english ? "Documents and the history of indexing and deletion requests." : "Документы в базе и история поступления заявок на индексацию и удаление.";
-    public string EventsHint => english ? "These events confirm queue acceptance. Check the catalog for final status." : "События подтверждают приём в очередь. Итоговый статус смотри в каталоге.";
     public string UploadTitle => english ? "Upload to RAG" : "Загрузка в RAG";
     public string UploadHint => english ? "Add files to the knowledge base." : "Добавь документы в базу знаний.";
+    public string UploadFilesTitle => english ? "Documents to upload" : "Документы для загрузки";
     public string GroupHint => english ? "The group only labels the local queue. The upload reason is saved with the revision on the server." : "Группа действует только в локальной очереди и не влияет на выбор коллекции RAG. Основание сохраняется на сервере вместе с редакцией.";
     public string Multiple => english ? "You can select several documents at once." : "Можно выбрать несколько документов одновременно.";
     public string AddReason => english ? "Add upload reason" : "Добавить основание для загрузки";
@@ -51,9 +51,14 @@ internal sealed class DocumentText(bool english)
         "checking" => T("Проверка", "Checking"),
         "processing" => T("Обработка", "Processing"),
         "completed" => T("Готово", "Completed"),
+        "needs_review" => T("Нужно подтверждение", "Needs review"),
+        "cancelled" => T("Отменено", "Cancelled"),
         "error" => T("Ошибка", "Error"),
         "repealed" => T("Отменён", "Repealed"),
         "old_version" => T("Архив", "Archived"),
+        "pending" => Pending,
+        "approved" => Approved,
+        "rejected" => Rejected,
         _ => value
     };
 
@@ -88,9 +93,12 @@ internal sealed class DocumentText(bool english)
         "Обработка завершена" => T(message, "Processing completed"),
         "Обработчик занят" => T(message, "Processor busy"),
         "Отменено" => T(message, "Cancelled"),
+        "Нужно подтверждение" => T(message, "Needs review"),
         "Ошибка обработки" => T(message, "Processing failed"),
         "Не удалось передать документ. Повторно выбери тот же файл." => T(message, "Transfer failed. Select the same file again."),
         "В очереди..." => T(message, "In queue…"),
+        "В очереди" => T(message, "Queued"),
+        "Проверка файла" => T(message, "Checking file"),
         "Отправка файла..." => T(message, "Sending file…"),
         "Оригинал отправлен на сервер" => T(message, "Original sent to the server"),
         "Документ передан на сервер для завершения обработки" => T(message, "Document sent to the server to finish processing"),
@@ -118,6 +126,7 @@ internal sealed class DocumentText(bool english)
     public string Back => english ? "Back" : "Назад";
     public string Next => english ? "Next" : "Далее";
     public string Details => english ? "Revision details" : "Карточка редакции";
+    public string HistoryDetails => english ? "Revision details" : "Детали ревизии";
     public string Save => english ? "Save original" : "Сохранить оригинал";
     public string Reprocess => english ? "Reprocess" : "Повторить обработку";
     public string Reindex => english ? "Reindex" : "Переиндексировать";
@@ -131,7 +140,6 @@ internal sealed class DocumentText(bool english)
     public string To => english ? "Until (UTC)" : "До даты (UTC)";
     public string Find => english ? "Search" : "Найти";
     public string Catalog => english ? "Catalog" : "Каталог";
-    public string History => english ? "RAG history" : "История RAG";
     public string Versions => english ? "Revisions" : "Редакции";
     public string Query => english ? "Name, collection or hash" : "Имя, коллекция или хеш";
     public string Origins => english ? "Origins" : "Основания";
@@ -176,4 +184,40 @@ internal sealed class DocumentText(bool english)
     public string Hint => english ? "Reason and comment are optional. Up to 500 characters each, no secrets." : "Основание и комментарий необязательны. До 500 символов в каждом поле, без секретов.";
     public string AlreadyProcessed => english ? "Request already processed" : "Заявка уже обработана";
     public string TransferCancelled => english ? "File transfer cancelled." : "Передача файлов отменена.";
+    public string Server => english ? "Server" : "Сервер";
+    public string AgentLabel => english ? "Agent" : "Агент";
+    public string ApprovedBy => english ? "Approved by" : "Одобрил";
+    public string ApprovedAt => english ? "Approved at" : "Дата одобрения";
+    public string OriginReason => english ? "Reason" : "Основание";
+    public string NeedsReview => english ? "Needs review" : "Нужно подтверждение";
+    public string Page => english ? "Page" : "Стр.";
+    public string UncertainCorrection => english ? "Uncertain correction" : "Спорная коррекция";
+    public string UncertainOcr => english ? "Uncertain OCR" : "Неуверенный OCR";
+    public string Recognized => english ? "Recognized" : "Распознано";
+    public string Correction => english ? "Correction" : "Исправление";
+    public string Confirm => english ? "Confirm" : "Подтвердить";
+    public string Coverage => T("Покрытие текста по страницам", "Text coverage by page");
+    public string ConfirmGaps => T("Проверь все пустые поля. При подтверждении эти области будут исключены из текста.",
+        "Check all empty fields. These areas will be excluded from the text when you confirm.");
+
+    /// <summary>Объясняет ограничение на число фрагментов в одном подтверждении.</summary>
+    public string ReviewLimit(int count, int limit) => T(
+        $"Найдено спорных фрагментов — {count}. Можно подтвердить до {limit}. Раздели исходный документ на части и загрузи их отдельно.",
+        $"Found {count} fragments for review. You can confirm up to {limit}. Split the original document and upload each part separately.");
+    public string GapHint => T("Введи текст с оригинала. Если текста нет, оставь поле пустым.",
+        "Enter the text from the original. Leave the field empty if there is no text.");
+    public string NoPreview => T("Фрагмент оригинала недоступен. Сверься с файлом.",
+        "Preview unavailable. Check the original file.");
+    public string CancelRevision => english ? "Cancel" : "Отменить";
+
+    /// <summary>Переводит причину ручной проверки.</summary>
+    public string ReviewReason(string reason) => reason switch
+    {
+        "correction_uncertain" => UncertainCorrection,
+        "ocr_uncertain" => UncertainOcr,
+        "ocr_gap" => T("Нераспознанная область", "Unrecognized area"),
+        _ => reason
+    };
+
+    public string PageNumber(int? page) => page is int number ? $"{Page} {number}" : "";
 }

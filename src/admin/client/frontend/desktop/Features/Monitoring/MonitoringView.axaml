@@ -3,6 +3,10 @@
              xmlns:ui="using:FinancialAdmin.Desktop"
              x:Class="FinancialAdmin.Desktop.MonitoringView" x:ClassModifier="internal"
              x:DataType="ui:MonitoringViewModel">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.ok"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+        <Style Selector="TextBlock.issue"><Setter Property="Foreground" Value="{DynamicResource FailureBrush}"/></Style>
+    </UserControl.Styles>
     <UserControl.DataTemplates>
         <DataTemplate DataType="ui:RuntimeOverviewViewModel"><ui:RuntimeOverviewView/></DataTemplate>
         <DataTemplate DataType="ui:ServicesViewModel"><ui:ServicesView/></DataTemplate>
@@ -17,37 +21,44 @@
             <TextBlock Classes="heading" Text="{Binding Heading}" FontSize="32" FontWeight="Normal"/>
             <TextBlock Classes="muted" FontSize="16" Text="{Binding Subtitle}" TextWrapping="Wrap" Margin="0,0,14,14"/>
             <DockPanel>
-                <Button DockPanel.Dock="Right" Content="{Binding Text.Reload}" Click="Refresh" IsEnabled="{Binding !Busy}"/>
-                <TextBlock Classes="muted" VerticalAlignment="Center" Text="{Binding Stamp}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                <Button DockPanel.Dock="Right" Content="{Binding Text.Reload}" Click="Refresh" IsEnabled="{Binding !Busy}" VerticalAlignment="Center"/>
+                <Grid VerticalAlignment="Center">
+                    <StackPanel IsVisible="{Binding ShowFilters}" IsEnabled="{Binding !Busy}">
+                        <StackPanel x:Name="FilterBar">
+                            <ItemsControl ItemsSource="{Binding LevelChoices}">
+                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="ui:FilterOption">
+                                        <Button Margin="0,0,8,0" FontSize="13" Padding="10,5" Content="{Binding Label}" Classes.accent="{Binding Selected}" MinHeight="27" Click="Filter" Tag="level"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </StackPanel>
+                    <TextBlock x:Name="ResourcesSummary" VerticalAlignment="Center" IsVisible="{Binding ShowResourcesSummary}"
+                               Text="{Binding ResourcesSummary}" Classes="muted"
+                               Classes.ok="{Binding ResourcesNormal}" Classes.issue="{Binding ResourcesHighLoad}"
+                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="ServicesSummary" VerticalAlignment="Center" IsVisible="{Binding ShowServicesSummary}"
+                               Text="{Binding ServicesSummary}" Classes="muted"
+                               Classes.ok="{Binding ServicesHealthy}" Classes.issue="{Binding ServicesHaveIssues}"
+                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="ChecksSummary" VerticalAlignment="Center" IsVisible="{Binding ShowChecksSummary}"
+                               Text="{Binding ChecksSummary}" Classes="muted"
+                               Classes.ok="{Binding ChecksHealthy}" Classes.issue="{Binding ChecksHaveIssues}"
+                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="EnclaveSummary" VerticalAlignment="Center" IsVisible="{Binding ShowEnclaveSummary}"
+                               Text="{Binding EnclaveSummary}" Classes="muted"
+                               Classes.ok="{Binding EnclaveHealthy}" Classes.issue="{Binding EnclaveHaveIssues}"
+                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                </Grid>
             </DockPanel>
-            <StackPanel IsVisible="{Binding ShowFilters}" IsEnabled="{Binding !Busy}">
-                <StackPanel x:Name="FilterBar">
-                    <ItemsControl ItemsSource="{Binding ServiceChoices}">
-                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="ui:FilterOption">
-                                <Button Margin="0,0,8,8" FontSize="13" Padding="10,5" Content="{Binding Label}" Classes.accent="{Binding Selected}" MinHeight="27" Click="Filter" Tag="service"/>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                    <ItemsControl ItemsSource="{Binding LevelChoices}">
-                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="ui:FilterOption">
-                                <Button Margin="0,0,8,8" FontSize="13" Padding="10,5" Content="{Binding Label}" Classes.accent="{Binding Selected}" MinHeight="27" Click="Filter" Tag="level"/>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </StackPanel>
-            </StackPanel>
             <WrapPanel x:Name="CompactSelectors">
                 <ComboBox x:Name="SectionPicker" Width="190" ItemsSource="{Binding Text.Sections}"
                           SelectedIndex="{Binding Section, Mode=TwoWay}" IsEnabled="{Binding !Busy}"
                           AutomationProperties.Name="{Binding Text.Section}"/>
                 <WrapPanel Margin="8,0" IsVisible="{Binding ShowFilters}" IsEnabled="{Binding !Busy}">
-                    <ComboBox x:Name="ServiceFilter" Width="200" ItemsSource="{Binding Services}"
-                              SelectedItem="{Binding SelectedService, Mode=TwoWay}" AutomationProperties.Name="{Binding Text.AllServices}"/>
-                    <ComboBox x:Name="LevelFilter" Width="155" Margin="8,0" ItemsSource="{Binding Levels}"
+                    <ComboBox x:Name="LevelFilter" Width="155" Margin="0,0,8,0" ItemsSource="{Binding Levels}"
                               SelectedItem="{Binding SelectedLevel, Mode=TwoWay}" AutomationProperties.Name="{Binding Text.AllLevels}"/>
                     <Button x:Name="ApplyFilters" Command="{Binding ApplyFilters}" Content="{Binding Text.Apply}"/>
                 </WrapPanel>

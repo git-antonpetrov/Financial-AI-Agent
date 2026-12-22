@@ -230,11 +230,17 @@ class DocumentJobs:
                     "stage": data.get("stage"),
                     "publication_status": data.get("publication", data.get("publication_status")),
                 }
-                if status in ("completed", "failed"):
+                if status in ("completed", "failed", "needs_review", "cancelled"):
+                    terminal_status, terminal_message = {
+                        "completed": ("completed", "Обработка завершена"),
+                        "failed": ("error", "Ошибка обработки"),
+                        "needs_review": ("needs_review", "Нужно подтверждение"),
+                        "cancelled": ("cancelled", "Отменено"),
+                    }[status]
                     job.finish(
                         {
-                            "status": "error" if status == "failed" else "completed",
-                            "message": "Ошибка обработки" if status == "failed" else "Обработка завершена",
+                            "status": terminal_status,
+                            "message": terminal_message,
                             "result": result,
                         }
                     )

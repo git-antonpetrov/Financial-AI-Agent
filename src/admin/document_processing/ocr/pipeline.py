@@ -67,9 +67,10 @@ def _matches_line(box: "Box", lines: list["Line"]) -> bool:
 class LocalOCR:
     """Открывает пакет на первом вызове в процессе парсера и переиспользует до конца документа."""
 
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, local_pdf_review: bool = False) -> None:
         """Запоминает каталог весов без загрузки движка в родительский процесс."""
         self.directory = directory
+        self.local_pdf_review = local_pdf_review
         self.engine = None
 
     @property

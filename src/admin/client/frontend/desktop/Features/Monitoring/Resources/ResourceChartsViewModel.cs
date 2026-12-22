@@ -9,6 +9,8 @@ internal sealed class ResourceChartsViewModel : ReportRows
     public List<ChartPair> Groups { get; } = [];
     public string Traffic { get; }
     public List<ResourceSeries> Charts { get; } = [];
+    public bool Normal { get; }
+    public bool HighLoad { get; }
 
     /// <summary>Формирует шкалы и независимые подписи двух пар измерений.</summary>
     public ResourceChartsViewModel(MonitoringText text, ResourcesReport data) : base(text)
@@ -20,6 +22,10 @@ internal sealed class ResourceChartsViewModel : ReportRows
             return;
         }
 
+        bool hasMetrics = host.CpuPercent.HasValue || host.MemoryPercent.HasValue || host.DiskPercent.HasValue;
+        HighLoad = host.CpuPercent > 85 || host.MemoryPercent > 85 || host.DiskPercent > 85;
+        Normal = hasMetrics && !HighLoad;
+
         string Format(double? number, string key)
         {
             if (!number.HasValue) return "—";
@@ -30,7 +36,7 @@ internal sealed class ResourceChartsViewModel : ReportRows
                 "network_rate" => "bytes_per_second",
                 _ => "percent"
             };
-            string[] prefixes = ["", "Ki", "Mi", "Gi", "Ti"];
+            string[] prefixes = text.English ? ["", "Ki", "Mi", "Gi", "Ti"] : ["", "К", "М", "Г", "Т"];
             int i = 0;
             if (unit is "bytes" or "bytes_per_second")
             {

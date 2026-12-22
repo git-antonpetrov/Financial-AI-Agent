@@ -37,6 +37,24 @@ class Revision:
     original: Artifact
 
 
+class ReviewConflictError(ValueError):
+    """Сообщает об изменении проверяемого результата или состояния задания."""
+
+
+def _queue_review(cur: Cursor, revision: str, result: str, source: tuple[str, str]) -> None:
+    """Ставит подтверждённый результат в очередь внутри транзакции его регистрации."""
+    upload, previous_result = source
+    cur.execute(
+        """UPDATE document_registry.uploads
+           SET status='queued', queued_at=clock_timestamp(), result_id=%s,
+               index_result=NULL, pending_result=NULL, attempts=0, retry_at=NULL, progress=NULL
+           WHERE upload_id=%s AND revision_id=%s AND status='needs_review' AND result_id=%s""",
+        (result, upload, revision, previous_result),
+    )
+    if cur.rowcount != 1:
+        raise ReviewConflictError("Задание изменилось. Обнови карточку редакции.")
+
+
 def index_text(block: Block) -> str:
     """Выбирает текст одинаково для реестра и векторного индекса."""
     if block.block_type in {"header", "footer"}:
@@ -200,13 +218,20 @@ class Registry:
         artifacts: list[Artifact],
         blocks: Iterable[Block],
         result: Result,
+        *,
+        successful: bool | None = None,
+        review_source: tuple[str, str] | None = None,
     ) -> None:
         """Атомарно сохраняет комплект производных объектов и поток проверенных блоков."""
         rev, rid = str(UUID(revision_id)), str(UUID(result_id))
         required = {"artifact", "extracted", "ocr", "corrected", "structure", "quality"}
         if len(artifacts) != len(required) or {a.kind for a in artifacts} != required:
             raise ValueError("Неполный комплект артефактов")
-        successful = all(stage.status in {"completed", "skipped"} for stage in result.stages)
+        is_successful = (
+            all(stage.status in {"completed", "skipped"} for stage in result.stages)
+            if successful is None
+            else bool(successful)
+        )
         with self.db, self.db.cursor() as cur:
             _lock(cur, rev)
             source = self._read(cur, rev)
@@ -224,12 +249,12 @@ class Registry:
                 return
             cur.execute(
                 "INSERT INTO document_registry.processing_jobs(job_id,revision_id,status) VALUES (%s,%s,%s)",
-                (rid, rev, "completed" if successful else "failed"),
+                (rid, rev, "completed" if is_successful else "failed"),
             )
             cur.execute(
                 """INSERT INTO document_registry.processing_results
                    (result_id,revision_id,job_id,successful,encrypted_report) VALUES (%s,%s,%s,%s,%s)""",
-                (rid, rev, rid, successful, self._seal(result.model_dump_json(), f"report:{rev}:{rid}")),
+                (rid, rev, rid, is_successful, self._seal(result.model_dump_json(), f"report:{rev}:{rid}")),
             )
             for item in artifacts:
                 if item.object_key != f"v2/{source.document_id}/{rev}/{rid}/{item.kind}/{item.sha256}":
@@ -241,6 +266,8 @@ class Registry:
                 )
             for block in blocks:
                 self._block(cur, rid, block)
+            if review_source is not None:
+                _queue_review(cur, rev, rid, review_source)
 
     def artifacts(self, revision_id: str, result_id: str) -> list[Artifact]:
         """Находит объекты только в пределах выбранной редакции и обработки."""

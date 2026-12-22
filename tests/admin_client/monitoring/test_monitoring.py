@@ -330,6 +330,8 @@ def test_views_calculations_and_filters() -> None:
     report = _sample_report()
     assert is_service_fault({"service": "root-ca", "state": "exited", "exit_code": 0, "health": "none"}) is False
     assert is_service_fault({"service": "root-ca", "state": "exited", "exit_code": 1, "health": "none"}) is True
+    assert is_service_fault({"service": "document-storage-init", "state": "exited", "exit_code": 0, "health": "none"}) is False
+    assert is_service_fault({"service": "document-storage-init", "state": "exited", "exit_code": 1, "health": "none"}) is True
 
     summary = build_summary(report)
     assert summary["services_running"] == 3

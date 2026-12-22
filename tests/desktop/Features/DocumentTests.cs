@@ -383,13 +383,17 @@ public sealed class DocumentTests
             handler.Partial = true;
             await catalog.ShowRevisionAsync(handler.Revision);
             Assert.True(catalog.ShowingDetails);
-            Assert.Contains("sample.txt", catalog.Heading);
-            Assert.Contains(catalog.Text.Empty, catalog.Heading);
+            Assert.Equal("sample.txt", catalog.Filename);
+            Assert.Equal("sample.txt", catalog.Heading);
+            Assert.Equal(2, catalog.StatusRows.Length);
+            Assert.All(catalog.StatusRows, row => Assert.Equal(catalog.Text.Empty, row.Value));
+            Assert.False(catalog.HasOriginPagination);
             Assert.Equal(catalog.Text.Empty, Assert.Single(catalog.Fields).Value);
 
             handler.Partial = false;
             await catalog.ShowRevisionAsync(handler.Revision);
             Assert.True(catalog.ShowingDetails);
+            Assert.True(catalog.HasOriginPagination);
             Assert.True(catalog.Later);
             Assert.Contains(catalog.Fields, field => field.Value == "sample");
 
@@ -665,6 +669,643 @@ public sealed class DocumentTests
             window.Close();
         }
     });
+
+    /// <summary>Проверяет удаление счётчика диапазона, лишних подсказок, поля комментария и выравнивание фильтров реестра.</summary>
+    [Fact]
+    public Task CatalogUploadAndRequestsRemoveRedundantHintsAndAlignFilters() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new DocumentsHandler();
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        using var uploads = new UploadFormViewModel(false, api);
+        using var requests = new RequestsViewModel(false, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = 1100, Height = 700, Content = catalogView };
+        try
+        {
+            window.Show();
+            foreach (var mode in new[] { CatalogMode.Catalog, CatalogMode.Registry })
+            {
+                await catalog.LoadAsync(mode);
+                window.UpdateLayout();
+                Assert.DoesNotContain(catalogView.GetVisualDescendants().OfType<TextBlock>(),
+                    block => block.IsVisible && block.Text == catalog.Range);
+            }
+
+            var modeTabs = catalogView.GetVisualDescendants().OfType<WrapPanel>().First()
+                .Children.OfType<Button>().Select(button => button.Content?.ToString()).ToArray();
+            Assert.Equal(new[] { catalog.Text.Catalog, catalog.Text.Versions }, modeTabs);
+
+            await catalog.LoadAsync(CatalogMode.Registry);
+            window.UpdateLayout();
+            var filtersGrid = catalogView.FindControl<Grid>("RegistryFiltersGrid")!;
+            Assert.Equal(7, filtersGrid.ColumnDefinitions.Count);
+            Assert.All(filtersGrid.ColumnDefinitions, col => Assert.True(col.Width.IsStar));
+
+            var uploadView = new UploadFormView { DataContext = uploads };
+            window.Content = uploadView;
+            uploads.ToggleReason();
+            window.UpdateLayout();
+            Assert.Null(uploadView.FindControl<TextBox>("CommentField"));
+            Assert.DoesNotContain(uploadView.GetVisualDescendants().OfType<ListBox>(),
+                box => Avalonia.Automation.AutomationProperties.GetName(box) == uploads.Text.Agent);
+            Assert.Contains(uploadView.GetVisualDescendants().OfType<TextBlock>(),
+                block => block.Text == uploads.Text.UploadFilesTitle);
+            Assert.DoesNotContain(uploadView.GetVisualDescendants().OfType<TextBlock>(),
+                block => block.Text == uploads.Text.GroupHint || block.Text == uploads.Text.Hint);
+
+            var requestsView = new RequestsView { DataContext = requests };
+            window.Content = requestsView;
+            await requests.RefreshAsync();
+            window.UpdateLayout();
+            Assert.DoesNotContain(requestsView.GetVisualDescendants().OfType<TextBlock>(),
+                block => block.Text == requests.Text.RequestList);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
+    /// <summary>Проверяет сегментный прогресс по этапам, отображение ошибок, отсутствие технических строк, внутреннего скролла и зелёного выделения.</summary>
+    [Fact]
+    public Task UploadJobProgressDeduplicatesStagesAndFormatsStructuredRows() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        var revisionId = Guid.Parse("11111111-2222-3333-4444-555555555555");
+        var jobRu = new UploadJob("job-1", "queued", false)
+        {
+            Source = new UploadSource("C:/docs/report.pdf", null, "", "ru", "")
+        };
+        var jobEn = new UploadJob("job-2", "queued", true)
+        {
+            Source = new UploadSource("C:/docs/report.pdf", "bank", "", "en", "")
+        };
+        Assert.Equal("report.pdf", jobRu.Title);
+        Assert.Equal("report.pdf", jobEn.Title);
+        Assert.Equal(8, jobRu.Progress);
+        Assert.True(jobRu.Indeterminate);
+        JsonElement Event(object payload) => JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Serialize(payload));
+
+        void ApplyBoth(object payload)
+        {
+            var ev = Event(payload);
+            jobRu.ApplyProgress(ev);
+            jobEn.ApplyProgress(ev);
+        }
+
+        ApplyBoth(new { status = "processing", message = "Извлечение", result = new { stage = "extraction" } });
+        Assert.Equal(25, jobRu.Progress);
+        Assert.False(jobRu.Indeterminate);
+        Assert.Equal("Извлечение", jobRu.StageLabel);
+        Assert.Equal("Extraction", jobEn.StageLabel);
+
+        ApplyBoth(new { status = "processing", message = "OCR", result = new { stage = "ocr" } });
+        Assert.Equal(42, jobRu.Progress);
+        Assert.Equal("OCR", jobRu.StageLabel);
+
+        // Более ранний этап не откатывает достигнутый прогресс назад.
+        ApplyBoth(new { status = "processing", message = "Проверка файла", result = new { stage = "validation" } });
+        Assert.Equal(42, jobRu.Progress);
+
+        ApplyBoth(new { status = "processing", message = "Коррекция", result = new { stage = "correction" } });
+        Assert.Equal(75, jobRu.Progress);
+        Assert.Equal("Коррекция", jobRu.StageLabel);
+        Assert.Equal("Correction", jobEn.StageLabel);
+
+        ApplyBoth(new { status = "processing", message = "Проверка качества", result = new { stage = "quality" } });
+        Assert.Equal(86, jobRu.Progress);
+        Assert.Equal("Проверка качества", jobRu.StageLabel);
+        Assert.Equal("Quality check", jobEn.StageLabel);
+
+        ApplyBoth(new
+        {
+            status = "server_processing",
+            message = "В очереди",
+            result = new { server_status = "queued", fallback = true, fallback_reason = "incomplete" }
+        });
+        Assert.Equal(92, jobRu.Progress);
+        Assert.False(jobRu.Indeterminate);
+        Assert.Equal("В очереди на сервере", jobRu.StageLabel);
+        Assert.Equal("Queued on server", jobEn.StageLabel);
+        Assert.False(jobRu.HasDetailNote);
+
+        ApplyBoth(new
+        {
+            status = "server_processing",
+            message = "Обработка",
+            result = new { server_status = "running", publication_status = "unpublished" }
+        });
+        Assert.Equal(95, jobRu.Progress);
+        Assert.Equal("Обрабатывается на сервере", jobRu.StageLabel);
+        Assert.Equal("Processing on server", jobEn.StageLabel);
+        Assert.Equal("База знаний: не опубликовано", jobRu.DetailNote);
+        Assert.Equal("Knowledge base: not published", jobEn.DetailNote);
+
+        ApplyBoth(new
+        {
+            status = "completed",
+            message = "Готово",
+            result = new
+            {
+                processing_state = "RAW",
+                fallback = true,
+                fallback_reason = "resources",
+                server_status = "completed",
+                publication_status = "published",
+                revision_id = revisionId.ToString()
+            }
+        });
+        Assert.Equal(100, jobRu.Progress);
+        Assert.False(jobRu.Indeterminate);
+        Assert.Equal("Опубликовано в базе знаний", jobRu.StageLabel);
+        Assert.Equal("Published to knowledge base", jobEn.StageLabel);
+        Assert.False(jobRu.HasDetailNote);
+        Assert.False(jobEn.HasDetailNote);
+        Assert.True(jobRu.IsSuccess);
+        Assert.Equal(revisionId, jobRu.Revision);
+        Assert.True(jobRu.CanOpen);
+
+        var reviewJob = new UploadJob("job-review", "processing", false);
+        reviewJob.ApplyProgress(Event(new { status = "needs_review", result = new { revision_id = Guid.NewGuid() } }));
+        Assert.True(LocalApi.IsUploadTerminal(reviewJob.Status));
+        Assert.True(reviewJob.CanOpen);
+        Assert.False(reviewJob.CanCancel);
+        Assert.False(reviewJob.Indeterminate);
+        Assert.Equal("Нужно подтверждение", reviewJob.StatusLabel);
+
+        var failedJob = new UploadJob("job-err", "processing", false)
+        {
+            Source = new UploadSource("C:/docs/broken.pdf", null, "", "ru", "")
+        };
+        failedJob.ApplyProgress(Event(new { status = "error", message = "Соединение прервано" }));
+        Assert.Equal(100, failedJob.Progress);
+        Assert.False(failedJob.Indeterminate);
+        Assert.True(failedJob.IsError);
+        Assert.Equal("Ошибка обработки", failedJob.StageLabel);
+        Assert.Equal("Соединение прервано", failedJob.DetailNote);
+        Assert.True(failedJob.HasDetailNote);
+
+        using var handler = new DocumentsHandler();
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var uploads = new UploadFormViewModel(false, api);
+        uploads.Jobs.Add(jobRu);
+        uploads.Jobs.Add(failedJob);
+        uploads.Selected = jobRu;
+        var view = new UploadFormView { DataContext = uploads };
+        var window = new Window { Width = 960, Height = 700, Content = view, RequestedThemeVariant = ThemeVariant.Dark };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var queueView = view.GetVisualDescendants().OfType<UploadQueueView>().Single();
+            var listBox = queueView.GetVisualDescendants().OfType<ListBox>().Single();
+            Assert.True(double.IsPositiveInfinity(listBox.MaxHeight));
+            Assert.Equal(Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, ScrollViewer.GetVerticalScrollBarVisibility(listBox));
+
+            var strips = queueView.GetVisualDescendants().OfType<SegmentStrip>().ToArray();
+            Assert.Equal(2, strips.Length);
+            Assert.Equal(100, strips[0].Level);
+            Assert.DoesNotContain("failed", strips[0].Classes);
+            Assert.Equal(100, strips[1].Level);
+            Assert.Contains("failed", strips[1].Classes);
+
+            Assert.True(window.TryFindResource("FailureBrush", ThemeVariant.Dark, out object? failObj));
+            var failureColor = Assert.IsAssignableFrom<ISolidColorBrush>(failObj).Color;
+            Assert.Equal(failureColor, Assert.IsAssignableFrom<ISolidColorBrush>(strips[1].Fill).Color);
+
+            var texts = queueView.GetVisualDescendants().OfType<TextBlock>()
+                .Where(block => block.IsVisible && !string.IsNullOrEmpty(block.Text))
+                .Select(block => block.Text!)
+                .ToArray();
+            Assert.DoesNotContain(texts, text => text.Contains("→", StringComparison.Ordinal));
+            Assert.DoesNotContain(texts, text => text.Contains("Передан на сервер (", StringComparison.Ordinal));
+            Assert.Contains("Опубликовано в базе знаний", texts);
+            Assert.Contains("Соединение прервано", texts);
+
+            var item = listBox.GetVisualDescendants().OfType<ListBoxItem>().First();
+            item.IsSelected = true;
+            window.UpdateLayout();
+            var presenter = item.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>()
+                .First(p => p.Name == "PART_ContentPresenter");
+            Assert.Equal(Brushes.Transparent, presenter.Background);
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет карточки редакций, детали редакции, скрытие пагинации, форматирование Origin и стиль Expander с анимацией.</summary>
+    [Fact]
+    public Task RegistryCardsAndRevisionDetailsLayoutFormattingAndExpanders() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        var revisionId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var originUuid = Guid.Parse("99999999-8888-7777-6666-555555555555");
+        var uploadUuid = Guid.Parse("77777777-6666-5555-4444-333333333333");
+        int originsTotal = 1;
+        using var handler = new DelegateHandler(path =>
+        {
+            if (path.StartsWith("/api/local/documents/registry?"))
+                return JsonSerializer.Serialize(new
+                {
+                    total = 1,
+                    items = new[]
+                    {
+                        new
+                        {
+                            revision_id = revisionId,
+                            filename = "policy.pdf",
+                            stage = "queued",
+                            publication = "unpublished",
+                            legal_status = "unknown"
+                        }
+                    }
+                });
+            if (path.StartsWith($"/api/local/documents/registry/{revisionId:D}"))
+                return JsonSerializer.Serialize(new
+                {
+                    revision_id = revisionId,
+                    filename = "policy.pdf",
+                    stage = "completed",
+                    publication = "published",
+                    legal_status = "applicable",
+                    truncated = true,
+                    origins_total = originsTotal,
+                    origins = new object[]
+                    {
+                        new
+                        {
+                            source_type = "manual",
+                            uploaded_at = "2026-12-12T10:05:00Z",
+                            uploaded_by = "admin_user",
+                            agent_name = "bank",
+                            document_name_ru = "Регламент",
+                            document_name_en = "Regulation",
+                            manual_reason = "Плановое обновление",
+                            manual_language = "ru",
+                            operator_comment = "Проверено",
+                            approved_by = "lead_user",
+                            approved_at = "2026-12-12T11:00:00Z",
+                            origin_id = originUuid.ToString(),
+                            upload_id = uploadUuid.ToString()
+                        },
+                        new
+                        {
+                            source_type = "agent_request",
+                            uploaded_at = "2026-12-12T12:00:00Z",
+                            uploaded_by = "operator_user",
+                            agent_name = "invest",
+                            request_id = 42,
+                            request_status = "approved"
+                        }
+                    },
+                    text = "Текст документа"
+                });
+            if (path.StartsWith("/api/local/documents/history"))
+                return """{"total":1,"items":[{"id":"h1","created_at":"2026-12-12T10:00:00Z","actor":"admin","action":"upload","agent_name":"bank"}]}""";
+            return """{"total":1,"items":[{"id":"c1","filename":"cat.pdf","status":"completed","agent_name":"bank"}]}""";
+        });
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        using var catalogEn = new CatalogViewModel(true, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = 1000, Height = 720, Content = catalogView, RequestedThemeVariant = ThemeVariant.Dark };
+        try
+        {
+            window.Show();
+            await catalog.LoadAsync(CatalogMode.Registry);
+            window.UpdateLayout();
+
+            var entry = Assert.Single(catalog.Rows);
+            Assert.False(entry.HasDescription);
+            Assert.True(entry.HasDetails);
+            Assert.Equal(2, entry.Details.Length);
+            Assert.Equal("Публикация", entry.Details[0].Label);
+            Assert.Equal("Не опубликовано", entry.Details[0].Value);
+            Assert.Equal("Юридическое действие", entry.Details[1].Label);
+            Assert.Equal("Не определено", entry.Details[1].Value);
+            Assert.DoesNotContain(entry.Details, row => row.Label == "Обработка");
+
+            var historyView = catalogView.GetVisualDescendants().OfType<DocumentHistoryView>().Single();
+            var listBox = historyView.GetVisualDescendants().OfType<ListBox>().Single();
+            Assert.Equal(Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, ScrollViewer.GetVerticalScrollBarVisibility(listBox));
+            var listItem = listBox.GetVisualDescendants().OfType<ListBoxItem>().Single();
+            listItem.IsSelected = true;
+            window.UpdateLayout();
+            var presenter = listItem.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>()
+                .First(p => p.Name == "PART_ContentPresenter");
+            Assert.Equal(Brushes.Transparent, presenter.Background);
+
+            await catalog.ShowRevisionAsync(revisionId);
+            await catalogEn.ShowRevisionAsync(revisionId);
+            window.UpdateLayout();
+
+            Assert.Equal("policy.pdf", catalog.Filename);
+            Assert.Equal(2, catalog.StatusRows.Length);
+            Assert.True(catalog.StatusRows[0].Good);
+            Assert.True(catalog.StatusRows[1].Good);
+            Assert.DoesNotContain(catalog.StatusRows, row => row.Label == "Обработка");
+            Assert.True(catalog.IsTruncated);
+            Assert.False(catalog.HasOriginPagination);
+
+            var detailsView = catalogView.GetVisualDescendants().OfType<RevisionDetailsView>().Single();
+            var pagination = detailsView.FindControl<StackPanel>("OriginsPaginationPanel")!;
+            Assert.False(pagination.IsVisible);
+            Assert.DoesNotContain(detailsView.GetVisualDescendants().OfType<TextBlock>(),
+                block => block.Text?.Contains("1–1 / 1") == true);
+
+            string originRu = catalog.Fields[0].Value;
+            Assert.Contains("Источник: Вручную", originRu);
+            Assert.Contains("Дата: ", originRu);
+            Assert.Contains("Загрузил: admin_user", originRu);
+            Assert.Contains("Агент: Банк", originRu);
+            Assert.Contains("Основание: Плановое обновление", originRu);
+            Assert.Contains("Комментарий оператора: Проверено", originRu);
+            Assert.Contains("Одобрил: lead_user", originRu);
+            Assert.Contains("Дата одобрения: ", originRu);
+            Assert.Contains("Источник: Заявка агента", originRu);
+            Assert.Contains("№ заявки: #42 (Одобрено)", originRu);
+            Assert.DoesNotContain(originUuid.ToString(), originRu);
+            Assert.DoesNotContain(uploadUuid.ToString(), originRu);
+            Assert.DoesNotContain("\nru\n", "\n" + originRu + "\n");
+            Assert.DoesNotContain("\nen\n", "\n" + originRu + "\n");
+
+            string originEn = catalogEn.Fields[0].Value;
+            Assert.Contains("Source: Manual", originEn);
+            Assert.Contains("Agent: Bank", originEn);
+            Assert.Contains("Reason: Плановое обновление", originEn);
+            Assert.Contains("Source: Agent request", originEn);
+            Assert.Contains("Request ID: #42 (Approved)", originEn);
+            Assert.DoesNotContain(originUuid.ToString(), originEn);
+
+            var expanders = detailsView.GetVisualDescendants().OfType<Expander>().ToArray();
+            Assert.NotEmpty(expanders);
+            Assert.True(window.TryFindResource("ButtonSurface", ThemeVariant.Dark, out object? buttonSurfaceObj));
+            var expectedSurface = Assert.IsAssignableFrom<ISolidColorBrush>(buttonSurfaceObj).Color;
+            foreach (var expander in expanders)
+            {
+                Assert.Equal(expectedSurface, Assert.IsAssignableFrom<ISolidColorBrush>(expander.Background).Color);
+                Assert.NotNull(expander.ContentTransition);
+                expander.IsExpanded = !expander.IsExpanded;
+                window.UpdateLayout();
+            }
+            var plainBox = detailsView.GetVisualDescendants().OfType<TextBox>().First();
+            Assert.Contains("plain", plainBox.Classes);
+            Assert.Equal(Brushes.Transparent, plainBox.Background);
+
+            originsTotal = 25;
+            await catalog.ShowRevisionAsync(revisionId);
+            window.UpdateLayout();
+            Assert.True(catalog.HasOriginPagination);
+            Assert.True(pagination.IsVisible);
+
+            await catalog.CloseDetailsAsync();
+            await catalog.LoadAsync(CatalogMode.Catalog);
+            Assert.True(Assert.Single(catalog.Rows).HasDescription);
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет отмену редакции, кнопки карточки, локализацию статусов и подтверждение спорных фрагментов.</summary>
+    [Fact]
+    public Task RegistryCancelAndRevisionReviewConfirmationFlow() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        var queuedId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        var reviewId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        var reviewResultId = Guid.NewGuid();
+        var oversizedId = Guid.NewGuid();
+        var doneId = Guid.Parse("33333333-3333-3333-3333-333333333333");
+        bool cancelled = false;
+        bool confirmed = false;
+        string? confirmBody = null;
+        var postRoutes = new List<string>();
+
+        using var handler = new RequestCaptureHandler((method, path, body) =>
+        {
+            if (method == HttpMethod.Post)
+            {
+                postRoutes.Add(path);
+                if (path == $"/api/local/documents/registry/{queuedId:D}/cancel")
+                {
+                    cancelled = true;
+                    return """{"status":"cancelled"}""";
+                }
+                if (path == $"/api/local/documents/registry/{reviewId:D}/confirm-review")
+                {
+                    confirmed = true;
+                    confirmBody = body;
+                    return """{"status":"queued"}""";
+                }
+            }
+            if (path.StartsWith("/api/local/documents/registry?"))
+                return JsonSerializer.Serialize(new
+                {
+                    total = 3,
+                    items = new object[]
+                    {
+                        new { revision_id = queuedId, filename = "queued.pdf", status = cancelled ? "cancelled" : "queued", publication = "unpublished", legal_status = "unknown" },
+                        new { revision_id = reviewId, filename = "review.pdf", status = confirmed ? "queued" : "needs_review", publication = "unpublished", legal_status = "unknown" },
+                        new { revision_id = doneId, filename = "done.pdf", status = "completed", publication = "published", legal_status = "applicable" }
+                    }
+                });
+            if (path.StartsWith($"/api/local/documents/registry/{oversizedId:D}"))
+                return JsonSerializer.Serialize(new
+                {
+                    revision_id = oversizedId, review_result_id = reviewResultId, filename = "large.pdf",
+                    status = "needs_review", publication = "unpublished", legal_status = "unknown",
+                    review_items = Enumerable.Repeat(new { reason = "ocr_gap" }, 5001)
+                });
+            if (path.StartsWith($"/api/local/documents/registry/{reviewId:D}"))
+                return JsonSerializer.Serialize(new
+                {
+                    revision_id = reviewId,
+                    review_result_id = reviewResultId,
+                    quality = new { warnings = confirmed ? Array.Empty<string>() : new[] { "ocr_uncertain" } },
+                    filename = "review.pdf",
+                    status = confirmed ? "queued" : "needs_review",
+                    publication = "unpublished",
+                    legal_status = "unknown",
+                    origins_total = 0,
+                    origins = Array.Empty<object>(),
+                    page_quality = new[] { new { page = 1, coverage = 0.9448 }, new { page = 2, coverage = 0.9836 } },
+                    review_items = confirmed ? Array.Empty<object>() : new object[]
+                    {
+                        new
+                        {
+                            item_id = "rev-1",
+                            preview_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+
+                            block_id = "blk-1",
+                            page_number = 2,
+                            reason = "correction_uncertain",
+                            recognized_text = "100О руб.",
+                            suggested_text = "1000 руб.",
+                            span_start = 10,
+                            span_end = 19
+                        },
+                        new
+                        {
+                            item_id = "rev-2",
+                            block_id = "blk-2",
+                            page_number = (int?)null,
+                            reason = "ocr_uncertain",
+                            recognized_text = "Догов0р",
+                            suggested_text = "Договор",
+                            span_start = 0,
+                            span_end = 7
+                        },
+                        new
+                        {
+                            item_id = "rev-3", block_id = "blk-3", page_number = 1,
+                            reason = "ocr_gap", recognized_text = "[Нераспознанная область]",
+                            suggested_text = "", span_start = 0, span_end = 23, preview_png = "bad!"
+                        }
+                    }
+                });
+            return """{"total":0,"items":[]}""";
+        });
+
+        var ruText = new DocumentText(false);
+        var enText = new DocumentText(true);
+        Assert.Equal("Нужно подтверждение", ruText.DocumentStatus("needs_review"));
+        Assert.Equal("Needs review", enText.DocumentStatus("needs_review"));
+        Assert.Equal("Отменено", ruText.DocumentStatus("cancelled"));
+        Assert.Equal("Cancelled", enText.DocumentStatus("cancelled"));
+
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = 1000, Height = 760, Content = catalogView };
+        try
+        {
+            window.Show();
+            await catalog.LoadAsync(CatalogMode.Registry);
+            window.UpdateLayout();
+
+            Assert.Equal(3, catalog.Rows.Length);
+            Assert.True(catalog.Rows[0].CanCancel);
+            Assert.True(catalog.Rows[1].CanCancel);
+            Assert.Equal("Нужно подтверждение", catalog.Rows[1].Status);
+            Assert.False(catalog.Rows[2].CanCancel);
+
+            var historyView = catalogView.GetVisualDescendants().OfType<DocumentHistoryView>().Single();
+            var buttons = historyView.GetVisualDescendants().OfType<Button>().ToArray();
+            Assert.Equal("Отменить", catalog.Rows[0].CancelLabel);
+            var detailsButtons = buttons.Where(b => Equals(b.Content, "Детали ревизии")).ToArray();
+            Assert.Equal(3, detailsButtons.Length);
+            Assert.All(detailsButtons, b =>
+            {
+                Assert.Contains("accent", b.Classes);
+                Assert.Equal(HorizontalAlignment.Right, b.HorizontalAlignment);
+            });
+
+            await catalog.CancelRevisionAsync(queuedId);
+            Assert.Contains($"/api/local/documents/registry/{queuedId:D}/cancel", postRoutes);
+            Assert.Equal("Отменено", catalog.Rows[0].Status);
+            Assert.False(catalog.Rows[0].CanCancel);
+
+            await catalog.ShowRevisionAsync(oversizedId);
+            Assert.False(catalog.HasReviewItems);
+            Assert.True(catalog.Fields[0].Expanded);
+            Assert.Equal(ruText.ReviewLimit(5001, 5000), catalog.Fields[0].Value);
+            await catalog.ConfirmReviewAsync();
+            Assert.DoesNotContain(postRoutes, route => route.EndsWith("/confirm-review"));
+            await catalog.ShowRevisionAsync(reviewId);
+            window.UpdateLayout();
+            Assert.True(catalog.HasReviewItems);
+            Assert.True(catalog.HasReviewGaps);
+            Assert.Equal(3, catalog.ReviewItems.Length);
+            Assert.NotNull(catalog.ReviewItems[0].Preview);
+            Assert.Null(catalog.ReviewItems[2].Preview);
+            Assert.True(catalog.ReviewItems[2].IsGap);
+            Assert.Equal("", catalog.ReviewItems[2].EditedText);
+            var coverage = catalog.Fields.Single(field => field.Name == ruText.Coverage).Value;
+            Assert.Contains("94,48", coverage);
+            Assert.Contains("98,36", coverage);
+            Assert.Equal("Стр. 2", catalog.ReviewItems[0].PageLabel);
+            Assert.Equal("Спорная коррекция", catalog.ReviewItems[0].ReasonLabel);
+            Assert.Equal("1000 руб.", catalog.ReviewItems[0].EditedText);
+            Assert.Equal("", catalog.ReviewItems[1].PageLabel);
+            Assert.Equal("Неуверенный OCR", catalog.ReviewItems[1].ReasonLabel);
+
+            var detailsView = catalogView.GetVisualDescendants().OfType<RevisionDetailsView>().Single();
+            var reviewExpander = detailsView.FindControl<Expander>("ReviewExpander")!;
+            Assert.True(reviewExpander.IsVisible);
+            Assert.True(reviewExpander.IsExpanded);
+
+            catalog.ReviewItems[0].EditedText = "1000,00 руб.";
+            await catalog.ConfirmReviewAsync();
+            Assert.Contains($"/api/local/documents/registry/{reviewId:D}/confirm-review", postRoutes);
+            Assert.NotNull(confirmBody);
+            using var doc = JsonDocument.Parse(confirmBody!);
+            Assert.Equal(reviewResultId, doc.RootElement.GetProperty("review_result_id").GetGuid());
+            var sentItems = doc.RootElement.GetProperty("items");
+            Assert.Equal(3, sentItems.GetArrayLength());
+            Assert.Equal("", sentItems[2].GetProperty("text").GetString());
+            Assert.Equal("blk-1", sentItems[0].GetProperty("block_id").GetString());
+            Assert.Equal(10, sentItems[0].GetProperty("span_start").GetInt32());
+            Assert.Equal(19, sentItems[0].GetProperty("span_end").GetInt32());
+            Assert.Equal("1000,00 руб.", sentItems[0].GetProperty("text").GetString());
+            Assert.False(catalog.HasReviewItems);
+            Assert.Equal(ruText.DocumentStatus("queued"), catalog.Rows[1].Status);
+            Assert.DoesNotContain("ocr_uncertain", catalog.Fields.Single(field => field.Name == ruText.Quality).Value);
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет, что ручная загрузка отправляет source_type без поля agent_name.</summary>
+    [Fact]
+    public Task ManualUploadSubmitsSourceTypeWithoutAgentName() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new DocumentsHandler();
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var uploads = new UploadFormViewModel(false, api);
+        string file = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(file, "manual upload payload");
+            uploads.Select([file]);
+            uploads.Reason = "Обновление регламента";
+            await uploads.SendAsync();
+
+            var form = Assert.Single(handler.Uploads);
+            Assert.False(form.ContainsKey("agent_name"));
+            Assert.Equal("manual", form["source_type"]);
+            Assert.Equal("Обновление регламента", form["reason"]);
+            var job = Assert.Single(uploads.Jobs);
+            Assert.Equal(Path.GetFileName(file), job.Title);
+
+            var blankAgent = new UploadSource(file, "   ", "", "ru", "");
+            await blankAgent.SubmitAsync(api, CancellationToken.None);
+            Assert.Equal(2, handler.Uploads.Count);
+            Assert.False(handler.Uploads[1].ContainsKey("agent_name"));
+            Assert.Equal("manual", handler.Uploads[1]["source_type"]);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    });
+
+    /// <summary>Возвращает фиксированный JSON по пути локального API.</summary>
+    private sealed class DelegateHandler(Func<string, string> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(responder(request.RequestUri!.PathAndQuery))
+            });
+    }
+
+    /// <summary>Перехватывает метод, путь и тело запроса к локальному API.</summary>
+    private sealed class RequestCaptureHandler(Func<HttpMethod, string, string?, string> responder) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            string? body = request.Content != null ? await request.Content.ReadAsStringAsync(token) : null;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(responder(request.Method, request.RequestUri!.PathAndQuery, body))
+            };
+        }
+    }
 
     /// <summary>Сверяет видимость и вертикальный центр счётчика заявок с кнопками верхней панели.</summary>
     private static void VerifyAlignment(RequestsView view, Window window, string expectedCount)
