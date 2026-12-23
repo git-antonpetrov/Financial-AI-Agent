@@ -56,6 +56,8 @@
 | `GET /api/local/documents/registry/{revision}` | UUID → карточка с деталями публикации или последнего успешного результата | DOCUMENTS_READ | 180 / 12 | Чтение, 404 нет редакции | RevisionCard |
 | `GET /api/local/documents/registry/{revision}/status` | UUID → элемент реестра без чтения артефакта | DOCUMENTS_READ | 180 / 12 | Опрос, 404 нет редакции | Documents |
 | `GET /api/local/documents/registry/{revision}/original` | UUID → application/octet-stream, блоки IPC по 65536 байт | DOCUMENTS_READ | 900 / 12 | Повтор скачивает с начала, 404 нет редакции. Обрыв потока возможен после 200 | RevisionCard |
+| `POST /api/local/documents/registry/{revision}/confirm-review` | UUID, ReviewConfirmRequest (review_result_id, items 1–5000: block_id, span_start, span_end, text до 4096) → status=queued и result_id | DOCUMENTS_WRITE | 180 / 12 | Подтверждает все спорные фрагменты. 404 нет редакции, 409 конфликт версий или состояния, 422 неверное тело | RevisionCard |
+| `POST /api/local/documents/registry/{revision}/cancel` | UUID, без тела → status=cancelled | DOCUMENTS_WRITE | 180 / 12 | Отменяет queued или needs_review и сохраняет оригинал и публикацию. 404 нет редакции, 409 обработка уже началась или задание завершено | KnowledgeBase |
 | `POST /api/local/documents/registry/{revision}/{action}` | UUID, action=reprocess или reindex, без тела → status=queued | DOCUMENTS_WRITE | 180 / 12 | Может запустить новое задание. 404 действие или задание не найдено, 409 конфликт состояния | RevisionCard |
 
 ## Передача документов и рабочая станция

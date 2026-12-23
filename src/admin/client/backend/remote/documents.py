@@ -22,7 +22,7 @@ def document_request(
     limit = "/api/documents/processing-limit"
     allowed = {
         "GET": rf"{limit}|/api/documents/registry|{item}(?:/original|/status)?",
-        "POST": rf"{item}/(?:reprocess|reindex)",
+        "POST": rf"{item}/(?:reprocess|reindex|cancel|confirm-review)",
         "PUT": limit,
     }
     if method not in allowed or not re.fullmatch(allowed[method], path):

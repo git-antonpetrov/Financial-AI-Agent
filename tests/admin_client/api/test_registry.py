@@ -3,6 +3,7 @@
 from unittest.mock import Mock
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -136,3 +137,37 @@ def test_registry_filters_and_origins_pagination_proxy(monkeypatch):
     assert approve_resp.status_code == 200
     assert approve_resp.json()["status"] == "partial"
     assert approve_resp.json()["results"][0]["request_id"] == 7
+
+
+def test_document_request_allows_cancel_and_confirm_review() -> None:
+    """Пропускает cancel и confirm-review через настоящий фильтр POST и отклоняет неизвестную команду."""
+    from src.admin.client.backend.remote import documents
+
+    remote = Mock()
+    response = Mock()
+    remote.request.return_value = response
+    revision = uuid4()
+    cancel_path = f"/api/documents/registry/{revision}/cancel"
+    confirm_path = f"/api/documents/registry/{revision}/confirm-review"
+    body = {
+        "review_result_id": str(uuid4()),
+        "items": [{"block_id": "b1", "span_start": 0, "span_end": 3, "text": "акт"}],
+    }
+
+    assert documents.document_request(remote, "POST", cancel_path) is response
+    remote.request.assert_called_once_with("POST", cancel_path, params=None, json=None, stream=False)
+
+    remote.request.reset_mock()
+    assert documents.document_request(remote, "POST", confirm_path, json=body) is response
+    remote.request.assert_called_once_with("POST", confirm_path, params=None, json=body, stream=False)
+
+    for action in ("reprocess", "reindex"):
+        remote.request.reset_mock()
+        path = f"/api/documents/registry/{revision}/{action}"
+        assert documents.document_request(remote, "POST", path) is response
+        remote.request.assert_called_once_with("POST", path, params=None, json=None, stream=False)
+
+    remote.request.reset_mock()
+    with pytest.raises(ValueError, match="Неизвестная операция с документами"):
+        documents.document_request(remote, "POST", f"/api/documents/registry/{revision}/delete")
+    remote.request.assert_not_called()
