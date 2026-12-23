@@ -71,6 +71,7 @@
             </ItemsControl>
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding IsRevision}">
               <Button Grid.Column="0" IsVisible="{Binding CanCancel}" Content="{Binding CancelLabel}" Click="CancelRevision" HorizontalAlignment="Left"/>
+              <TextBlock Grid.Column="0" IsVisible="{Binding HasCancelledStatus}" Text="{Binding Status}" Foreground="{DynamicResource FailureBrush}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
               <Button Grid.Column="1" Classes="accent" Content="{Binding DetailsLabel}" Click="ShowDetails" HorizontalAlignment="Right"/>
             </Grid>
             <TextBlock IsVisible="{Binding HasFilename}" Text="{Binding Filename}" TextWrapping="Wrap"/>

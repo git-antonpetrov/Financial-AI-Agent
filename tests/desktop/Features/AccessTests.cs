@@ -1615,7 +1615,7 @@ public sealed class AccessTests
                 double loginY = loginCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y;
 
                 signInModel.Message = "Ошибка входа";
-                await Task.Delay(70);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 1);
                 shell.UpdateLayout();
                 Assert.Equal("Ошибка входа", toastText.Text);
                 Assert.Equal(1, toastBanner.Opacity, 2);
@@ -1626,11 +1626,11 @@ public sealed class AccessTests
 
                 await Task.Delay(80);
                 signInModel.Message = "Повторная ошибка";
-                await Task.Delay(90);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 1);
                 Assert.Equal("Повторная ошибка", toastText.Text);
                 Assert.Equal(1, toastBanner.Opacity, 2);
 
-                await Task.Delay(220);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 0);
                 Assert.Equal(0, toastBanner.Opacity, 2);
                 Assert.False(toastBanner.IsHitTestVisible);
                 Assert.Equal("Повторная ошибка", signInModel.Message);
@@ -1645,13 +1645,13 @@ public sealed class AccessTests
                 double enrollmentY = enrollmentCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y;
 
                 enrollmentModel.Message = "Ошибка сертификата";
-                await Task.Delay(70);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 1);
                 shell.UpdateLayout();
                 Assert.Equal("Ошибка сертификата", toastText.Text);
                 Assert.Equal(1, toastBanner.Opacity, 2);
                 Assert.Equal(enrollmentY, enrollmentCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y, 1);
 
-                await Task.Delay(260);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 0);
                 Assert.Equal(0, toastBanner.Opacity, 2);
                 Assert.False(toastBanner.IsHitTestVisible);
 
@@ -1659,7 +1659,7 @@ public sealed class AccessTests
                 shell.ShowToast("Отменяемая ошибка", isError: true);
                 shell.Navigate(Route.Login);
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
-                await Task.Delay(160);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 0);
                 Assert.Equal(0, toastBanner.Opacity, 2);
                 Assert.False(toastBanner.IsHitTestVisible);
             }
