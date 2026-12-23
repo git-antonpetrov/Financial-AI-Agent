@@ -694,7 +694,10 @@ public sealed class DocumentTests
 
             var modeTabs = catalogView.GetVisualDescendants().OfType<WrapPanel>().First()
                 .Children.OfType<Button>().Select(button => button.Content?.ToString()).ToArray();
-            Assert.Equal(new[] { catalog.Text.Catalog, catalog.Text.Versions }, modeTabs);
+            Assert.Equal("История", catalog.Text.History);
+            Assert.Equal("History", new DocumentText(true).History);
+            Assert.Equal("Редакции", catalog.Text.Versions);
+            Assert.Equal(new[] { catalog.Text.Catalog, catalog.Text.History }, modeTabs);
 
             await catalog.LoadAsync(CatalogMode.Registry);
             window.UpdateLayout();
@@ -1214,9 +1217,13 @@ public sealed class DocumentTests
                 button => button.IsVisible && Equals(button.Content, "Отменить"));
             Assert.True(window.TryFindResource("FailureBrush", window.ActualThemeVariant, out object? failObj));
             var failureColor = Assert.IsAssignableFrom<ISolidColorBrush>(failObj).Color;
-            var cancelledStatus = cancelledCard.GetVisualDescendants().OfType<TextBlock>()
-                .Single(block => block.IsVisible && block.Text == "Отменено"
-                    && block.Foreground is ISolidColorBrush brush && brush.Color == failureColor);
+            var cancelledLabels = cancelledCard.GetVisualDescendants().OfType<TextBlock>()
+                .Where(block => block.IsVisible && block.Text == "Отменено")
+                .ToArray();
+            Assert.Equal(2, cancelledLabels.Length);
+            Assert.All(cancelledLabels, block =>
+                Assert.Equal(failureColor, Assert.IsAssignableFrom<ISolidColorBrush>(block.Foreground).Color));
+            var cancelledStatus = cancelledLabels.Single(block => block.HorizontalAlignment == HorizontalAlignment.Left);
             Assert.Equal(HorizontalAlignment.Left, cancelledStatus.HorizontalAlignment);
 
             await catalog.ShowRevisionAsync(oversizedId);

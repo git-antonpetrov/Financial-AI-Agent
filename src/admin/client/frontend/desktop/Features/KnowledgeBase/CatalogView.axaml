@@ -11,7 +11,7 @@
         <Grid ColumnDefinitions="*,Auto">
           <WrapPanel>
             <Button Classes.accent="{Binding IsCatalog}" Content="{Binding Text.Catalog}" Click="Browse"/>
-            <Button Classes.accent="{Binding IsRegistry}" Content="{Binding Text.Versions}" Click="Registry"/>
+            <Button Classes.accent="{Binding IsRegistry}" Content="{Binding Text.History}" Click="Registry"/>
           </WrapPanel>
           <Button Grid.Column="1" Content="{Binding Text.Refresh}" Click="Refresh" VerticalAlignment="Top"/>
         </Grid>

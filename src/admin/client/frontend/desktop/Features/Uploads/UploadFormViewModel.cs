@@ -125,7 +125,7 @@ internal sealed class UploadJob(string id, string status, bool english) : INotif
         Status = update.GetProperty("status").GetString() ?? throw new JsonException();
         Message = update.TryGetProperty("message", out var message) ? message.GetString() ?? "" : "";
         if (Status == "unknown")
-            Message = T("Проверь статус в разделе «Редакции».", "Check the status under Revisions.");
+            Message = T("Проверь статус в разделе «История».", "Check the status under History.");
         if (update.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object)
         {
             string Field(string name) => result.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
@@ -198,7 +198,7 @@ internal sealed class UploadJob(string id, string status, bool english) : INotif
             : T("Пропущено", "Skipped"),
         "error" => T("Ошибка обработки", "Processing failed"),
         "cancelled" => T("Отменено", "Cancelled"),
-        "unknown" => T("Проверь статус в разделе «Редакции»", "Check the status under Revisions"),
+        "unknown" => T("Проверь статус в разделе «История»", "Check the status under History"),
         "processing" => stages.Count > 0
             ? Text.TranslateProgress(stages[^1])
             : Message.Length > 0

@@ -39,9 +39,10 @@
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
               <TextBlock Text="{Binding Title}" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
               <Border Grid.Column="1" IsVisible="{Binding HasStatus}" Background="{DynamicResource ButtonSurface}" Padding="9,4" CornerRadius="4" VerticalAlignment="Center">
-                <TextBlock FontSize="12" Text="{Binding Status}" Classes.completed="{Binding Completed}">
+                <TextBlock FontSize="12" Text="{Binding Status}" Classes.completed="{Binding Completed}" Classes.cancelled="{Binding HasCancelledStatus}">
                   <TextBlock.Styles>
                     <Style Selector="TextBlock.completed"><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Style>
+                    <Style Selector="TextBlock.cancelled"><Setter Property="Foreground" Value="{DynamicResource FailureBrush}"/></Style>
                   </TextBlock.Styles>
                 </TextBlock>
               </Border>
