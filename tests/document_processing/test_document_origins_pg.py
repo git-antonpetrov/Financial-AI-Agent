@@ -28,7 +28,7 @@ from src.admin.servers.shared.documents.uploads import (
     UploadUnauthorized,
 )
 from tests.document_processing.test_document_registry import registries, registry_sessions  # noqa: F401
-from tests.document_processing.test_upload_queue import queue  # noqa: F401
+from tests.document_processing.test_upload_queue import _materialize_pending, queue  # noqa: F401
 
 
 def _init_agent_requests_table(database: str, admin_role: str) -> None:
@@ -653,10 +653,10 @@ def test_finish_retry_after_partial_db_failure(
         assert receipt.route == "metadata"
 
 
-def test_dedup_processed_switches_to_extraction_without_materialize_crash(
+def test_dedup_processed_rebinds_document_id_without_materialize_crash(
     queue: UploadQueue, registry_sessions  # noqa: F811
 ) -> None:
-    """Дедупликация PROCESSED с новым document_id на необработанную редакцию идёт в extraction."""
+    """Дедупликация PROCESSED с новым document_id принимает текст и сохраняет его без падения materialize."""
     data = b"dedup-processed-bytes"
     # 1. Первая загрузка RAW зарегистрировала редакцию, но упала до получения результата.
     first_receipt, _ = _upload_raw(
@@ -716,11 +716,48 @@ def test_dedup_processed_switches_to_extraction_without_materialize_crash(
     )
     receipt2 = queue.handle("cert-1", Request(operation="finish", upload_id=uid2), uploaded_by="operator")
     assert receipt2.revision_id == first_receipt.revision_id
-    assert receipt2.document_id == first_receipt.document_id
+    assert receipt2.document_id == first_receipt.document_id != new_doc_id
     assert receipt2.status == "queued"
-    assert receipt2.route == "extraction"
+    assert receipt2.route == "metadata"
     assert receipt2.reason is None
-    assert receipt2.result_id is None
+    assert receipt2.result_id is not None
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute(
+            "SELECT pending_result, status FROM document_registry.uploads WHERE upload_id=%s",
+            (receipt2.upload_id,),
+        )
+        pending, status = cur.fetchone()
+        assert status == "queued" and str(pending) == receipt2.result_id
+        cur.execute(
+            """SELECT count(*) FROM document_registry.upload_chunks
+               WHERE upload_id=%s AND kind='artifact' AND encrypted_data IS NOT NULL""",
+            (receipt2.upload_id,),
+        )
+        assert cur.fetchone()[0] > 0
+    _materialize_pending(queue, registry_sessions, receipt2)
+    texts: list[str] = []
+    headers: list[str] = []
+    queue.store.read(
+        receipt2.revision_id,
+        receipt2.result_id,
+        lambda block: texts.append(block.raw_text),
+        on_header=lambda saved: headers.append(saved.document_id),
+    )
+    assert texts == ["текст"]
+    assert headers == [first_receipt.document_id]
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute(
+            "SELECT pending_result, result_id FROM document_registry.uploads WHERE upload_id=%s",
+            (receipt2.upload_id,),
+        )
+        pending, saved = cur.fetchone()
+        assert pending is None and str(saved) == receipt2.result_id
+        cur.execute(
+            """SELECT count(*) FROM document_registry.processing_results
+               WHERE revision_id=%s AND successful""",
+            (receipt2.revision_id,),
+        )
+        assert cur.fetchone()[0] == 1
 
 
 def test_dedup_active_upload_failure_does_not_mask_status(
