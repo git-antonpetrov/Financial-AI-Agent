@@ -12,6 +12,7 @@ import pytest
 import requests
 
 from src.admin.client.backend.documents.upload import UploadClient
+from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
 from src.admin.document_processing.contracts.upload import SIGNATURE_PREFIX, Envelope, Receipt, Request, SignedReceipt
 
 
@@ -72,6 +73,70 @@ def test_signed_retry(tmp_path: Path, fault: str | None, monkeypatch) -> None:
         with pytest.raises(ValueError, match="квитанции|Квитанция"):
             pipeline.upload(original, upload_id=upload_id, actual_format="txt")
     assert pipeline.session.post.call_count == 1
+
+
+def test_finish_receipt_accepts_rebound_document_id(tmp_path: Path, monkeypatch) -> None:
+    """Принимает квитанцию finish, если сервер вернул document_id уже лежащей редакции."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    original = tmp_path / "input.txt"
+    original.write_bytes(b"body")
+    artifact = tmp_path / "input.jsonl"
+    local_id, bound_id = str(uuid4()), str(uuid4())
+    document = Document(
+        document_id=local_id, filename=original.name, actual_format="txt", original_sha256=sha256(b"body").hexdigest()
+    )
+    result = Result(stages=(Stage(name="extract", status="completed"),))
+    with artifact.open("xb") as output, original.open("rb") as source:
+        write_artifact(
+            output,
+            source,
+            document,
+            [Block(block_id="b", source_address="/0", reading_order=0, raw_text="текст")],
+            result,
+        )
+    pipeline = UploadClient("https://test.invalid", Mock(verify=True), {}, Mock())
+    pipeline.session.get.return_value.status_code = 200
+    pipeline.session.get.return_value.json.return_value = {"public_key": "trusted"}
+    pipeline.signer.get_certificate_pem.return_value = "-----BEGIN CERTIFICATE-----YWJj-----END CERTIFICATE-----"
+    pipeline.signer.create_rag_request_headers.return_value = {"X-Nonce": "current"}
+    pipeline.signer.verify_server_receipt.return_value = True
+    upload_id, receipt_id = str(uuid4()), str(uuid4())
+    digest = {"value": ""}
+    offsets = {"original": 0, "artifact": 0}
+
+    def acknowledge(url, *, data, headers, timeout, allow_redirects):
+        """Подтверждает передачу и на finish возвращает идентификатор существующей редакции."""
+        request = Request.model_validate_json(data)
+        if request.manifest is not None:
+            digest["value"] = request.manifest.digest()
+        if request.operation == "chunk":
+            offsets[request.kind] += len(request.chunk_bytes())
+        finished = request.operation == "finish"
+        receipt = Receipt(
+            upload_id=upload_id,
+            receipt_id=receipt_id,
+            status="queued" if finished else "uploading",
+            route="metadata",
+            document_id=bound_id if finished else local_id,
+            revision_id=str(uuid4()),
+            result_id=str(uuid4()) if finished else None,
+            artifact_offset=offsets["artifact"],
+            original_offset=offsets["original"],
+            manifest_sha256=digest["value"],
+        )
+        signed = SignedReceipt(
+            receipt=receipt,
+            timestamp=int(time.time()),
+            nonce="current",
+            request_sha256=sha256(data).hexdigest(),
+        )
+        envelope = Envelope(receipt=signed, signature="signature", server_cert="untrusted", server_key_fingerprint="fp")
+        return Mock(status_code=200, content=envelope.model_dump_json().encode())
+
+    pipeline.session.post.side_effect = acknowledge
+    receipt = pipeline.upload(original, upload_id=upload_id, actual_format="txt", artifact=artifact)
+    assert receipt.status == "queued" and receipt.document_id == bound_id
+    assert receipt.document_id != local_id
 
 
 def test_tls_error_is_not_retried(tmp_path: Path) -> None:

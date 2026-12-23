@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from psycopg2.extensions import connection as Connection
 from psycopg2.extras import DictCursor, DictRow
 
-from src.admin.document_processing import Document
+from src.admin.document_processing import Block, Document, read_artifact, write_artifact
 from src.admin.document_processing.contracts.upload import CHUNK_SIZE, Manifest, Receipt, Request
 
 from src.admin.servers.shared.documents.registry import DocumentConflict
@@ -91,8 +91,45 @@ class _Parts:
         output.seek(0)
 
 
+def _bind_artifact_document_id(artifact: BinaryIO, original: BinaryIO, document_id: str) -> None:
+    """Переписывает document_id заголовка, сохраняя текст, SHA оригинала, имя, формат и отчёт.
+
+    Сначала проверяет целостность исходного потока. Контрольные суммы JSONL пересчитывает
+    после замены идентификатора. Текст блоков не меняет.
+    """
+    artifact.seek(0)
+    original.seek(0)
+    with TemporaryFile() as blocks:
+        def keep(block: Block) -> None:
+            """Сохраняет проверенный блок во временный поток для повторной записи."""
+            blocks.write(block.model_dump_json().encode() + b"\n")
+
+        header, result, _ = read_artifact(artifact, original, keep)
+        if header.document_id == document_id:
+            artifact.seek(0)
+            original.seek(0)
+            return
+        rebound = header.model_copy(update={"document_id": document_id})
+
+        def restored():
+            """Читает сохранённые блоки в исходном порядке."""
+            blocks.seek(0)
+            for line in blocks:
+                yield Block.model_validate_json(line)
+
+        artifact.seek(0)
+        artifact.truncate()
+        original.seek(0)
+        write_artifact(artifact, original, rebound, restored(), result)
+    artifact.seek(0)
+    original.seek(0)
+
+
 def materialize(store: DocumentStore, revision_id: str, result_id: str) -> bool:
     """Проверяет PDF и сохраняет результат клиента только под занятым местом.
+
+    Если заголовок JSONL содержит другой document_id, переписывает его на идентификатор
+    редакции после проверки целостности исходного потока.
 
     Возвращает:
         True, если результат сохранён со статусом needs_review и ожидает подтверждения оператора,
@@ -122,6 +159,7 @@ def materialize(store: DocumentStore, revision_id: str, result_id: str) -> bool:
         )
         needs_review = False
         with store.original(revision_id) as original:
+            _bind_artifact_document_id(artifact, original, document.document_id)
             try:
                 store.validate(document, original, artifact, manifest.quality_report)
             except ReviewRequiredError:
@@ -613,12 +651,9 @@ class UploadQueue(_Parts):
                         )
                         clear_all = True
                     else:
-                        # Клиентский артефакт PROCESSED совместим с materialize() только при совпадении document_id.
-                        same_doc = (
-                            manifest.document_id is not None
-                            and target_doc == str(UUID(manifest.document_id))
-                        )
-                        if manifest.processing_state == "PROCESSED" and manifest.compatible() and same_doc:
+                        # Совместимый PROCESSED принимается и при другом document_id:
+                        # materialize() переписывает заголовок на идентификатор существующей редакции.
+                        if manifest.processing_state == "PROCESSED" and manifest.compatible():
                             result_id = str(uuid5(UUID(target_rev), "result"))
                         cur.execute(
                             """UPDATE document_registry.uploads
