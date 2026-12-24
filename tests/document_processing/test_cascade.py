@@ -355,6 +355,42 @@ def test_complete_uses_zero_temperature(tmp_path: Path, monkeypatch: pytest.Monk
     assert command[command.index("--temp") + 1] == "0"
     assert kwargs["encoding"] == "utf-8"
     assert kwargs["text"] is True
+    assert kwargs["capture_output"] is True
+    assert "--log-disable" not in command
+
+
+def test_complete_keeps_page_text_and_drops_cli_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Оставляет распознанный текст страницы и отсекает служебные строки CLI из stdout."""
+    captured: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        """Возвращает смесь журнала CLI и текста страницы без запуска модели."""
+        captured["command"] = list(command)
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "llama_model_loader: loaded meta data\n"
+                "clip_init: loaded mmproj\n"
+                "mtmd_cli: processing image\n"
+                "main: generated tokens\n"
+                "load_backend: cpu\n"
+                "print_info: n_ctx = 2048\n"
+                "system_info: AVX2\n"
+                "Банковский договор\n"
+                "12500\n"
+            ),
+            stderr="llama_perf: prompt eval time",
+        )
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.engine.cli_path", lambda _: tmp_path / "llama-mtmd-cli")
+    monkeypatch.setattr("src.admin.document_processing.cascade.engine.subprocess.run", fake_run)
+    text = complete(tmp_path, tmp_path / "qwen.gguf", "prompt")
+    assert "--log-disable" not in captured["command"]
+    assert captured["kwargs"]["capture_output"] is True
+    assert text == "Банковский договор\n12500"
+    assert "llama_perf" not in text
+    assert "llama_model_loader" not in text
 
 
 @pytest.mark.parametrize(

@@ -86,6 +86,9 @@ def complete(
     Вызывает:
         ValueError: Если CLI завершился с ошибкой или вернул пустой текст.
         FileNotFoundError: Если llama-mtmd-cli недоступен.
+
+    Побочные эффекты:
+        Запускает llama-mtmd-cli и читает только stdout. Журнал CLI остаётся в stderr.
     """
     command = [
         str(cli_path(models)),
@@ -98,7 +101,6 @@ def complete(
         "-n",
         "4096" if thinking else "2048",
         "--no-warmup",
-        "--log-disable",
         "-t",
         "8",
     ]
