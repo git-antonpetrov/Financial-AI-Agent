@@ -89,6 +89,7 @@ def _worker(
         elif any(page.method in {"ocr", "mixed"} for page in pages):
             stages.append(Stage(name="ocr", status="completed"))
         if fmt == "pdf":
+            # Диагностические коды синтаксиса и восстановления сами по себе неполнотой не считаются.
             state = (
                 "failed" if "pdf_incomplete" in warnings else "pending" if "ocr_required" in warnings else "completed"
             )

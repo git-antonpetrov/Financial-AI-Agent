@@ -110,7 +110,8 @@ def test_recovery_preserves_original(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(visual, "_pdf", fail_once)
     pages, blocks, notes = visual.extract(path, "pdf")
     assert len(pages) == 2 and list(blocks)[-1].raw_text == "Next"
-    assert "qpdf_repaired" in notes and path.read_bytes() == initial
+    assert "qpdf_repaired" in notes and "pdf_incomplete" not in notes
+    assert path.read_bytes() == initial
 
 
 def test_encrypted_pdf(tmp_path: Path) -> None:

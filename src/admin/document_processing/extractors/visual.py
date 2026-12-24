@@ -13,7 +13,7 @@ import warnings
 from ..contracts import Block, BoundingBox, Page, Preparation, ProblemArea, Retry
 from ..pipeline.progress import mark
 from .pdf.analysis import OCR, analyze_page
-from .pdf.inventory import check_size, matches, pdf_inventory
+from .pdf.inventory import check_size, has_eof, matches, pdf_inventory
 from .pdf.tables import borderless, ruled
 
 _MAX_PAGES = 10_000
@@ -230,7 +230,14 @@ def _write(spool: BinaryIO, entry: Block) -> None:
 
 
 def _pdf(path: Path, spool: BinaryIO, ocr: OCR | None = None) -> tuple[list[Page], list[str]]:
-    """Записывает блоки во временный поток, чтобы заголовок предшествовал страницам."""
+    """Записывает блоки во временный поток, чтобы заголовок предшествовал страницам.
+
+    ``pdf_incomplete`` ставится только если страницы или содержимое нельзя
+    прочитать: отказ реестра, расхождение числа страниц, недоступная страница,
+    ошибка разбора, пустая непустая страница или расхождение размера.
+    Предупреждения синтаксиса и признак восстановления PyMuPDF сами по себе
+    неполнотой не считаются.
+    """
     import pdfplumber
     import pymupdf
 
@@ -251,7 +258,6 @@ def _pdf(path: Path, spool: BinaryIO, ocr: OCR | None = None) -> tuple[list[Page
         if len(inventory) != len(pdf):
             notices.extend(["pdf_incomplete", "pdf_page_count_unverified"])
         if pdf.is_repaired:
-            notices.append("pdf_incomplete")
             notices.append("pdf_repaired")
         try:
             layout = pdfplumber.open(path)
@@ -411,7 +417,23 @@ def _alternative(path: Path, spool: BinaryIO, engine: str) -> tuple[list[Page], 
 
 
 def _recover(path: Path, spool: BinaryIO, ocr: OCR | None = None) -> tuple[list[Page], list[str]]:
-    """Пробует восстановить структуру копии через qpdf без изменения оригинала."""
+    """Пробует восстановить структуру копии через qpdf без изменения оригинала.
+
+    Если после восстановления страницы читаются и текст есть, возвращает
+    ``qpdf_repaired`` без автоматического ``pdf_incomplete``. Обрыв оригинала
+    без ``%%EOF`` остаётся ``pdf_incomplete`` и ``pdf_truncated``, даже если
+    qpdf собрал читаемую копию. Резерв PDFium или pypdf по-прежнему отмечает
+    неполноту основного разбора.
+
+    Аргументы:
+        path: Путь к оригиналу. Маркер ``%%EOF`` проверяется по этому пути.
+        spool: Временный поток блоков извлечения.
+        ocr: Необязательный обработчик областей.
+
+    Возвращает:
+        Страницы и предупреждения после восстановления копии или резервного
+        чтения оригинала.
+    """
     import pikepdf
 
     with TemporaryDirectory() as directory:
@@ -421,7 +443,9 @@ def _recover(path: Path, spool: BinaryIO, ocr: OCR | None = None) -> tuple[list[
                 _count(len(source.pages))
                 source.save(repaired)
             pages, notes = _pdf(repaired, spool, ocr) if ocr else _pdf(repaired, spool)
-            return pages, ["qpdf_repaired", "pdf_incomplete", *notes]
+            if not has_eof(path):
+                notes = ["pdf_incomplete", "pdf_truncated", *notes]
+            return pages, ["qpdf_repaired", *notes]
         except pikepdf.PasswordError as exc:
             raise PasswordRequired("PDF защищён паролем.") from exc
         except (_Rejected, MemoryError):
