@@ -322,6 +322,9 @@
     <Compile Include="..\..\tests\document_processing\test_reading_order.py">
       <Link>Document Processing\test_reading_order.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\document_processing\test_revision_card.py">
+      <Link>Document Processing\test_revision_card.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\document_processing\test_source_formats.py">
       <Link>Document Processing\test_source_formats.py</Link>
     </Compile>
