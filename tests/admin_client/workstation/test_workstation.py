@@ -211,14 +211,12 @@ def test_last_slot_race(tmp_path: Path) -> None:
 
 
 def test_resources_available_threshold(monkeypatch) -> None:
-    """Проверяет границу ОЗУ «размер модели + 1 ГиБ» и учёт стабильного измерения."""
+    """Проверяет порог ОЗУ «пакет выбранной модели + 0,5 ГиБ» без пика и DeepSeek."""
     from src.admin.document_processing.correction.models import QWEN_MODELS
 
     gib = 1 << 30
     model = "qwen3-vl-4b"
-    from src.admin.document_processing.correction.models import DEEPSEEK
-
-    required = QWEN_MODELS[model].package_size + DEEPSEEK.package_size + gib
+    required = QWEN_MODELS[model].package_size + gib // 2
     monkeypatch.setattr(resources.shutil, "disk_usage", lambda path: SimpleNamespace(free=10 * gib))
     monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 20)
 
@@ -228,15 +226,15 @@ def test_resources_available_threshold(monkeypatch) -> None:
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=required - 1))
     assert not resources.resources_available({"model": model}, 1024)
 
-    measured_peak = required + gib
+    measured_peak = required + 4 * gib
     measured_settings = {
         "model": model,
         "measurement": {"model": model, "stable": True, "peak": measured_peak},
     }
-    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=measured_peak))
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=required))
     assert resources.resources_available(measured_settings, 1024)
 
-    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=measured_peak - 1))
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=required - 1))
     assert not resources.resources_available(measured_settings, 1024)
 
     unstable_settings = {

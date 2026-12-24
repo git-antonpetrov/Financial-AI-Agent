@@ -4,13 +4,13 @@
              x:Class="FinancialAdmin.Desktop.RevisionDetailsView" x:ClassModifier="internal"
              x:DataType="local:CatalogViewModel">
   <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" IsEnabled="{Binding !Busy}" RowSpacing="12">
-    <StackPanel Orientation="Horizontal" Spacing="8">
-      <Button Content="{Binding Text.Back}" Click="CloseDetails"/>
-      <Button Classes="accent" Content="{Binding Text.Save}" Click="Save"/>
-      <Button Content="{Binding Text.Reprocess}" Click="Reprocess"/>
-      <Button Content="{Binding Text.Reindex}" Click="Reindex"/>
-      <Button Content="{Binding Text.Requests}" Click="Requests"/>
-    </StackPanel>
+    <WrapPanel>
+      <Button Content="{Binding Text.Back}" Click="CloseDetails" Margin="0,0,8,8"/>
+      <Button Classes="accent" Content="{Binding Text.Save}" Click="Save" Margin="0,0,8,8"/>
+      <Button Content="{Binding Text.Reprocess}" Click="Reprocess" Margin="0,0,8,8"/>
+      <Button Content="{Binding Text.Reindex}" Click="Reindex" Margin="0,0,8,8"/>
+      <Button Content="{Binding Text.Requests}" Click="Requests" Margin="0,0,8,8"/>
+    </WrapPanel>
     <TextBlock Grid.Row="1" Text="{Binding Filename}" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap"/>
     <Border Grid.Row="2" Classes="card" Padding="20,16">
       <StackPanel Spacing="10">
@@ -44,7 +44,7 @@
       <Button Content="{Binding Text.Next}" Click="Next" IsEnabled="{Binding Later}"/>
     </StackPanel>
     <ScrollViewer Grid.Row="4">
-      <StackPanel Spacing="8" Margin="0,0,12,0">
+      <StackPanel Spacing="8" Margin="0,0,20,0">
         <Expander x:Name="ReviewExpander" Header="{Binding Text.NeedsReview}" IsVisible="{Binding HasReviewItems}"
                   IsExpanded="True" HorizontalAlignment="Stretch"
                   Background="{DynamicResource ButtonSurface}" BorderBrush="{DynamicResource Outline}"
@@ -92,7 +92,8 @@
                         Background="{DynamicResource ButtonSurface}" BorderBrush="{DynamicResource Outline}"
                         BorderThickness="1" CornerRadius="6" Margin="0,0,0,8" Padding="12,8">
                 <TextBox Classes="plain" IsReadOnly="True" Text="{Binding Value, Mode=OneWay}" TextWrapping="Wrap" MaxHeight="320"
-                         AutomationProperties.Name="{Binding Name}" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+                         AutomationProperties.Name="{Binding Name}" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         ScrollViewer.AllowAutoHide="False"/>
               </Expander>
             </DataTemplate>
           </ItemsControl.ItemTemplate>

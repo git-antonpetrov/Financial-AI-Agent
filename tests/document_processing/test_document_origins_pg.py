@@ -823,3 +823,75 @@ def test_manual_comment_only_has_justification_false_and_whitespace_filters(
     )
     assert filtered["total"] == 1
     assert filtered["items"][0]["revision_id"] == receipt.revision_id
+
+
+def test_overview_orders_by_latest_upload_activity(
+    queue: UploadQueue, registry_sessions  # noqa: F811
+) -> None:
+    """Повторная загрузка того же оригинала поднимает существующую редакцию в overview."""
+    _, _, _, database = registry_sessions
+    origin = UploadOrigin(source_type="manual", reason="Первичная загрузка", reason_language="ru")
+    receipt_a, _ = _upload_raw(
+        queue, b"history-order-a", filename="a.txt", origin=origin, uploaded_by="operator"
+    )
+    receipt_b, _ = _upload_raw(
+        queue, b"history-order-b", filename="b.txt", origin=origin, uploaded_by="operator"
+    )
+    assert receipt_a.revision_id != receipt_b.revision_id
+
+    with closing(psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)) as owner_conn:
+        with owner_conn, owner_conn.cursor() as cur:
+            cur.execute(
+                "SELECT created_at FROM document_registry.revisions WHERE revision_id=%s",
+                (receipt_a.revision_id,),
+            )
+            created_a = cur.fetchone()[0]
+
+    repeat_a, _ = _upload_raw(
+        queue,
+        b"history-order-a",
+        filename="a-copy.txt",
+        origin=UploadOrigin(source_type="manual", reason="Повторная загрузка", reason_language="ru"),
+        uploaded_by="admin",
+    )
+    assert repeat_a.revision_id == receipt_a.revision_id
+
+    with closing(psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)) as owner_conn:
+        with owner_conn, owner_conn.cursor() as cur:
+            cur.execute(
+                "SELECT created_at FROM document_registry.revisions WHERE revision_id=%s",
+                (receipt_a.revision_id,),
+            )
+            assert cur.fetchone()[0] == created_a
+            cur.execute(
+                "SELECT count(*) FROM document_registry.document_origins WHERE revision_id=%s",
+                (receipt_a.revision_id,),
+            )
+            assert cur.fetchone()[0] == 2
+
+    admin_registry = queue.store.registry
+    page = overview(admin_registry, None, 50, 0)
+    assert page["total"] == 2
+    assert [item["revision_id"] for item in page["items"]] == [
+        receipt_a.revision_id,
+        receipt_b.revision_id,
+    ]
+
+    first = overview(admin_registry, None, 1, 0)
+    second = overview(admin_registry, None, 1, 1)
+    assert first["total"] == second["total"] == 2
+    assert first["items"][0]["revision_id"] == receipt_a.revision_id
+    assert second["items"][0]["revision_id"] == receipt_b.revision_id
+
+    filtered = overview(
+        admin_registry,
+        None,
+        50,
+        0,
+        filters=OriginFilter(source_type="manual"),
+    )
+    assert filtered["total"] == 2
+    assert [item["revision_id"] for item in filtered["items"]] == [
+        receipt_a.revision_id,
+        receipt_b.revision_id,
+    ]

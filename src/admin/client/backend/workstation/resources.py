@@ -18,17 +18,17 @@ def require_disk_space(source_bytes: int) -> None:
 
 
 def resources_available(settings: dict, source_bytes: int) -> bool:
-    """Проверяет текущий запас перед файлом независимо от рекомендации первого запуска."""
+    """Проверяет запас ОЗУ выбранной модели, диск и CPU перед файлом.
+
+    Порог памяти равен размеру пакета выбранной модели Qwen и запасу 0,5 ГиБ.
+    Измеренный пик, DeepSeek и рекомендация диагностики порог не поднимают.
+    """
     import psutil
 
-    from src.admin.document_processing.correction.models import DEEPSEEK, QWEN_MODELS
+    from src.admin.document_processing.correction.models import QWEN_MODELS
 
     model = settings["model"]
-    required = QWEN_MODELS[model].package_size + DEEPSEEK.package_size + _GIB
-
-    measured = settings.get("measurement", {})
-    if measured.get("model") == model and measured.get("stable"):
-        required = max(required, measured["peak"])
+    required = QWEN_MODELS[model].package_size + _GIB // 2
     return (
         psutil.virtual_memory().available >= required
         and _disk_available(source_bytes)

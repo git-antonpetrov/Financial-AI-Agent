@@ -1,8 +1,13 @@
 """Прогоняет каждую страницу через PaddleOCR, DeepSeek-OCR-2 и итоговый Qwen."""
 
+from contextlib import suppress
 from io import BytesIO
+from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import sleep
+import json
+import os
 
 from ..contracts import Block, BoundingBox, Component, Document, Page, Result, Stage
 from ..correction.models import CASCADE_STAGES, DEEPSEEK, VISUAL_FORMATS, identify, verify
@@ -125,6 +130,13 @@ def _ocr_models(ocr_dir: Path | None) -> LocalOCR:
     return LocalOCR(Path(ocr_dir))
 
 
+def _require_ocr_dir(ocr_dir: Path | None) -> Path:
+    """Проверяет каталог моделей OCR до запуска стадии PaddleOCR."""
+    if ocr_dir is None or not Path(ocr_dir).is_dir():
+        raise ValueError("Для каскада PDF и изображений нужен каталог моделей OCR")
+    return Path(ocr_dir)
+
+
 def _digital(header: Document, blocks: list[Block], result: Result) -> tuple[Document, list[Block], Result]:
     """Сохраняет цифровое извлечение и отмечает каскад как пропущенный."""
     updated = []
@@ -143,6 +155,176 @@ def _digital(header: Document, blocks: list[Block], result: Result) -> tuple[Doc
     return header, updated, Result(stages=tuple(stages), warnings=result.warnings)
 
 
+def _job_overrides() -> dict:
+    """Возвращает дополнительные поля задания стадии. В рабочем каскаде словарь пуст."""
+    return {}
+
+
+def _page_from_job(item: dict) -> Page | None:
+    """Восстанавливает размеры страницы из задания стадии."""
+    payload = item.get("page")
+    if payload is None:
+        return None
+    return Page.model_validate_json(json.dumps(payload, ensure_ascii=False))
+
+
+def _double_stage(stage: str, job: dict) -> dict:
+    """Возвращает учебный текст стадии без загрузки моделей. Нужен проверкам изоляции процессов."""
+    pause = float(job.get("double_pause") or 0)
+    if pause > 0:
+        sleep(pause)
+    fake = job.get("double_texts") or {}
+    texts: dict[str, str] = {}
+    for item in job["pages"]:
+        number = str(item["number"])
+        if stage == "qwen":
+            paddle = item.get("paddle") or fake.get("paddle") or "paddle"
+            deepseek = item.get("deepseek") or fake.get("deepseek") or "deepseek"
+            texts[number] = fake.get("qwen") or f"итог:{paddle}:{deepseek}"
+        else:
+            texts[number] = fake.get(stage) or stage
+    return {"pid": os.getpid(), "texts": texts, "models": []}
+
+
+def _execute_stage(stage: str, job: dict) -> dict:
+    """Выполняет одну стадию каскада в текущем процессе и возвращает тексты страниц.
+
+    Аргументы:
+        stage: Имя стадии paddle, deepseek или qwen.
+        job: Задание с путями растров и параметрами модели.
+
+    Возвращает:
+        Словарь с PID процесса, текстами страниц и списком использованных моделей OCR.
+
+    Вызывает:
+        ValueError: Если имя стадии неизвестно.
+    """
+    if job.get("double"):
+        return _double_stage(stage, job)
+    texts: dict[str, str] = {}
+    models: list[dict] = []
+    if stage == "paddle":
+        ocr = _ocr_models(Path(job["ocr_dir"]))
+        for item in job["pages"]:
+            texts[str(item["number"])] = paddle_page(
+                ocr, Path(item["image"]), int(item["number"]), _page_from_job(item)
+            )
+        models = [component.model_dump(mode="json") for component in ocr.models]
+    elif stage == "deepseek":
+        timeout = float(job.get("timeout") or 600)
+        models_dir = Path(job["models"])
+        for item in job["pages"]:
+            texts[str(item["number"])] = deepseek_page(models_dir, Path(item["image"]), timeout)
+    elif stage == "qwen":
+        from ..correction.models import ModelSpec
+
+        timeout = float(job.get("timeout") or 600)
+        models_dir = Path(job["models"])
+        spec = ModelSpec(
+            title=str(job["spec_title"]),
+            size=0,
+            sha256="",
+            url="",
+            vision=True,
+            thinking=bool(job.get("thinking")),
+        )
+        for item in job["pages"]:
+            texts[str(item["number"])] = qwen_page(
+                models_dir,
+                Path(item["image"]),
+                str(item.get("paddle") or ""),
+                str(item.get("deepseek") or ""),
+                spec,
+                timeout,
+            )
+    else:
+        raise ValueError("Неизвестная стадия каскада")
+    return {"pid": os.getpid(), "texts": texts, "models": models}
+
+
+def _stage_process_main(stage: str, job_path: str, result_path: str) -> None:
+    """Точка входа дочернего процесса стадии. На Windows её вызывает spawn."""
+    result = Path(result_path)
+    try:
+        from ..pipeline.offline import offline
+
+        offline()
+        job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+        payload = _execute_stage(stage, job)
+        result.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except Exception as exc:
+        # Между процессами передаётся только имя класса ошибки, без текста модели.
+        result.with_suffix(".error").write_text(type(exc).__name__, encoding="utf-8")
+        raise SystemExit(1) from None
+
+
+def _kill_tree(pid: int) -> None:
+    """Останавливает процесс стадии и его потомков, включая llama-mtmd-cli."""
+    import psutil
+
+    with suppress(psutil.NoSuchProcess):
+        process = psutil.Process(pid)
+        descendants = process.children(recursive=True)
+        for child in descendants:
+            with suppress(psutil.NoSuchProcess):
+                child.kill()
+        with suppress(psutil.NoSuchProcess):
+            process.kill()
+        psutil.wait_procs([process, *descendants], timeout=3)
+
+
+def _spawn_stage(stage: str, job: dict, directory: Path) -> dict:
+    """Запускает стадию в отдельном процессе и ждёт его завершения.
+
+    Аргументы:
+        stage: Имя стадии paddle, deepseek или qwen.
+        job: Сериализуемое задание стадии.
+        directory: Рабочий каталог для задания и результата.
+
+    Возвращает:
+        Результат стадии после выхода дочернего процесса.
+
+    Вызывает:
+        ValueError: Если процесс стадии завершился с ошибкой или не записал результат.
+
+    Побочные эффекты:
+        Создаёт spawn-процесс, дожидается его выхода и при необходимости гасит дерево потомков.
+        После возврата модель стадии в памяти не остаётся.
+    """
+    job_path = directory / f"{stage}.job.json"
+    result_path = directory / f"{stage}.result.json"
+    error_path = result_path.with_suffix(".error")
+    if result_path.exists():
+        result_path.unlink()
+    if error_path.exists():
+        error_path.unlink()
+    job_path.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    child = get_context("spawn").Process(
+        target=_stage_process_main,
+        args=(stage, str(job_path), str(result_path)),
+    )
+    child.start()
+    try:
+        child.join()
+        if child.exitcode != 0 or not result_path.is_file():
+            reason = error_path.read_text(encoding="utf-8")[:64] if error_path.is_file() else "сбой стадии"
+            raise ValueError(f"Не удалось выполнить стадию каскада ({reason})")
+        payload = json.loads(result_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or "texts" not in payload:
+            raise ValueError("Стадия каскада вернула некорректный результат")
+        return payload
+    finally:
+        if child.is_alive():
+            _kill_tree(child.pid)
+            child.join()
+        child.close()
+
+
+def _texts_by_page(payload: dict) -> dict[int, str]:
+    """Переводит тексты стадии из JSON-ключей в номера страниц."""
+    return {int(number): str(text) for number, text in payload.get("texts", {}).items()}
+
+
 def apply(
     source: Path,
     header: Document,
@@ -157,19 +339,23 @@ def apply(
     Для PDF и изображений каждая непустая страница проходит PaddleOCR на растре.
     Нативный текст PDF не подменяет результат PaddleOCR. Пустые страницы
     пропускаются. TXT, CSV и Office сохраняют цифровое извлечение.
+    Стадии PaddleOCR, DeepSeek-OCR-2 и Qwen выполняются последовательно в
+    отдельных процессах: после стадии процесс завершается и выгружает модель.
     """
     if header.actual_format not in VISUAL_FORMATS:
         return _digital(header, blocks, result)
     spec = identify(models)
     verify(models / "deepseek.gguf", DEEPSEEK.sha256)
     verify(models / "deepseek.mmproj.gguf", DEEPSEEK.mmproj_sha256)
-    ocr = _ocr_models(ocr_dir)
+    ocr_directory = _require_ocr_dir(ocr_dir)
     kept = [block for block in blocks if block.block_type in _KEEP_TYPES]
     final_blocks: list[Block] = []
+    ocr_models: list[dict] = []
     with TemporaryDirectory(prefix="cascade-") as temporary:
-        images = render_pages(source, Path(temporary), header.actual_format)
+        work = Path(temporary)
+        images = render_pages(source, work, header.actual_format)
         numbers = sorted(set(images) | {page.number for page in header.pages})
-        order = 0
+        pages_job: list[dict] = []
         for number in numbers:
             page = next((item for item in header.pages if item.number == number), None)
             if page is not None and page.content_type == "blank":
@@ -177,9 +363,56 @@ def apply(
             image = images.get(number)
             if image is None:
                 raise ValueError("Нет растра страницы для каскада")
-            paddle_text = paddle_page(ocr, image, number, page)
-            deepseek_text = deepseek_page(models, image, timeout)
-            text = qwen_page(models, image, paddle_text, deepseek_text, spec, timeout)
+            pages_job.append(
+                {
+                    "number": number,
+                    "image": str(image),
+                    "page": page.model_dump(mode="json") if page is not None else None,
+                }
+            )
+        qwen_texts: dict[int, str] = {}
+        if pages_job:
+            extras = _job_overrides()
+            paddle_result = _spawn_stage(
+                "paddle",
+                {"ocr_dir": str(ocr_directory), "pages": pages_job, **extras},
+                work,
+            )
+            paddle_texts = _texts_by_page(paddle_result)
+            ocr_models = list(paddle_result.get("models") or [])
+            deepseek_pages = [{"number": item["number"], "image": item["image"]} for item in pages_job]
+            deepseek_result = _spawn_stage(
+                "deepseek",
+                {"models": str(models), "timeout": timeout, "pages": deepseek_pages, **extras},
+                work,
+            )
+            deepseek_texts = _texts_by_page(deepseek_result)
+            qwen_pages = [
+                {
+                    "number": item["number"],
+                    "image": item["image"],
+                    "paddle": paddle_texts.get(item["number"], ""),
+                    "deepseek": deepseek_texts.get(item["number"], ""),
+                }
+                for item in pages_job
+            ]
+            qwen_result = _spawn_stage(
+                "qwen",
+                {
+                    "models": str(models),
+                    "timeout": timeout,
+                    "thinking": spec.thinking,
+                    "spec_title": spec.title,
+                    "pages": qwen_pages,
+                    **extras,
+                },
+                work,
+            )
+            qwen_texts = _texts_by_page(qwen_result)
+        order = 0
+        for item in pages_job:
+            number = int(item["number"])
+            text = qwen_texts[number]
             final_blocks.append(
                 Block(
                     block_id=f"page-{number}",
@@ -209,7 +442,9 @@ def apply(
         for page in header.pages
     )
     known = {item.name for item in header.models}
-    ocr_used = tuple(item for item in ocr.models if item.name not in known)
+    ocr_used = tuple(
+        Component.model_validate(item) for item in ocr_models if item.get("name") not in known
+    )
     models_used = (
         *header.models,
         *ocr_used,

@@ -115,7 +115,10 @@ def overview(
     filters: OriginFilter | None = None,
     can_read_requests: bool = True,
 ) -> dict:
-    """Разделяет состояние очереди, опубликованное поколение и применимость на сегодня."""
+    """Разделяет состояние очереди, опубликованное поколение и применимость на сегодня.
+
+    Страницу сортирует по убыванию последней загрузки или активности редакции.
+    """
     filter_sql, filter_params = _origin_filter_clause(filters, can_read_requests)
     base_where = "WHERE (%s IS NULL OR r.revision_id=%s)" + filter_sql
     where_params: list[object] = [revision, revision, *filter_params]
@@ -162,8 +165,22 @@ def overview(
                ) p ON true
                LEFT JOIN document_registry.legal_records l ON l.generation_id=p.generation_id
                LEFT JOIN document_registry.source_profiles sp ON sp.generation_id=p.generation_id
+               LEFT JOIN LATERAL (
+                   SELECT MAX(origin.uploaded_at) AS last_uploaded_at
+                   FROM document_registry.document_origins origin
+                   WHERE origin.revision_id = r.revision_id
+               ) origin_activity ON true
+               LEFT JOIN LATERAL (
+                   SELECT MAX(upload.queued_at) AS last_queued_at
+                   FROM document_registry.uploads upload
+                   WHERE upload.revision_id = r.revision_id AND upload.queued_at IS NOT NULL
+               ) upload_activity ON true
                {base_where}
-               ORDER BY r.created_at DESC,r.revision_id LIMIT %s OFFSET %s""",
+               ORDER BY GREATEST(
+                   r.created_at,
+                   COALESCE(origin_activity.last_uploaded_at, r.created_at),
+                   COALESCE(upload_activity.last_queued_at, r.created_at)
+               ) DESC, r.revision_id LIMIT %s OFFSET %s""",
             [*where_params, limit, offset],
         )
         rows = cur.fetchall()

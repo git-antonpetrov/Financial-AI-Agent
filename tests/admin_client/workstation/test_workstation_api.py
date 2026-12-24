@@ -143,14 +143,17 @@ def test_pre_activation_check(client, tmp_path, monkeypatch, action):
     assert client.get(_PATH).json()["measurement"]["stable"] is False
 
 
-@pytest.mark.parametrize("failure", ["ram", "disk", "cpu", "benchmark", None])
+@pytest.mark.parametrize("failure", ["ram", "disk", "cpu", None])
 def test_live_resources(monkeypatch, failure):
-    """Учитывает пик памяти выбранной модели, временные файлы и текущую загрузку."""
+    """Проверяет порог ОЗУ выбранной модели, временные файлы и текущую загрузку без учёта пика."""
     import psutil
 
+    from src.admin.document_processing.correction.models import QWEN_MODELS
+
     gib = 1 << 30
-    settings = {"model": _MODEL, "measurement": {"model": _MODEL, "stable": True, "peak": 6 * gib}}
-    ram = {"ram": 2, "benchmark": 5}.get(failure, 10) * gib
+    required = QWEN_MODELS[_MODEL].package_size + gib // 2
+    settings = {"model": _MODEL, "measurement": {"model": _MODEL, "stable": True, "peak": 8 * gib}}
+    ram = required - 1 if failure == "ram" else required
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=ram))
     monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 99 if failure == "cpu" else 40)
     free = gib if failure == "disk" else 3 * gib

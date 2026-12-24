@@ -701,9 +701,9 @@ public sealed class DocumentTests
 
             await catalog.LoadAsync(CatalogMode.Registry);
             window.UpdateLayout();
-            var filtersGrid = catalogView.FindControl<Grid>("RegistryFiltersGrid")!;
-            Assert.Equal(7, filtersGrid.ColumnDefinitions.Count);
-            Assert.All(filtersGrid.ColumnDefinitions, col => Assert.True(col.Width.IsStar));
+            var filtersPanel = catalogView.FindControl<WrapPanel>("RegistryFiltersPanel")!;
+            Assert.Equal(7, filtersPanel.Children.Count);
+            Assert.All(filtersPanel.Children.OfType<Control>(), control => Assert.True(control.MinWidth >= 156));
 
             var uploadView = new UploadFormView { DataContext = uploads };
             window.Content = uploadView;
@@ -894,6 +894,272 @@ public sealed class DocumentTests
         }
         finally { window.Close(); }
     });
+
+    /// <summary>Сохраняет серверный порядок истории и не разворачивает список на клиенте.</summary>
+    [Fact]
+    public Task HistoryKeepsServerOrderWithoutReversing() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        var first = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-000000000001");
+        var second = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-000000000002");
+        using var handler = new DelegateHandler(path =>
+        {
+            if (path.StartsWith("/api/local/documents/registry?"))
+                return JsonSerializer.Serialize(new
+                {
+                    total = 2,
+                    items = new[]
+                    {
+                        new { revision_id = first, filename = "newest.pdf", status = "completed", publication = "published", legal_status = "applicable" },
+                        new { revision_id = second, filename = "older.pdf", status = "queued", publication = "unpublished", legal_status = "unknown" }
+                    }
+                });
+            return """{"total":0,"items":[]}""";
+        });
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = 705, Height = 800, Content = catalogView };
+        try
+        {
+            window.Show();
+            await catalog.LoadAsync(CatalogMode.Registry);
+            window.UpdateLayout();
+            Assert.Equal(new[] { first, second }, catalog.Rows.Select(row => row.Revision!.Value).ToArray());
+            Assert.Equal(new[] { "newest.pdf", "older.pdf" }, catalog.Rows.Select(row => row.Title).ToArray());
+            var titles = catalogView.GetVisualDescendants().OfType<DocumentHistoryView>().Single()
+                .GetVisualDescendants().OfType<TextBlock>()
+                .Where(block => block.IsEffectivelyVisible && block.FontWeight == FontWeight.SemiBold && block.FontSize == 16)
+                .Select(block => block.Text)
+                .ToArray();
+            Assert.Equal(new[] { "newest.pdf", "older.pdf" }, titles);
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет, что полоса прокрутки не перекрывает карточки, кнопки и статусы.</summary>
+    [Fact]
+    public Task CatalogAndHistoryKeepScrollbarClearOfCardsButtonsAndStatuses() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new DelegateHandler(path =>
+        {
+            if (path.StartsWith("/api/local/documents/registry?"))
+                return JsonSerializer.Serialize(new
+                {
+                    total = 8,
+                    items = Enumerable.Range(1, 8).Select(index => new
+                    {
+                        revision_id = Guid.Parse($"aaaaaaaa-bbbb-cccc-dddd-{index:D12}"),
+                        filename = $"policy-{index}.pdf",
+                        status = index == 1 ? "queued" : "completed",
+                        publication = "unpublished",
+                        legal_status = "unknown"
+                    })
+                });
+            return JsonSerializer.Serialize(new
+            {
+                total = 8,
+                items = Enumerable.Range(1, 8).Select(index => new
+                {
+                    id = $"c{index}",
+                    filename = $"cat-{index}.pdf",
+                    status = "completed",
+                    agent_name = "bank"
+                })
+            });
+        });
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = 705, Height = 420, Content = catalogView };
+        try
+        {
+            window.Show();
+            foreach (var mode in new[] { CatalogMode.Catalog, CatalogMode.Registry })
+            {
+                await catalog.LoadAsync(mode);
+                window.UpdateLayout();
+
+                var scroll = catalogView.GetVisualDescendants().OfType<ScrollViewer>()
+                    .Single(viewer => viewer.IsVisible && viewer.Content is StackPanel);
+                var content = Assert.IsType<StackPanel>(scroll.Content);
+                var bar = VisibleVerticalScrollBar(scroll);
+                double clearance = bar.Bounds.Width;
+                Assert.True(content.Margin.Right >= clearance,
+                    $"Нет правого отступа под полосу прокрутки: {content.Margin.Right:F1} < {clearance:F1}.");
+
+                var historyView = catalogView.GetVisualDescendants().OfType<DocumentHistoryView>().Single();
+                var listBox = historyView.GetVisualDescendants().OfType<ListBox>().Single();
+                Assert.Equal(Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                    ScrollViewer.GetVerticalScrollBarVisibility(listBox));
+
+                void AssertClear(Control control, string kind)
+                {
+                    if (!control.IsEffectivelyVisible || control.Bounds.Width <= 0 || control.Bounds.Height <= 0) return;
+                    Point right = control.TranslatePoint(new Point(control.Bounds.Width, 0), scroll)
+                        ?? throw new InvalidOperationException($"{kind} position unavailable.");
+                    Point barOrigin = bar.TranslatePoint(new Point(0, 0), scroll)
+                        ?? throw new InvalidOperationException("Scrollbar position unavailable.");
+                    Assert.True(right.X <= barOrigin.X + 0.5,
+                        $"{kind} заходит в зону полосы прокрутки: right={right.X:F1}, bar={barOrigin.X:F1}.");
+                }
+
+                foreach (var card in historyView.GetVisualDescendants().OfType<Border>()
+                    .Where(border => border.Classes.Contains("card")))
+                    AssertClear(card, "Карточка");
+                foreach (var button in content.GetVisualDescendants().OfType<Button>())
+                    AssertClear(button, "Кнопка");
+                foreach (var status in historyView.GetVisualDescendants().OfType<Border>()
+                    .Where(border => !border.Classes.Contains("card")))
+                    AssertClear(status, "Статус");
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Проверяет перенос фильтров, кнопок истории и карточки редакции без обрезки и наложений.</summary>
+    [Fact]
+    public Task KnowledgeBaseLayoutAvoidsClippingFiltersButtonsAndRevisionScrollbars() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        var revisionId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-000000000001");
+        using var handler = new DelegateHandler(path =>
+        {
+            if (path.StartsWith("/api/local/documents/registry?"))
+                return JsonSerializer.Serialize(new
+                {
+                    total = 8,
+                    items = Enumerable.Range(1, 8).Select(index => new
+                    {
+                        revision_id = Guid.Parse($"aaaaaaaa-bbbb-cccc-dddd-{index:D12}"),
+                        filename = $"policy-{index}.pdf",
+                        status = "completed",
+                        publication = "unpublished",
+                        legal_status = "unknown"
+                    })
+                });
+            if (path.Contains("/api/local/documents/registry/"))
+                return JsonSerializer.Serialize(new
+                {
+                    revision_id = revisionId,
+                    filename = "policy-1.pdf",
+                    publication = "published",
+                    legal_status = "applicable",
+                    truncated = true,
+                    origins_total = 1,
+                    origins = Array.Empty<object>(),
+                    text = string.Join("\n", Enumerable.Range(1, 80).Select(i => $"Строка текста {i} для проверки внутренней полосы.")),
+                    structure = string.Join("\n", Enumerable.Range(1, 80).Select(i => $"block {i}"))
+                });
+            return """{"total":0,"items":[]}""";
+        });
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = 705, Height = 420, Content = catalogView };
+        try
+        {
+            window.Show();
+            await catalog.LoadAsync(CatalogMode.Registry);
+            catalog.Source = 2;
+            catalog.Justified = 1;
+            foreach (double width in new[] { 410d, 705d })
+            {
+                window.Width = width;
+                catalogView.Width = width;
+                window.UpdateLayout();
+
+                var filters = catalogView.FindControl<WrapPanel>("RegistryFiltersPanel")!;
+                foreach (var combo in filters.Children.OfType<ComboBox>())
+                {
+                    Assert.True(combo.Bounds.Width >= 150, $"Фильтр слишком узкий: {combo.Bounds.Width:F1}.");
+                    var label = combo.GetVisualDescendants().OfType<TextBlock>()
+                        .FirstOrDefault(block => block.IsEffectivelyVisible && !string.IsNullOrEmpty(block.Text));
+                    if (label != null)
+                        Assert.True(label.Bounds.Width + 1 >= Math.Min(label.DesiredSize.Width, combo.Bounds.Width - 36),
+                            $"Текст фильтра обрезан: '{label.Text}'.");
+                }
+                foreach (var box in filters.Children.OfType<TextBox>())
+                    Assert.True(box.Bounds.Width >= 150, $"Поле фильтра слишком узкое: {box.Bounds.Width:F1}.");
+
+                AssertNoOverlapOrClip(catalogView, catalogView);
+            }
+
+            window.Width = 410;
+            catalogView.Width = 410;
+            window.Height = 360;
+            await catalog.ShowRevisionAsync(revisionId);
+            window.UpdateLayout();
+            var details = catalogView.GetVisualDescendants().OfType<RevisionDetailsView>().Single();
+            AssertNoOverlapOrClip(details, details);
+
+            var inner = details.GetVisualDescendants().OfType<ScrollViewer>()
+                .First(viewer => viewer.IsEffectivelyVisible && viewer.Content is StackPanel);
+            var innerContent = Assert.IsType<StackPanel>(inner.Content);
+            var innerBar = VisibleVerticalScrollBar(inner);
+            Assert.True(innerContent.Margin.Right >= innerBar.Bounds.Width,
+                $"Карточка редакции не оставляет место под полосу: {innerContent.Margin.Right:F1}.");
+            Point innerBarX = innerBar.TranslatePoint(new Point(0, 0), inner)
+                ?? throw new InvalidOperationException("Inner scrollbar position unavailable.");
+            foreach (var expander in details.GetVisualDescendants().OfType<Expander>().Where(item => item.IsEffectivelyVisible))
+            {
+                expander.IsExpanded = true;
+            }
+            window.UpdateLayout();
+            foreach (var expander in details.GetVisualDescendants().OfType<Expander>().Where(item => item.IsEffectivelyVisible))
+            {
+                Point right = expander.TranslatePoint(new Point(expander.Bounds.Width, 0), inner)
+                    ?? throw new InvalidOperationException("Expander position unavailable.");
+                Assert.True(right.X <= innerBarX.X + 0.5,
+                    $"Секция карточки заходит под полосу: right={right.X:F1}, bar={innerBarX.X:F1}.");
+            }
+
+            foreach (var box in details.GetVisualDescendants().OfType<TextBox>()
+                .Where(item => item.IsEffectivelyVisible && item.MaxHeight == 320))
+            {
+                var boxBar = box.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ScrollBar>()
+                    .FirstOrDefault(item => item.IsEffectivelyVisible && item.Orientation == Orientation.Vertical && item.Bounds.Width > 0);
+                if (boxBar is null) continue;
+                var presenter = box.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>().First();
+                Point presenterRight = presenter.TranslatePoint(new Point(presenter.Bounds.Width, 0), box)
+                    ?? throw new InvalidOperationException("Text presenter position unavailable.");
+                Point boxBarX = boxBar.TranslatePoint(new Point(0, 0), box)
+                    ?? throw new InvalidOperationException("TextBox scrollbar position unavailable.");
+                Assert.True(presenterRight.X <= boxBarX.X + 0.5,
+                    $"Текст поля заходит под внутреннюю полосу: right={presenterRight.X:F1}, bar={boxBarX.X:F1}.");
+            }
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Возвращает видимую вертикальную полосу прокрутки указанной области.</summary>
+    private static Avalonia.Controls.Primitives.ScrollBar VisibleVerticalScrollBar(ScrollViewer scroll) =>
+        scroll.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ScrollBar>()
+            .Single(bar => bar.IsEffectivelyVisible && bar.Orientation == Orientation.Vertical && bar.Bounds.Width > 0);
+
+    /// <summary>Проверяет, что видимые кнопки не выходят за край и не перекрывают друг друга.</summary>
+    private static void AssertNoOverlapOrClip(Control root, Control relative)
+    {
+        var buttons = root.GetVisualDescendants().OfType<Button>()
+            .Where(button => button.IsEffectivelyVisible && button.Bounds.Width > 20)
+            .Select(button =>
+            {
+                Point left = button.TranslatePoint(new Point(0, 0), relative)
+                    ?? throw new InvalidOperationException("Button position unavailable.");
+                Point right = button.TranslatePoint(new Point(button.Bounds.Width, 0), relative)
+                    ?? throw new InvalidOperationException("Button edge unavailable.");
+                return (Label: button.Content?.ToString(), Left: left.X, Right: right.X, Top: left.Y, Bottom: left.Y + button.Bounds.Height);
+            }).ToArray();
+        foreach (var button in buttons)
+            Assert.True(button.Right <= relative.Bounds.Width + 0.5,
+                $"Кнопка '{button.Label}' обрезана: right={button.Right:F1}, width={relative.Bounds.Width:F1}.");
+        for (int i = 0; i < buttons.Length; i++)
+        for (int j = i + 1; j < buttons.Length; j++)
+        {
+            var a = buttons[i];
+            var b = buttons[j];
+            bool overlap = a.Left < b.Right - 0.5 && b.Left < a.Right - 0.5 && a.Top < b.Bottom - 0.5 && b.Top < a.Bottom - 0.5;
+            Assert.False(overlap, $"Кнопки '{a.Label}' и '{b.Label}' перекрываются.");
+        }
+    }
 
     /// <summary>Проверяет карточки редакций, детали редакции, скрытие пагинации, форматирование Origin и стиль Expander с анимацией.</summary>
     [Fact]

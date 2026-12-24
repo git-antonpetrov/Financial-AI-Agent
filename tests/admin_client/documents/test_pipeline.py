@@ -133,6 +133,59 @@ def test_no_silent_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err
     client.upload.assert_not_called()
 
 
+def test_saved_local_keeps_processing_when_peak_exceeds_free_ram(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Сохранённый local обрабатывает файл, если хватает пакета модели и 0,5 ГиБ, даже при большем пике."""
+    from src.admin.document_processing.correction.models import QWEN_MODELS
+
+    gib = 1 << 30
+    monkeypatch.setenv("FAA_WORKSTATION_ROOT", str(tmp_path))
+    profile.save(tmp_path, "local", _MODEL, 1)
+    profile.save_benchmark(tmp_path, _MODEL, 12.0, 8 * gib, True)
+    source = tmp_path / "input.txt"
+    source.write_bytes(b"example")
+    job = str(uuid4())
+    required = QWEN_MODELS[_MODEL].package_size + gib // 2
+
+    def run(command, *, timeout, cwd, cancelled=None):
+        Path(command[-1] + ".progress").write_text("extraction\nstructure\ntables\nquality\n", encoding="ascii")
+        document = Document(
+            filename=source.name,
+            actual_format="txt",
+            document_id=str(uuid4()),
+            original_sha256=sha256(source.read_bytes()).hexdigest(),
+        )
+        block = Block(block_id="b", reading_order=0, raw_text="example", source_address="line:1")
+        result = Result(stages=(Stage(name="extraction", status="completed"),))
+        with source.open("rb") as original, Path(command[-1]).open("wb") as stream:
+            write_artifact(stream, original, document, [block], result)
+
+    def send(original, *, upload_id, actual_format, artifact, pipeline_version, retry_id, new_upload, on_receipt):
+        on_receipt()
+        assert artifact is not None and artifact.is_file()
+        return SimpleNamespace(
+            upload_id=job,
+            revision_id=str(uuid4()),
+            route="extraction",
+            status="queued",
+        )
+
+    monkeypatch.setattr(capacity.shutil, "disk_usage", lambda _: SimpleNamespace(free=10 * gib))
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=required))
+    monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 20)
+    monkeypatch.setattr(processing.PackageManager, "lease", lambda self, model: nullcontext(tmp_path))
+    monkeypatch.setattr(processing, "processor_command", lambda path: ["processor"])
+    monkeypatch.setattr(processor, "run", run)
+    pipeline = Mock()
+    pipeline.upload.side_effect = send
+
+    response = documents.upload(pipeline, source, job, Mock())
+    assert response["processing_state"] == "PROCESSED"
+    assert response["fallback"] is False
+    assert profile.load(tmp_path)["location"] == "local"
+
+
 def test_low_disk_rejects_raw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Даже при нехватке памяти малый остаток диска не разрешает переход на сервер."""
     monkeypatch.setenv("FAA_WORKSTATION_ROOT", str(tmp_path))

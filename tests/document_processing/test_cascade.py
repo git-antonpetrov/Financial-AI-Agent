@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.admin.document_processing import Block, Document, Page, Result, Stage, detect_format, extract_file, read_artifact
+from src.admin.document_processing.cascade import runner
 from src.admin.document_processing.cascade.engine import complete, qwen_page
 from src.admin.document_processing.cascade.runner import apply, paddle_pages, render_pages
 from src.admin.document_processing.correction.models import QWEN_MODELS, identify, model_spec, write_identity
@@ -112,6 +113,12 @@ def test_digital_text_skips_cascade(tmp_path: Path) -> None:
     assert header.pages == ()
 
 
+def _run_stage_here(stage: str, job: dict, directory: Path) -> dict:
+    """Выполняет стадию в текущем процессе, чтобы подмены моделей оставались видимыми."""
+    del directory
+    return runner._execute_stage(stage, job)
+
+
 def _patch_visual(monkeypatch: pytest.MonkeyPatch, source: Path, paddle: str = "paddle") -> dict[str, object]:
     """Подменяет зрительные модели и PaddleOCR, сохраняя текст, переданный в Qwen."""
     captured: dict[str, object] = {}
@@ -124,6 +131,7 @@ def _patch_visual(monkeypatch: pytest.MonkeyPatch, source: Path, paddle: str = "
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.identify", lambda _: QWEN_MODELS["qwen3-vl-2b"])
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.verify", lambda *_: None)
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.render_pages", lambda *_: {1: source})
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner._spawn_stage", _run_stage_here)
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.paddle_page", lambda *_: paddle)
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.deepseek_page", lambda *_: "deepseek")
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.qwen_page", fake_qwen)
@@ -205,6 +213,7 @@ def _patch_cascade_models(monkeypatch: pytest.MonkeyPatch, paddle: str = "paddle
     """Подменяет зрительные модели и PaddleOCR, оставляя настоящую растеризацию."""
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.identify", lambda _: QWEN_MODELS["qwen3-vl-2b"])
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.verify", lambda *_: None)
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner._spawn_stage", _run_stage_here)
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.paddle_page", lambda *_: paddle)
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.deepseek_page", lambda *_: "deepseek")
     monkeypatch.setattr(
@@ -424,3 +433,59 @@ def test_qwen_vl_model_receives_image(
     assert "deepseek" in str(captured["prompt"])
     assert mode in str(captured["prompt"])
     assert "не строй домыслов" in str(captured["prompt"])
+
+
+def _pid_alive(pid: int) -> bool:
+    """Проверяет, жив ли процесс стадии после её завершения."""
+    import psutil
+
+    return psutil.pid_exists(pid)
+
+
+def test_cascade_stages_run_sequentially_in_exiting_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Запускает стадии отдельными процессами и не начинает следующую до выхода предыдущей."""
+    source = tmp_path / "scan.png"
+    source.write_bytes(b"png")
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.identify", lambda _: QWEN_MODELS["qwen3-vl-2b"])
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.verify", lambda *_: None)
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.render_pages", lambda *_: {1: source})
+    monkeypatch.setattr(
+        "src.admin.document_processing.cascade.runner._job_overrides",
+        lambda: {
+            "double": True,
+            "double_pause": 0.05,
+            "double_texts": {"paddle": "paddle", "deepseek": "deepseek", "qwen": "итог:paddle:deepseek"},
+        },
+    )
+    seen: list[tuple[str, int]] = []
+    real_spawn = runner._spawn_stage
+
+    def tracking_spawn(stage: str, job: dict, directory: Path) -> dict:
+        """Фиксирует PID стадии и проверяет, что предыдущий процесс уже завершён."""
+        if seen:
+            previous_stage, previous_pid = seen[-1]
+            assert previous_stage != stage
+            assert not _pid_alive(previous_pid)
+        payload = real_spawn(stage, job, directory)
+        pid = int(payload["pid"])
+        assert pid != 0
+        assert not _pid_alive(pid)
+        seen.append((stage, pid))
+        return payload
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner._spawn_stage", tracking_spawn)
+    _, result_blocks, result = apply(
+        source,
+        _header(),
+        [Block(block_id="p", reading_order=0, page_number=1, source_address="page:1", raw_text="native")],
+        Result(stages=(Stage(name="extraction", status="completed"),)),
+        tmp_path,
+        ocr_dir=tmp_path,
+    )
+    assert [stage for stage, _ in seen] == ["paddle", "deepseek", "qwen"]
+    assert len({pid for _, pid in seen}) == 3
+    assert result_blocks[0].corrected_text == "итог:paddle:deepseek"
+    assert [stage.name for stage in result.stages][-3:] == ["paddle", "deepseek", "qwen"]
+    assert all(stage.status == "completed" for stage in result.stages if stage.name in {"paddle", "deepseek", "qwen"})
