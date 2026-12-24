@@ -5,16 +5,19 @@ from base64 import b64encode
 from hashlib import sha256
 import json
 from pathlib import Path
+import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from PIL import Image, ImageDraw, ImageFont
 
-from src.admin.document_processing.correction.models import DEEPSEEK, QWEN_MODELS, model_spec, verify
-from src.admin.document_processing.ocr.models import verify_models
-from src.admin.document_processing.packages.manager import target
-
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.admin.document_processing.correction.models import DEEPSEEK, QWEN_MODELS, model_spec, verify  # noqa: E402
+from src.admin.document_processing.ocr.models import verify_models  # noqa: E402
+from src.admin.document_processing.packages.manager import target  # noqa: E402
 
 
 def publish(destination: Path, model: str, key: Ed25519PrivateKey, files: dict[str, Path]) -> Path:

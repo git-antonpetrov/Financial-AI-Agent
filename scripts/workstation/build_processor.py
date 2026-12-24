@@ -15,6 +15,9 @@ from zipfile import ZipFile
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 DIST = ROOT / "src/admin/client/backend/dist"
 DOCUMENTS = ROOT / "src/admin/document_processing"
 PYTHON_URL = "https://api.nuget.org/v3-flatcontainer/python/3.11.9/python.3.11.9.nupkg"
