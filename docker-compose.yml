@@ -572,8 +572,6 @@ services:
       - DOCUMENT_MAX_ATTEMPTS=${DOCUMENT_MAX_ATTEMPTS:-3}
       - DOCUMENT_WORK_DIR=/tmp
       - DOCUMENT_MIN_FREE_BYTES=268435456
-      - DOCUMENT_MIN_MEMORY_BYTES=19327352832
-      - DOCUMENT_HOST_RESERVE_BYTES=1610612736
     volumes:
       - ca_public:/certs:ro
       - ${DOCUMENT_MODELS_DIR:-./data/document-models}:/models:ro
@@ -583,9 +581,9 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     tmpfs:
-      - /tmp:size=4g,mode=1777,noexec,nosuid,nodev
-    mem_limit: 22528m
-    memswap_limit: 22528m
+      - /tmp:size=1g,mode=1777,noexec,nosuid,nodev
+    mem_limit: 6144m
+    memswap_limit: 6144m
     cpus: 1.5
     pids_limit: 96
     restart: unless-stopped

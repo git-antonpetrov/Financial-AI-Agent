@@ -76,9 +76,84 @@ def test_incomplete() -> None:
 
 @pytest.mark.parametrize("last", ["ocr_required", "ocr_failed", "pdf_incomplete"])
 def test_inconsistent_report(last: str) -> None:
-    """Успешный статус не отменяет критическое предупреждение этапа."""
+    """Успешный статус не отменяет критическое предупреждение незавершённого первого прохода."""
     with pytest.raises(ValueError, match="Полнота|Неполная|Не подтверждена полнота OCR"):
         _validate(_original(), last=last)
+
+
+def test_cascade_accepts_first_pass_pdf_incomplete() -> None:
+    """Принимает готовый каскадный JSONL, даже если первый проход оставил pdf_incomplete."""
+    data = _original()
+    pages = (
+        Page(number=1, width=240, height=120, content_type="scanned", method="ocr", coverage=1),
+        Page(number=2, width=240, height=120, content_type="broken_text_layer", method="mixed", coverage=1),
+    )
+    blocks = [
+        Block(block_id="first", reading_order=0, raw_text="First", page_number=1),
+        Block(block_id="last", reading_order=1, raw_text="Last", page_number=2),
+    ]
+    source = Document(
+        document_id=str(uuid4()), filename="act.pdf", actual_format="pdf", original_sha256=sha256(data).hexdigest()
+    )
+    document = source.model_copy(
+        update={"pages": pages, "warnings": ("pdf_incomplete", "pdf_syntax", "pdf_page_count_unverified")}
+    )
+    result = Result(
+        stages=(
+            Stage(name="extraction", status="completed"),
+            Stage(name="pdf_validation", status="completed"),
+            Stage(name="ocr", status="completed"),
+            Stage(name="paddle", status="completed"),
+            Stage(name="deepseek", status="completed"),
+            Stage(name="qwen", status="completed"),
+        )
+    )
+    stream = BytesIO()
+    write_artifact(stream, BytesIO(data), document, blocks, result)
+    stream.seek(0)
+    accepted = DocumentStore.validate(source, BytesIO(data), stream, result)
+    assert accepted.warnings == document.warnings
+    assert [page.method for page in accepted.pages] == ["ocr", "mixed"]
+
+
+def test_cascade_still_rejects_truncated_or_empty_page() -> None:
+    """После каскада по-прежнему отклоняет оборванный оригинал и страницу без текста."""
+    data = _original()
+    pages = (
+        Page(number=1, width=240, height=120, content_type="scanned", method="ocr", coverage=1),
+        Page(number=2, width=240, height=120, content_type="scanned", method="ocr", coverage=1),
+    )
+    source = Document(
+        document_id=str(uuid4()), filename="act.pdf", actual_format="pdf", original_sha256=sha256(data).hexdigest()
+    )
+    document = source.model_copy(update={"pages": pages, "warnings": ("pdf_incomplete",)})
+    result = Result(
+        stages=(
+            Stage(name="extraction", status="completed"),
+            Stage(name="pdf_validation", status="completed"),
+            Stage(name="ocr", status="completed"),
+            Stage(name="paddle", status="completed"),
+            Stage(name="deepseek", status="completed"),
+            Stage(name="qwen", status="completed"),
+        )
+    )
+    complete = [
+        Block(block_id="first", reading_order=0, raw_text="First", page_number=1),
+        Block(block_id="last", reading_order=1, raw_text="Last", page_number=2),
+    ]
+    broken = data.split(b"%%EOF")[0]
+    broken_source = source.model_copy(update={"original_sha256": sha256(broken).hexdigest()})
+    broken_document = document.model_copy(update={"original_sha256": broken_source.original_sha256})
+    truncated = BytesIO()
+    write_artifact(truncated, BytesIO(broken), broken_document, complete, result)
+    truncated.seek(0)
+    with pytest.raises(ValueError, match="оборван"):
+        DocumentStore.validate(broken_source, BytesIO(broken), truncated, result)
+    empty = BytesIO()
+    write_artifact(empty, BytesIO(data), document, complete[:1], result)
+    empty.seek(0)
+    with pytest.raises(ValueError, match="необработанные|Неполная"):
+        DocumentStore.validate(source, BytesIO(data), empty, result)
 
 
 @pytest.mark.parametrize("last", ["ocr", "mixed"])

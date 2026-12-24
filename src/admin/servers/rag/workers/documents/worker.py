@@ -15,12 +15,16 @@ import urllib3
 
 from src.common.storage.redis_factory import redis_connection_kwargs
 
+from src.admin.document_processing.correction.models import QWEN_MODELS, ModelSpec, identify
 from src.admin.servers.rag.workers.documents.processor import ResourcesUnavailable, process
 from src.admin.servers.rag.workers.shared.document_slots import candidate, claim, finish, supervise
 from src.admin.servers.rag.workers.shared.worker_store import connect, open_store
 
 _QUEUE = "document_jobs"
 _LOG = logging.getLogger(__name__)
+_GIB = 1 << 30
+_FALLBACK_MODEL = "qwen3-vl-4b"
+_IDENTIFIED: ModelSpec | None = None
 
 
 def _headroom(group: Path, memory: int) -> int:
@@ -37,13 +41,41 @@ def _headroom(group: Path, memory: int) -> int:
     return min(memory, int(maximum) - current + reclaimable)
 
 
+def _installed_model() -> ModelSpec:
+    """Возвращает установленную модель Qwen или запасной пакет 4B.
+
+    Успешный ``identify`` кэшируется на время жизни процесса: каталог коррекции
+    смонтирован только для чтения, а сверка SHA-256 всех весов слишком дорога
+    для каждого цикла очереди. Ошибка определения модели не прерывает проверку
+    ресурсов и не кэшируется.
+    """
+    global _IDENTIFIED
+    if _IDENTIFIED is not None:
+        return _IDENTIFIED
+    directory = Path(os.getenv("DOCUMENT_CORRECTION_DIR", "/models/correction"))
+    try:
+        spec = identify(directory)
+    except (OSError, ValueError):
+        return QWEN_MODELS[_FALLBACK_MODEL]
+    _IDENTIFIED = spec
+    return spec
+
+
+def _required_memory() -> int:
+    """Возвращает порог ОЗУ: размер пакета Qwen с проектором и запас 0,5 ГиБ."""
+    return _installed_model().package_size + _GIB // 2
+
+
 def available(work: Path) -> bool:
-    """Учитывает свободную память хоста, cgroup v2 и отдельную квоту tmpfs."""
-    reserve = int(os.getenv("DOCUMENT_HOST_RESERVE_BYTES", str(1536 << 20)))
-    memory = _headroom(Path("/sys/fs/cgroup"), psutil.virtual_memory().available - reserve)
-    return memory >= int(os.getenv("DOCUMENT_MIN_MEMORY_BYTES", str(18432 << 20))) and shutil.disk_usage(
-        work
-    ).free >= int(os.getenv("DOCUMENT_MIN_FREE_BYTES", str(128 << 20)))
+    """Проверяет запас ОЗУ установленной модели, cgroup v2 и свободное место.
+
+    Порог совпадает с ноутбучным: размер пакета установленной Qwen плюс 0,5 ГиБ.
+    Без модели или при ошибке ``identify`` используется пакет ``qwen3-vl-4b``.
+    """
+    memory = _headroom(Path("/sys/fs/cgroup"), psutil.virtual_memory().available)
+    return memory >= _required_memory() and shutil.disk_usage(work).free >= int(
+        os.getenv("DOCUMENT_MIN_FREE_BYTES", str(128 << 20))
+    )
 
 
 def run_once(queue: Redis, client: Minio, root: Path) -> bool:

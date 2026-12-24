@@ -27,7 +27,7 @@ def test_knowledge_driver_isolation() -> None:
 
 
 def test_document_worker_isolation() -> None:
-    """Ограничивает воркер внутренней сетью, собственными ролями и временным диском."""
+    """Ограничивает воркер внутренней сетью, собственными ролями, памятью и временным диском."""
     root = Path(__file__).resolve().parents[2]
     services = yaml.safe_load((root / "docker-compose.yml").read_text("utf-8"))["services"]
     worker = services["document-worker"]
@@ -35,11 +35,16 @@ def test_document_worker_isolation() -> None:
     assert worker["read_only"] and worker["cap_drop"] == ["ALL"]
     assert worker["user"] == "10001:10001" and "ports" not in worker
     assert all(volume.endswith(":ro") for volume in worker["volumes"])
-    assert "size=4g" in worker["tmpfs"][0]
-    assert worker["mem_limit"] == worker["memswap_limit"] == "22528m"
+    tmpfs = worker["tmpfs"][0]
+    assert "size=1g" in tmpfs
+    assert all(flag in tmpfs for flag in ("noexec", "nosuid", "nodev"))
+    assert worker["mem_limit"] == worker["memswap_limit"] == "6144m"
     env = dict(item.split("=", 1) for item in worker["environment"])
     assert env["POSTGRES_USER"] == "document_app"
     assert env["MINIO_ACCESS_KEY"] == "document-worker"
+    assert env["DOCUMENT_MIN_FREE_BYTES"] == "268435456"
+    assert "DOCUMENT_MIN_MEMORY_BYTES" not in env
+    assert "DOCUMENT_HOST_RESERVE_BYTES" not in env
     assert "REDIS_DOCUMENT_PASSWORD" in env["REDIS_PASSWORD"]
     assert not {"GOOGLE_APPLICATION_CREDENTIALS", "CHROMA_AUTH_TOKEN", "MINIO_ROOT_PASSWORD"}.intersection(env)
     assert "user document_app reset on #%s ~document_jobs -@all" in services["redis"]["command"][-1]

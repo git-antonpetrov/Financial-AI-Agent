@@ -91,7 +91,13 @@ def verify_pdf(
     allow_review: bool = False,
     gap_pages: set[int] | None = None,
 ) -> None:
-    """Блокирует неполные результаты независимо от заявленного успешного статуса."""
+    """Блокирует неполные результаты независимо от заявленного успешного статуса.
+
+    Предупреждение ``pdf_incomplete`` первого прохода не блокирует публикацию,
+    если стадии ``paddle``, ``deepseek`` и ``qwen`` завершены: каскад уже
+    восстановил текст страниц. Обрыв оригинала, пустой реестр, незавершённые
+    стадии и ``ocr_required``/``ocr_failed`` по-прежнему отклоняются.
+    """
     original.seek(0)
     signature = original.read(5)
     original.seek(0)
@@ -109,7 +115,10 @@ def verify_pdf(
     for stage in result.stages:
         warnings.update(stage.warnings)
     invalid_stage = any(status not in {"completed", "skipped"} for status in stages.values())
-    blocking_warnings = {"ocr_required", "pdf_incomplete", "ocr_failed"}
+    cascade_completed = all(stages.get(name) == "completed" for name in ("paddle", "deepseek", "qwen"))
+    blocking_warnings = {"ocr_required", "ocr_failed"}
+    if not cascade_completed:
+        blocking_warnings.add("pdf_incomplete")
     if (
         signature != b"%PDF-"
         or not populated
