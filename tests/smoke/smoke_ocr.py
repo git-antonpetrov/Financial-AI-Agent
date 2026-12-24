@@ -1,4 +1,4 @@
-"""Проверяет локальные веса на русских сканах через публичную точку входа."""
+"""Проверяет, что публичный extract_file с model_dir не запускает OCR на первом проходе."""
 
 import argparse
 from io import BytesIO
@@ -29,7 +29,7 @@ def _scan(font: Path, grid: bool) -> Image.Image:
 
 
 def check(directory: Path, font: Path) -> None:
-    """Сверяет чтение, геометрию, статус и строки в сохранённом артефакте."""
+    """Проверяет, что первый проход с каталогом OCR не запускает распознавание."""
     with TemporaryDirectory() as folder:
         png = Path(folder) / "scan.png"
         pdf = Path(folder) / "scan.pdf"
@@ -51,26 +51,14 @@ def check(directory: Path, font: Path) -> None:
                 header, result, _ = read_artifact(output, original, blocks.append)
             print(source.name, result.stages, header.warnings)
             print([(b.page_number, b.raw_text, b.confidence, b.quality_flags) for b in blocks])
-            assert header.models
-            uncertain = any(r.uncertain for b in blocks for r in b.readings)
-            if uncertain:
-                assert source == grid_pdf and "ocr_required" in header.warnings
-                assert {s.name for s in result.stages if s.status == "pending"} == {"ocr", "pdf_validation"}
-                assert header.pages[1].problem_areas
+            assert "ocr_required" in header.warnings
+            assert not header.models
+            assert all(not block.readings for block in blocks)
+            pending = {stage.name for stage in result.stages if stage.status == "pending"}
+            if source.suffix == ".pdf":
+                assert "pdf_validation" in pending
             else:
-                assert all(s.status == "completed" for s in result.stages)
-            lines = [r for b in blocks if b.page_number == 1 for r in b.readings]
-            assert [r.text for r in lines] == ["Банковский договор", "Сумма платежа 12500 рублей"]
-            assert lines[0].bounding_box.bottom < lines[1].bounding_box.top
-            for block in blocks:
-                for reading in block.readings:
-                    assert reading.confidence > 0
-                    assert not reading.uncertain or "ocr_uncertain" in block.quality_flags
-                    header.pages[block.page_number - 1].check_bounds(reading.bounding_box)
-            if source == grid_pdf:
-                (table,) = [b for b in blocks if b.page_number == 2 and b.table]
-                assert [c.text for c in table.table.cells] == ["Банк", "Кредит", "Сумма", "Договор"]
-                assert len(table.readings) == 4
+                assert "ocr" in pending
 
 
 if __name__ == "__main__":

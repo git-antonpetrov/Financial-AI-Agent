@@ -1,6 +1,7 @@
 """Проверяет выбор обработки документа и однократную передачу."""
 
 import sys
+import time
 from concurrent.futures import CancelledError
 from contextlib import contextmanager, nullcontext
 from hashlib import sha256
@@ -37,7 +38,7 @@ def test_upload_route(tmp_path, monkeypatch, scenario):
 
     def run(command, *, timeout, cwd, cancelled=None):
         assert command[1] == str(source)
-        Path(command[-1] + ".progress").write_text("extraction\nstructure\ntables\nquality\n", encoding="ascii")
+        Path(command[-1] + ".progress").write_text("paddle\ndeepseek\nqwen\nextraction\nquality\n", encoding="ascii")
         if scenario == "crash":
             raise TimeoutError
         document = Document(
@@ -103,7 +104,7 @@ def test_upload_route(tmp_path, monkeypatch, scenario):
             "overload": "resources", "crash": "timeout", "mismatch": "mismatch", "pending": "incomplete",
         }.get(scenario)
         if scenario == "success":
-            assert stages[1:] == ["extraction", "structure", "tables", "quality", "Передача результата"]
+            assert stages[1:] == ["paddle", "deepseek", "qwen", "Передача результата"]
         elif scenario == "server":
             assert stages[1:] == ["Передача оригинала на сервер"]
         assert response["processing_state"] == ("PROCESSED" if local else "RAW")
@@ -149,7 +150,7 @@ def test_saved_local_keeps_processing_when_peak_exceeds_free_ram(
     required = QWEN_MODELS[_MODEL].package_size + gib // 2
 
     def run(command, *, timeout, cwd, cancelled=None):
-        Path(command[-1] + ".progress").write_text("extraction\nstructure\ntables\nquality\n", encoding="ascii")
+        Path(command[-1] + ".progress").write_text("paddle\ndeepseek\nqwen\nextraction\nquality\n", encoding="ascii")
         document = Document(
             filename=source.name,
             actual_format="txt",
@@ -234,19 +235,21 @@ def test_cancel_ocr_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     source.write_bytes(b"sample")
     client = Mock()
     cancelled = Event()
-    code = """
-import os, pathlib, subprocess, sys, time
-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
-pathlib.Path("pids").write_text(f"{os.getpid()} {child.pid}")
-pathlib.Path(sys.argv[-1] + ".progress").write_text("ocr")
-time.sleep(15)
-"""
+    script = tmp_path / "fake_processor.py"
+    script.write_text(
+        "import os, pathlib, subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'])\n"
+        "pathlib.Path('pids').write_text(f'{os.getpid()} {child.pid}')\n"
+        "pathlib.Path(sys.argv[-1] + '.progress').write_text('paddle\\n')\n"
+        "time.sleep(15)\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(capacity, "resources_available", lambda *_: True)
     monkeypatch.setattr(processing.PackageManager, "lease", lambda self, model: nullcontext(tmp_path))
-    monkeypatch.setattr(processing, "processor_command", lambda _: [sys.executable, "-c", code])
+    monkeypatch.setattr(processing, "processor_command", lambda _: [sys.executable, str(script)])
 
     def progress(filename: str, status: str, message: str) -> None:
-        if message == "ocr":
+        if message == "paddle":
             cancelled.set()
 
     with pytest.raises(CancelledError):
@@ -256,3 +259,48 @@ time.sleep(15)
         assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
     with concurrency.slot(tmp_path):
         assert cancelled.is_set()
+
+
+def test_process_forwards_repeated_cascade_stages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Передаёт повтор paddle и deepseek со следующей страницы и не дублирует уже прочитанные строки."""
+    source = tmp_path / "scan.pdf"
+    source.write_bytes(b"%PDF-1.4\n")
+    output = tmp_path / "output.jsonl"
+    output.write_bytes(b"{}\n")
+    log = Path(str(output) + ".progress")
+
+    def run(command, *, timeout, cwd, cancelled=None):
+        assert command[-1] == str(output)
+        log.write_text("validation\npaddle\ndeepseek\nqwen\n", encoding="ascii")
+        time.sleep(0.7)
+        with log.open("a", encoding="ascii") as stream:
+            stream.write("paddle\ndeepseek\n")
+        time.sleep(0.7)
+
+    monkeypatch.setattr(processing.resources, "resources_available", lambda settings, size: True)
+    monkeypatch.setattr(processing.PackageManager, "lease", lambda self, model: nullcontext(tmp_path))
+    monkeypatch.setattr(processing, "processor_command", lambda directory: ["processor"])
+    monkeypatch.setattr(processing.processor, "run", run)
+    document = SimpleNamespace(filename=source.name, actual_format="pdf", warnings=())
+    report = SimpleNamespace(
+        warnings=(),
+        stages=(
+            SimpleNamespace(name="paddle", status="completed", warnings=()),
+            SimpleNamespace(name="deepseek", status="completed", warnings=()),
+            SimpleNamespace(name="qwen", status="completed", warnings=()),
+        ),
+    )
+    monkeypatch.setattr(processing, "read_artifact", lambda stream, original, callback: (document, report, None))
+    events: list[str] = []
+
+    result = processing.process(
+        tmp_path,
+        source,
+        output,
+        "pdf",
+        {"model": _MODEL},
+        lambda filename, status, stage: events.append(stage),
+    )
+
+    assert result is None
+    assert events == ["validation", "paddle", "deepseek", "qwen", "paddle", "deepseek"]

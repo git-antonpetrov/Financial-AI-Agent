@@ -66,6 +66,7 @@ def _worker(
             from ..cascade.artifact import run_cascade
 
             previous, models, timeout, ocr_dir = cascade
+            stages_log.start(dest.with_suffix(".stages"))
             run_cascade(source, dest, previous, models, timeout, ocr_dir)
             return
         stages_log.start(dest.with_suffix(".stages"))
@@ -116,17 +117,22 @@ def _run(
     """Запускает дочерний процесс извлечения или каскада под контролем времени и памяти."""
     import psutil
 
-    delivered = set()
+    delivered = 0
     events = dest.with_suffix(".stages")
+    allowed = {b"validation", b"paddle", b"deepseek", b"qwen"}
 
     def notify() -> None:
+        """Передаёт новые коды этапов, включая повтор стадии на следующей странице."""
+        nonlocal delivered
         if progress is None or not events.is_file():
             return
-        with events.open("rb") as stream:
-            for stage in stream.read(64).split(b"\n")[:-1]:
-                if stage in {b"ocr", b"structure", b"tables"} and stage not in delivered:
-                    progress(stage.decode("ascii"))
-                    delivered.add(stage)
+        lines = events.read_bytes().split(b"\n")
+        if lines and lines[-1] == b"":
+            lines = lines[:-1]
+        for stage in lines[delivered:]:
+            if stage in allowed:
+                progress(stage.decode("ascii"))
+        delivered = len(lines)
 
     child = get_context("spawn").Process(target=_worker, args=(source, dest, name, digest, identifier, ocr, cascade))
     limit = _CASCADE_RSS if cascade else _MAX_RSS
@@ -213,21 +219,24 @@ def extract_file(
     local_pdf_review: bool = False,
     progress: Callable[[str], None] | None = None,
 ) -> Document:
-    """Извлекает документ с локальными моделями или переданным обработчиком областей.
+    """Извлекает документ и при необходимости запускает постраничный каскад.
 
-    При correction_dir для PDF и изображений каскад получает каталог OCR и
-    прогоняет PaddleOCR на каждой непустой странице. Если checkpoint_dir задан и
-    cascade.jsonl уже содержит полный артефакт того же document_id и
-    original_sha256, каскад повторно не запускается.
+    Первый проход проверяет файл и читает цифровой текст. ``model_dir`` не
+    создаёт LocalOCR и не запускает PaddleOCR на этом проходе. Каталог OCR
+    передаётся только каскаду. Если текст читается напрямую, каскад
+    пропускается. Если checkpoint_dir задан и cascade.jsonl уже содержит полный
+    артефакт того же document_id и original_sha256, каскад повторно не запускается.
+    ``ocr`` остаётся тестовой точкой внедрения обработчика областей.
+    ``local_pdf_review`` сохраняется для совместимости вызова и на первый проход
+    с ``model_dir`` больше не влияет.
     """
+    _ = local_pdf_review
     if checkpoint_dir is not None and correction_dir is None:
         raise ValueError("Для контрольных точек нужен каталог коррекции")
     if model_dir is not None:
-        from ..ocr.pipeline import LocalOCR
-
         if ocr is not None:
             raise ValueError("Одновременно заданы обработчик и каталог моделей OCR")
-        ocr = LocalOCR(model_dir.resolve(strict=True), local_pdf_review=local_pdf_review)
+        model_dir = model_dir.resolve(strict=True)
     if not isfinite(timeout) or timeout <= 0:
         raise ValueError("Нужно положительное время ожидания")
     if not path.is_file() or not 0 < path.stat().st_size <= MAX_SOURCE:
@@ -247,13 +256,11 @@ def extract_file(
         identifier = document_id or str(uuid4())
         digest_hex = digest.hexdigest()
         if progress:
-            progress("extraction")
+            progress("validation")
         _run(source, dest, path.name, digest_hex, identifier, timeout, ocr, progress=progress)
         if correction_dir is not None:
             from ..correction.runner import private_path
 
-            if progress:
-                progress("correction")
             models = correction_dir.resolve(strict=True)
             if not models.is_dir():
                 raise ValueError("Некорректный каталог коррекции")
@@ -275,8 +282,6 @@ def extract_file(
                     progress=progress,
                 )
             dest = pending
-        if progress:
-            progress("quality")
         with dest.open("rb") as result:
             header = Document.model_validate_json(result.readline(16 << 20))
             result.seek(0)

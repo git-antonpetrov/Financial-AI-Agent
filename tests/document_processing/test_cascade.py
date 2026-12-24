@@ -163,34 +163,36 @@ def test_visual_page_uses_qwen_answer(tmp_path: Path, monkeypatch: pytest.Monkey
     assert header.warnings == ()
 
 
-def test_digital_page_runs_paddle_ocr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Для цифровой страницы вызывает PaddleOCR и не подставляет нативный слой PDF."""
+def test_digital_page_skips_cascade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сохраняет нативный текст цифрового PDF и не вызывает PaddleOCR."""
     source = tmp_path / "act.pdf"
     source.write_bytes(b"%PDF")
-    captured = _patch_visual(monkeypatch, source, paddle="paddle-ocr")
     calls = {"count": 0}
 
     def fake_paddle(*_args):
-        """Фиксирует вызов PaddleOCR на растре цифровой страницы."""
+        """Фиксирует недопустимый вызов PaddleOCR на цифровой странице."""
         calls["count"] += 1
         return "paddle-ocr"
 
     monkeypatch.setattr("src.admin.document_processing.cascade.runner.paddle_page", fake_paddle)
-    page = Page(number=1, width=100, height=100, content_type="digital", method="none", coverage=1)
+    page = Page(number=1, width=100, height=100, content_type="digital", method="native", coverage=1)
     blocks = [Block(block_id="n", reading_order=0, page_number=1, source_address="page:1", raw_text="native-text")]
     _, result_blocks, result = apply(
         source,
         _header(filename="act.pdf", actual_format="pdf", pages=(page,)),
         blocks,
-        Result(stages=(Stage(name="extraction", status="completed"),)),
+        Result(stages=(Stage(name="extraction", status="completed"), Stage(name="pdf_validation", status="completed"))),
         tmp_path,
         ocr_dir=tmp_path,
     )
-    assert calls["count"] == 1
-    assert captured["paddle"] == "paddle-ocr"
-    assert result_blocks[0].corrected_text == "итог:paddle-ocr:deepseek"
-    assert "native-text" not in result_blocks[0].corrected_text
-    assert [stage.status for stage in result.stages if stage.name == "paddle"] == ["completed"]
+    assert calls["count"] == 0
+    assert result_blocks[0].raw_text == "native-text"
+    assert result_blocks[0].corrected_text == "native-text"
+    assert [stage.status for stage in result.stages if stage.name in {"paddle", "deepseek", "qwen"}] == [
+        "skipped",
+        "skipped",
+        "skipped",
+    ]
 
 
 def test_visual_cascade_requires_ocr_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,17 +262,23 @@ def test_pdf_without_extension_still_rasterizes(tmp_path: Path, monkeypatch: pyt
     assert list(pages) == [1]
     assert pages[1].read_bytes().startswith(b"\x89PNG")
     _patch_cascade_models(monkeypatch)
-    page = Page(number=1, width=100, height=100, content_type="digital", method="none", coverage=1)
+    page = Page(number=1, width=100, height=100, content_type="scanned", method="none", coverage=0)
     _, result_blocks, result = apply(
         source,
-        _header(filename="act", actual_format="pdf", pages=(page,)),
-        [Block(block_id="n", reading_order=0, page_number=1, source_address="page:1", raw_text="native")],
-        Result(stages=(Stage(name="extraction", status="completed"),)),
+        _header(
+            filename="act",
+            actual_format="pdf",
+            pages=(page,),
+            warnings=("ocr_required",),
+        ),
+        [Block(block_id="n", reading_order=0, page_number=1, source_address="page:1", raw_text="[Изображение]")],
+        Result(stages=(Stage(name="extraction", status="completed"), Stage(name="pdf_validation", status="pending"))),
         tmp_path,
         ocr_dir=tmp_path,
     )
     assert result_blocks[0].corrected_text == "итог:paddle:deepseek"
     assert [stage.name for stage in result.stages][-3:] == ["paddle", "deepseek", "qwen"]
+    assert {stage.name: stage.status for stage in result.stages}["pdf_validation"] == "completed"
 
 
 def test_paddle_pages_keep_ocr_text() -> None:
@@ -489,3 +497,119 @@ def test_cascade_stages_run_sequentially_in_exiting_processes(
     assert result_blocks[0].corrected_text == "итог:paddle:deepseek"
     assert [stage.name for stage in result.stages][-3:] == ["paddle", "deepseek", "qwen"]
     assert all(stage.status == "completed" for stage in result.stages if stage.name in {"paddle", "deepseek", "qwen"})
+
+
+def test_cascade_runs_page_then_kills_each_stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Для двух страниц завершает paddle, deepseek и qwen до перехода к следующей странице."""
+    source = tmp_path / "scan.png"
+    source.write_bytes(b"png")
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.identify", lambda _: QWEN_MODELS["qwen3-vl-2b"])
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.verify", lambda *_: None)
+    monkeypatch.setattr(
+        "src.admin.document_processing.cascade.runner.render_pages",
+        lambda *_: {1: source, 2: source},
+    )
+    monkeypatch.setattr(
+        "src.admin.document_processing.cascade.runner._job_overrides",
+        lambda: {
+            "double": True,
+            "double_pause": 0.05,
+            "double_texts": {"paddle": "paddle", "deepseek": "deepseek", "qwen": "итог:paddle:deepseek"},
+        },
+    )
+    seen: list[tuple[str, int, int]] = []
+    real_spawn = runner._spawn_stage
+
+    def tracking_spawn(stage: str, job: dict, directory: Path) -> dict:
+        """Проверяет порядок страница-стадия и завершение предыдущего процесса."""
+        pages = job["pages"]
+        assert len(pages) == 1
+        number = int(pages[0]["number"])
+        if seen:
+            previous_stage, previous_pid, previous_page = seen[-1]
+            assert not _pid_alive(previous_pid)
+            if previous_page == number:
+                assert (previous_stage, stage) in {("paddle", "deepseek"), ("deepseek", "qwen")}
+            else:
+                assert previous_stage == "qwen" and stage == "paddle" and number == previous_page + 1
+        payload = real_spawn(stage, job, directory)
+        pid = int(payload["pid"])
+        assert not _pid_alive(pid)
+        seen.append((stage, pid, number))
+        return payload
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner._spawn_stage", tracking_spawn)
+    pages = (
+        Page(number=1, width=32, height=16, content_type="image_only", method="none", coverage=0),
+        Page(number=2, width=32, height=16, content_type="image_only", method="none", coverage=0),
+    )
+    _, result_blocks, result = apply(
+        source,
+        _header(pages=pages, warnings=("ocr_required",)),
+        [
+            Block(block_id="p1", reading_order=0, page_number=1, source_address="frame:0", raw_text="[Изображение]"),
+            Block(block_id="p2", reading_order=1, page_number=2, source_address="frame:1", raw_text="[Изображение]"),
+        ],
+        Result(stages=(Stage(name="extraction", status="completed"), Stage(name="ocr", status="pending"))),
+        tmp_path,
+        ocr_dir=tmp_path,
+    )
+    assert [(stage, page) for stage, _, page in seen] == [
+        ("paddle", 1),
+        ("deepseek", 1),
+        ("qwen", 1),
+        ("paddle", 2),
+        ("deepseek", 2),
+        ("qwen", 2),
+    ]
+    assert [block.corrected_text for block in result_blocks] == ["итог:paddle:deepseek", "итог:paddle:deepseek"]
+    assert all(stage.status == "completed" for stage in result.stages if stage.name in {"paddle", "deepseek", "qwen"})
+
+
+def test_first_pass_does_not_start_local_ocr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Первый проход с model_dir не создаёт LocalOCR и не распознаёт скан."""
+    from PIL import Image
+
+    def boom(*_args, **_kwargs):
+        """Запрещает создание LocalOCR на первом проходе."""
+        raise AssertionError("Первый проход не должен запускать LocalOCR")
+
+    monkeypatch.setattr("src.admin.document_processing.ocr.pipeline.LocalOCR", boom)
+    path = tmp_path / "scan.png"
+    Image.new("RGB", (32, 16), "white").save(path)
+    models = tmp_path / "ocr"
+    models.mkdir()
+    header = extract_file(path, BytesIO(), model_dir=models)
+    assert "ocr_required" in header.warnings
+
+
+def test_extract_file_digital_pdf_skips_cascade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Цифровой PDF сохраняет нативный текст и не вызывает зрительные модели."""
+    import pymupdf
+
+    path = tmp_path / "act.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page(width=240, height=120).insert_text((25, 50), "Contract 12500")
+        pdf.save(path)
+    models = tmp_path / "correction"
+    models.mkdir()
+    ocr = tmp_path / "ocr"
+    ocr.mkdir()
+
+    def boom(*_args, **_kwargs):
+        """Запрещает каскад на цифровом PDF."""
+        raise AssertionError("Цифровой PDF не должен запускать каскад")
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.identify", boom)
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.paddle_page", boom)
+    output = BytesIO()
+    extract_file(path, output, model_dir=ocr, correction_dir=models, document_id="fixed")
+    output.seek(0)
+    blocks = []
+    with path.open("rb") as original:
+        header, result, _ = read_artifact(output, original, blocks.append)
+    assert any("Contract 12500" in (block.corrected_text or block.raw_text) for block in blocks)
+    statuses = {stage.name: stage.status for stage in result.stages}
+    assert statuses["paddle"] == statuses["deepseek"] == statuses["qwen"] == "skipped"
+    assert statuses["pdf_validation"] == "completed"
+    assert "ocr_required" not in header.warnings

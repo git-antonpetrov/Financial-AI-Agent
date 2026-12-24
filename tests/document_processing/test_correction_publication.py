@@ -100,3 +100,33 @@ def test_png_completed_cascade_is_accepted():
 def test_png_without_cascade_stages_stays_compatible():
     """Сохраняет приёмку старого PNG без стадий каскада."""
     assert _validate_image(cascade=None).filename == "scan.png"
+
+
+def test_digital_pdf_skipped_cascade_is_accepted():
+    """Принимает цифровой PDF, если каскад пропущен после успешной проверки."""
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        pdf.new_page(width=240, height=120).insert_text((25, 50), "Договор")
+        data = pdf.tobytes()
+    source = Document(
+        document_id=str(uuid4()),
+        filename="act.pdf",
+        actual_format="pdf",
+        original_sha256=sha256(data).hexdigest(),
+        pages=(Page(number=1, width=240, height=120, content_type="digital", method="native", coverage=1),),
+    )
+    result = Result(
+        stages=(
+            Stage(name="extraction", status="completed"),
+            Stage(name="pdf_validation", status="completed"),
+            Stage(name="paddle", status="skipped"),
+            Stage(name="deepseek", status="skipped"),
+            Stage(name="qwen", status="skipped"),
+        )
+    )
+    block = Block(block_id="n", reading_order=0, page_number=1, source_address="page:1", raw_text="Договор")
+    stream = BytesIO()
+    write_artifact(stream, BytesIO(data), source, [block], result)
+    stream.seek(0)
+    assert DocumentStore.validate(source, BytesIO(data), stream, result).actual_format == "pdf"

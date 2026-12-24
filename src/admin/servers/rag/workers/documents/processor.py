@@ -43,20 +43,32 @@ def _models(fmt: str) -> tuple[Path, Path]:
 def _complete(report: Result, fmt: str) -> bool:
     """Проверяет завершение всех обязательных этапов для автоматической публикации.
 
-    Для PDF и изображений стадии extraction, paddle, deepseek и qwen должны быть
-    completed. Для PDF дополнительно требуется pdf_validation. Для TXT, Office и
-    других форматов без растра skipped у стадий каскада остаётся допустимым.
+    Для изображения стадии paddle, deepseek и qwen должны быть completed. Для
+    PDF дополнительно требуется pdf_validation. Цифровой PDF без OCR принимает
+    skipped у стадий каскада. Скан PDF после OCR имеет стадию ocr и требует
+    completed. Для TXT, Office и других форматов без растра skipped допустим.
     """
     required = {"extraction", "paddle", "deepseek", "qwen"}
     if fmt == "pdf":
         required.add("pdf_validation")
     statuses = {stage.name: stage.status for stage in report.stages}
+    finished = all(status in {"completed", "skipped"} for status in statuses.values())
+    if not finished:
+        return False
     if fmt not in VISUAL_FORMATS:
-        return required <= {name for name, status in statuses.items() if status in {"completed", "skipped"}} and all(
-            status in {"completed", "skipped"} for status in statuses.values()
-        )
-    return required <= {name for name, status in statuses.items() if status == "completed"} and all(
-        status in {"completed", "skipped"} for status in statuses.values()
+        return required <= {name for name, status in statuses.items() if status in {"completed", "skipped"}}
+    if fmt == "pdf" and statuses.get("pdf_validation") != "completed":
+        return False
+    cascade_done = all(statuses.get(name) == "completed" for name in ("paddle", "deepseek", "qwen"))
+    cascade_skipped = all(statuses.get(name) == "skipped" for name in ("paddle", "deepseek", "qwen"))
+    if fmt != "pdf":
+        return statuses.get("extraction") == "completed" and cascade_done
+    if cascade_done:
+        return statuses.get("extraction") == "completed"
+    return (
+        statuses.get("extraction") == "completed"
+        and cascade_skipped
+        and statuses.get("ocr") not in {"pending", "completed"}
     )
 
 

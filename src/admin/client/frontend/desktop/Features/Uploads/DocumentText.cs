@@ -65,13 +65,9 @@ internal sealed class DocumentText(bool english)
     public string StageName(string code) => code switch
     {
         "validation" => T("Проверка файла", "Checking file"),
-        "pdf_validation" => T("Проверка PDF", "Checking PDF"),
-        "extraction" => T("Извлечение", "Extraction"),
-        "structure" => T("Структура", "Structure"),
-        "ocr" => "OCR",
-        "tables" => T("Таблицы", "Tables"),
-        "correction" => T("Коррекция", "Correction"),
-        "quality" => T("Проверка качества", "Quality check"),
+        "paddle" => "PaddleOCR",
+        "deepseek" => "DeepSeek-OCR-2",
+        "qwen" => "Qwen",
         "revision" => T("Редакция", "Revision"),
         "indexing" => T("Индексация", "Indexing"),
         "publication" => T("Публикация", "Publication"),
@@ -161,11 +157,9 @@ internal sealed class DocumentText(bool english)
     public string Decision => english ? "Decision" : "Решение";
     public string Reset => english ? "Reset" : "Сбросить";
     public string Text => english ? "Text" : "Текст";
-    public string Structure => english ? "Structure" : "Структура";
     public string Categories => english ? "Categories" : "Категории";
     public string References => english ? "References" : "Реквизиты";
     public string Relations => english ? "Relations" : "Связи";
-    public string Quality => english ? "Quality" : "Качество";
     public string Issues => english ? "Issues" : "Замечания";
     public string Requests => english ? "Requests" : "Заявки";
     public string Date => english ? "Date" : "Дата";
@@ -197,7 +191,6 @@ internal sealed class DocumentText(bool english)
     public string Recognized => english ? "Recognized" : "Распознано";
     public string Correction => english ? "Correction" : "Исправление";
     public string Confirm => english ? "Confirm" : "Подтвердить";
-    public string Coverage => T("Покрытие текста по страницам", "Text coverage by page");
     public string ConfirmGaps => T("Проверь все пустые поля. При подтверждении эти области будут исключены из текста.",
         "Check all empty fields. These areas will be excluded from the text when you confirm.");
 

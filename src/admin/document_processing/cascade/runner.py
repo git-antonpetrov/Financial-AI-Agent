@@ -13,11 +13,15 @@ from ..contracts import Block, BoundingBox, Component, Document, Page, Result, S
 from ..correction.models import CASCADE_STAGES, DEEPSEEK, VISUAL_FORMATS, identify, verify
 from ..ocr.pipeline import LocalOCR
 from ..pipeline.formats import detect_format
+from ..pipeline.progress import mark
 from .engine import deepseek_page, qwen_page
 
 _SKIP = {"[Нераспознанная область]", "[Изображение]"}
 _KEEP_TYPES = {"image", "chart"}
 _COPY_SUFFIX = {"png": ".png", "jpeg": ".jpg", "bmp": ".bmp", "webp": ".webp"}
+_OCR_PAGE_TYPES = frozenset(
+    {"scanned", "image_only", "outlined_text", "broken_text_layer", "unreadable", "ambiguous", "mixed"}
+)
 
 
 def paddle_pages(blocks: list[Block]) -> dict[int, str]:
@@ -135,6 +139,36 @@ def _require_ocr_dir(ocr_dir: Path | None) -> Path:
     if ocr_dir is None or not Path(ocr_dir).is_dir():
         raise ValueError("Для каскада PDF и изображений нужен каталог моделей OCR")
     return Path(ocr_dir)
+
+
+def page_needs_ocr(page: Page) -> bool:
+    """Определяет, нужна ли странице зрительная обработка вместо цифрового текста."""
+    if page.content_type == "blank":
+        return False
+    if page.problem_areas:
+        return True
+    if page.content_type in _OCR_PAGE_TYPES:
+        return True
+    return page.method == "none" or page.coverage <= 0
+
+
+def needs_cascade(header: Document, result: Result) -> bool:
+    """Решает, запускать ли каскад после первого прохода без OCR.
+
+    Цифровой PDF без ``ocr_required`` и форматы без растра каскад не запускают.
+    Изображения и сканы требуют одного постраничного прохода.
+    """
+    if header.actual_format not in VISUAL_FORMATS:
+        return False
+    if header.actual_format != "pdf":
+        return any(page.content_type != "blank" for page in header.pages) or not header.pages
+    if "ocr_required" in header.warnings:
+        return True
+    if any(stage.name == "ocr" and stage.status == "pending" for stage in result.stages):
+        return True
+    if not header.pages:
+        return True
+    return any(page_needs_ocr(page) for page in header.pages)
 
 
 def _digital(header: Document, blocks: list[Block], result: Result) -> tuple[Document, list[Block], Result]:
@@ -336,21 +370,23 @@ def apply(
 ) -> tuple[Document, list[Block], Result]:
     """Заменяет текст страниц ответом Qwen и сохраняет метаданные документа.
 
-    Для PDF и изображений каждая непустая страница проходит PaddleOCR на растре.
-    Нативный текст PDF не подменяет результат PaddleOCR. Пустые страницы
-    пропускаются. TXT, CSV и Office сохраняют цифровое извлечение.
-    Стадии PaddleOCR, DeepSeek-OCR-2 и Qwen выполняются последовательно в
-    отдельных процессах: после стадии процесс завершается и выгружает модель.
+    Цифровой PDF без нужды в OCR и форматы без растра сохраняют извлечение,
+    стадии каскада получают ``skipped``. Иначе каждая страница, которой нужен
+    OCR, проходит PaddleOCR, DeepSeek-OCR-2 и Qwen по очереди: после стадии
+    процесс завершается, одновременно жива только одна модель. Пустые страницы
+    и цифровые страницы без ``ocr_required`` пропускаются. Итоговый текст
+    страницы каскада — ответ Qwen. После успешного PDF ``pdf_validation``
+    становится ``completed``, блокирующие ``problem_areas`` и ``retries`` снимаются.
     """
-    if header.actual_format not in VISUAL_FORMATS:
+    if not needs_cascade(header, result):
         return _digital(header, blocks, result)
     spec = identify(models)
     verify(models / "deepseek.gguf", DEEPSEEK.sha256)
     verify(models / "deepseek.mmproj.gguf", DEEPSEEK.mmproj_sha256)
     ocr_directory = _require_ocr_dir(ocr_dir)
-    kept = [block for block in blocks if block.block_type in _KEEP_TYPES]
     final_blocks: list[Block] = []
     ocr_models: list[dict] = []
+    cascaded: set[int] = set()
     with TemporaryDirectory(prefix="cascade-") as temporary:
         work = Path(temporary)
         images = render_pages(source, work, header.actual_format)
@@ -358,6 +394,8 @@ def apply(
         pages_job: list[dict] = []
         for number in numbers:
             page = next((item for item in header.pages if item.number == number), None)
+            if page is not None and not page_needs_ocr(page) and header.actual_format == "pdf":
+                continue
             if page is not None and page.content_type == "blank":
                 continue
             image = images.get(number)
@@ -371,31 +409,31 @@ def apply(
                 }
             )
         qwen_texts: dict[int, str] = {}
-        if pages_job:
-            extras = _job_overrides()
+        extras = _job_overrides()
+        for item in pages_job:
+            number = int(item["number"])
+            mark("paddle")
             paddle_result = _spawn_stage(
                 "paddle",
-                {"ocr_dir": str(ocr_directory), "pages": pages_job, **extras},
+                {"ocr_dir": str(ocr_directory), "pages": [item], **extras},
                 work,
             )
-            paddle_texts = _texts_by_page(paddle_result)
-            ocr_models = list(paddle_result.get("models") or [])
-            deepseek_pages = [{"number": item["number"], "image": item["image"]} for item in pages_job]
+            paddle_text = _texts_by_page(paddle_result).get(number, "")
+            if paddle_result.get("models"):
+                ocr_models = list(paddle_result.get("models") or [])
+            mark("deepseek")
             deepseek_result = _spawn_stage(
                 "deepseek",
-                {"models": str(models), "timeout": timeout, "pages": deepseek_pages, **extras},
+                {
+                    "models": str(models),
+                    "timeout": timeout,
+                    "pages": [{"number": number, "image": item["image"]}],
+                    **extras,
+                },
                 work,
             )
-            deepseek_texts = _texts_by_page(deepseek_result)
-            qwen_pages = [
-                {
-                    "number": item["number"],
-                    "image": item["image"],
-                    "paddle": paddle_texts.get(item["number"], ""),
-                    "deepseek": deepseek_texts.get(item["number"], ""),
-                }
-                for item in pages_job
-            ]
+            deepseek_text = _texts_by_page(deepseek_result).get(number, "")
+            mark("qwen")
             qwen_result = _spawn_stage(
                 "qwen",
                 {
@@ -403,44 +441,56 @@ def apply(
                     "timeout": timeout,
                     "thinking": spec.thinking,
                     "spec_title": spec.title,
-                    "pages": qwen_pages,
+                    "pages": [
+                        {
+                            "number": number,
+                            "image": item["image"],
+                            "paddle": paddle_text,
+                            "deepseek": deepseek_text,
+                        }
+                    ],
                     **extras,
                 },
                 work,
             )
-            qwen_texts = _texts_by_page(qwen_result)
+            qwen_texts[number] = _texts_by_page(qwen_result).get(number, "")
+            cascaded.add(number)
         order = 0
-        for item in pages_job:
-            number = int(item["number"])
-            text = qwen_texts[number]
-            final_blocks.append(
-                Block(
-                    block_id=f"page-{number}",
-                    reading_order=order,
-                    page_number=number,
-                    source_address=f"page:{number}",
-                    raw_text=text,
-                    corrected_text=text,
+        emitted: set[int] = set()
+        for number in numbers:
+            if number in cascaded:
+                text = qwen_texts[number]
+                final_blocks.append(
+                    Block(
+                        block_id=f"page-{number}",
+                        reading_order=order,
+                        page_number=number,
+                        source_address=f"page:{number}",
+                        raw_text=text,
+                        corrected_text=text,
+                    )
                 )
-            )
-            order += 1
-        for block in kept:
-            final_blocks.append(block.model_copy(update={"reading_order": order}))
-            order += 1
-    pages = tuple(
-        page.model_copy(
-            update={
-                "problem_areas": (),
-                "coverage": 1 if page.content_type != "blank" else page.coverage,
-                "method": (
-                    page.method
-                    if page.content_type == "blank"
-                    else ("ocr" if page.method == "none" else page.method)
-                ),
-            }
-        )
-        for page in header.pages
-    )
+                order += 1
+                for block in blocks:
+                    if block.page_number == number and block.block_type in _KEEP_TYPES:
+                        final_blocks.append(block.model_copy(update={"reading_order": order}))
+                        order += 1
+                emitted.add(number)
+                continue
+            for block in blocks:
+                if block.page_number == number:
+                    final_blocks.append(block.model_copy(update={"reading_order": order}))
+                    order += 1
+                    emitted.add(number)
+        for block in blocks:
+            if block.page_number is None or block.page_number not in emitted:
+                if block.page_number in cascaded and block.block_type not in _KEEP_TYPES:
+                    continue
+                if block.page_number in emitted:
+                    continue
+                final_blocks.append(block.model_copy(update={"reading_order": order}))
+                order += 1
+    pages = tuple(_finalize_page(page, page.number in cascaded) for page in header.pages)
     known = {item.name for item in header.models}
     ocr_used = tuple(
         Component.model_validate(item) for item in ocr_models if item.get("name") not in known
@@ -460,9 +510,35 @@ def apply(
     stages = [
         stage
         for stage in result.stages
-        if stage.name not in {*CASCADE_STAGES, "rules", "sage", "verify", "ocr"}
+        if stage.name not in {*CASCADE_STAGES, "rules", "sage", "verify", "ocr", "pdf_validation"}
     ]
+    if header.actual_format == "pdf":
+        stages.append(Stage(name="pdf_validation", status="completed"))
     if any(page.method in {"ocr", "mixed"} for page in pages) or header.actual_format != "pdf":
         stages.append(Stage(name="ocr", status="completed"))
     stages.extend(Stage(name=name, status="completed") for name in CASCADE_STAGES)
     return header, final_blocks, Result(stages=tuple(stages), warnings=())
+
+
+def _finalize_page(page: Page, cascaded: bool) -> Page:
+    """Готовит реестр страницы к публикации после каскада или цифрового пропуска."""
+    if not cascaded:
+        return page
+    content_type = page.content_type
+    if content_type in {"unreadable", "ambiguous", "image_only"}:
+        content_type = "scanned"
+    method = page.method
+    if page.content_type != "blank":
+        if method in {"none", "ocr"}:
+            method = "ocr"
+        elif method == "native":
+            method = "mixed"
+    return page.model_copy(
+        update={
+            "content_type": content_type,
+            "problem_areas": (),
+            "retries": (),
+            "coverage": 1 if page.content_type != "blank" else page.coverage,
+            "method": method if page.content_type != "blank" else page.method,
+        }
+    )

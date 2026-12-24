@@ -20,10 +20,11 @@ def run_cascade(
     Аргументы:
         source: Снимок оригинала.
         output: Новый файл итогового JSONL.
-        previous: Артефакт извлечения.
+        previous: Артефакт извлечения без OCR первого прохода.
         models: Каталог весов DeepSeek-OCR-2 и Qwen.
         timeout: Предел ожидания одной модели в секундах.
-        ocr_dir: Каталог моделей PaddleOCR для визуальных страниц.
+        ocr_dir: Каталог моделей PaddleOCR. Нужен только если каскад
+            действительно запускается.
     """
     blocks: list[Block] = []
     with previous.open("rb") as artifact, source.open("rb") as original:

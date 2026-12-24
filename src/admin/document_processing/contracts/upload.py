@@ -9,7 +9,7 @@ from pydantic import Field, field_validator, model_validator
 from .document import Result
 from .primitives import Digest, Label, Record, Source
 
-PIPELINE_VERSION = "1.2"
+PIPELINE_VERSION = "1.3"
 UPLOAD_PATH = "/api/v2/rag/uploads"
 SIGNATURE_PREFIX = f"POST {UPLOAD_PATH}\n".encode()
 CHUNK_SIZE = 2 * 1024 * 1024

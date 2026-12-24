@@ -395,7 +395,10 @@ public sealed class DocumentTests
             Assert.True(catalog.ShowingDetails);
             Assert.True(catalog.HasOriginPagination);
             Assert.True(catalog.Later);
-            Assert.Contains(catalog.Fields, field => field.Value == "sample");
+            var recognized = Assert.Single(catalog.Fields, field => field.Name == catalog.Text.Text);
+            Assert.Equal("sample", recognized.Value);
+            Assert.True(recognized.Expanded);
+            Assert.DoesNotContain(catalog.Fields, field => field.Name is "Структура" or "Качество" or "Покрытие текста по страницам");
 
             await catalog.OriginsAsync(1);
             Assert.True(catalog.Earlier);
@@ -730,6 +733,36 @@ public sealed class DocumentTests
         }
     });
 
+    /// <summary>Показывает текущую модель локальной очереди при повторе каскада и не откатывает прогресс.</summary>
+    [Fact]
+    public void UploadJobProcessingShowsRepeatedCascadeStage()
+    {
+        var jobRu = new UploadJob("job-repeat", "queued", false);
+        var jobEn = new UploadJob("job-repeat-en", "queued", true);
+        JsonElement Event(object payload) => JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Serialize(payload));
+        void ApplyBoth(object payload)
+        {
+            var ev = Event(payload);
+            jobRu.ApplyProgress(ev);
+            jobEn.ApplyProgress(ev);
+        }
+
+        ApplyBoth(new { status = "processing", message = "validation" });
+        ApplyBoth(new { status = "processing", message = "paddle" });
+        ApplyBoth(new { status = "processing", message = "deepseek" });
+        ApplyBoth(new { status = "processing", message = "qwen" });
+        Assert.Equal("Qwen", jobRu.StageLabel);
+        Assert.Equal("Qwen", jobEn.StageLabel);
+        double afterQwen = jobRu.Progress;
+        Assert.Equal(86, afterQwen);
+
+        ApplyBoth(new { status = "processing", message = "paddle" });
+        Assert.Equal("PaddleOCR", jobRu.StageLabel);
+        Assert.Equal("PaddleOCR", jobEn.StageLabel);
+        Assert.True(jobRu.Progress >= afterQwen);
+        Assert.True(jobEn.Progress >= afterQwen);
+    }
+
     /// <summary>Проверяет сегментный прогресс по этапам, отображение ошибок, отсутствие технических строк, внутреннего скролла и зелёного выделения.</summary>
     [Fact]
     public Task UploadJobProgressDeduplicatesStagesAndFormatsStructuredRows() => AvaloniaHeadlessFixture.RunAsync(async () =>
@@ -756,29 +789,37 @@ public sealed class DocumentTests
             jobEn.ApplyProgress(ev);
         }
 
-        ApplyBoth(new { status = "processing", message = "Извлечение", result = new { stage = "extraction" } });
-        Assert.Equal(25, jobRu.Progress);
+        ApplyBoth(new { status = "processing", message = "validation", result = new { stage = "validation" } });
+        Assert.Equal(12, jobRu.Progress);
         Assert.False(jobRu.Indeterminate);
-        Assert.Equal("Извлечение", jobRu.StageLabel);
-        Assert.Equal("Extraction", jobEn.StageLabel);
+        Assert.Equal("Проверка файла", jobRu.StageLabel);
+        Assert.Equal("Checking file", jobEn.StageLabel);
 
-        ApplyBoth(new { status = "processing", message = "OCR", result = new { stage = "ocr" } });
-        Assert.Equal(42, jobRu.Progress);
-        Assert.Equal("OCR", jobRu.StageLabel);
+        ApplyBoth(new { status = "processing", message = "paddle", result = new { stage = "paddle" } });
+        Assert.Equal(38, jobRu.Progress);
+        Assert.Equal("PaddleOCR", jobRu.StageLabel);
+        Assert.Equal("PaddleOCR", jobEn.StageLabel);
 
         // Более ранний этап не откатывает достигнутый прогресс назад.
         ApplyBoth(new { status = "processing", message = "Проверка файла", result = new { stage = "validation" } });
-        Assert.Equal(42, jobRu.Progress);
+        Assert.Equal(38, jobRu.Progress);
 
-        ApplyBoth(new { status = "processing", message = "Коррекция", result = new { stage = "correction" } });
-        Assert.Equal(75, jobRu.Progress);
-        Assert.Equal("Коррекция", jobRu.StageLabel);
-        Assert.Equal("Correction", jobEn.StageLabel);
+        ApplyBoth(new { status = "processing", message = "deepseek", result = new { stage = "deepseek" } });
+        Assert.Equal(62, jobRu.Progress);
+        Assert.Equal("DeepSeek-OCR-2", jobRu.StageLabel);
+        Assert.Equal("DeepSeek-OCR-2", jobEn.StageLabel);
 
-        ApplyBoth(new { status = "processing", message = "Проверка качества", result = new { stage = "quality" } });
+        ApplyBoth(new { status = "processing", message = "qwen", result = new { stage = "qwen" } });
         Assert.Equal(86, jobRu.Progress);
-        Assert.Equal("Проверка качества", jobRu.StageLabel);
-        Assert.Equal("Quality check", jobEn.StageLabel);
+        Assert.Equal("Qwen", jobRu.StageLabel);
+        Assert.Equal("Qwen", jobEn.StageLabel);
+
+        // Следующая страница снова начинается с PaddleOCR: подпись текущая, прогресс не откатывается.
+        ApplyBoth(new { status = "processing", message = "paddle", result = new { stage = "paddle" } });
+        Assert.Equal("PaddleOCR", jobRu.StageLabel);
+        Assert.Equal("PaddleOCR", jobEn.StageLabel);
+        Assert.True(jobRu.Progress >= 86);
+        Assert.True(jobEn.Progress >= 86);
 
         ApplyBoth(new
         {
@@ -803,6 +844,31 @@ public sealed class DocumentTests
         Assert.Equal("Processing on server", jobEn.StageLabel);
         Assert.Equal("База знаний: не опубликовано", jobRu.DetailNote);
         Assert.Equal("Knowledge base: not published", jobEn.DetailNote);
+
+        ApplyBoth(new
+        {
+            status = "server_processing",
+            message = "Обработка на сервере",
+            result = new { server_status = "running", stage = "paddle", publication_status = "unpublished" }
+        });
+        Assert.Equal("PaddleOCR", jobRu.StageLabel);
+        Assert.Equal("PaddleOCR", jobEn.StageLabel);
+
+        ApplyBoth(new
+        {
+            status = "server_processing",
+            message = "Обработка на сервере",
+            result = new { server_status = "running", stage = "deepseek", publication_status = "unpublished" }
+        });
+        Assert.Equal("DeepSeek-OCR-2", jobRu.StageLabel);
+
+        ApplyBoth(new
+        {
+            status = "server_processing",
+            message = "Обработка на сервере",
+            result = new { server_status = "running", stage = "qwen", publication_status = "unpublished" }
+        });
+        Assert.Equal("Qwen", jobRu.StageLabel);
 
         ApplyBoth(new
         {
@@ -1046,8 +1112,7 @@ public sealed class DocumentTests
                     truncated = true,
                     origins_total = 1,
                     origins = Array.Empty<object>(),
-                    text = string.Join("\n", Enumerable.Range(1, 80).Select(i => $"Строка текста {i} для проверки внутренней полосы.")),
-                    structure = string.Join("\n", Enumerable.Range(1, 80).Select(i => $"block {i}"))
+                    text = string.Join("\n", Enumerable.Range(1, 80).Select(i => $"Строка текста {i} для проверки внутренней полосы."))
                 });
             return """{"total":0,"items":[]}""";
         });
@@ -1130,10 +1195,11 @@ public sealed class DocumentTests
         finally { window.Close(); }
     });
 
-    /// <summary>Возвращает видимую вертикальную полосу прокрутки указанной области.</summary>
+    /// <summary>Возвращает видимую вертикальную полосу прокрутки указанной области без вложенных полей.</summary>
     private static Avalonia.Controls.Primitives.ScrollBar VisibleVerticalScrollBar(ScrollViewer scroll) =>
         scroll.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ScrollBar>()
-            .Single(bar => bar.IsEffectivelyVisible && bar.Orientation == Orientation.Vertical && bar.Bounds.Width > 0);
+            .Single(bar => bar.IsEffectivelyVisible && bar.Orientation == Orientation.Vertical && bar.Bounds.Width > 0
+                && bar.GetVisualAncestors().OfType<ScrollViewer>().FirstOrDefault() == scroll);
 
     /// <summary>Проверяет, что видимые кнопки не выходят за край и не перекрывают друг друга.</summary>
     private static void AssertNoOverlapOrClip(Control root, Control relative)
@@ -1386,14 +1452,13 @@ public sealed class DocumentTests
                 {
                     revision_id = reviewId,
                     review_result_id = reviewResultId,
-                    quality = new { warnings = confirmed ? Array.Empty<string>() : new[] { "ocr_uncertain" } },
                     filename = "review.pdf",
                     status = confirmed ? "queued" : "needs_review",
                     publication = "unpublished",
                     legal_status = "unknown",
                     origins_total = 0,
                     origins = Array.Empty<object>(),
-                    page_quality = new[] { new { page = 1, coverage = 0.9448 }, new { page = 2, coverage = 0.9836 } },
+                    text = confirmed ? "Договор на 1000,00 руб." : "Договор на 100О руб.",
                     review_items = confirmed ? Array.Empty<object>() : new object[]
                     {
                         new
@@ -1507,9 +1572,11 @@ public sealed class DocumentTests
             Assert.Null(catalog.ReviewItems[2].Preview);
             Assert.True(catalog.ReviewItems[2].IsGap);
             Assert.Equal("", catalog.ReviewItems[2].EditedText);
-            var coverage = catalog.Fields.Single(field => field.Name == ruText.Coverage).Value;
-            Assert.Contains("94,48", coverage);
-            Assert.Contains("98,36", coverage);
+            var recognized = catalog.Fields.Single(field => field.Name == ruText.Text);
+            Assert.Equal("Договор на 100О руб.", recognized.Value);
+            Assert.True(recognized.Expanded);
+            Assert.DoesNotContain(catalog.Fields, field => field.Name == "Покрытие текста по страницам");
+            Assert.DoesNotContain(catalog.Fields, field => field.Name == "Качество");
             Assert.Equal("Стр. 2", catalog.ReviewItems[0].PageLabel);
             Assert.Equal("Спорная коррекция", catalog.ReviewItems[0].ReasonLabel);
             Assert.Equal("1000 руб.", catalog.ReviewItems[0].EditedText);
@@ -1536,7 +1603,61 @@ public sealed class DocumentTests
             Assert.Equal("1000,00 руб.", sentItems[0].GetProperty("text").GetString());
             Assert.False(catalog.HasReviewItems);
             Assert.Equal(ruText.DocumentStatus("queued"), catalog.Rows[1].Status);
-            Assert.DoesNotContain("ocr_uncertain", catalog.Fields.Single(field => field.Name == ruText.Quality).Value);
+            Assert.Equal("Договор на 1000,00 руб.", catalog.Fields.Single(field => field.Name == ruText.Text).Value);
+        }
+        finally { window.Close(); }
+    });
+
+    /// <summary>Показывает итоговый текст карточки и не падает без прежних полей структуры и качества.</summary>
+    [Fact]
+    public Task RevisionCardShowsRecognizedTextWithoutLegacyFields() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        var revisionId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-000000000099");
+        using var handler = new DelegateHandler(path =>
+        {
+            if (path.Contains("/api/local/documents/registry/"))
+                return JsonSerializer.Serialize(new
+                {
+                    revision_id = revisionId,
+                    filename = "scan.pdf",
+                    publication = "published",
+                    legal_status = "applicable",
+                    origins_total = 0,
+                    origins = Array.Empty<object>(),
+                    text = "Итоговый текст после Qwen",
+                    requisites = new[] { "Договор № 12" },
+                    categories = new[] { "bank" },
+                    relations = Array.Empty<object>()
+                });
+            return """{"total":0,"items":[]}""";
+        });
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = 900, Height = 640, Content = catalogView };
+        try
+        {
+            window.Show();
+            await catalog.ShowRevisionAsync(revisionId);
+            window.UpdateLayout();
+
+            Assert.True(catalog.ShowingDetails);
+            var text = Assert.Single(catalog.Fields, field => field.Name == catalog.Text.Text);
+            Assert.Equal("Итоговый текст после Qwen", text.Value);
+            Assert.True(text.Expanded);
+            Assert.True(catalog.Fields[0].Expanded);
+            Assert.Equal(catalog.Text.Origins, catalog.Fields[0].Name);
+            Assert.Contains(catalog.Fields, field => field.Name == catalog.Text.References);
+            Assert.Contains(catalog.Fields, field => field.Name == catalog.Text.Categories);
+            Assert.Contains(catalog.Fields, field => field.Name == catalog.Text.Relations);
+            Assert.DoesNotContain(catalog.Fields, field => field.Name is "Структура" or "Качество" or "Покрытие текста по страницам");
+
+            var details = catalogView.GetVisualDescendants().OfType<RevisionDetailsView>().Single();
+            var expanders = details.GetVisualDescendants().OfType<Expander>().Where(item => item.IsEffectivelyVisible).ToArray();
+            var textExpander = Assert.Single(expanders, item => Equals(item.Header, catalog.Text.Text));
+            Assert.True(textExpander.IsExpanded);
+            Assert.Contains(details.GetVisualDescendants().OfType<TextBox>(),
+                box => box.IsEffectivelyVisible && box.Text == "Итоговый текст после Qwen");
         }
         finally { window.Close(); }
     });

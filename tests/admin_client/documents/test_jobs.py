@@ -94,7 +94,7 @@ def test_watch_failed_status_marks_error(monkeypatch: pytest.MonkeyPatch) -> Non
     job = jobs.register("job-failed")
 
     def return_failed(revision: str, generation: int) -> dict:
-        return {"status": "failed", "stage": "ocr", "publication": "blocked"}
+        return {"status": "failed", "stage": "paddle", "publication": "blocked"}
 
     monkeypatch.setattr(jobs, "_revision", return_failed)
     asyncio.run(jobs._watch(job, {"revision_id": "rev-fail"}, generation=1))
@@ -102,5 +102,5 @@ def test_watch_failed_status_marks_error(monkeypatch: pytest.MonkeyPatch) -> Non
     assert job.finished_at is not None
     assert job.events[-1]["message"] == "Ошибка обработки"
     assert job.events[-1]["result"]["server_status"] == "failed"
-    assert job.events[-1]["result"]["stage"] == "ocr"
+    assert job.events[-1]["result"]["stage"] == "paddle"
     assert job.events[-1]["result"]["publication_status"] == "blocked"

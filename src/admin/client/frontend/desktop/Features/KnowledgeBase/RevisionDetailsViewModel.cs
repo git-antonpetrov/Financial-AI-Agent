@@ -147,7 +147,7 @@ internal sealed partial class CatalogViewModel
 
     internal Task ShowRevisionAsync(Guid id, int start = 0) => RunAsync(() => LoadRevisionAsync(id, start));
 
-    /// <summary>Загружает сведения редакции, покрытие страниц и спорные фрагменты.</summary>
+    /// <summary>Загружает сведения редакции, итоговый текст и спорные фрагменты.</summary>
     private async Task LoadRevisionAsync(Guid id, int start)
     {
         var data = await Api.GetAsync($"{Route}/registry/{id:D}?origins_limit={Limit}&origins_offset={start}");
@@ -158,26 +158,22 @@ internal sealed partial class CatalogViewModel
             ? list.EnumerateArray().Select(Origin).ToArray() : [];
         int count = data.TryGetProperty("origins_total", out var total) ? total.GetInt32() : origins.Length;
         fields.Add(new(Text.Origins, origins.Length == 0 ? Text.Empty : string.Join("\n\n", origins), true));
-        if (data.TryGetProperty("page_quality", out var pages) && pages.ValueKind == JsonValueKind.Array)
+        if (data.TryGetProperty("text", out var recognized)
+            && recognized.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
         {
-            var coverage = new List<string>();
-            var culture = CultureInfo.GetCultureInfo(English ? "en-US" : "ru-RU");
-            foreach (var page in pages.EnumerateArray())
-            {
-                var number = page.GetProperty("page").GetInt32();
-                var ratio = page.GetProperty("coverage").GetDouble();
-                coverage.Add($"{Text.PageNumber(number)}   ·   {ratio.ToString("P2", culture)}");
-            }
-            if (coverage.Count > 0) fields.Add(new(Text.Coverage, string.Join("\n", coverage), true));
+            string value = recognized.ValueKind == JsonValueKind.String
+                ? recognized.GetString() ?? ""
+                : recognized.ToString();
+            fields.Add(new(Text.Text, value, true));
         }
         var labels = new Dictionary<string, string>
         {
-            ["text"] = Text.Text, ["structure"] = Text.Structure, ["categories"] = Text.Categories,
-            ["requisites"] = Text.References, ["revisions"] = Text.Versions, ["relations"] = Text.Relations,
-            ["quality"] = Text.Quality, ["issues"] = Text.Issues
+            ["categories"] = Text.Categories, ["requisites"] = Text.References,
+            ["revisions"] = Text.Versions, ["relations"] = Text.Relations, ["issues"] = Text.Issues
         };
         foreach (var (key, label) in labels)
-            if (data.TryGetProperty(key, out var value))
+            if (data.TryGetProperty(key, out var value)
+                && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
                 fields.Add(new(label, value.ValueKind is JsonValueKind.Object or JsonValueKind.Array
                     ? JsonSerializer.Serialize(value, new JsonSerializerOptions { WriteIndented = true,
                         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) : value.ToString()));

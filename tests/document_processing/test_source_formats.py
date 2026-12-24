@@ -15,7 +15,7 @@ def test_progress_reports_only_actual_steps(tmp_path: Path) -> None:
     path.write_text("service,price\nA,10\nB,20", encoding="utf8")
     stages = []
     extract_file(path, BytesIO(), progress=stages.append)
-    assert stages == ["extraction", "structure", "tables", "quality"]
+    assert stages == ["validation"]
 
 
 def _read(path: Path, data: bytes) -> list[Block]:

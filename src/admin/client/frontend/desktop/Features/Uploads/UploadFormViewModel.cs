@@ -51,6 +51,7 @@ internal sealed class UploadJob(string id, string status, bool english) : INotif
     private string T(string ru, string en) => english ? en : ru;
     private readonly List<string> stages = [];
     private string Message = "";
+    private string currentStage = "";
     private string serverStatusCode = "";
     private string publicationStatusCode = "";
     private double maxProgress;
@@ -71,16 +72,17 @@ internal sealed class UploadJob(string id, string status, bool english) : INotif
         _ => T("В ожидании", "Pending")
     };
 
+    /// <summary>Проверяет пользовательский этап очереди: проверка файла и каскад распознавания.</summary>
+    private static bool IsQueueStage(string stage) =>
+        stage is "checking" or "validation" or "paddle" or "deepseek" or "qwen";
+
     /// <summary>Возвращает долю прогресса для известного кода этапа локальной обработки.</summary>
     private static double? StageProgress(string stage) => stage switch
     {
         "checking" or "validation" => 12,
-        "extraction" => 25,
-        "ocr" => 42,
-        "structure" => 56,
-        "tables" => 64,
-        "correction" => 75,
-        "quality" or "pdf_validation" => 86,
+        "paddle" => 38,
+        "deepseek" => 62,
+        "qwen" => 86,
         "transferring" or "receipt" => 92,
         _ => null
     };
@@ -130,15 +132,32 @@ internal sealed class UploadJob(string id, string status, bool english) : INotif
         {
             string Field(string name) => result.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
             string stage = Field("stage");
-            if (stage.Length > 0) AddStage(stage);
-            else if (Status == "processing" && Message.Length > 0) AddStage(Message);
+            if (stage.Length > 0)
+            {
+                currentStage = stage;
+                AddStage(stage);
+            }
+            else if (Status == "processing" && Message.Length > 0)
+            {
+                currentStage = Message;
+                AddStage(Message);
+            }
+            else if (Status != "processing")
+            {
+                currentStage = "";
+            }
             serverStatusCode = Field("server_status");
             publicationStatusCode = Field("publication_status");
             if (Guid.TryParse(Field("revision_id"), out var revision)) Revision = revision;
         }
         else if (Status == "processing" && Message.Length > 0)
         {
+            currentStage = Message;
             AddStage(Message);
+        }
+        else if (Status != "processing")
+        {
+            currentStage = "";
         }
         AdvanceProgress();
         PropertyChanged?.Invoke(this, new(null));
@@ -184,7 +203,9 @@ internal sealed class UploadJob(string id, string status, bool english) : INotif
         "server_processing" => serverStatusCode switch
         {
             "queued" or "pending" => T("В очереди на сервере", "Queued on server"),
-            "running" or "processing" => T("Обрабатывается на сервере", "Processing on server"),
+            "running" or "processing" => IsQueueStage(currentStage)
+                ? Text.TranslateProgress(currentStage)
+                : T("Обрабатывается на сервере", "Processing on server"),
             "completed" or "done" => publicationStatusCode == "published"
                 ? T("Опубликовано в базе знаний", "Published to knowledge base")
                 : T("Обработка завершена", "Processing completed"),
@@ -199,8 +220,8 @@ internal sealed class UploadJob(string id, string status, bool english) : INotif
         "error" => T("Ошибка обработки", "Processing failed"),
         "cancelled" => T("Отменено", "Cancelled"),
         "unknown" => T("Проверь статус в разделе «История»", "Check the status under History"),
-        "processing" => stages.Count > 0
-            ? Text.TranslateProgress(stages[^1])
+        "processing" => currentStage.Length > 0
+            ? Text.TranslateProgress(currentStage)
             : Message.Length > 0
                 ? Text.TranslateProgress(Message)
                 : T("Обработка документа", "Processing document"),

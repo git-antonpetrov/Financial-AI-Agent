@@ -138,6 +138,31 @@ def test_png_skipped_cascade_is_incomplete():
     assert not processor._complete(_report(), "pdf")
 
 
+def test_digital_pdf_skipped_cascade_is_complete():
+    """Цифровой PDF без OCR принимает skipped у стадий каскада."""
+    digital = Result(
+        stages=(
+            Stage(name="extraction", status="completed"),
+            Stage(name="pdf_validation", status="completed"),
+            Stage(name="paddle", status="skipped"),
+            Stage(name="deepseek", status="skipped"),
+            Stage(name="qwen", status="skipped"),
+        )
+    )
+    scanned = Result(
+        stages=(
+            Stage(name="extraction", status="completed"),
+            Stage(name="ocr", status="completed"),
+            Stage(name="pdf_validation", status="completed"),
+            Stage(name="paddle", status="skipped"),
+            Stage(name="deepseek", status="skipped"),
+            Stage(name="qwen", status="skipped"),
+        )
+    )
+    assert processor._complete(digital, "pdf")
+    assert not processor._complete(scanned, "pdf")
+
+
 def test_txt_skipped_processed_is_reused(store, tmp_path):
     """Сервер принимает готовый TXT с skipped каскадом без повторного извлечения."""
     store.read.return_value = _skipped_cascade()

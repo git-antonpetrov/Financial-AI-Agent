@@ -3,9 +3,10 @@
 from pathlib import Path
 from typing import Literal
 
-
 _path: Path | None = None
 _seen: set[str] = set()
+_REPEATABLE = frozenset({"paddle", "deepseek", "qwen"})
+ProgressStage = Literal["validation", "paddle", "deepseek", "qwen", "ocr", "structure", "tables"]
 
 
 def start(path: Path) -> None:
@@ -15,9 +16,17 @@ def start(path: Path) -> None:
     _seen.clear()
 
 
-def mark(stage: Literal["ocr", "structure", "tables"]) -> None:
-    """Сообщает о первом фактическом выполнении этапа для документа."""
-    if _path is not None and stage not in _seen:
-        with _path.open("ab") as stream:
-            stream.write(stage.encode("ascii") + b"\n")
+def mark(stage: ProgressStage) -> None:
+    """Сообщает о фактическом старте этапа.
+
+    Стадии каскада можно отмечать повторно на каждой странице. Остальные коды
+    пишутся один раз за процесс.
+    """
+    if _path is None:
+        return
+    if stage not in _REPEATABLE and stage in _seen:
+        return
+    with _path.open("ab") as stream:
+        stream.write(stage.encode("ascii") + b"\n")
+    if stage not in _REPEATABLE:
         _seen.add(stage)

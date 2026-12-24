@@ -19,8 +19,19 @@ _IDENTITY = re.compile(r"^(продолжение\s+)?таблиц[аы]\s*№?\
 
 
 def value(block: Block) -> str:
-    """Выбирает проверенную версию текста без изменения оригинала."""
-    return next(v.strip() for v in (block.corrected_text, block.normalized_text, block.raw_text) if v is not None)
+    """Выбирает проверенную версию текста без изменения оригинала.
+
+    Пустые и пробельные варианты пропускаются, чтобы пустой ``corrected_text``
+    не скрывал исходный текст. Если содержательного текста нет, возвращает
+    пустую строку и не обрывает вызывающий код через StopIteration.
+    """
+    for item in (block.corrected_text, block.normalized_text, block.raw_text):
+        if item is None:
+            continue
+        text = item.strip()
+        if text:
+            return text
+    return ""
 
 
 @dataclass(frozen=True)

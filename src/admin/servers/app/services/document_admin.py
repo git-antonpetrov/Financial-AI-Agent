@@ -503,20 +503,20 @@ def details(
     origins_limit: int = 20,
     origins_offset: int = 0,
 ) -> dict:
-    """Ограничивает предпросмотр, сохраняя возможность скачать весь оригинал."""
+    """Собирает карточку редакции: итоговый текст, основания и юридические поля.
+
+    При статусе needs_review дополнительно возвращает спорные фрагменты и
+    идентификатор проверяемого результата для confirm-review.
+    """
     item.update(
         text="",
-        structure=[],
         categories=[],
         requisites={},
         revisions=[],
         relations=[],
-        quality={},
         issues=[],
         origins=[],
         origins_total=0,
-        review_items=[],
-        page_quality=[],
     )
     db = store.registry.db
     published = item.pop("_generation")
@@ -606,39 +606,42 @@ def details(
 
         if is_review:
             item["review_result_id"] = str(result["result_id"])
+            item["review_items"] = []
 
-        regions = {}
+        regions: dict[str, tuple[int, float, float, float, float]] = {}
         pdf = False
 
-        def remember_pages(header: Document) -> None:
-            """Передаёт исходное покрытие страниц независимо от подтверждения."""
+        def remember_format(header: Document) -> None:
+            """Запоминает, что оригинал PDF, чтобы собрать превью спорных областей."""
             nonlocal pdf
             pdf = header.actual_format == "pdf"
-            item["page_quality"] = [{"page": page.number, "coverage": page.coverage} for page in header.pages]
 
         def consume(block: Block) -> None:
-            """Собирает текст и координаты спорных блоков по мере чтения."""
-            if len(item["structure"]) < 300:
-                item["structure"].append(block.model_dump(include={
-                    "block_type", "block_id", "parent_id", "page_number", "source_address", "quality_flags",
-                }))
-            else:
+            """Собирает итоговый текст и, при проверке, спорные фрагменты блока."""
+            if len(item["text"]) >= 100000:
                 item["truncated"] = True
-            if len(item["text"]) < 100000:
-                part = item["text"] + index_text(block) + "\n"
-                item["text"] = part[:100000]
-                if len(part) > 100000:
-                    item["truncated"] = True
-            if is_review:
-                fragments = _extract_review_items(block)
-                box = block.bounding_box
-                if pdf and fragments and box and len(regions) < 256:
-                    key = str(len(item["review_items"]))
-                    regions[key] = (block.page_number, box.left, box.top, box.right, box.bottom)
-                item["review_items"].extend(fragments)
+            else:
+                piece = index_text(block)
+                if piece:
+                    part = item["text"] + piece + "\n"
+                    item["text"] = part[:100000]
+                    if len(part) > 100000:
+                        item["truncated"] = True
+            if not is_review:
+                return
+            fragments = _extract_review_items(block)
+            box = block.bounding_box
+            if pdf and fragments and box and len(regions) < 256:
+                key = str(len(item["review_items"]))
+                regions[key] = (block.page_number, box.left, box.top, box.right, box.bottom)
+            item["review_items"].extend(fragments)
 
-        report = store.read(
-            revision, str(result["result_id"]), consume, allow_review=allow_review, on_header=remember_pages
+        store.read(
+            revision,
+            str(result["result_id"]),
+            consume,
+            allow_review=allow_review,
+            on_header=remember_format if is_review else None,
         )
         if regions:
             with store.original(revision) as original:
@@ -650,8 +653,6 @@ def details(
                 if image and len(image) <= budget:
                     budget -= len(image)
                     fragment["preview_png"] = image
-        item["quality"] = report.model_dump(mode="json")
-        item["issues"].extend(report.warnings)
     return item
 
 

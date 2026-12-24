@@ -437,7 +437,8 @@ def test_registry_dashboard(legal_api, registry_sessions, queue, monkeypatch):  
     path = url + "/" + row["revision_id"]
     assert client.get(path + "/status").json() == row
     card = client.get(path).json()
-    assert lines[1] in card["text"] and card["structure"] and card["requisites"]
+    assert lines[1] in card["text"] and card["requisites"]
+    assert "structure" not in card and "quality" not in card
     assert client.get(path + "/original").content == "\n".join(lines).encode()
     assert client.post(path + "/reprocess").status_code == 403
     app.dependency_overrides[security.get_current_user] = lambda: security.CurrentUser("test", "operator")
@@ -478,5 +479,5 @@ def test_registry_dashboard(legal_api, registry_sessions, queue, monkeypatch):  
     vector.finish_index(generation, False)
     retry = client.get(path).json()
     assert retry["stage"] == "ocr" and retry["publication"] == "published"
-    for field in ("requisites", "text", "structure", "quality", "revisions", "categories", "relations", "issues"):
+    for field in ("requisites", "text", "revisions", "categories", "relations", "issues"):
         assert retry[field] == card[field]

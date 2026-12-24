@@ -1,6 +1,6 @@
 # Каталог src
 
-Серверная обработка документов начинается в [worker.py](../../src/admin/servers/rag/workers/documents/worker.py). Модули в `src/admin/servers/shared` и `src/admin/servers/rag/workers/shared` координируют [очередь и допуск](../rag/document-processing.md#серверная-очередь). `src/admin/document_processing` выполняет извлечение и постраничный каскад, `src/admin/servers/rag/workers/vectors` публикует готовые поколения индекса.
+Серверная обработка документов начинается в [worker.py](../../src/admin/servers/rag/workers/documents/worker.py). Модули в `src/admin/servers/shared` и `src/admin/servers/rag/workers/shared` координируют [очередь и допуск](../rag/document-processing.md#серверная-очередь). `src/admin/document_processing` проверяет файл, читает цифровой текст и при необходимости выполняет постраничный каскад, `src/admin/servers/rag/workers/vectors` публикует готовые поколения индекса.
 
 | Каталог | Ответственность |
 | --- | --- |

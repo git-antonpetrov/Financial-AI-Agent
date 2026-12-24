@@ -13,6 +13,7 @@ from ..workstation import concurrency, processor, resources
 FallbackReason = Literal["resources", "timeout", "mismatch", "incomplete"]
 Progress = Callable[[str, str, str], None]
 _CRITICAL_WARNINGS = frozenset({"ocr_required", "ocr_failed"})
+_QUEUE_STAGES = frozenset({"validation", "paddle", "deepseek", "qwen"})
 
 
 def _is_incomplete(document: object, report: object) -> bool:
@@ -43,33 +44,41 @@ def process(
             return "resources"
         with PackageManager(root / "packages").lease(settings["model"]) as directory:
             stop = Event()
-            reported = set()
+            delivered = 0
+            shown: set[str] = set()
 
-            def notify(stage: str) -> None:
-                """Передаёт известный этап только при первом появлении."""
-                if stage not in reported and stage in {
-                    "extraction",
-                    "structure",
-                    "ocr",
-                    "tables",
-                    "correction",
-                    "quality",
-                    "pdf_validation",
-                }:
-                    progress(source.name, "processing", stage)
-                    reported.add(stage)
+            def notify(stage: str, *, repeat: bool = True) -> None:
+                """Передаёт validation один раз и код каскада с каждой новой строки progress-файла."""
+                if stage not in _QUEUE_STAGES:
+                    return
+                if (stage == "validation" or not repeat) and stage in shown:
+                    return
+                progress(source.name, "processing", stage)
+                shown.add(stage)
 
             def monitor() -> None:
-                """Читает сообщения до завершения дочернего процесса."""
+                """Читает только новые строки progress-файла до завершения дочернего процесса.
+
+                На Windows готовые строки приходят с CRLF. После выхода обработчика
+                учитывается и последняя строка без завершающего LF.
+                """
+                nonlocal delivered
                 log = output.with_suffix(".jsonl.progress")
                 while True:
                     finished = stop.wait(0.3)
                     try:
-                        with log.open("rb") as stream:
-                            for line in stream.read(4096).splitlines():
-                                notify(line.decode("ascii", errors="replace"))
+                        parts = log.read_bytes().split(b"\n")
                     except OSError:
-                        pass
+                        parts = [b""]
+                    else:
+                        # Хвост без LF ещё дописывается, его нельзя считать готовым этапом.
+                        # На Windows print() пишет CRLF, поэтому у готовой строки снимается CR.
+                        lines = [line.rstrip(b"\r") for line in parts[:-1]]
+                        if finished and parts[-1]:
+                            lines.append(parts[-1].rstrip(b"\r"))
+                        for line in lines[delivered:]:
+                            notify(line.decode("ascii", errors="replace"))
+                        delivered = len(lines)
                     if finished:
                         return
 
@@ -88,8 +97,9 @@ def process(
         if document.filename != source.name or document.actual_format != actual_format:
             return "mismatch"
         for stage in report.stages:
-            if stage.status == "completed":
-                notify(stage.name)
+            # Завершённые стадии артефакта не подменяют текущий этап, если каскад уже показан.
+            if stage.status == "completed" and stage.name not in shown:
+                notify(stage.name, repeat=False)
         if _is_incomplete(document, report):
             return "incomplete"
         return None

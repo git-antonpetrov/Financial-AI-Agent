@@ -14,6 +14,7 @@ from minio.sse import SseCustomerKey, SseS3
 
 from src.admin.document_processing import Block, Document, Result, read_artifact, source_sha256
 from src.admin.document_processing.artifacts.presentation import present
+from src.admin.document_processing.cascade.runner import needs_cascade
 from src.admin.document_processing.correction.models import VISUAL_FORMATS
 
 from src.admin.servers.rag.workers.shared.pdf_publication import verify_pdf
@@ -48,10 +49,9 @@ def _verify_report(
 ) -> bool:
     """Отклоняет жёсткие ошибки отчёта и незавершённые стадии каскада.
 
-    Если отчёт содержит стадии paddle, deepseek или qwen, для PDF и изображений
-    каждая из них должна быть completed. Для TXT, Office и прочих форматов без
-    растра skipped остаётся допустимым. Артефакты без стадий каскада сохраняют
-    прежнюю совместимость.
+    Для скана и изображения стадии paddle, deepseek и qwen должны быть
+    completed. Для цифрового PDF без OCR и для форматов без растра допустим
+    skipped. Артефакты без стадий каскада сохраняют прежнюю совместимость.
     """
     statuses = {stage.name: stage.status for stage in result.stages}
     if any(status in {"failed", "running"} for status in statuses.values()):
@@ -69,7 +69,15 @@ def _verify_report(
     ):
         raise ValueError("Не подтверждена полнота OCR.")
     if _CORRECTION_STAGES.intersection(statuses):
-        allowed = {"completed"} if document.actual_format in VISUAL_FORMATS else {"completed", "skipped"}
+        cascade_required = needs_cascade(document, result) or (
+            document.actual_format in VISUAL_FORMATS
+            and document.actual_format != "pdf"
+        )
+        if document.actual_format == "pdf" and any(
+            page.method in {"ocr", "mixed"} for page in document.pages
+        ):
+            cascade_required = True
+        allowed = {"completed"} if cascade_required else {"completed", "skipped"}
         if any(statuses.get(name) not in allowed for name in _CORRECTION_STAGES):
             raise ValueError("Не завершена коррекция текста.")
     if statuses.get("ocr") not in {None, "completed", "skipped"}:
