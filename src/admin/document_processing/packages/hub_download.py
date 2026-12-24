@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from ..correction.models import QWEN_MODELS, SAGE, SAGE_FILES
+from ..correction.models import DEEPSEEK, model_spec
 from ..ocr.models import MODELS
 
 _HUB = "https://huggingface.co/"
@@ -22,15 +22,25 @@ _Progress = Callable[[int, int], None]
 
 def files(model: str) -> dict[str, tuple[str, str]]:
     """Сопоставляет пути обработчика с адресами и локально закреплёнными SHA-256."""
-    _, _, digest, source = QWEN_MODELS[model]
-    entries = {"correction/qwen.gguf": (_HUB + source, digest)}
-    for name, checksum in SAGE_FILES.items():
-        entries[f"correction/sage/{name}"] = (f"{_HUB}{SAGE}/{name}", checksum)
+    spec = model_spec(model)
+    entries = {
+        "correction/qwen.gguf": (spec.url, spec.sha256),
+        "correction/deepseek.gguf": (DEEPSEEK.url, DEEPSEEK.sha256),
+        "correction/deepseek.mmproj.gguf": (DEEPSEEK.mmproj_url, DEEPSEEK.mmproj_sha256),
+    }
+    if spec.vision:
+        entries["correction/qwen.mmproj.gguf"] = (spec.mmproj_url, spec.mmproj_sha256)
     for folder, (revision, items) in MODELS.items():
-        for name, checksum in items.items():
+        for name, (checksum, _) in items.items():
             url = f"{_HUB}PaddlePaddle/{folder}/resolve/{revision}/{name}"
             entries[f"ocr/{folder}/{name}"] = (url, checksum)
     return entries
+
+
+def identity_bytes(model: str) -> bytes:
+    """Возвращает содержимое маркера выбранной модели."""
+    model_spec(model)
+    return (model + "\n").encode("ascii")
 
 
 class _HubRedirect(HTTPRedirectHandler):

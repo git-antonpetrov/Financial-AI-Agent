@@ -11,7 +11,7 @@ from ..workstation import models
 from ..workstation.settings import root_path
 
 router = APIRouter()
-ModelId = Literal["qwen3-1.7b", "qwen3-4b", "qwen2.5-7b", "qwen3-8b"]
+ModelId = Literal["qwen3-vl-2b", "qwen3-vl-4b", "qwen3-vl-8b-instruct", "qwen3-vl-8b-thinking"]
 
 
 class Operation(BaseModel):
@@ -20,7 +20,7 @@ class Operation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["diagnose", "save", "install", "repair", "verify", "benchmark", "rollback", "remove", "cancel"]
     location: Literal["local", "server"] = "server"
-    model: ModelId = "qwen3-1.7b"
+    model: ModelId = "qwen3-vl-2b"
     transfer_limit: int | None = Field(default=None, ge=1, le=32)
     limit: int = Field(default=1, ge=1, le=32)
 

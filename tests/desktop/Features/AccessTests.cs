@@ -500,7 +500,7 @@ public sealed class AccessTests
             var progress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             station.PropertyChanged += (_, _) =>
             {
-                if (station.Message == $"qwen2.5-7b · qwen.gguf · {1d:N1} / {2d:N1} МиБ") progress.TrySetResult();
+                if (station.Message == $"qwen3-vl-8b-instruct · qwen.gguf · {1d:N1} / {2d:N1} МиБ") progress.TrySetResult();
             };
             Task install = station.SubmitAsync("install");
             try { await progress.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
@@ -557,7 +557,7 @@ public sealed class AccessTests
             if (request.Method == HttpMethod.Post)
             {
                 var data = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
-                Assert.Equal("qwen2.5-7b", data.GetProperty("model").GetString());
+                Assert.Equal("qwen3-vl-8b-instruct", data.GetProperty("model").GetString());
                 string action = data.GetProperty("action").GetString()!;
                 Actions.Add(action);
                 if (action == "install") await Finish.Task.WaitAsync(token);
@@ -568,14 +568,14 @@ public sealed class AccessTests
             {
                 configured = saved.HasValue,
                 effective_location = saved?.GetProperty("location").GetString() ?? "server",
-                effective_model = saved?.GetProperty("model").GetString() ?? "qwen3-1.7b",
+                effective_model = saved?.GetProperty("model").GetString() ?? "qwen3-vl-2b",
                 recommended_location = "server", summary = "", benchmark = "", message = "",
                 limits = new
                 {
                     local = Count(saved?.GetProperty("limit").GetInt32() ?? 1),
                     transfer = Count(saved?.GetProperty("transfer_limit").GetInt32() ?? 1)
                 },
-                models = new[] { "qwen3-1.7b", "qwen2.5-7b" }.Select(id => new
+                models = new[] { "qwen3-vl-2b", "qwen3-vl-8b-instruct" }.Select(id => new
                 {
                     id, name = id, compatible = true, installed, provider = "huggingface", size_bytes = 2097152,
                     actions_local = new[] { installed ? "verify" : "install" }, actions_server = Array.Empty<string>(),
@@ -854,12 +854,12 @@ public sealed class AccessTests
                     document_name_ru = "Тест",
                     document_name_en = "Test"
                 }),
-                "/api/local/workstation/cancel" => new { cancelled = true, model = "qwen2.5-7b" },
+                "/api/local/workstation/cancel" => new { cancelled = true, model = "qwen3-vl-8b-instruct" },
                 "/api/local/workstation" => new
                 {
                     configured = Configured,
                     effective_location = "local",
-                    effective_model = "qwen2.5-7b",
+                    effective_model = "qwen3-vl-8b-instruct",
                     recommended_location = "server",
                     summary = "",
                     benchmark = "",
@@ -869,7 +869,7 @@ public sealed class AccessTests
                         local = new { unit = "files", min = 1, max = 32, value = 1 },
                         transfer = new { unit = "files", min = 1, max = 32, value = 1 }
                     },
-                    models = new[] { new { id = "qwen2.5-7b", name = "Qwen", installed = true, actions_local = new[] { "install" }, cancellable = false } }
+                    models = new[] { new { id = "qwen3-vl-8b-instruct", name = "Qwen", installed = true, actions_local = new[] { "install" }, cancellable = false } }
                 },
                 "/api/local/auth/2fa/pair" => new
                 {
@@ -1321,7 +1321,7 @@ public sealed class AccessTests
         using var api = new LocalApi(12456, "test-secret", () => true, handler);
         bool exited = false;
         using var model = new ModelInstallViewModel(false, api,
-            new ModelInstallRequest("qwen3-4b", "Qwen 3 4B", 2, 2),
+            new ModelInstallRequest("qwen3-vl-4b", "Qwen 3 VL 4B", 2, 2),
             () => { },
             () => exited = true);
         var view = new ModelInstallView { DataContext = model };
@@ -1444,15 +1444,15 @@ public sealed class AccessTests
     /// <summary>Проверяет fail-closed проверку IsModelInstalled при ответе без массива models или без installed: true.</summary>
     [Theory]
     [InlineData("""{"configured":true}""")]
-    [InlineData("""{"models":[{"id":"qwen3-4b"}]}""")]
-    [InlineData("""{"models":[{"id":"qwen3-4b","installed":false}]}""")]
+    [InlineData("""{"models":[{"id":"qwen3-vl-4b"}]}""")]
+    [InlineData("""{"models":[{"id":"qwen3-vl-4b","installed":false}]}""")]
     public async Task ModelInstallIsFailClosedWhenResponseOmitsInstalledFlag(string responseJson)
     {
         using var handler = new StaticJsonHandler(responseJson);
         using var api = new LocalApi(12456, "test-secret", () => true, handler);
         bool completed = false;
         using var model = new ModelInstallViewModel(false, api,
-            new ModelInstallRequest("qwen3-4b", "Qwen 3 4B", 2, 2),
+            new ModelInstallRequest("qwen3-vl-4b", "Qwen 3 VL 4B", 2, 2),
             () => completed = true,
             () => { });
 
@@ -1821,7 +1821,7 @@ public sealed class AccessTests
         using var handler = new ModelInstallFlowHandler { Authenticated = false, Configured = true, Installed = false, HoldInstall = true };
         using var api = new LocalApi(12456, "test-secret", () => true, handler);
         using var model = new ModelInstallViewModel(false, api,
-            new ModelInstallRequest("qwen3-4b", "Qwen 3 4B", 2, 2), () => { }, () => { })
+            new ModelInstallRequest("qwen3-vl-4b", "Qwen 3 VL 4B", 2, 2), () => { }, () => { })
         {
             PollIntervalMs = 50
         };
@@ -1968,7 +1968,7 @@ public sealed class AccessTests
         private TaskCompletionSource? saveGate;
         private TaskCompletionSource<bool>? cancelGate;
         internal string Location { get; set; } = "local";
-        private string model = "qwen3-4b";
+        private string model = "qwen3-vl-4b";
 
         internal void ReleaseInstall() => installGate?.TrySetResult(false);
         internal void ReleaseSave() => saveGate?.TrySetResult();
@@ -2080,7 +2080,7 @@ public sealed class AccessTests
                 disk_free = 50L << 30,
                 disk_total = 100L << 30,
                 limits = new { local = count, transfer = count },
-                models = new[] { "qwen3-1.7b", "qwen3-4b", "qwen3-8b" }.Select(id => new
+                models = new[] { "qwen3-vl-2b", "qwen3-vl-4b", "qwen3-vl-8b-thinking" }.Select(id => new
                 {
                     id,
                     name = id,

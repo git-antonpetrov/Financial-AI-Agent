@@ -1,13 +1,12 @@
-"""Проверяет единый механизм needs_review, confirm-review и отмену редакции cancel."""
+"""Проверяет автоматическую публикацию каскада, исторический confirm-review и отмену редакции cancel."""
 
-from base64 import b64decode
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -19,14 +18,12 @@ import pytest
 
 from src.admin.document_processing import Block, Document, Page, Result, Stage, write_artifact
 from src.admin.document_processing.contracts import BoundingBox, Correction, Preparation, Reading
-from src.admin.document_processing.contracts.stages import GAP_MARKER
 from src.admin.document_processing.contracts.upload import PIPELINE_VERSION, Manifest
 from src.admin.servers.app.routers import document_registry as registry_router_module
 from src.admin.servers.app.security import CurrentUser, Permission
 from src.admin.servers.app.security.rbac import Role
 from src.admin.servers.app.services import document_admin
-from src.admin.servers.rag.workers.documents import processor, worker
-from src.admin.servers.rag.workers.shared.document_slots import Job
+from src.admin.servers.rag.workers.documents import processor
 from src.admin.servers.rag.workers.shared.pdf_publication import review_previews
 from src.admin.servers.shared.documents.registry import Artifact, Revision, _queue_review
 from src.admin.servers.shared.documents.store import DocumentStore, ReviewRequiredError
@@ -43,10 +40,9 @@ def _full_report(
     return Result(
         stages=(
             Stage(name="extraction", status="completed"),
-            Stage(name="rules", status="completed"),
-            Stage(name="sage", status="completed"),
-            Stage(name="qwen", status="completed"),
-            Stage(name="verify", status=verify_status, warnings=verify_warnings),
+            Stage(name="paddle", status="completed"),
+            Stage(name="deepseek", status="completed"),
+            Stage(name="qwen", status=verify_status, warnings=verify_warnings),
         ),
         warnings=warnings,
     )
@@ -168,7 +164,7 @@ def _make_memory_store(original_bytes: bytes, *, db=None, cipher=None) -> tuple[
 
 
 def test_store_separates_hard_errors_from_review_and_saves_unsuccessful() -> None:
-    """Разделяет жёсткие ошибки и спорный текст, сохраняя needs_review с successful=False."""
+    """Публикует итоговый текст автоматически и отклоняет только жёсткие ошибки."""
     original_bytes = "Пример текста для проверки.".encode("utf-8")
     store, registry, revision = _make_memory_store(original_bytes)
     uncertain_block = Block(
@@ -182,28 +178,14 @@ def test_store_separates_hard_errors_from_review_and_saves_unsuccessful() -> Non
     report = _full_report(verify_warnings=("correction_uncertain",))
     doc, stream = _build_artifact(original_bytes, revision.document_id, [uncertain_block], report)
 
-    with pytest.raises(ReviewRequiredError):
-        DocumentStore.validate(doc, BytesIO(original_bytes), stream, report, allow_review=False)
-
+    DocumentStore.validate(doc, BytesIO(original_bytes), stream, report)
     stream.seek(0)
-    DocumentStore.validate(doc, BytesIO(original_bytes), stream, report, allow_review=True)
-
-    stream.seek(0)
-    with pytest.raises(ReviewRequiredError):
-        store.save(revision.revision_id, stream, allow_review=False)
-    assert not registry.saved_results
-
-    stream.seek(0)
-    rid = store.save(revision.revision_id, stream, allow_review=True)
+    rid = store.save(revision.revision_id, stream)
     assert rid in registry.saved_results
-    assert len(registry.saved_results[rid]["artifacts"]) == 6
-    assert registry.saved_results[rid]["successful"] is False
-
-    with pytest.raises(ReviewRequiredError):
-        store.read(revision.revision_id, rid, lambda _: None, allow_review=False)
+    assert registry.saved_results[rid]["successful"] is not False
 
     seen: list[Block] = []
-    loaded_report = store.read(revision.revision_id, rid, seen.append, allow_review=True)
+    loaded_report = store.read(revision.revision_id, rid, seen.append)
     assert len(seen) == 1
     assert loaded_report == report
 
@@ -237,55 +219,46 @@ def test_pdf_review_preview_ignores_opaque_annotation() -> None:
     assert review_previews(BytesIO(annotated), regions) == expected
 
 
-@pytest.mark.parametrize("replacement", ["", "42"])
-def test_pdf_gap_requires_review_before_reuse(replacement: str, tmp_path: Path) -> None:
-    """Проверяет обрезку оригинала, сохранение покрытия и индексацию без повторного распознавания."""
+def test_pdf_gap_does_not_block_cascade_publication() -> None:
+    """Публикует итоговый текст каскада даже при оставшемся флаге пропуска OCR."""
     with pymupdf.open() as pdf:
         pdf.new_page(width=200, height=200).insert_text((20, 25), "Test 42")
         original = pdf.tobytes()
-    db = MagicMock()
-    store, registry, revision = _make_memory_store(original, db=db)
+    store, registry, revision = _make_memory_store(original)
     revision = registry._revision = replace(revision, filename="act.pdf", actual_format="pdf")
-    page = Page(number=1, width=200, height=200, content_type="scanned", method="ocr", coverage=0.8)
-    box = BoundingBox(left=15, top=10, right=50, bottom=30)
-    reading = Reading(text="Test", bounding_box=box, preparation=Preparation(dpi=300), confidence=0.55)
+    page = Page(number=1, width=200, height=200, content_type="scanned", method="ocr", coverage=1)
     text = Block(
-        block_id="text", reading_order=0, page_number=1, bounding_box=box, raw_text="Test",
-        corrected_text="Test", readings=(reading,),
+        block_id="page-1",
+        reading_order=0,
+        page_number=1,
+        source_address="page:1",
+        raw_text="Test 42",
+        corrected_text="Test 42",
+        quality_flags=("ocr_gap",),
     )
-    gap = Block(
-        block_id="gap", reading_order=1, page_number=1,
-        bounding_box=BoundingBox(left=50, top=10, right=80, bottom=30),
-        raw_text=GAP_MARKER, corrected_text=GAP_MARKER, quality_flags=("ocr_uncertain", "ocr_gap"),
+    report = Result(
+        stages=(
+            Stage(name="extraction", status="completed"),
+            Stage(name="ocr", status="completed"),
+            Stage(name="pdf_validation", status="completed"),
+            Stage(name="paddle", status="completed"),
+            Stage(name="deepseek", status="completed"),
+            Stage(name="qwen", status="completed"),
+        )
     )
-    report = Result(stages=(
-        *_full_report().stages, Stage(name="ocr", status="pending"), Stage(name="pdf_validation", status="completed"),
-    ))
     doc = Document(
-        document_id=revision.document_id, filename=revision.filename, actual_format="pdf",
-        original_sha256=revision.sha256, pages=(page,),
+        document_id=revision.document_id,
+        filename=revision.filename,
+        actual_format="pdf",
+        original_sha256=revision.sha256,
+        pages=(page,),
     )
     stream = BytesIO()
-    write_artifact(stream, BytesIO(original), doc, [text, gap], report)
-    with pytest.raises(ReviewRequiredError):
-        store.save(revision.revision_id, BytesIO(stream.getvalue()))
-    rid = store.save(revision.revision_id, BytesIO(stream.getvalue()), allow_review=True)
-    assert registry.saved_results[rid]["successful"] is False
-    cur = db.cursor.return_value.__enter__.return_value
-    cur.fetchone.side_effect = [{"result_id": rid, "successful": False}, None, {"revision_id": revision.revision_id}]
-    cur.fetchall.return_value = [{"upload_id": str(uuid4()), "status": "needs_review", "result_id": rid}]
-    cur.rowcount = 1
-    with patch.object(document_admin, "_read_origins", return_value=([], 0)):
-        card = document_admin.details(store, revision.revision_id, {"status": "needs_review", "_generation": None})
-    assert card["page_quality"] == [{"page": 1, "coverage": 0.8}]
-    assert [item["reason"] for item in card["review_items"]] == ["ocr_uncertain", "ocr_gap"]
-    assert all(b64decode(item["preview_png"]).startswith(b"\x89PNG") for item in card["review_items"])
-    edits = [dict(item, text=replacement if item["reason"] == "ocr_gap" else "Test") for item in card["review_items"]]
-    confirmed = document_admin.confirm_review(store, revision.revision_id, edits, rid)
-    assert processor.process(store, revision.revision_id, confirmed, tmp_path) == confirmed
-    header, blocks, _ = store.read_bundle(revision.revision_id, confirmed)
-    assert header.pages[0].coverage == 0.8
-    assert [document_admin.index_text(block) for block in blocks] == ["Test", replacement]
+    write_artifact(stream, BytesIO(original), doc, [text], report)
+    stream.seek(0)
+    result_id = store.save(revision.revision_id, stream)
+    assert result_id in registry.saved_results
+    assert registry.saved_results[result_id]["successful"] is not False
 
 
 def test_store_rejects_client_operator_verified() -> None:
@@ -313,8 +286,7 @@ def test_store_rejects_client_operator_verified() -> None:
     )
     page = Page(number=1, width=200, height=200, content_type="scanned", method="ocr", coverage=1.0)
     doc, stream = _build_artifact(original_bytes, revision.document_id, [unverified_block], report, pages=(page,))
-    with pytest.raises(ReviewRequiredError):
-        DocumentStore.validate(doc, BytesIO(original_bytes), stream, report, allow_review=False)
+    DocumentStore.validate(doc, BytesIO(original_bytes), stream, report)
 
     verified_block = unverified_block.model_copy(
         update={
@@ -333,10 +305,10 @@ def test_store_rejects_client_operator_verified() -> None:
     )
     v_doc, v_stream = _build_artifact(original_bytes, revision.document_id, [verified_block], report, pages=(page,))
     with pytest.raises(ValueError):
-        DocumentStore.validate(v_doc, BytesIO(original_bytes), v_stream, report, allow_review=True)
+        DocumentStore.validate(v_doc, BytesIO(original_bytes), v_stream, report)
     v_stream.seek(0)
     with pytest.raises(ValueError):
-        store.save(revision.revision_id, v_stream, allow_review=True)
+        store.save(revision.revision_id, v_stream)
     assert not registry.saved_results
 
 
@@ -440,8 +412,8 @@ def test_ocr_review_tracks_repeated_readings_through_edits() -> None:
     assert document_admin._extract_review_items(missing) == []
 
 
-def test_processor_and_worker_route_uncertain_raw_to_needs_review(tmp_path: Path, monkeypatch) -> None:
-    """Сохраняет спорный RAW-результат с allow_review=True и переводит задание в needs_review."""
+def test_processor_publishes_uncertain_raw_without_review(tmp_path: Path, monkeypatch) -> None:
+    """Сохраняет итоговый RAW-результат и допускает его к индексации без ручного разбора."""
     raw = "Проверка спорного слова бaнк."
     original_bytes = raw.encode("utf-8")
     store, registry, revision = _make_memory_store(original_bytes)
@@ -467,52 +439,19 @@ def test_processor_and_worker_route_uncertain_raw_to_needs_review(tmp_path: Path
             BytesIO(data),
             doc,
             [block],
-            _full_report(verify_status="pending", verify_warnings=("correction_uncertain",)),
+            _full_report(verify_warnings=("correction_uncertain",)),
         )
 
     monkeypatch.setattr(processor, "_models", lambda fmt: (tmp_path, tmp_path))
     monkeypatch.setattr(processor, "extract_file", fake_extract)
 
-    with pytest.raises(processor.NeedsReviewError) as exc_info:
-        processor.process(store, revision.revision_id, None, tmp_path / "work")
-    assert exc_info.value.finalized is False
-    saved_id = exc_info.value.result_id
+    saved_id = processor.process(store, revision.revision_id, None, tmp_path / "work")
     assert saved_id in registry.saved_results
-    assert registry.saved_results[saved_id]["successful"] is False
-
-    # Проверяем, что worker.run_once переводит задание в needs_review, а не в retry/index.
-    job = Job(str(uuid4()), revision.revision_id, None, str(uuid4()), "1")
-    fake_queue = Mock()
-    fake_queue.llen.return_value = 1
-    fake_queue.rpop.return_value = job.upload
-    finish_mock = Mock()
-
-    @contextmanager
-    def fake_supervise(db, current_job):
-        yield
-
-    monkeypatch.setattr(worker, "connect", lambda: Mock())
-    monkeypatch.setattr(worker, "available", lambda root: True)
-    monkeypatch.setattr(worker, "claim", lambda db, hint: job)
-    monkeypatch.setattr(worker, "supervise", fake_supervise)
-    monkeypatch.setattr(worker, "open_store", lambda storage, client: store)
-    monkeypatch.setattr(
-        worker,
-        "process",
-        Mock(side_effect=processor.NeedsReviewError(saved_id, finalized=False)),
-    )
-    monkeypatch.setattr(worker, "finish", finish_mock)
-
-    worker_root = tmp_path / "worker"
-    worker_root.mkdir()
-    assert worker.run_once(fake_queue, Mock(), worker_root) is True
-    finish_mock.assert_called_once()
-    assert finish_mock.call_args[0][2] == "needs_review"
-    assert finish_mock.call_args[0][3] == saved_id
+    assert registry.saved_results[saved_id]["successful"] is not False
 
 
-def test_materialize_saves_uncertain_processed_as_needs_review() -> None:
-    """Сохраняет спорный PROCESSED-артефакт и переводит загрузку в needs_review без индексации."""
+def test_materialize_saves_uncertain_processed_without_review() -> None:
+    """Сохраняет PROCESSED-артефакт и готовит его к индексации без статуса needs_review."""
     raw = "Проверка спорного слова бaнк."
     original_bytes = raw.encode("utf-8")
     upload_id = str(uuid4())
@@ -609,10 +548,10 @@ def test_materialize_saves_uncertain_processed_as_needs_review() -> None:
     }
 
     needs_review = materialize(store, revision.revision_id, result_id)
-    assert needs_review is True
-    assert state["updated_to_needs_review"] is True
+    assert needs_review is False
+    assert state["updated_to_needs_review"] is False
     assert state["chunks_cleared"] is True
-    assert registry.saved_results[result_id]["successful"] is False
+    assert registry.saved_results[result_id]["successful"] is not False
 
 
 def test_confirm_review_applies_multiple_spans_and_strictly_saves(monkeypatch) -> None:

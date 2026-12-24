@@ -25,7 +25,7 @@ HEADERS = {"X-Local-Secret": "unit-secret"}
         ("GET", "/api/local/documents/registry/unknown/original", None),
         ("GET", "/api/local/monitoring/summary", None),
         ("GET", "/api/local/monitoring/logs", None),
-        ("POST", "/api/local/workstation/cancel", {"model": "qwen3-1.7b"}),
+        ("POST", "/api/local/workstation/cancel", {"model": "qwen3-vl-2b"}),
         ("POST", "/api/local/auth/mtls/probe", None),
     ],
 )

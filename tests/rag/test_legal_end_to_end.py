@@ -110,7 +110,7 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
         if table is not None:
             blocks[-1] = blocks[-1].model_copy(update={"block_type": "table", "table": table})
         report = Result(
-            stages=tuple(Stage(name=n, status="completed") for n in ("extraction", "rules", "sage", "qwen", "verify"))
+            stages=tuple(Stage(name=n, status="completed") for n in ("extraction", "paddle", "deepseek", "qwen"))
         )
         output = BytesIO()
         write_artifact(output, BytesIO(data), document, blocks, report)

@@ -1,0 +1,390 @@
+"""Проверяет постраничный каскад PaddleOCR, DeepSeek-OCR-2 и Qwen."""
+
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.admin.document_processing import Block, Document, Page, Result, Stage, detect_format, extract_file, read_artifact
+from src.admin.document_processing.cascade.engine import complete, qwen_page
+from src.admin.document_processing.cascade.runner import apply, paddle_pages, render_pages
+from src.admin.document_processing.correction.models import QWEN_MODELS, identify, model_spec, write_identity
+from src.admin.document_processing.packages.hub_download import files
+
+
+def _header(**changes) -> Document:
+    """Собирает минимальный заголовок для проверки каскада."""
+    data = dict(document_id="fixed", original_sha256="a" * 64, filename="scan.png", actual_format="png")
+    data.update(changes)
+    return Document(**data)
+
+
+def test_catalog_replaces_text_8b_with_vl() -> None:
+    """Оставляет в каталоге только зрительные модели Qwen3 VL с отдельным проектором."""
+    assert tuple(QWEN_MODELS) == (
+        "qwen3-vl-2b",
+        "qwen3-vl-4b",
+        "qwen3-vl-8b-instruct",
+        "qwen3-vl-8b-thinking",
+    )
+    for name in ("qwen3-8b-instruct", "qwen3-8b-thinking"):
+        with pytest.raises(ValueError, match="Неизвестная модель"):
+            model_spec(name)
+    instruct = QWEN_MODELS["qwen3-vl-8b-instruct"]
+    thinking = QWEN_MODELS["qwen3-vl-8b-thinking"]
+    assert instruct.vision is True and thinking.vision is True
+    assert instruct.thinking is False and thinking.thinking is True
+    assert instruct.size != thinking.size
+    assert instruct.sha256 != thinking.sha256
+    assert instruct.mmproj_sha256 != thinking.mmproj_sha256
+    assert instruct.mmproj_url.endswith("/mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf")
+    assert thinking.mmproj_url.endswith("/mmproj-Qwen3VL-8B-Thinking-Q8_0.gguf")
+    for spec in QWEN_MODELS.values():
+        assert spec.vision is True
+        assert spec.mmproj_size > 0
+        assert spec.mmproj_sha256
+        assert spec.mmproj_url
+
+
+def test_hub_files_include_vl_8b_projector() -> None:
+    """Включает проектор Qwen3 VL 8B в список загрузки Hugging Face."""
+    for name in ("qwen3-vl-8b-instruct", "qwen3-vl-8b-thinking"):
+        spec = QWEN_MODELS[name]
+        entries = files(name)
+        assert entries["correction/qwen.gguf"] == (spec.url, spec.sha256)
+        assert entries["correction/qwen.mmproj.gguf"] == (spec.mmproj_url, spec.mmproj_sha256)
+
+
+def test_identify_distinguishes_vl_8b_weights(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Различает Instruct и Thinking Qwen3 VL 8B по маркеру, размеру и проектору."""
+    payloads = {
+        "qwen3-vl-8b-instruct": (b"vl-8b-instruct", b"mmproj-instruct"),
+        "qwen3-vl-8b-thinking": (b"vl-8b-thinking!", b"mmproj-thinking"),
+    }
+    for name, (weights, projector) in payloads.items():
+        spec = QWEN_MODELS[name]
+        monkeypatch.setitem(
+            QWEN_MODELS,
+            name,
+            spec.__class__(
+                spec.title,
+                len(weights),
+                sha256(weights).hexdigest(),
+                spec.url,
+                True,
+                spec.thinking,
+                len(projector),
+                sha256(projector).hexdigest(),
+                spec.mmproj_url,
+            ),
+        )
+    (tmp_path / "qwen.gguf").write_bytes(payloads["qwen3-vl-8b-thinking"][0])
+    (tmp_path / "qwen.mmproj.gguf").write_bytes(payloads["qwen3-vl-8b-thinking"][1])
+    assert identify(tmp_path).thinking is True
+    write_identity(tmp_path, "qwen3-vl-8b-thinking")
+    assert identify(tmp_path).thinking is True
+    (tmp_path / "qwen.gguf").write_bytes(payloads["qwen3-vl-8b-instruct"][0])
+    (tmp_path / "qwen.mmproj.gguf").write_bytes(payloads["qwen3-vl-8b-instruct"][1])
+    write_identity(tmp_path, "qwen3-vl-8b-instruct")
+    identified = identify(tmp_path)
+    assert identified.thinking is False
+    assert identified.vision is True
+
+
+def test_digital_text_skips_cascade(tmp_path: Path) -> None:
+    """Сохраняет цифровое извлечение без вызова зрительных моделей."""
+    source = tmp_path / "act.txt"
+    source.write_text("договор 12500", encoding="utf8")
+    block = Block(block_id="b", reading_order=0, source_address="line:1", raw_text="договор 12500")
+    header, blocks, result = apply(
+        source,
+        _header(filename="act.txt", actual_format="txt"),
+        [block],
+        Result(stages=(Stage(name="extraction", status="completed"),)),
+        tmp_path,
+    )
+    assert blocks[0].raw_text == "договор 12500"
+    assert blocks[0].corrected_text == "договор 12500"
+    assert [stage.name for stage in result.stages] == ["extraction", "paddle", "deepseek", "qwen"]
+    assert all(stage.status in {"completed", "skipped"} for stage in result.stages)
+    assert header.pages == ()
+
+
+def _patch_visual(monkeypatch: pytest.MonkeyPatch, source: Path, paddle: str = "paddle") -> dict[str, object]:
+    """Подменяет зрительные модели и PaddleOCR, сохраняя текст, переданный в Qwen."""
+    captured: dict[str, object] = {}
+
+    def fake_qwen(models, image, paddle_text, deepseek, spec, timeout=600):
+        """Запоминает тексты каскада и возвращает итоговую строку страницы."""
+        captured.update(paddle=paddle_text, deepseek=deepseek)
+        return f"итог:{paddle_text}:{deepseek}"
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.identify", lambda _: QWEN_MODELS["qwen3-vl-2b"])
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.verify", lambda *_: None)
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.render_pages", lambda *_: {1: source})
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.paddle_page", lambda *_: paddle)
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.deepseek_page", lambda *_: "deepseek")
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.qwen_page", fake_qwen)
+    return captured
+
+
+def test_visual_page_uses_qwen_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Подставляет ответ Qwen как итоговый текст страницы и сохраняет номер страницы."""
+    source = tmp_path / "scan.png"
+    source.write_bytes(b"png")
+    captured = _patch_visual(monkeypatch, source)
+    blocks = [
+        Block(block_id="p", reading_order=0, page_number=1, source_address="page:1", raw_text="native"),
+        Block(block_id="img", reading_order=1, page_number=1, source_address="page:1/image", raw_text="", block_type="image"),
+    ]
+    header, result_blocks, result = apply(
+        source,
+        _header(),
+        blocks,
+        Result(stages=(Stage(name="extraction", status="completed"), Stage(name="ocr", status="completed"))),
+        tmp_path,
+        ocr_dir=tmp_path,
+    )
+    assert captured["paddle"] == "paddle"
+    assert result_blocks[0].corrected_text == "итог:paddle:deepseek"
+    assert result_blocks[0].page_number == 1
+    assert result_blocks[1].block_type == "image"
+    assert [stage.name for stage in result.stages][-3:] == ["paddle", "deepseek", "qwen"]
+    assert header.warnings == ()
+
+
+def test_digital_page_runs_paddle_ocr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Для цифровой страницы вызывает PaddleOCR и не подставляет нативный слой PDF."""
+    source = tmp_path / "act.pdf"
+    source.write_bytes(b"%PDF")
+    captured = _patch_visual(monkeypatch, source, paddle="paddle-ocr")
+    calls = {"count": 0}
+
+    def fake_paddle(*_args):
+        """Фиксирует вызов PaddleOCR на растре цифровой страницы."""
+        calls["count"] += 1
+        return "paddle-ocr"
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.paddle_page", fake_paddle)
+    page = Page(number=1, width=100, height=100, content_type="digital", method="none", coverage=1)
+    blocks = [Block(block_id="n", reading_order=0, page_number=1, source_address="page:1", raw_text="native-text")]
+    _, result_blocks, result = apply(
+        source,
+        _header(filename="act.pdf", actual_format="pdf", pages=(page,)),
+        blocks,
+        Result(stages=(Stage(name="extraction", status="completed"),)),
+        tmp_path,
+        ocr_dir=tmp_path,
+    )
+    assert calls["count"] == 1
+    assert captured["paddle"] == "paddle-ocr"
+    assert result_blocks[0].corrected_text == "итог:paddle-ocr:deepseek"
+    assert "native-text" not in result_blocks[0].corrected_text
+    assert [stage.status for stage in result.stages if stage.name == "paddle"] == ["completed"]
+
+
+def test_visual_cascade_requires_ocr_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не отмечает paddle completed, если для PDF нет каталога моделей OCR."""
+    source = tmp_path / "act.pdf"
+    source.write_bytes(b"%PDF")
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.identify", lambda _: QWEN_MODELS["qwen3-vl-2b"])
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.verify", lambda *_: None)
+    with pytest.raises(ValueError, match="каталог моделей OCR"):
+        apply(
+            source,
+            _header(filename="act.pdf", actual_format="pdf"),
+            [Block(block_id="n", reading_order=0, page_number=1, source_address="page:1", raw_text="native-text")],
+            Result(stages=(Stage(name="extraction", status="completed"),)),
+            tmp_path,
+        )
+
+
+def _patch_cascade_models(monkeypatch: pytest.MonkeyPatch, paddle: str = "paddle") -> None:
+    """Подменяет зрительные модели и PaddleOCR, оставляя настоящую растеризацию."""
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.identify", lambda _: QWEN_MODELS["qwen3-vl-2b"])
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.verify", lambda *_: None)
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.paddle_page", lambda *_: paddle)
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.deepseek_page", lambda *_: "deepseek")
+    monkeypatch.setattr(
+        "src.admin.document_processing.cascade.runner.qwen_page",
+        lambda *_args, **_kwargs: f"итог:{paddle}:deepseek",
+    )
+
+
+def test_png_without_extension_runs_cascade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Растеризует PNG без расширения по фактическому формату и не открывает его как PDF."""
+    from PIL import Image
+
+    source = tmp_path / "scan"
+    Image.new("RGB", (32, 16), "white").save(source, format="PNG")
+    assert source.suffix == ""
+    assert detect_format(source) == "png"
+    _patch_cascade_models(monkeypatch)
+    page = Page(number=1, width=32, height=16, content_type="image_only", method="none", coverage=0)
+    _, result_blocks, result = apply(
+        source,
+        _header(filename="scan", actual_format="png", pages=(page,)),
+        [Block(block_id="p", reading_order=0, page_number=1, source_address="frame:0", raw_text="[Изображение]")],
+        Result(stages=(Stage(name="extraction", status="completed"), Stage(name="ocr", status="pending"))),
+        tmp_path,
+        ocr_dir=tmp_path,
+    )
+    assert result_blocks[0].corrected_text == "итог:paddle:deepseek"
+    assert [stage.name for stage in result.stages][-3:] == ["paddle", "deepseek", "qwen"]
+
+
+def test_pdf_without_extension_still_rasterizes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Растеризует PDF без расширения через pypdfium2, не принимая его за изображение."""
+    import pymupdf
+
+    source = tmp_path / "act"
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        pdf.save(source)
+    assert source.suffix == ""
+    assert detect_format(source) == "pdf"
+    pages_dir = tmp_path / "pages"
+    pages_dir.mkdir()
+    pages = render_pages(source, pages_dir)
+    assert list(pages) == [1]
+    assert pages[1].read_bytes().startswith(b"\x89PNG")
+    _patch_cascade_models(monkeypatch)
+    page = Page(number=1, width=100, height=100, content_type="digital", method="none", coverage=1)
+    _, result_blocks, result = apply(
+        source,
+        _header(filename="act", actual_format="pdf", pages=(page,)),
+        [Block(block_id="n", reading_order=0, page_number=1, source_address="page:1", raw_text="native")],
+        Result(stages=(Stage(name="extraction", status="completed"),)),
+        tmp_path,
+        ocr_dir=tmp_path,
+    )
+    assert result_blocks[0].corrected_text == "итог:paddle:deepseek"
+    assert [stage.name for stage in result.stages][-3:] == ["paddle", "deepseek", "qwen"]
+
+
+def test_paddle_pages_keep_ocr_text() -> None:
+    """Собирает текст страницы из блоков PaddleOCR без маркеров рисунков."""
+    blocks = [
+        Block(block_id="a", reading_order=0, page_number=1, raw_text="строка"),
+        Block(block_id="b", reading_order=1, page_number=1, raw_text="[Изображение]", block_type="image"),
+    ]
+    assert paddle_pages(blocks) == {1: "строка"}
+
+
+def test_extract_file_runs_cascade_for_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Пропускает зрительный каскад для TXT и возвращает завершённые стадии."""
+    path = tmp_path / "act.txt"
+    path.write_text("готовый текст", encoding="utf8")
+    models = tmp_path / "models"
+    models.mkdir()
+    output = BytesIO()
+    extract_file(path, output, correction_dir=models, document_id="fixed")
+    output.seek(0)
+    blocks = []
+    with path.open("rb") as original:
+        _, result, _ = read_artifact(output, original, blocks.append)
+    assert blocks[0].corrected_text == "готовый текст"
+    assert {stage.name for stage in result.stages} >= {"extraction", "paddle", "deepseek", "qwen"}
+
+
+def test_cascade_checkpoint_resumes(tmp_path: Path) -> None:
+    """Повторно использует полный cascade.jsonl того же документа и оригинала."""
+    path = tmp_path / "act.txt"
+    path.write_text("готовый текст", encoding="utf8")
+    models = tmp_path / "models"
+    models.mkdir()
+    checkpoint = tmp_path / "checkpoint"
+    first = BytesIO()
+    extract_file(path, first, correction_dir=models, checkpoint_dir=checkpoint, document_id="fixed")
+    saved = checkpoint / "cascade.jsonl"
+    before = saved.read_bytes()
+    stamp = saved.stat().st_mtime_ns
+    second = BytesIO()
+    extract_file(path, second, correction_dir=models, checkpoint_dir=checkpoint, document_id="fixed")
+    assert saved.read_bytes() == before
+    assert saved.stat().st_mtime_ns == stamp
+    second.seek(0)
+    blocks = []
+    with path.open("rb") as original:
+        header, result, _ = read_artifact(second, original, blocks.append)
+    assert header.document_id == "fixed"
+    assert blocks[0].corrected_text == "готовый текст"
+    assert {stage.name for stage in result.stages} >= {"paddle", "deepseek", "qwen"}
+
+
+def test_cascade_checkpoint_rebuilds_invalid(tmp_path: Path) -> None:
+    """Отбрасывает битый или чужой cascade.jsonl и выполняет каскад заново."""
+    path = tmp_path / "act.txt"
+    path.write_text("готовый текст", encoding="utf8")
+    models = tmp_path / "models"
+    models.mkdir()
+    checkpoint = tmp_path / "checkpoint"
+    extract_file(path, BytesIO(), correction_dir=models, checkpoint_dir=checkpoint, document_id="fixed")
+    saved = checkpoint / "cascade.jsonl"
+    saved.write_text("broken", encoding="utf8")
+    output = BytesIO()
+    extract_file(path, output, correction_dir=models, checkpoint_dir=checkpoint, document_id="fixed")
+    output.seek(0)
+    with path.open("rb") as original:
+        header, _, _ = read_artifact(output, original, lambda _: None)
+    assert header.document_id == "fixed"
+    extract_file(path, BytesIO(), correction_dir=models, checkpoint_dir=checkpoint, document_id="other")
+    with saved.open("rb") as artifact, path.open("rb") as original:
+        header, _, _ = read_artifact(artifact, original, lambda _: None)
+    assert header.document_id == "other"
+
+
+def test_complete_uses_zero_temperature(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Запускает llama-mtmd-cli с нулевой температурой и читает вывод как UTF-8."""
+    captured: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        """Запоминает аргументы CLI без запуска модели."""
+        captured["command"] = list(command)
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(returncode=0, stdout="Договор № 12")
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.engine.cli_path", lambda _: tmp_path / "llama-mtmd-cli")
+    monkeypatch.setattr("src.admin.document_processing.cascade.engine.subprocess.run", fake_run)
+    text = complete(tmp_path, tmp_path / "qwen.gguf", "prompt")
+    command = captured["command"]
+    kwargs = captured["kwargs"]
+    assert text == "Договор № 12"
+    assert command[command.index("--temp") + 1] == "0"
+    assert kwargs["encoding"] == "utf-8"
+    assert kwargs["text"] is True
+
+
+@pytest.mark.parametrize(
+    ("name", "thinking", "mode"),
+    [
+        ("qwen3-vl-2b", False, "/no_think"),
+        ("qwen3-vl-8b-instruct", False, "/no_think"),
+        ("qwen3-vl-8b-thinking", True, "/think"),
+    ],
+)
+def test_qwen_vl_model_receives_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, thinking: bool, mode: str
+) -> None:
+    """Передаёт зрительной модели изображение страницы, проектор и два предыдущих текста."""
+    captured: dict[str, object] = {}
+
+    def fake_complete(models, weights, prompt, *, image=None, mmproj=None, thinking=False, timeout=600, **_):
+        """Запоминает вход зрительной модели без вызова CLI."""
+        captured.update(prompt=prompt, image=image, mmproj=mmproj, thinking=thinking)
+        return "итог страницы"
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.engine.complete", fake_complete)
+    image = tmp_path / "page.png"
+    image.write_bytes(b"png")
+    text = qwen_page(tmp_path, image, "paddle", "deepseek", QWEN_MODELS[name])
+    assert text == "итог страницы"
+    assert captured["image"] == image
+    assert captured["mmproj"] == tmp_path / "qwen.mmproj.gguf"
+    assert captured["thinking"] is thinking
+    assert "paddle" in str(captured["prompt"])
+    assert "deepseek" in str(captured["prompt"])
+    assert mode in str(captured["prompt"])
+    assert "не строй домыслов" in str(captured["prompt"])

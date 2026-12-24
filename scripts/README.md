@@ -39,7 +39,8 @@
 | [processor.py](workstation/processor.py) | Точка входа переносимого обработчика документов |
 | [build_signed_package.py](workstation/build_signed_package.py) | Сборка подписанного автономного пакета рабочей станции |
 | [prepare_ocr.py](workstation/prepare_ocr.py) | Подготовка автономного каталога весов OCR PaddlePaddle |
-| [prepare_correction.py](workstation/prepare_correction.py) | Подготовка автономного пакета коррекции Qwen и SAGE |
+| [prepare_correction.py](workstation/prepare_correction.py) | Подготовка весов выбранной модели Qwen и общих весов DeepSeek-OCR-2 |
+| [prepare_llama.py](workstation/prepare_llama.py) | Подготовка `llama-mtmd-cli` для поставки обработчика без весов моделей |
 | [benchmark_rag.py](workstation/benchmark_rag.py) | Сравнение ранжировщиков RRF на контрольных парах |
 | [poi/](workstation/poi) | Сборка автономного компонента Apache POI (`build.py`, `OfficeReader.java`, `pom.xml`) |
 

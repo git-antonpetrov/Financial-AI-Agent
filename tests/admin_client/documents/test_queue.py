@@ -60,7 +60,7 @@ def _events(ipc, job):
 def test_ten_jobs_with_independent_limits(queue, monkeypatch, location):
     """Первый пакет передач удерживается до насыщения, локальная обработка продолжает работу."""
     ipc, clients = queue
-    settings.save(settings.root_path(), location, "qwen3-1.7b", 1, transfer_limit=3)
+    settings.save(settings.root_path(), location, "qwen3-vl-2b", 1, transfer_limit=3)
     lock = Lock()
     saturated, release, processed = Event(), Event(), Event()
     active = {"local": 0, "transfer": 0}
@@ -130,7 +130,7 @@ def test_ten_jobs_with_independent_limits(queue, monkeypatch, location):
 def test_logout_revokes_four_transfers_without_starting_next(queue, monkeypatch) -> None:
     """Отзывает задания при выходе и не передаёт пятый файл после завершения активных запросов."""
     ipc, clients = queue
-    settings.save(settings.root_path(), "server", "qwen3-1.7b", 1, transfer_limit=4)
+    settings.save(settings.root_path(), "server", "qwen3-vl-2b", 1, transfer_limit=4)
     remote = ipc.app.state.remote_client
     saturated, release = Event(), Event()
     lock = Lock()

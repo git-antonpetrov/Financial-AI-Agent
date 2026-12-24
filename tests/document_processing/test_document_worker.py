@@ -22,18 +22,22 @@ def test_memory_budget(tmp_path: Path) -> None:
 
 
 def test_worker_environment() -> None:
-    """В одноразовом процессе проверяет удаление ключей до вызова парсеров."""
+    """В одноразовом процессе сохраняет пути llama и удаляет ключи до вызова парсеров."""
     subprocess.run(
         [
             sys.executable,
             "-c",
             "import os; from src.admin.document_processing.pipeline.offline import offline; offline(); "
             "assert os.environ['DOCUMENT_POI_HOME'] == 'fixture'; "
+            "assert os.environ['FAA_LLAMA_MTMD'] == 'fixture-cli'; "
+            "assert os.environ['LD_LIBRARY_PATH'] == 'fixture-lib'; "
             "assert not {'POSTGRES_PASSWORD', 'DATA_ENCRYPTION_KEY', 'REDIS_PASSWORD'}.intersection(os.environ)",
         ],
         env=dict(
             os.environ,
             DOCUMENT_POI_HOME="fixture",
+            FAA_LLAMA_MTMD="fixture-cli",
+            LD_LIBRARY_PATH="fixture-lib",
             POSTGRES_PASSWORD="sample",
             DATA_ENCRYPTION_KEY="sample",
             REDIS_PASSWORD="sample",

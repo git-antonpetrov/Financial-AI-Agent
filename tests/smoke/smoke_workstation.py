@@ -33,18 +33,23 @@ def _certificates(root: Path, env: dict[str, str]) -> None:
 def _settings(client: requests.Session, base: str, configured: bool, bundled: bool) -> None:
     """Проверяет первое сохранение и восстановление настроек после перезапуска."""
     url = base + "/api/local/workstation"
-    assert client.get(url + "/progress?model=qwen3-4b", timeout=15).json() == {}
+    assert client.get(url + "/progress?model=qwen3-vl-4b", timeout=15).json() == {}
     state = client.get(url, timeout=30).json()
-    assert state["configured"] is configured and len(state["models"]) == 4
+    assert state["configured"] is configured and [item["id"] for item in state["models"]] == [
+        "qwen3-vl-2b",
+        "qwen3-vl-4b",
+        "qwen3-vl-8b-instruct",
+        "qwen3-vl-8b-thinking",
+    ]
     for model in state["models"]:
         assert model["provider"] == "huggingface" and model["available"] is bundled
     assert state["limit"] == (2 if configured else 1)
     assert state["limits"]["local"]["value"] == state["limit"]
     assert state["limits"]["transfer"]["value"] == (4 if configured else 3)
     if configured:
-        assert state["model"] == "qwen3-4b" and state["location"] == "server"
+        assert state["model"] == "qwen3-vl-4b" and state["location"] == "server"
     else:
-        payload = {"action": "save", "model": "qwen3-4b", "location": "server", "limit": 2, "transfer_limit": 4}
+        payload = {"action": "save", "model": "qwen3-vl-4b", "location": "server", "limit": 2, "transfer_limit": 4}
         assert client.post(url, json=payload, timeout=30).json()["configured"]
 
 
@@ -110,7 +115,7 @@ def _probe(client: requests.Session, base: str, secret: str) -> int:
     for token in ("", secrets.token_hex(32)):
         client.headers["X-Local-Secret"] = token
         for route in ("/ipc/ready", "/ipc/state", "/ipc/events", "/api/local/workstation",
-                      "/api/local/workstation/progress?model=qwen3-4b", "/api/local/progress/unknown", registry):
+                      "/api/local/workstation/progress?model=qwen3-vl-4b", "/api/local/progress/unknown", registry):
             assert client.get(base + route, timeout=15).status_code == 403
         assert client.post(base + "/api/local/process", timeout=15).status_code == 403
         assert client.post(base + "/api/local/jobs/unknown/cancel", timeout=15).status_code == 403

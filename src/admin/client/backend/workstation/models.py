@@ -119,7 +119,7 @@ def state(
     profile = settings.load(root)
     limits = {"local": descriptor(profile["limit"]), "transfer": descriptor(transfer_count(profile))}
     diag = diagnostics.diagnose(root)
-    raw_catalog = manager.catalog()
+    raw_catalog = [item for item in manager.catalog() if item.get("id") in settings._MODELS]
     active_models = transfers.active_models() if transfers is not None else set()
     decorated_models = [_decorate_model(item, active_models) for item in raw_catalog]
 

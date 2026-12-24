@@ -17,7 +17,7 @@ from src.admin.document_processing import Block, Document, read_artifact, write_
 from src.admin.document_processing.contracts.upload import CHUNK_SIZE, Manifest, Receipt, Request
 
 from src.admin.servers.shared.documents.registry import DocumentConflict
-from src.admin.servers.shared.documents.store import DocumentStore, ReviewRequiredError
+from src.admin.servers.shared.documents.store import DocumentStore
 
 
 class UploadConflict(ValueError):
@@ -132,8 +132,8 @@ def materialize(store: DocumentStore, revision_id: str, result_id: str) -> bool:
     редакции после проверки целостности исходного потока.
 
     Возвращает:
-        True, если результат сохранён со статусом needs_review и ожидает подтверждения оператора,
-        иначе False.
+        False после сохранения результата, готового к индексации. Исторический статус
+        needs_review этой функцией больше не выставляется.
     """
     db = store.registry.db
     parts = _Parts(db, store.registry.cipher)
@@ -157,37 +157,17 @@ def materialize(store: DocumentStore, revision_id: str, result_id: str) -> bool:
             actual_format=manifest.actual_format,
             original_sha256=manifest.original_sha256,
         )
-        needs_review = False
         with store.original(revision_id) as original:
             _bind_artifact_document_id(artifact, original, document.document_id)
-            try:
-                store.validate(document, original, artifact, manifest.quality_report)
-            except ReviewRequiredError:
-                needs_review = True
-                original.seek(0)
-                artifact.seek(0)
-                store.validate(document, original, artifact, manifest.quality_report, allow_review=True)
+            store.validate(document, original, artifact, manifest.quality_report)
         artifact.seek(0)
-        if needs_review:
-            store.save(revision_id, artifact, result_id=result_id, allow_review=True)
-        else:
-            store.save(revision_id, artifact, result_id=result_id)
+        store.save(revision_id, artifact, result_id=result_id)
         with db, db.cursor() as cur:
-            if needs_review:
-                cur.execute(
-                    """UPDATE document_registry.uploads
-                       SET result_id=pending_result, pending_result=NULL, index_result=NULL,
-                           status='needs_review', slot=NULL, lease_token=NULL, lease_until=NULL,
-                           retry_at=NULL, progress=NULL
-                       WHERE upload_id=%s AND pending_result=%s AND status='running'""",
-                    (identifier, result_id),
-                )
-            else:
-                cur.execute(
-                    """UPDATE document_registry.uploads SET result_id=pending_result,pending_result=NULL
-                               WHERE upload_id=%s AND pending_result=%s AND status='running'""",
-                    (identifier, result_id),
-                )
+            cur.execute(
+                """UPDATE document_registry.uploads SET result_id=pending_result,pending_result=NULL
+                           WHERE upload_id=%s AND pending_result=%s AND status='running'""",
+                (identifier, result_id),
+            )
             if cur.rowcount != 1:
                 raise UploadConflict("Обработка прервана")
             cur.execute(
@@ -195,7 +175,7 @@ def materialize(store: DocumentStore, revision_id: str, result_id: str) -> bool:
                            WHERE upload_id=%s AND kind='artifact'""",
                 (identifier,),
             )
-        return needs_review
+        return False
 
 
 class UploadQueue(_Parts):

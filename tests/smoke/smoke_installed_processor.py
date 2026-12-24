@@ -30,12 +30,17 @@ def check(processor: Path, weights: Path) -> None:
         assert source.read_text(encoding="utf8") == text and header.filename == source.name
         block, = blocks
         assert block.raw_text == text
-        assert block.corrected_text == text.replace("докумеит", "документ")
+        assert block.corrected_text == text
         statuses = {stage.name: stage.status for stage in result.stages}
-        assert all(statuses[name] == "completed" for name in ("sage", "qwen", "verify"))
+        assert statuses["extraction"] == "completed"
+        assert statuses["paddle"] == "skipped"
+        assert statuses["deepseek"] == "skipped"
+        assert statuses["qwen"] == "skipped"
+        assert "sage" not in statuses
+        assert "verify" not in statuses
         progress = output.with_suffix(".jsonl.progress").read_text(encoding="utf8").splitlines()
         assert "extraction" in progress and "quality" in progress
-        print(f"Installed processor: TXT, corrections, numbers, reference, progress OK ({seconds:.1f}s, {peak} bytes)")
+        print(f"Installed processor: TXT, cascade skipped, numbers, reference, progress OK ({seconds:.1f}s, {peak} bytes)")
 
 
 if __name__ == "__main__":

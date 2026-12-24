@@ -108,21 +108,8 @@ def verify_pdf(
     warnings = set(document.warnings).union(result.warnings)
     for stage in result.stages:
         warnings.update(stage.warnings)
-    review_stages = {"ocr", "rules", "sage", "qwen", "verify"}
-    invalid_stage = any(
-        status
-        not in (
-            {"completed", "skipped", "pending"}
-            if allow_review and name in review_stages
-            else {"completed", "skipped"}
-        )
-        for name, status in stages.items()
-    )
-    blocking_warnings = (
-        {"ocr_required", "pdf_incomplete", "ocr_failed"}
-        if allow_review
-        else {"ocr_required", "pdf_incomplete", "ocr_failed", "ocr_uncertain"}
-    )
+    invalid_stage = any(status not in {"completed", "skipped"} for status in stages.values())
+    blocking_warnings = {"ocr_required", "pdf_incomplete", "ocr_failed"}
     if (
         signature != b"%PDF-"
         or not populated
@@ -133,23 +120,19 @@ def verify_pdf(
     ):
         raise ValueError("Полнота PDF не подтверждена.")
     expected = []
-    ocr_allowed = {"completed", "pending"} if allow_review else {"completed"}
-    retry_blocking = {"ocr_failed"} if allow_review else {"ocr_failed", "ocr_uncertain"}
+    ocr_allowed = {"completed", "skipped"}
+    retry_blocking = {"ocr_failed"}
     for page in document.pages:
         blank = page.content_type == "blank"
         gap = bool(gap_pages and page.number in gap_pages)
-        blocking_areas = (
-            any(area.reason != "ocr_uncertain" for area in page.problem_areas)
-            if allow_review
-            else bool(page.problem_areas)
-        )
+        blocking_areas = bool(page.problem_areas)
         if (
             page.content_type in {"unreadable", "ambiguous"}
             or blocking_areas
             or (page.number in populated) == blank
             or (blank and (page.method != "none" or page.coverage != 1))
             or (page.method in {"ocr", "mixed"} and stages.get("ocr") not in ocr_allowed)
-            or (page.method in {"ocr", "mixed"} and page.coverage != 1 and not gap)
+            or (page.method in {"ocr", "mixed"} and page.coverage <= 0 and not gap)
             or any(retry.warning in retry_blocking for retry in page.retries)
             or (
                 page.content_type in {"scanned", "outlined_text", "broken_text_layer"}

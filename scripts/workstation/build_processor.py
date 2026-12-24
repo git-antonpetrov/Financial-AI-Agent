@@ -15,6 +15,9 @@ from zipfile import ZipFile
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 DIST = ROOT / "src/admin/client/backend/dist"
 DOCUMENTS = ROOT / "src/admin/document_processing"
 PYTHON_URL = "https://api.nuget.org/v3-flatcontainer/python/3.11.9/python.3.11.9.nupkg"
@@ -86,6 +89,9 @@ def _assemble(destination: Path, runtime: Path, poi: Path) -> None:
     shutil.copytree(DOCUMENTS, destination / "src/admin/document_processing", ignore=ignore)
     shutil.copyfile(ROOT / "src/admin/__init__.py", destination / "src/admin/__init__.py")
     shutil.copyfile(ROOT / "scripts/workstation/processor.py", destination / "processor.py")
+    from scripts.workstation.prepare_llama import prepare as prepare_llama
+
+    prepare_llama(destination / "llama")
     image = Image.new("RGB", (1100, 500), "white")
     pen = ImageDraw.Draw(image)
     face = ImageFont.truetype(str(Path(os.environ["WINDIR"]) / "Fonts/arial.ttf"), 44)
@@ -102,10 +108,12 @@ def _validate(destination: Path) -> None:
         [destination / "poi/runtime/bin/java.exe", "-cp", f"{lib};{lib / '*'}", "OfficeReader"],
         check=True, env=env,
     )
+    cli = destination / "llama" / "llama-mtmd-cli.exe"
+    if not cli.is_file():
+        raise ValueError("В обработчике нет llama-mtmd-cli")
+    subprocess.run([cli, "--version"], check=True, env=env, cwd=cli.parent)
     for statement in (
-        "import llama_cpp",
         "import paddle",
-        "import torch, transformers; assert torch.version.cuda is None",
     ):
         subprocess.run(
             [destination / "runtime/python.exe", "-I", "-B", "-c", statement],
@@ -122,6 +130,10 @@ def prepare(runtime: Path | None, poi: Path | None) -> None:
         _assemble(processor, runtime or _runtime(work), poi or _poi(work))
         _validate(processor)
         index = {p.relative_to(processor).as_posix(): _digest(p) for p in processor.rglob("*") if p.is_file()}
+        if "llama/llama-mtmd-cli.exe" not in index:
+            raise ValueError("Индекс обработчика не содержит llama-mtmd-cli")
+        if not any(name.startswith("llama/") and name.lower().endswith(".dll") for name in index):
+            raise ValueError("Индекс обработчика не содержит библиотеки llama-mtmd-cli")
         output = DIST / "processor"
         if output.exists():
             shutil.rmtree(output)

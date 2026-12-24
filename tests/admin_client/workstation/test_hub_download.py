@@ -10,6 +10,7 @@ from urllib.request import Request
 
 import pytest
 
+from src.admin.document_processing.correction.models import QWEN_MODELS
 from src.admin.document_processing.packages import hub_download as hub
 from src.admin.document_processing.packages.manager import TransferCancelledError
 
@@ -38,10 +39,13 @@ def get(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 def test_pinned_files() -> None:
     """Проверяет полноту перечня и фиксацию коммитов для каждой модели."""
-    for name, (_, _, digest, _) in hub.QWEN_MODELS.items():
+    for name, spec in QWEN_MODELS.items():
         entries = hub.files(name)
-        assert len(entries) == 21
-        assert entries["correction/qwen.gguf"][1] == digest
+        expected = 15 + int(spec.vision)
+        assert len(entries) == expected
+        assert entries["correction/qwen.gguf"][1] == spec.sha256
+        assert "correction/deepseek.gguf" in entries
+        assert "correction/sage" not in "".join(entries)
         for url, checksum in entries.values():
             assert re.fullmatch(r"https://huggingface\.co/[^/]+/[^/]+/resolve/[a-f0-9]{40}/[^/]+", url)
             assert re.fullmatch("[a-f0-9]{64}", checksum)

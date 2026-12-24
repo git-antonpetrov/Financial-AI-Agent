@@ -1,11 +1,14 @@
 """Проверяет локальный выбор, общие места и жизненный цикл обработчика."""
 
 from contextlib import contextmanager
+from io import BytesIO
 from multiprocessing import get_context
+import importlib.util
+import os
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import psutil
 import pytest
@@ -13,22 +16,38 @@ import pytest
 from src.admin.client.backend.workstation import concurrency, processor, resources, settings
 from src.admin.client.backend.workstation import diagnostics as ws
 
+_PROCESSOR_PATH = Path(__file__).resolve().parents[3] / "scripts" / "workstation" / "processor.py"
+_SCAN_TEXT = "Банковский договор\nСумма платежа 12500 рублей"
+_CSV_TEXT = "Услуга,Цена\nлереработка,12500"
+
 
 def test_choice(tmp_path: Path):
     """Замер на первом запуске не сохраняет выбор вместо пользователя."""
     assert not settings.load(tmp_path)["configured"]
     assert settings.load(tmp_path)["limit"] == 1
-    settings.save_benchmark(tmp_path, "qwen3-4b", 9.2, 2 << 30, True)
+    settings.save_benchmark(tmp_path, "qwen3-vl-4b", 9.2, 2 << 30, True)
     assert not settings.load(tmp_path)["configured"]
-    settings.save(tmp_path, "local", "qwen3-4b", 1)
+    settings.save(tmp_path, "local", "qwen3-vl-4b", 1)
     assert settings.load(tmp_path)["measurement"]["stable"]
-    settings.save(tmp_path, "server", "qwen2.5-7b", 2)
+    settings.save(tmp_path, "server", "qwen3-vl-8b-instruct", 2)
     assert not settings.load(tmp_path)["benchmark"]
     assert settings.load(tmp_path)["location"] == "server"
     assert settings.load(tmp_path)["limit"] == 2
     for invalid in (True, 0, 33):
         with pytest.raises(ValueError):
-            settings.save(tmp_path, "local", "qwen3-4b", invalid)
+            settings.save(tmp_path, "local", "qwen3-vl-4b", invalid)
+
+
+@pytest.mark.parametrize("legacy_model", ["qwen3-1.7b", "qwen3-8b-instruct", "qwen3-8b-thinking"])
+def test_legacy_model_id_does_not_crash(tmp_path: Path, legacy_model: str) -> None:
+    """Старый идентификатор модели в workstation.json возвращает безопасные настройки."""
+    (tmp_path / "workstation.json").write_text(
+        f'{{"configured": true, "location": "local", "model": "{legacy_model}", "limit": 1, "benchmark": ""}}',
+        encoding="utf-8",
+    )
+    loaded = settings.load(tmp_path)
+    assert loaded["model"] == "qwen3-vl-2b"
+    assert loaded["configured"] is False
 
 
 @pytest.mark.parametrize(
@@ -51,15 +70,15 @@ def test_recommendation(tmp_path, monkeypatch, system, arch, cpu, flags):
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=16 << 30, available=9 << 30))
     monkeypatch.setattr(ws.shutil, "disk_usage", lambda root: SimpleNamespace(free=100 << 30, total=200 << 30))
     assert ws.diagnose(tmp_path)["disk_total"] == 200 << 30
-    assert ws.diagnose(tmp_path)["recommended_model"] == "qwen3-4b"
+    assert ws.diagnose(tmp_path)["recommended_model"] == "qwen3-vl-4b"
     assert ws.diagnose(tmp_path)["recommended_location"] == "local"
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=16 << 30, available=3400 << 20))
     assert ws.diagnose(tmp_path)["recommended_location"] == "server"
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=16 << 30, available=9 << 30))
-    settings.save(tmp_path, "local", "qwen3-4b", 1)
-    settings.save_benchmark(tmp_path, "qwen3-4b", 200, 4 << 30, True)
+    settings.save(tmp_path, "local", "qwen3-vl-4b", 1)
+    settings.save_benchmark(tmp_path, "qwen3-vl-4b", 200, 4 << 30, True)
     assert ws.diagnose(tmp_path)["recommended_location"] == "server"
-    settings.save_benchmark(tmp_path, "qwen3-4b", 10, 4 << 30, True)
+    settings.save_benchmark(tmp_path, "qwen3-vl-4b", 10, 4 << 30, True)
     monkeypatch.setattr(ws, "_cpu", lambda system: ("", [], ""))
     assert ws.diagnose(tmp_path)["recommended_location"] == "server"
     assert settings.load(tmp_path)["location"] == "local"
@@ -88,7 +107,7 @@ except BlockingIOError:
 
     with concurrency.slot(tmp_path):
         assert check() == 42
-        settings.save(tmp_path, "local", "qwen3-1.7b", 2)
+        settings.save(tmp_path, "local", "qwen3-vl-2b", 2)
         assert check() == 0
     assert check() == 0
     with concurrency.slot(tmp_path):
@@ -97,11 +116,11 @@ except BlockingIOError:
 
 def test_reduce_limit(tmp_path):
     """Учитывает занятое второе место после освобождения первого."""
-    settings.save(tmp_path, "local", "qwen3-4b", 2)
+    settings.save(tmp_path, "local", "qwen3-vl-4b", 2)
     first = concurrency.slot(tmp_path)
     first.__enter__()
     with concurrency.slot(tmp_path):
-        settings.save(tmp_path, "local", "qwen3-4b", 1)
+        settings.save(tmp_path, "local", "qwen3-vl-4b", 1)
         first.__exit__(None, None, None)
         with pytest.raises(BlockingIOError), concurrency.slot(tmp_path):
             pytest.fail("Занятое старшее место было пропущено")
@@ -170,7 +189,7 @@ def _compete(root: Path, start, held, results) -> None:
 
 def test_last_slot_race(tmp_path: Path) -> None:
     """Два независимых клиента одновременно претендуют на последнее место станции."""
-    settings.save(tmp_path, "local", "qwen3-4b", 2)
+    settings.save(tmp_path, "local", "qwen3-vl-4b", 2)
     context = get_context("spawn")
     start, held, results = context.Barrier(2), context.Barrier(2), context.Queue()
     with concurrency.slot(tmp_path):
@@ -196,8 +215,10 @@ def test_resources_available_threshold(monkeypatch) -> None:
     from src.admin.document_processing.correction.models import QWEN_MODELS
 
     gib = 1 << 30
-    model = "qwen3-4b"
-    required = QWEN_MODELS[model][1] + gib
+    model = "qwen3-vl-4b"
+    from src.admin.document_processing.correction.models import DEEPSEEK
+
+    required = QWEN_MODELS[model].package_size + DEEPSEEK.package_size + gib
     monkeypatch.setattr(resources.shutil, "disk_usage", lambda path: SimpleNamespace(free=10 * gib))
     monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 20)
 
@@ -224,8 +245,127 @@ def test_resources_available_threshold(monkeypatch) -> None:
     }
     other_model_settings = {
         "model": model,
-        "measurement": {"model": "qwen3-8b", "stable": True, "peak": measured_peak},
+        "measurement": {"model": "qwen3-vl-8b-thinking", "stable": True, "peak": measured_peak},
     }
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=required))
     assert resources.resources_available(unstable_settings, 1024)
     assert resources.resources_available(other_model_settings, 1024)
+
+
+def _load_signed_processor() -> ModuleType:
+    """Загружает processor.py из scripts/workstation и восстанавливает argv, path и окружение."""
+    argv = sys.argv[:]
+    path = sys.path[:]
+    poi_home = os.environ.get("DOCUMENT_POI_HOME")
+    spec = importlib.util.spec_from_file_location("workstation_signed_processor", _PROCESSOR_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.argv[:] = argv
+        sys.path[:] = path
+        if poi_home is None:
+            os.environ.pop("DOCUMENT_POI_HOME", None)
+        else:
+            os.environ["DOCUMENT_POI_HOME"] = poi_home
+    return module
+
+
+def _stage(name: str, status: str) -> SimpleNamespace:
+    """Собирает стадию артефакта без запуска обработчика."""
+    return SimpleNamespace(name=name, status=status)
+
+
+def _scan_stages(*cascade: str) -> tuple[SimpleNamespace, ...]:
+    """Собирает стадии скана: extraction и ocr завершены, каскад задаётся вызывающим кодом."""
+    paddle, deepseek, qwen = cascade or ("completed", "completed", "completed")
+    return (
+        _stage("extraction", "completed"),
+        _stage("ocr", "completed"),
+        _stage("paddle", paddle),
+        _stage("deepseek", deepseek),
+        _stage("qwen", qwen),
+    )
+
+
+def _csv_stages(*cascade: str, extraction: str = "completed") -> tuple[SimpleNamespace, ...]:
+    """Собирает стадии CSV: каскад по умолчанию пропущен, extraction задаётся отдельно."""
+    paddle, deepseek, qwen = cascade or ("skipped", "skipped", "skipped")
+    return (
+        _stage("extraction", extraction),
+        _stage("paddle", paddle),
+        _stage("deepseek", deepseek),
+        _stage("qwen", qwen),
+    )
+
+
+def _patch_benchmark_io(
+    module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    scan_stages: tuple[SimpleNamespace, ...],
+    csv_stages: tuple[SimpleNamespace, ...],
+    scan_text: str = _SCAN_TEXT,
+    csv_text: str = _CSV_TEXT,
+) -> None:
+    """Подменяет sample.png, extract_file и read_artifact для контрольного прогона без весов."""
+    import src.admin.document_processing as documents
+
+    (tmp_path / "sample.png").write_bytes(b"png")
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+
+    def extract_file(source: Path, output: BytesIO, **_kwargs: object) -> None:
+        """Пишет пустой артефакт: содержимое задаёт подмена read_artifact."""
+        output.write(source.name.encode("ascii"))
+
+    def read_artifact(output: BytesIO, original: object, consume) -> tuple[None, SimpleNamespace, None]:
+        """Возвращает заранее заданные стадии и текст для скана или CSV."""
+        name = Path(getattr(original, "name")).name
+        text = scan_text if name == "scan.png" else csv_text
+        stages = scan_stages if name == "scan.png" else csv_stages
+        consume(SimpleNamespace(corrected_text=text, raw_text=None))
+        return None, SimpleNamespace(stages=stages), None
+
+    monkeypatch.setattr(documents, "extract_file", extract_file)
+    monkeypatch.setattr(documents, "read_artifact", read_artifact)
+
+
+def test_control_run_accepts_csv_cascade_skip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Принимает штатный пропуск каскада для CSV и требует завершённый каскад скана."""
+    module = _load_signed_processor()
+    _patch_benchmark_io(module, monkeypatch, tmp_path, _scan_stages(), _csv_stages())
+    assert module.benchmark() is True
+    assert module.accepts_control_run(_csv_stages(), _CSV_TEXT, visual=False) is True
+    assert module.accepts_control_run(_scan_stages(), _SCAN_TEXT, visual=True) is True
+
+
+@pytest.mark.parametrize(
+    ("scan_stages", "csv_stages", "scan_text", "csv_text"),
+    [
+        (_scan_stages("skipped", "skipped", "skipped"), _csv_stages(), _SCAN_TEXT, _CSV_TEXT),
+        (_scan_stages(), _csv_stages(extraction="pending"), _SCAN_TEXT, _CSV_TEXT),
+        (_scan_stages(), _csv_stages(extraction="failed"), _SCAN_TEXT, _CSV_TEXT),
+        (_scan_stages(), _csv_stages("pending", "skipped", "skipped"), _SCAN_TEXT, _CSV_TEXT),
+        (
+            (_stage("extraction", "pending"), _stage("ocr", "completed"), *_scan_stages()[2:]),
+            _csv_stages(),
+            _SCAN_TEXT,
+            _CSV_TEXT,
+        ),
+        (_scan_stages(), _csv_stages(), "Банковский договор", _CSV_TEXT),
+        (_scan_stages(), _csv_stages(), _SCAN_TEXT, "Услуга,Цена\nлереработка"),
+    ],
+)
+def test_control_run_rejects_incomplete_or_missing_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scan_stages: tuple[SimpleNamespace, ...],
+    csv_stages: tuple[SimpleNamespace, ...],
+    scan_text: str,
+    csv_text: str,
+) -> None:
+    """Отклоняет пропуск каскада на скане, незавершённые стадии и отсутствие контрольного текста."""
+    module = _load_signed_processor()
+    _patch_benchmark_io(module, monkeypatch, tmp_path, scan_stages, csv_stages, scan_text, csv_text)
+    assert module.benchmark() is False

@@ -16,7 +16,7 @@ from src.admin.client.backend.workstation import resources as capacity
 from src.admin.client.backend.workstation import settings as profile
 
 _PATH = "/api/local/workstation"
-_MODEL = "qwen3-4b"
+_MODEL = "qwen3-vl-4b"
 
 
 @pytest.fixture
@@ -35,13 +35,41 @@ def test_first_choice(client):
     """Ограничивает параметры, принимаемые от локального интерфейса."""
     initial = client.get(_PATH).json()
     assert not initial["configured"] and initial["limit"] == 1 and initial["location"] == "server"
+    assert [item["id"] for item in initial["models"]] == [
+        "qwen3-vl-2b",
+        "qwen3-vl-4b",
+        "qwen3-vl-8b-instruct",
+        "qwen3-vl-8b-thinking",
+    ]
     settings = {"action": "save", "location": "local", "model": _MODEL, "limit": 2}
-    for invalid in ({"limit": 0}, {"limit": True}, {"limit": 33}, {"model": "external"}, {"directory": ".."}):
+    for invalid in (
+        {"limit": 0},
+        {"limit": True},
+        {"limit": 33},
+        {"model": "external"},
+        {"model": "qwen3-1.7b"},
+        {"model": "qwen3-4b"},
+        {"model": "qwen2.5-7b"},
+        {"model": "qwen3-8b"},
+        {"model": "qwen3-8b-instruct"},
+        {"model": "qwen3-8b-thinking"},
+        {"model": "deepseek"},
+        {"model": "paddle"},
+        {"directory": ".."},
+    ):
         assert client.post(_PATH, json=settings | invalid).status_code == 422
     assert not client.get(_PATH).json()["configured"]
     assert client.post(_PATH, json=settings).status_code == 200
     state = client.get(_PATH).json()
     assert state["configured"] and state["model"] == _MODEL and state["location"] == "local" and state["limit"] == 2
+
+
+@pytest.mark.parametrize("model", ["qwen3-vl-2b", "qwen3-vl-4b", "qwen3-vl-8b-instruct", "qwen3-vl-8b-thinking"])
+def test_save_accepts_cascade_models(client, model: str) -> None:
+    """Сохраняет каждый идентификатор из каталога каскада."""
+    response = client.post(_PATH, json={"action": "save", "location": "server", "model": model, "limit": 1})
+    assert response.status_code == 200
+    assert client.get(_PATH).json()["model"] == model
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -79,7 +107,7 @@ def test_transfer_progress(client, tmp_path, monkeypatch, failure):
                 "received": 100,
                 "total": 400,
             }
-            assert client.get(progress, params={"model": "qwen3-8b"}).json() == {}
+            assert client.get(progress, params={"model": "qwen3-vl-8b-thinking"}).json() == {}
             assert client.get(progress, params={"model": "unknown"}).status_code == 422
         finally:
             finish.set()
@@ -142,8 +170,8 @@ def test_workstation_state_metadata_and_action_matrix(client, monkeypatch) -> No
         "catalog",
         lambda self: [
             {
-                "id": "qwen3-1.7b",
-                "name": "Qwen3 1.7B",
+                "id": "qwen3-vl-2b",
+                "name": "Qwen3 VL 2B Instruct Q4_K_M",
                 "size": 1000,
                 "installed": True,
                 "available": True,
@@ -151,7 +179,7 @@ def test_workstation_state_metadata_and_action_matrix(client, monkeypatch) -> No
             },
             {
                 "id": _MODEL,
-                "name": "Qwen3 4B",
+                "name": "Qwen3 VL 4B Instruct Q4_K_M",
                 "size": 2000,
                 "installed": False,
                 "available": False,
@@ -169,16 +197,16 @@ def test_workstation_state_metadata_and_action_matrix(client, monkeypatch) -> No
     }
     assert payload["effective_location"] == "local"
     assert payload["effective_model"] == _MODEL
-    assert payload["recommended_model_name"] == "Qwen3 4B"
+    assert payload["recommended_model_name"] == "Qwen3 VL 4B Instruct Q4_K_M"
 
     by_id = {item["id"]: item for item in payload["models"]}
-    assert by_id["qwen3-1.7b"]["size_bytes"] == 1000
-    assert by_id["qwen3-1.7b"]["compatible"] is True
-    assert by_id["qwen3-1.7b"]["ready_for_local"] is True
-    assert by_id["qwen3-1.7b"]["actions_local"] == ["repair", "verify", "benchmark", "rollback", "remove"]
-    assert by_id["qwen3-1.7b"]["actions_server"] == ["verify", "benchmark", "rollback", "remove"]
-    assert by_id["qwen3-1.7b"]["in_progress"] is False
-    assert by_id["qwen3-1.7b"]["cancellable"] is False
+    assert by_id["qwen3-vl-2b"]["size_bytes"] == 1000
+    assert by_id["qwen3-vl-2b"]["compatible"] is True
+    assert by_id["qwen3-vl-2b"]["ready_for_local"] is True
+    assert by_id["qwen3-vl-2b"]["actions_local"] == ["repair", "verify", "benchmark", "rollback", "remove"]
+    assert by_id["qwen3-vl-2b"]["actions_server"] == ["verify", "benchmark", "rollback", "remove"]
+    assert by_id["qwen3-vl-2b"]["in_progress"] is False
+    assert by_id["qwen3-vl-2b"]["cancellable"] is False
 
     assert by_id[_MODEL]["compatible"] is False
     assert by_id[_MODEL]["ready_for_local"] is False
@@ -266,6 +294,7 @@ def test_workstation_cancel_signed_package_cleans_incoming_and_part(client, tmp_
         (interpreter, b"py-runtime-bytes"),
         ("processor.py", b"print('ok')"),
         ("correction/qwen.gguf", b"gguf-model-data"),
+        ("correction/deepseek.gguf", b"deepseek-model-data"),
     ]
     blob = b"".join(content for _, content in blob_parts)
     blob_sha = hashlib.sha256(blob).hexdigest()
@@ -325,9 +354,9 @@ def test_workstation_cancel_signed_package_cleans_incoming_and_part(client, tmp_
 @pytest.mark.parametrize(
     "doc_warnings,report_warnings,stages,expected",
     [
-        ((), (), [("extraction", "completed", ()), ("correction", "pending", ("correction_uncertain",))], None),
-        ((), ("ocr_uncertain",), [("extraction", "completed", ()), ("ocr", "pending", ())], None),
-        (("correction_uncertain",), (), [("extraction", "completed", ()), ("quality", "pending", ())], None),
+        ((), (), [("extraction", "completed", ()), ("qwen", "pending", ())], "incomplete"),
+        ((), ("ocr_uncertain",), [("extraction", "completed", ()), ("ocr", "pending", ())], "incomplete"),
+        ((), (), [("extraction", "completed", ()), ("quality", "pending", ())], "incomplete"),
         ((), (), [("extraction", "completed", ()), ("correction", "failed", ("correction_uncertain",))], "incomplete"),
         (("ocr_required",), (), [("extraction", "completed", ()), ("ocr", "pending", ("ocr_uncertain",))], "incomplete"),
         ((), ("ocr_failed",), [("extraction", "completed", ())], "incomplete"),
@@ -343,7 +372,7 @@ def test_processing_review_pending_vs_critical_fallback(
     stages: list[tuple[str, str, tuple[str, ...]]],
     expected: str | None,
 ) -> None:
-    """Оставляет PROCESSED при pending из-за спорных фрагментов и откатывает в RAW при критическом сбое."""
+    """Откатывает локальный результат в RAW при незавершённых стадиях или критическом сбое."""
     from contextlib import contextmanager
 
     from src.admin.client.backend.documents import processing

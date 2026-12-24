@@ -20,11 +20,17 @@ import psutil
 import requests
 
 from . import hub_download, runtime
-from ..correction.models import QWEN_MODELS
+from ..correction.models import DEEPSEEK, QWEN_MODELS, model_spec
+from ..ocr.models import catalog_size as paddle_catalog_size
 
 _MAX_MANIFEST = 16 << 20
 _CHUNK = 1 << 20
-_COMMON_WEIGHTS_SIZE = 520 << 20
+_COMMON_WEIGHTS_SIZE = DEEPSEEK.package_size + paddle_catalog_size()
+
+
+def _cascade_weights_size(model: str) -> int:
+    """Возвращает сумму выбранного Qwen с проектором, DeepSeek-OCR-2 и каталога PaddleOCR."""
+    return QWEN_MODELS[model].package_size + _COMMON_WEIGHTS_SIZE
 
 
 class TransferCancelledError(Exception):
@@ -169,7 +175,8 @@ def _validate(data: bytes, key: str, model: str) -> dict:
             seen.add(name.casefold())
             total += size
         interpreter = runtime.interpreter(target())
-        if not {interpreter, "processor.py", "correction/qwen.gguf"} <= seen or not 0 < total <= 24 << 30:
+        required = {interpreter, "processor.py", "correction/qwen.gguf", "correction/deepseek.gguf"}
+        if not required <= seen or not 0 < total <= 24 << 30:
             raise ValueError("Неполный пакет")
         return dict(manifest, size=total)
     except (InvalidSignature, KeyError, TypeError, AttributeError, ValueError) as error:
@@ -236,11 +243,10 @@ class PackageManager:
     def catalog(self) -> list[dict]:
         """Не подключается к источнику до явного запроса установки."""
         result = []
-        for model, info in QWEN_MODELS.items():
-            size = info[1] + (2650 << 20)
+        for model, spec in QWEN_MODELS.items():
+            size = _cascade_weights_size(model)
             available = bool(self.key and "unknown" not in target())
             if self.direct:
-                size = info[1] + _COMMON_WEIGHTS_SIZE
                 try:
                     processor, index = _processor()
                     available = index.is_file() and (processor / runtime.interpreter(target())).is_file()
@@ -260,7 +266,7 @@ class PackageManager:
             result.append(
                 dict(
                     id=model,
-                    name=info[0],
+                    name=spec.title,
                     size=size,
                     installed=(self._folder(model) / "active").is_file(),
                     available=available,
@@ -320,6 +326,7 @@ class PackageManager:
         if self.direct:
             _verify_processor()
             expected = {name: digest for name, (_, digest) in hub_download.files(folder.name).items()}
+            expected["correction/qwen.id"] = sha256(hub_download.identity_bytes(folder.name)).hexdigest()
             _verify_tree(directory, expected)
             return directory
         manifest = _validate((base / "manifest").read_bytes(), self.key, folder.name)
@@ -452,8 +459,9 @@ class PackageManager:
         _plain(staging)
         self._recover_weights(folder, versions, staging)
         staging.mkdir(mode=0o700, exist_ok=True)
-        existing = _clean_staging(staging, files)
-        required = QWEN_MODELS[model][1] + _COMMON_WEIGHTS_SIZE
+        marker = {"correction/qwen.id": ("", sha256(hub_download.identity_bytes(model)).hexdigest())}
+        existing = _clean_staging(staging, {**files, **marker})
+        required = _cascade_weights_size(model)
         if shutil.disk_usage(staging).free + existing < required:
             raise ValueError("Недостаточно места для установки модели")
         try:
@@ -478,7 +486,11 @@ class PackageManager:
                 notify(existing_part_size, 0)
                 hub_download.download(url, digest, path, notify)
             self._check_cancelled()
+            identity = staging / "correction" / "qwen.id"
+            identity.parent.mkdir(parents=True, exist_ok=True)
+            identity.write_bytes(hub_download.identity_bytes(model))
             expected = {name: digest for name, (_, digest) in files.items()}
+            expected["correction/qwen.id"] = sha256(hub_download.identity_bytes(model)).hexdigest()
             _verify_tree(staging, expected)
             if check:
                 check(staging)
@@ -535,7 +547,12 @@ class PackageManager:
     def _reuse(self, name: str, digest: str, path: Path) -> None:
         """Повторно использует уже проверенные файлы при смене модели или восстановлении."""
         for model in QWEN_MODELS:
-            if name == "correction/qwen.gguf" and QWEN_MODELS[model][2] != digest:
+            spec = model_spec(model)
+            if name == "correction/qwen.gguf" and spec.sha256 != digest:
+                continue
+            if name == "correction/qwen.mmproj.gguf" and (not spec.vision or spec.mmproj_sha256 != digest):
+                continue
+            if name == "correction/qwen.id":
                 continue
             try:
                 folder = self._folder(model)

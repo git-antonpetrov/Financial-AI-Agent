@@ -1,14 +1,15 @@
-"""Собирает автономный пакет коррекции вне процесса обработки документов."""
+"""Собирает автономный пакет каскада вне процесса обработки документов."""
 
 import argparse
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
-from src.admin.document_processing.correction.models import QWEN_MODELS, SAGE, SAGE_FILES, verify
+from src.admin.document_processing.correction.models import DEEPSEEK, model_spec, verify, write_identity
 
 
 def _download(target: Path, source: str, digest: str) -> None:
+    """Скачивает отсутствующий файл и сверяет контрольную сумму."""
     if target.exists():
         verify(target, digest)
         return
@@ -16,9 +17,9 @@ def _download(target: Path, source: str, digest: str) -> None:
     temp = NamedTemporaryFile(dir=target.parent, delete=False)
     path = Path(temp.name)
     try:
-        with temp, urlopen(f"https://huggingface.co/{source}", timeout=120) as response:
+        with temp, urlopen(source if "?" in source else source + "?download=true", timeout=120) as response:
             while data := response.read(1 << 20):
-                if temp.tell() + len(data) > 5 << 30:
+                if temp.tell() + len(data) > 6 << 30:
                     raise ValueError("Превышен размер файла модели")
                 temp.write(data)
         verify(path, digest)
@@ -27,21 +28,20 @@ def _download(target: Path, source: str, digest: str) -> None:
         path.unlink(missing_ok=True)
 
 
-def prepare(directory: Path, *, sage: bool = True, model: str = "qwen3-1.7b") -> None:
-    """Скачивает только отсутствующие файлы и проверяет уже полученные."""
-    if not sage and (directory / "sage").exists():
-        raise ValueError("Для пакета без SAGE выбери каталог без подкаталога sage")
-    if sage:
-        for name, digest in SAGE_FILES.items():
-            _download(directory / "sage" / name, f"{SAGE}/{name}", digest)
-    _, _, digest, source = QWEN_MODELS[model]
-    _download(directory / "qwen.gguf", source, digest)
+def prepare(directory: Path, *, model: str = "qwen3-vl-2b") -> None:
+    """Скачивает веса выбранной модели Qwen и общие веса DeepSeek-OCR-2."""
+    spec = model_spec(model)
+    _download(directory / "qwen.gguf", spec.url, spec.sha256)
+    if spec.vision:
+        _download(directory / "qwen.mmproj.gguf", spec.mmproj_url, spec.mmproj_sha256)
+    _download(directory / "deepseek.gguf", DEEPSEEK.url, DEEPSEEK.sha256)
+    _download(directory / "deepseek.mmproj.gguf", DEEPSEEK.mmproj_url, DEEPSEEK.mmproj_sha256)
+    write_identity(directory, model)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--without-sage", action="store_true")
-    parser.add_argument("--model", choices=QWEN_MODELS, default="qwen3-1.7b")
+    parser.add_argument("--model", default="qwen3-vl-2b")
     args = parser.parse_args()
-    prepare(args.directory, sage=not args.without_sage, model=args.model)
+    prepare(args.directory, model=args.model)

@@ -4,17 +4,28 @@ WORKDIR /app
 ENV PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 # Устанавливает системные библиотеки для обработки документов и локальных моделей.
-RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libglib2.0-0 \
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libglib2.0-0 curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+# Ставит закреплённый llama-mtmd-cli для DeepSeek-OCR-2 и зрительных моделей Qwen.
+ARG LLAMA_ARCHIVE=llama-b13669-bin-ubuntu-x64.tar.gz
+ARG LLAMA_SHA256=87287bb056f515fed0b15a4613ba8339b918941804a544fdce7323ea39c11192
+RUN curl -fsSL -o /tmp/llama.tar.gz "https://github.com/ggml-org/llama.cpp/releases/download/b13669/${LLAMA_ARCHIVE}" \
+    && echo "${LLAMA_SHA256}  /tmp/llama.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/llama /tmp/llama \
+    && tar -xzf /tmp/llama.tar.gz -C /tmp/llama \
+    && find /tmp/llama -type f \( -name 'llama-mtmd-cli' -o -name '*.so*' -o -name 'lib*' \) -exec cp {} /opt/llama/ \; \
+    && test -f /opt/llama/llama-mtmd-cli \
+    && chmod 755 /opt/llama /opt/llama/llama-mtmd-cli \
+    && chmod -R a+rX /opt/llama \
+    && rm -rf /tmp/llama /tmp/llama.tar.gz
 
 # Устанавливает зависимости обработки документов и воркера.
 COPY src/admin/document_processing/requirements.txt /deps/requirements.txt
 COPY src/admin/document_processing/ocr/requirements.txt /deps/ocr-requirements.txt
 COPY src/admin/document_processing/correction/requirements.txt /deps/correction-requirements.txt
 COPY src/admin/servers/rag/workers/documents/requirements.txt /deps/worker.txt
-RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 \
-    && pip install --only-binary=llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu llama-cpp-python==0.3.38 \
-    && pip install -r /deps/requirements.txt -r /deps/ocr-requirements.txt -r /deps/correction-requirements.txt -r /deps/worker.txt \
+RUN pip install -r /deps/requirements.txt -r /deps/ocr-requirements.txt -r /deps/correction-requirements.txt -r /deps/worker.txt \
     && pip check
 
 # Копирует общие библиотеки и пакет воркера документов.
@@ -29,5 +40,6 @@ COPY src/admin/servers/rag/workers/shared /app/src/admin/servers/rag/workers/sha
 COPY src/admin/servers/rag/workers/documents /app/src/admin/servers/rag/workers/documents
 
 ENV PYTHONPATH=/app HOME=/tmp HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+ENV FAA_LLAMA_MTMD=/opt/llama/llama-mtmd-cli LD_LIBRARY_PATH=/opt/llama
 USER 10001:10001
 CMD ["python", "-m", "src.admin.servers.rag.workers.documents.worker"]

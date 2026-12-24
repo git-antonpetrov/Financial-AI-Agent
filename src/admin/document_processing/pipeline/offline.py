@@ -46,7 +46,11 @@ def _linux_filter() -> None:
 
 
 def offline() -> None:
-    """Применяет необратимые ограничения только внутри одноразового процесса."""
+    """Применяет необратимые ограничения только внутри одноразового процесса.
+
+    Сохраняет пути llama-mtmd-cli и его библиотек, чтобы каскад мог запустить CLI
+    после изоляции. Секреты и сетевые переменные из окружения удаляются.
+    """
     allowed = {
         "PATH",
         "HOME",
@@ -67,6 +71,8 @@ def offline() -> None:
         "OMP_NUM_THREADS",
         "MKL_NUM_THREADS",
         "OPENBLAS_NUM_THREADS",
+        "FAA_LLAMA_MTMD",
+        "LD_LIBRARY_PATH",
     }
     for name in tuple(os.environ):
         if name.upper() not in allowed:

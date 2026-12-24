@@ -21,10 +21,11 @@ def resources_available(settings: dict, source_bytes: int) -> bool:
     """Проверяет текущий запас перед файлом независимо от рекомендации первого запуска."""
     import psutil
 
-    from src.admin.document_processing.correction.models import QWEN_MODELS
+    from src.admin.document_processing.correction.models import DEEPSEEK, QWEN_MODELS
 
     model = settings["model"]
-    required = QWEN_MODELS[model][1] + _GIB
+    required = QWEN_MODELS[model].package_size + DEEPSEEK.package_size + _GIB
+
     measured = settings.get("measurement", {})
     if measured.get("model") == model and measured.get("stable"):
         required = max(required, measured["peak"])

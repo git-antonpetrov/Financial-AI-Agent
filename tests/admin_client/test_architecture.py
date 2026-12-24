@@ -877,7 +877,7 @@ def test_queue_boundary_same_command_survives_sse_close_and_limit_update(
         # 0. Ограничиваем слот передачи до 1, чтобы гарантированно проверить занятый обработчик.
         initial_limit = ipc.post(
             "/api/local/workstation",
-            json={"action": "save", "location": "server", "model": "qwen3-4b", "limit": 1, "transfer_limit": 1},
+            json={"action": "save", "location": "server", "model": "qwen3-vl-4b", "limit": 1, "transfer_limit": 1},
         )
         assert initial_limit.status_code == 200
         assert initial_limit.json()["limits"]["transfer"]["value"] == 1
@@ -933,7 +933,7 @@ def test_queue_boundary_same_command_survives_sse_close_and_limit_update(
         # 4. Повышаем transfer_limit без открытого экрана и проверяем реальное пробуждение планировщика.
         raised_limit = ipc.post(
             "/api/local/workstation",
-            json={"action": "save", "location": "server", "model": "qwen3-4b", "limit": 1, "transfer_limit": 2},
+            json={"action": "save", "location": "server", "model": "qwen3-vl-4b", "limit": 1, "transfer_limit": 2},
         )
         assert raised_limit.status_code == 200
         assert raised_limit.json()["limits"]["transfer"]["value"] == 2
