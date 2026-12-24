@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from scripts.workstation.build_signed_package import publish
 from src.admin.document_processing.packages import manager as packages
 
-MODEL = "qwen3-1.7b"
+MODEL = "qwen3-vl-2b"
 
 
 @pytest.fixture
@@ -30,8 +30,14 @@ def direct(tmp_path, monkeypatch):
         hashes[name] = sha256(b"known").hexdigest()
     index.write_text(json.dumps(hashes), encoding="utf8")
     monkeypatch.setattr(packages, "_processor", lambda: (processor, index))
-    for name, (label, _, _, url) in packages.QWEN_MODELS.items():
-        monkeypatch.setitem(packages.QWEN_MODELS, name, (label, len(name), sha256(name.encode()).hexdigest(), url))
+    from src.admin.document_processing.correction.models import ModelSpec
+
+    for name, spec in packages.QWEN_MODELS.items():
+        monkeypatch.setitem(
+            packages.QWEN_MODELS,
+            name,
+            ModelSpec(spec.title, len(name), sha256(name.encode()).hexdigest(), spec.url, spec.vision, spec.thinking),
+        )
     calls = []
 
     def files(model):
@@ -53,12 +59,19 @@ def direct(tmp_path, monkeypatch):
 def test_direct_install_and_repair(direct):
     """Не доверяет изменённым файлам и не скачивает общие данные при смене модели."""
     manager, calls, processor = direct
-    assert all(item["available"] and item["provider"] == "huggingface" for item in manager.catalog())
+    catalog = manager.catalog()
+    assert [item["id"] for item in catalog] == [
+        "qwen3-vl-2b",
+        "qwen3-vl-4b",
+        "qwen3-vl-8b-instruct",
+        "qwen3-vl-8b-thinking",
+    ]
+    assert all(item["available"] and item["provider"] == "huggingface" for item in catalog)
     assert not calls
     first = manager.install(MODEL)
     assert packages.processor_command(first)[-2:] == ["--weights", str(first.resolve())]
     assert len(calls) == 2
-    manager.install("qwen3-4b")
+    manager.install("qwen3-vl-4b")
     assert len(calls) == 3
     (first / "correction/qwen.gguf").write_bytes(b"wrong")
     with pytest.raises(ValueError, match="целостность"):
@@ -152,6 +165,57 @@ def test_direct_disk_limit(direct, monkeypatch):
     monkeypatch.setattr(packages.shutil, "disk_usage", lambda path: usage._replace(free=common))
     assert manager.install(MODEL) == manager.verify(MODEL)
     assert len(calls) == 2
+
+
+def test_direct_catalog_size_covers_cascade(direct) -> None:
+    """Прямой каталог оценивает не меньше суммы выбранного Qwen, DeepSeek-OCR-2 и PaddleOCR."""
+    manager, calls, _ = direct
+    from src.admin.document_processing.correction.models import DEEPSEEK
+    from src.admin.document_processing.ocr.models import catalog_size
+
+    catalog = manager.catalog()
+    assert not calls
+    common = DEEPSEEK.package_size + catalog_size()
+    for item in catalog:
+        expected = packages.QWEN_MODELS[item["id"]].package_size + common
+        assert item["size"] >= expected
+        assert item["provider"] == "huggingface"
+
+
+def test_direct_catalog_uses_pinned_sizes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Прямая оценка без подмены каталога равна сумме закреплённых весов каскада."""
+    monkeypatch.delenv("FAA_MODELS_SOURCE", raising=False)
+    monkeypatch.delenv("FAA_MODELS_PUBLIC_KEY", raising=False)
+    from src.admin.document_processing.correction.models import DEEPSEEK, QWEN_MODELS
+    from src.admin.document_processing.ocr.models import catalog_size
+
+    manager = packages.PackageManager(tmp_path / "installed")
+    common = DEEPSEEK.package_size + catalog_size()
+    for item in manager.catalog():
+        assert item["size"] == QWEN_MODELS[item["id"]].package_size + common
+        assert item["provider"] == "huggingface"
+
+
+def test_https_catalog_size_without_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Без локального манифеста HTTPS-каталог оценивает не меньше суммы закреплённых весов."""
+    monkeypatch.setenv("FAA_MODELS_SOURCE", "https://packages.example/models")
+    monkeypatch.setenv("FAA_MODELS_PUBLIC_KEY", "dGVzdA==")
+
+    def reject_network(*_args, **_kwargs):
+        """Запрещает сетевой запрос при просмотре каталога."""
+        raise AssertionError("Просмотр каталога не обращается к сети")
+
+    monkeypatch.setattr(packages.requests, "get", reject_network)
+    from src.admin.document_processing.correction.models import DEEPSEEK, QWEN_MODELS
+    from src.admin.document_processing.ocr.models import catalog_size
+
+    manager = packages.PackageManager(tmp_path / "installed")
+    catalog = manager.catalog()
+    common = DEEPSEEK.package_size + catalog_size()
+    assert [item["id"] for item in catalog] == list(QWEN_MODELS)
+    for item in catalog:
+        assert item["provider"] == "signed"
+        assert item["size"] >= QWEN_MODELS[item["id"]].package_size + common
 
 
 def test_direct_cleans_staging(direct):
@@ -271,7 +335,13 @@ def local(tmp_path, monkeypatch):
             source,
             MODEL,
             key,
-            {"processor.py": path, interpreter: path, "correction/qwen.gguf": path, **({extra: path} if extra else {})},
+            {
+                "processor.py": path,
+                interpreter: path,
+                "correction/qwen.gguf": path,
+                "correction/deepseek.gguf": path,
+                **({extra: path} if extra else {}),
+            },
         )
 
     return manager, put
@@ -283,7 +353,7 @@ def test_lifecycle(local):
     assert len(manager.catalog()) == 4
     assert not any(item["available"] for item in manager.catalog())
     put()
-    assert [item["size"] for item in manager.catalog() if item["available"]] == [15]
+    assert [item["size"] for item in manager.catalog() if item["available"]] == [20]
     first = manager.install(MODEL)
     with manager.lease(MODEL) as directory:
         assert directory == first

@@ -35,8 +35,8 @@ def test_document_worker_isolation() -> None:
     assert worker["read_only"] and worker["cap_drop"] == ["ALL"]
     assert worker["user"] == "10001:10001" and "ports" not in worker
     assert all(volume.endswith(":ro") for volume in worker["volumes"])
-    assert "size=1g" in worker["tmpfs"][0]
-    assert worker["mem_limit"] == worker["memswap_limit"] == "3584m"
+    assert "size=4g" in worker["tmpfs"][0]
+    assert worker["mem_limit"] == worker["memswap_limit"] == "22528m"
     env = dict(item.split("=", 1) for item in worker["environment"])
     assert env["POSTGRES_USER"] == "document_app"
     assert env["MINIO_ACCESS_KEY"] == "document-worker"

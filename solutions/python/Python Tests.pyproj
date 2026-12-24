@@ -238,6 +238,9 @@
     <Compile Include="..\..\tests\connectors\test_sign_connector_catalog.py">
       <Link>Connectors\test_sign_connector_catalog.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\document_processing\test_cascade.py">
+      <Link>Document Processing\test_cascade.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\document_processing\test_correction_guard.py">
       <Link>Document Processing\test_correction_guard.py</Link>
     </Compile>

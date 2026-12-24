@@ -74,11 +74,17 @@ def test_incomplete() -> None:
         _validate(_original(), version=False)
 
 
-@pytest.mark.parametrize("last", ["ocr", "mixed", "ocr_required", "ocr_failed", "pdf_incomplete"])
+@pytest.mark.parametrize("last", ["ocr_required", "ocr_failed", "pdf_incomplete"])
 def test_inconsistent_report(last: str) -> None:
-    """Успешный статус не отменяет неполного покрытия OCR или предупреждения этапа."""
+    """Успешный статус не отменяет критическое предупреждение этапа."""
     with pytest.raises(ValueError, match="Полнота|Неполная|Не подтверждена полнота OCR"):
         _validate(_original(), last=last)
+
+
+@pytest.mark.parametrize("last", ["ocr", "mixed"])
+def test_partial_ocr_coverage_is_published(last: str) -> None:
+    """Публикует страницу с частичным покрытием, если текст уже получен."""
+    assert _validate(_original(), last=last).pages[1].method == last
 
 
 def test_confirmed_blank() -> None:
@@ -89,7 +95,7 @@ def test_confirmed_blank() -> None:
 @pytest.mark.parametrize("fmt", ["pdf", "png"])
 @pytest.mark.parametrize("signal", ["reading", "flag", "stage", "retry", "confidence", "pending", "failed"])
 def test_uncertain_ocr(fmt: str, signal: str) -> None:
-    """Отклоняет сомнение на любом уровне даже при формально завершённых этапах."""
+    """Отклоняет только незавершённый или сорванный OCR, сомнение само по себе не блокирует публикацию."""
     from PIL import Image
 
     output = BytesIO()
@@ -131,7 +137,10 @@ def test_uncertain_ocr(fmt: str, signal: str) -> None:
     stream = BytesIO()
     write_artifact(stream, BytesIO(data), source.model_copy(update={"pages": (page,)}), [block], result)
     stream.seek(0)
-    with pytest.raises(ValueError, match="Не подтверждена .*OCR"):
+    if signal in {"pending", "failed"}:
+        with pytest.raises(ValueError, match="Не подтверждена .*OCR|обработки|Полнота"):
+            DocumentStore.validate(source, BytesIO(data), stream, result)
+    else:
         DocumentStore.validate(source, BytesIO(data), stream, result)
 
 

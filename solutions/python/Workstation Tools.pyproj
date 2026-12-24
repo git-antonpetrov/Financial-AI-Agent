@@ -34,6 +34,9 @@
     <Compile Include="..\..\scripts\workstation\prepare_correction.py">
       <Link>prepare_correction.py</Link>
     </Compile>
+    <Compile Include="..\..\scripts\workstation\prepare_llama.py">
+      <Link>prepare_llama.py</Link>
+    </Compile>
     <Compile Include="..\..\scripts\workstation\prepare_ocr.py">
       <Link>prepare_ocr.py</Link>
     </Compile>

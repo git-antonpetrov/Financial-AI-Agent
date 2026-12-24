@@ -20,7 +20,7 @@ from src.admin.servers.shared.legal import validity as legal
 
 _MOSCOW = timezone(timedelta(hours=3))
 _REVIEW_WARNING_FLAGS = frozenset({"correction_uncertain", "ocr_uncertain"})
-_REVIEW_PENDING_STAGES = frozenset({"rules", "sage", "qwen", "verify", "ocr"})
+_REVIEW_PENDING_STAGES = frozenset({"paddle", "deepseek", "qwen", "ocr"})
 _SENTENCE_ENDINGS = frozenset(".!?;")
 _MAX_REVIEW_FRAGMENT_LEN = 260
 

@@ -27,10 +27,10 @@ public sealed class DocumentTests
             var payload = new
             {
                 configured = false, effective_location = location, recommended_location = location,
-                effective_model = "qwen3-4b", message = "", limits = new { local = count, transfer = count },
+                effective_model = "qwen3-vl-4b", message = "", limits = new { local = count, transfer = count },
                 cores = 8, threads = 16, cpu = "CPU", sample_seconds = .019, ram_total = 16L << 30,
                 ram_available = (location == "server" ? 3L : 8L) << 30, disk_free = 25L << 30, disk_total = 100L << 30,
-                models = new[] { "qwen3-8b", "qwen3-1.7b", "qwen3-4b" }.Select(id => new
+                models = new[] { "qwen3-vl-8b-thinking", "qwen3-1.7b", "qwen3-vl-2b", "deepseek", "qwen3-vl-4b", "paddle" }.Select(id => new
                 {
                     id, name = id, compatible = true, installed = false, size_bytes = 1L << 30, cancellable = false,
                     actions_local = Array.Empty<string>(), actions_server = Array.Empty<string>()
@@ -58,7 +58,7 @@ public sealed class DocumentTests
             Assert.True(station.Remote);
             Assert.Empty(station.Description);
             Assert.Equal(.25, station.Gauges.Last().Fraction);
-            Assert.Equal(new[] { "qwen3-1.7b", "qwen3-4b", "qwen3-8b" }, station.Names);
+            Assert.Equal(new[] { "qwen3-vl-2b", "qwen3-vl-4b", "qwen3-vl-8b-thinking" }, station.Names);
             Assert.Equal(1, station.Index);
             await station.DiagnoseAsync();
             Assert.True(station.Local);
@@ -222,10 +222,10 @@ public sealed class DocumentTests
 
     /// <summary>Проверяет форматирование коротких имён моделей и fallback для нестандартных имён.</summary>
     [Theory]
-    [InlineData("qwen3-1.7b", "Qwen3 1.7B Q4_K_M", "Qwen 3 1.7B")]
-    [InlineData("qwen3-4b", "Qwen3 4B Q4_K_M", "Qwen 3 4B")]
-    [InlineData("qwen2.5-7b", "Qwen2.5 7B Q4_K_M", "Qwen 2.5 7B")]
-    [InlineData("qwen3-8b", "Qwen3 8B Q4_K_M", "Qwen 3 8B")]
+    [InlineData("qwen3-vl-2b", "Qwen3 VL 2B Instruct Q4_K_M", "Qwen 3 VL 2B")]
+    [InlineData("qwen3-vl-4b", "Qwen3 VL 4B Instruct Q4_K_M", "Qwen 3 VL 4B")]
+    [InlineData("qwen3-vl-8b-instruct", "Qwen3 VL 8B Instruct Q4_K_M", "Qwen 3 VL 8B Instruct")]
+    [InlineData("qwen3-vl-8b-thinking", "Qwen3 VL 8B Thinking Q4_K_M", "Qwen 3 VL 8B Thinking")]
     [InlineData("qwen3-14b", "Qwen3 14B Q8_0", "Qwen 3 14B")]
     [InlineData("qwen2.5-3b", "qwen2.5-3b-q4_k_m", "Qwen 2.5 3B")]
     [InlineData("custom", "Llama 3.1 8B Q4_K_M", "Llama 3.1 8B")]
@@ -253,19 +253,19 @@ public sealed class DocumentTests
             var packages = view.GetVisualDescendants().OfType<ModelPackagesView>().Single();
             var label = packages.FindControl<TextBlock>("ModelTitle")!;
             Assert.DoesNotContain("h2", label.Classes);
-            Assert.Equal("Модель коррекции (Qwen 3 4B)", label.Text);
+            Assert.Equal("Модель коррекции (Qwen 3 VL 4B)", label.Text);
 
             ru.Index = 0;
             window.UpdateLayout();
-            Assert.Equal("Модель коррекции (Qwen 3 1.7B)", label.Text);
+            Assert.Equal("Модель коррекции (Qwen 3 VL 2B)", label.Text);
 
             ru.Index = 2;
             window.UpdateLayout();
-            Assert.Equal("Модель коррекции (Qwen 3 8B)", label.Text);
+            Assert.Equal("Модель коррекции (Qwen 3 VL 8B Thinking)", label.Text);
 
-            Assert.Equal("Correction model (Qwen 3 4B)", en.ModelLabel);
+            Assert.Equal("Correction model (Qwen 3 VL 4B)", en.ModelLabel);
             en.Index = 0;
-            Assert.Equal("Correction model (Qwen 3 1.7B)", en.ModelLabel);
+            Assert.Equal("Correction model (Qwen 3 VL 2B)", en.ModelLabel);
         }
         finally { window.Close(); }
     });

@@ -13,7 +13,6 @@ from ..workstation import concurrency, processor, resources
 FallbackReason = Literal["resources", "timeout", "mismatch", "incomplete"]
 Progress = Callable[[str, str, str], None]
 _CRITICAL_WARNINGS = frozenset({"ocr_required", "ocr_failed"})
-_REVIEW_WARNINGS = frozenset({"correction_uncertain", "ocr_uncertain"})
 
 
 def _is_incomplete(document: object, report: object) -> bool:
@@ -25,12 +24,7 @@ def _is_incomplete(document: object, report: object) -> bool:
         return True
     if any(stage.status == "failed" for stage in report.stages):
         return True
-    incomplete_stages = [stage for stage in report.stages if stage.status not in ("completed", "skipped")]
-    if not incomplete_stages:
-        return False
-    if any(stage.status != "pending" for stage in incomplete_stages):
-        return True
-    return not bool(warnings & _REVIEW_WARNINGS)
+    return any(stage.status not in ("completed", "skipped") for stage in report.stages)
 
 
 def process(

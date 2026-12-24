@@ -37,6 +37,18 @@
     <Compile Include="..\..\src\admin\document_processing\artifacts\validation.py">
       <Link>Artifacts\validation.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\document_processing\cascade\__init__.py">
+      <Link>Cascade\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\document_processing\cascade\artifact.py">
+      <Link>Cascade\artifact.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\document_processing\cascade\engine.py">
+      <Link>Cascade\engine.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\document_processing\cascade\runner.py">
+      <Link>Cascade\runner.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\document_processing\contracts\__init__.py">
       <Link>Contracts\__init__.py</Link>
     </Compile>
@@ -58,17 +70,11 @@
     <Compile Include="..\..\src\admin\document_processing\correction\__init__.py">
       <Link>Correction\__init__.py</Link>
     </Compile>
-    <Compile Include="..\..\src\admin\document_processing\correction\engines.py">
-      <Link>Correction\engines.py</Link>
-    </Compile>
     <Compile Include="..\..\src\admin\document_processing\correction\guard.py">
       <Link>Correction\guard.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\correction\models.py">
       <Link>Correction\models.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\document_processing\correction\proposals.py">
-      <Link>Correction\proposals.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\document_processing\correction\runner.py">
       <Link>Correction\runner.py</Link>
@@ -160,6 +166,7 @@
   </ItemGroup>
   <ItemGroup>
     <Folder Include="Artifacts\" />
+    <Folder Include="Cascade\" />
     <Folder Include="Contracts\" />
     <Folder Include="Correction\" />
     <Folder Include="Extractors\" />

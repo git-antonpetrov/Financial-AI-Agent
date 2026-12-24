@@ -12,15 +12,17 @@ from typing import BinaryIO
 from uuid import uuid4
 
 from . import progress as stages_log
-from ..artifacts.jsonl import write_artifact
+from ..artifacts.jsonl import read_artifact, write_artifact
 from ..artifacts.reading_order import structure
 from ..contracts import Block, Document, Result, Stage
+from ..correction.models import CASCADE_STAGES
 from ..extractors.pdf.analysis import OCR
 from .formats import MAX_SOURCE, detect_format
 from .offline import offline
 
 _MAX_OUTPUT = 512 << 20
 _MAX_RSS = 1536 << 20
+_CASCADE_RSS = 16 << 30
 
 
 def _parse(path: Path, fmt: str, ocr: OCR | None):
@@ -55,15 +57,16 @@ def _worker(
     digest: str,
     identifier: str,
     ocr: OCR | None,
-    correction: tuple[Path, Path, str] | None = None,
+    cascade: tuple[Path, Path, float, Path | None] | None = None,
 ) -> None:
     """Изолирует ошибки сторонних библиотек, не передавая содержимое исключений в журнал."""
     try:
         offline()
-        if correction:
-            from ..correction.runner import run_pass
+        if cascade:
+            from ..cascade.artifact import run_cascade
 
-            run_pass(source, dest, *correction)
+            previous, models, timeout, ocr_dir = cascade
+            run_cascade(source, dest, previous, models, timeout, ocr_dir)
             return
         stages_log.start(dest.with_suffix(".stages"))
         fmt = detect_format(source)
@@ -107,10 +110,10 @@ def _run(
     identifier: str,
     timeout: float,
     ocr: OCR | None = None,
-    correction: tuple[Path, Path, str] | None = None,
+    cascade: tuple[Path, Path, float, Path | None] | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> None:
-    """Запускает дочерний процесс извлечения или коррекции под контролем времени и памяти."""
+    """Запускает дочерний процесс извлечения или каскада под контролем времени и памяти."""
     import psutil
 
     delivered = set()
@@ -125,8 +128,8 @@ def _run(
                     progress(stage.decode("ascii"))
                     delivered.add(stage)
 
-    child = get_context("spawn").Process(target=_worker, args=(source, dest, name, digest, identifier, ocr, correction))
-    limit = {"sage": 3 << 30, "qwen": 7 << 30}.get(correction[2], _MAX_RSS) if correction else _MAX_RSS
+    child = get_context("spawn").Process(target=_worker, args=(source, dest, name, digest, identifier, ocr, cascade))
+    limit = _CASCADE_RSS if cascade else _MAX_RSS
     deadline = monotonic() + timeout
     child.start()
     children = []
@@ -174,6 +177,29 @@ def _run(
                 psutil.wait_procs(descendants, timeout=3)
 
 
+def _ocr_directory(model_dir: Path | None, ocr: OCR | None) -> Path | None:
+    """Возвращает каталог локальных моделей OCR для дочернего процесса каскада."""
+    if model_dir is not None:
+        return model_dir.resolve(strict=True)
+    directory = getattr(ocr, "directory", None)
+    return Path(directory) if directory is not None else None
+
+
+def _cascade_ready(path: Path, source: Path, identifier: str, digest: str) -> bool:
+    """Проверяет завершённый артефакт каскада того же документа и оригинала."""
+    if not path.is_file():
+        return False
+    try:
+        with path.open("rb") as artifact, source.open("rb") as original:
+            header, result, _ = read_artifact(artifact, original, lambda _: None)
+    except (OSError, ValueError):
+        return False
+    if header.document_id != identifier or header.original_sha256 != digest:
+        return False
+    statuses = {stage.name: stage.status for stage in result.stages}
+    return all(statuses.get(name) in {"completed", "skipped"} for name in CASCADE_STAGES)
+
+
 def extract_file(
     path: Path,
     output: BinaryIO,
@@ -187,7 +213,13 @@ def extract_file(
     local_pdf_review: bool = False,
     progress: Callable[[str], None] | None = None,
 ) -> Document:
-    """Извлекает документ с локальными моделями или переданным обработчиком областей."""
+    """Извлекает документ с локальными моделями или переданным обработчиком областей.
+
+    При correction_dir для PDF и изображений каскад получает каталог OCR и
+    прогоняет PaddleOCR на каждой непустой странице. Если checkpoint_dir задан и
+    cascade.jsonl уже содержит полный артефакт того же document_id и
+    original_sha256, каскад повторно не запускается.
+    """
     if checkpoint_dir is not None and correction_dir is None:
         raise ValueError("Для контрольных точек нужен каталог коррекции")
     if model_dir is not None:
@@ -213,11 +245,12 @@ def extract_file(
                 snapshot.write(data)
                 digest.update(data)
         identifier = document_id or str(uuid4())
+        digest_hex = digest.hexdigest()
         if progress:
             progress("extraction")
-        _run(source, dest, path.name, digest.hexdigest(), identifier, timeout, ocr, progress=progress)
+        _run(source, dest, path.name, digest_hex, identifier, timeout, ocr, progress=progress)
         if correction_dir is not None:
-            from ..correction.runner import checkpoint, private_path, verify_checkpoint
+            from ..correction.runner import private_path
 
             if progress:
                 progress("correction")
@@ -226,24 +259,22 @@ def extract_file(
                 raise ValueError("Некорректный каталог коррекции")
             directory = checkpoint_dir or Path(temp)
             private_path(directory, directory=True)
-            for method in ("rules", "sage", "qwen", "verify"):
-                saved = checkpoint(directory, method, dest, models)
-                if saved.exists():
-                    verify_checkpoint(saved, source, method)
-                else:
-                    with TemporaryDirectory(dir=directory) as work:
-                        pending = Path(work) / saved.name
-                        _run(
-                            source,
-                            pending,
-                            path.name,
-                            digest.hexdigest(),
-                            identifier,
-                            timeout,
-                            correction=(dest, models, method),
-                        )
-                        pending.replace(saved)
-                dest = saved
+            pending = directory / "cascade.jsonl"
+            if checkpoint_dir is None or not _cascade_ready(pending, source, identifier, digest_hex):
+                if pending.exists():
+                    pending.unlink()
+                cascade_timeout = max(timeout, 600)
+                _run(
+                    source,
+                    pending,
+                    path.name,
+                    digest_hex,
+                    identifier,
+                    cascade_timeout,
+                    cascade=(dest, models, cascade_timeout, _ocr_directory(model_dir, ocr)),
+                    progress=progress,
+                )
+            dest = pending
         if progress:
             progress("quality")
         with dest.open("rb") as result:

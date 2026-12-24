@@ -1,6 +1,6 @@
 # Каталог src
 
-Серверная обработка документов начинается в [worker.py](../../src/admin/servers/rag/workers/documents/worker.py). Модули в `src/admin/servers/shared` и `src/admin/servers/rag/workers/shared` координируют [очередь и допуск](../rag/document-processing.md#серверная-очередь). `src/admin/document_processing` выполняет извлечение и коррекцию, `src/admin/servers/rag/workers/vectors` публикует готовые поколения индекса.
+Серверная обработка документов начинается в [worker.py](../../src/admin/servers/rag/workers/documents/worker.py). Модули в `src/admin/servers/shared` и `src/admin/servers/rag/workers/shared` координируют [очередь и допуск](../rag/document-processing.md#серверная-очередь). `src/admin/document_processing` выполняет извлечение и постраничный каскад, `src/admin/servers/rag/workers/vectors` публикует готовые поколения индекса.
 
 | Каталог | Ответственность |
 | --- | --- |
@@ -23,7 +23,7 @@
 | `src/admin/servers/app` | Административный API (`app-server`): вход, JWT, TOTP, RBAC, журнал аудита, управление документами и мониторинг |
 | `src/admin/servers/shared` | Общие доменные модули реестра документов, хранилища, загрузок, правовой применимости, общих DB-моделей и транспортной безопасности |
 | `src/admin/servers/rag` | Системный RAG API (`api/` → `rag-api`), поисковый движок (`engine/`) и воркеры обработки документов (`workers/documents/`) и векторизации (`workers/vectors/`) |
-| `src/admin/document_processing` | [Общий формат документа](../rag/document-processing.md), проверка блоков и контрольные точки для клиента и сервера |
+| `src/admin/document_processing` | [Общий формат документа](../rag/document-processing.md), постраничный каскад и контрольные точки для клиента и сервера |
 | `src/admin/client/backend` | [Локальный API рабочей станции](../../src/admin/client/README.md#локальный-api-и-запуск-без-окна) с самостоятельным и управляемым запуском, состоянием сеанса, загрузкой документов и защищённой связью с сервером |
 | `src/admin/client/frontend/desktop` | Оболочка Avalonia на .NET 10. [Экраны администратора](../../src/admin/client/frontend/desktop/Features) обращаются только к локальному API (`127.0.0.1`, заголовок `X-Local-Secret`) без прямого доступа к серверу, токенам и TLS-ключам. Независимая сборка и комплекты (`artifacts/client/<rid>/<configuration>/`) описаны в [src/admin/client/README.md](../../src/admin/client/README.md). Установщик Windows поставляет Avalonia. Проверки интерфейса находятся в [tests/desktop](../../tests/desktop) |
 

@@ -5,8 +5,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from src.admin.document_processing.ocr.models import MODELS
+from src.admin.document_processing.ocr.models import MODELS, catalog_size
 from src.admin.document_processing.ocr.paddle_cpu import PaddleCPU, _ctc, _regions
+
+
+def test_catalog_size() -> None:
+    """Фиксирует сумму закреплённых файлов PaddleOCR по каталогу."""
+    assert catalog_size() == 148027811
+    assert all(size > 0 for _, files in MODELS.values() for _, size in files.values())
 
 
 def test_ctc() -> None:

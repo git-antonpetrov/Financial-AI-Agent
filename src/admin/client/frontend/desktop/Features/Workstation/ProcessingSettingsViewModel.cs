@@ -200,10 +200,10 @@ internal sealed class ProcessingSettingsViewModel(
         {
             string? known = normalizedId switch
             {
-                "qwen3-1.7b" => "Qwen 3 1.7B",
-                "qwen3-4b" => "Qwen 3 4B",
-                "qwen2.5-7b" => "Qwen 2.5 7B",
-                "qwen3-8b" => "Qwen 3 8B",
+                "qwen3-vl-2b" => "Qwen 3 VL 2B",
+                "qwen3-vl-4b" => "Qwen 3 VL 4B",
+                "qwen3-vl-8b-instruct" => "Qwen 3 VL 8B Instruct",
+                "qwen3-vl-8b-thinking" => "Qwen 3 VL 8B Thinking",
                 _ => null
             };
             if (known != null) return known;
@@ -221,13 +221,16 @@ internal sealed class ProcessingSettingsViewModel(
         return Regex.Replace(cleaned, @"\s{2,}", " ").Trim();
     }
 
+    /// <summary>Проверяет, что идентификатор входит в каталог выбираемых моделей Qwen.</summary>
+    private static bool AllowedModel(string? id) => ModelRank(id) < int.MaxValue;
+
     /// <summary>Упорядочивает каталог по числу параметров независимо от размера квантизованного пакета.</summary>
     private static int ModelRank(string? id) => id switch
     {
-        "qwen3-1.7b" => 0,
-        "qwen3-4b" => 1,
-        "qwen2.5-7b" => 2,
-        "qwen3-8b" => 3,
+        "qwen3-vl-2b" => 0,
+        "qwen3-vl-4b" => 1,
+        "qwen3-vl-8b-instruct" => 2,
+        "qwen3-vl-8b-thinking" => 3,
         _ => int.MaxValue
     };
 
@@ -286,6 +289,7 @@ internal sealed class ProcessingSettingsViewModel(
         ReadDiagnostics(data);
         Inform(data.GetProperty("message").GetString() ?? "");
         models = data.GetProperty("models").EnumerateArray()
+            .Where(item => AllowedModel(item.GetProperty("id").GetString()))
             .OrderBy(item => ModelRank(item.GetProperty("id").GetString())).ToArray();
         Names = models.Select(item => item.GetProperty("name").GetString() ?? "").ToArray();
         index = Array.FindIndex(models, item => item.GetProperty("id").GetString() == selected);

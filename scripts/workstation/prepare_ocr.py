@@ -13,7 +13,7 @@ def prepare(directory: Path) -> None:
     for name, (revision, files) in MODELS.items():
         folder = directory / name
         folder.mkdir(parents=True, exist_ok=True)
-        for filename, digest in files.items():
+        for filename, (digest, _) in files.items():
             target = folder / filename
             if target.exists():
                 verify_file(target, digest)

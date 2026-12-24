@@ -15,7 +15,7 @@ import urllib3
 
 from src.common.storage.redis_factory import redis_connection_kwargs
 
-from src.admin.servers.rag.workers.documents.processor import NeedsReviewError, ResourcesUnavailable, process
+from src.admin.servers.rag.workers.documents.processor import ResourcesUnavailable, process
 from src.admin.servers.rag.workers.shared.document_slots import candidate, claim, finish, supervise
 from src.admin.servers.rag.workers.shared.worker_store import connect, open_store
 
@@ -41,7 +41,7 @@ def available(work: Path) -> bool:
     """Учитывает свободную память хоста, cgroup v2 и отдельную квоту tmpfs."""
     reserve = int(os.getenv("DOCUMENT_HOST_RESERVE_BYTES", str(1536 << 20)))
     memory = _headroom(Path("/sys/fs/cgroup"), psutil.virtual_memory().available - reserve)
-    return memory >= int(os.getenv("DOCUMENT_MIN_MEMORY_BYTES", str(2200 << 20))) and shutil.disk_usage(
+    return memory >= int(os.getenv("DOCUMENT_MIN_MEMORY_BYTES", str(18432 << 20))) and shutil.disk_usage(
         work
     ).free >= int(os.getenv("DOCUMENT_MIN_FREE_BYTES", str(128 << 20)))
 
@@ -80,10 +80,6 @@ def run_once(queue: Redis, client: Minio, root: Path) -> bool:
         except (ResourcesUnavailable, MemoryError):
             finish(db, job, "wait")
             return False
-        except NeedsReviewError as review:
-            if not review.finalized:
-                finish(db, job, "needs_review", review.result_id)
-            return True
         except Exception as exc:
             _LOG.warning("Сбой обработки документа (%s)", type(exc).__name__)
             finish(db, job, "retry")

@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-_MODELS = ("qwen3-1.7b", "qwen3-4b", "qwen2.5-7b", "qwen3-8b")
+_MODELS = ("qwen3-vl-2b", "qwen3-vl-4b", "qwen3-vl-8b-instruct", "qwen3-vl-8b-thinking")
 _GIB = 1 << 30
 _MAX_FILES = 32
 

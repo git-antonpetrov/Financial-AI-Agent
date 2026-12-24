@@ -21,7 +21,7 @@ from src.admin.client.backend.workstation import settings as profile
 from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
 from src.admin.document_processing.contracts.upload import Receipt
 
-_MODEL = "qwen3-4b"
+_MODEL = "qwen3-vl-4b"
 
 
 @pytest.mark.parametrize(

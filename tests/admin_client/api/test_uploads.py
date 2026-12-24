@@ -87,7 +87,7 @@ def test_progress_available_while_opening_key() -> None:
         )
         try:
             assert entered.wait(5)
-            assert client.get("/api/local/workstation/progress?model=qwen3-4b").status_code == 200
+            assert client.get("/api/local/workstation/progress?model=qwen3-vl-4b").status_code == 200
         finally:
             release.set()
         assert pending.result(timeout=5).status_code == 422

@@ -19,10 +19,10 @@ def test_workstation_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     profile = {
         "configured": True,
         "location": "local",
-        "model": "qwen3-1.7b",
+        "model": "qwen3-vl-2b",
         "limit": 2,
         "benchmark": "Учебный замер",
-        "measurement": {"model": "qwen3-1.7b", "peak": 1073741824, "seconds": 2.5, "stable": True},
+        "measurement": {"model": "qwen3-vl-2b", "peak": 1073741824, "seconds": 2.5, "stable": True},
     }
     path = tmp_path / "workstation.json"
     path.write_text(json.dumps(profile), encoding="utf-8")
