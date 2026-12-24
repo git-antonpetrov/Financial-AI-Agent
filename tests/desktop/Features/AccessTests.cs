@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Styling;
@@ -1615,7 +1616,7 @@ public sealed class AccessTests
                 double loginY = loginCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y;
 
                 signInModel.Message = "Ошибка входа";
-                await Task.Delay(70);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 1);
                 shell.UpdateLayout();
                 Assert.Equal("Ошибка входа", toastText.Text);
                 Assert.Equal(1, toastBanner.Opacity, 2);
@@ -1626,11 +1627,11 @@ public sealed class AccessTests
 
                 await Task.Delay(80);
                 signInModel.Message = "Повторная ошибка";
-                await Task.Delay(90);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 1);
                 Assert.Equal("Повторная ошибка", toastText.Text);
                 Assert.Equal(1, toastBanner.Opacity, 2);
 
-                await Task.Delay(220);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 0);
                 Assert.Equal(0, toastBanner.Opacity, 2);
                 Assert.False(toastBanner.IsHitTestVisible);
                 Assert.Equal("Повторная ошибка", signInModel.Message);
@@ -1645,13 +1646,13 @@ public sealed class AccessTests
                 double enrollmentY = enrollmentCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y;
 
                 enrollmentModel.Message = "Ошибка сертификата";
-                await Task.Delay(70);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 1);
                 shell.UpdateLayout();
                 Assert.Equal("Ошибка сертификата", toastText.Text);
                 Assert.Equal(1, toastBanner.Opacity, 2);
                 Assert.Equal(enrollmentY, enrollmentCard.TranslatePoint(new Point(0, 0), shell)!.Value.Y, 1);
 
-                await Task.Delay(260);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 0);
                 Assert.Equal(0, toastBanner.Opacity, 2);
                 Assert.False(toastBanner.IsHitTestVisible);
 
@@ -1659,7 +1660,7 @@ public sealed class AccessTests
                 shell.ShowToast("Отменяемая ошибка", isError: true);
                 shell.Navigate(Route.Login);
                 await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
-                await Task.Delay(160);
+                await AvaloniaHeadlessFixture.WaitOpacityAsync(toastBanner, 0);
                 Assert.Equal(0, toastBanner.Opacity, 2);
                 Assert.False(toastBanner.IsHitTestVisible);
             }
@@ -1708,7 +1709,7 @@ public sealed class AccessTests
         finally { window.Close(); }
     });
 
-    /// <summary>Проверяет запрет букв, лимит в 6 цифр, санитизацию вставки и безопасный Backspace в SecondFactorView (SignInView и PairingView).</summary>
+    /// <summary>Проверяет запрет букв, лимит в 6 цифр, реальную вставку из буфера и безопасное стирание в полях 2FA.</summary>
     [Fact]
     public Task SecondFactorRejectsLettersLimitsDigitsAndHandlesBackspace() => AvaloniaHeadlessFixture.RunAsync(async () =>
     {
@@ -1717,6 +1718,7 @@ public sealed class AccessTests
         using var login = new SignInViewModel(false, api, _ => Task.FromResult(false));
         var signIn = new SignInView { DataContext = login };
         var pairing = new PairingView { DataContext = login };
+        var workspace = new WorkspaceView();
         var window = new Window { Width = 700, Height = 640 };
         try
         {
@@ -1725,7 +1727,8 @@ public sealed class AccessTests
             foreach (var (host, box) in new (Control, TextBox)[]
             {
                 (signIn, signIn.FindControl<SecondFactorView>("Factor")!.Code),
-                (pairing, pairing.FirstFactor.Code)
+                (pairing, pairing.FirstFactor.Code),
+                (workspace, workspace.FindControl<TextBox>("Otp")!)
             })
             {
                 window.Content = host;
@@ -1757,6 +1760,36 @@ public sealed class AccessTests
                 box.Text = "12ab34";
                 Assert.Equal("1234", box.Text);
 
+                var clipboard = window.Clipboard ?? throw new InvalidOperationException("Буфер обмена недоступен.");
+                await clipboard.SetTextAsync("abcdef");
+                box.Clear();
+                Assert.True(box.Focus());
+                box.Paste();
+                await WaitForOtpAsync(box, text => string.IsNullOrEmpty(text));
+                Assert.True(string.IsNullOrEmpty(box.Text));
+
+                await clipboard.SetTextAsync("12ab34xy");
+                box.Clear();
+                Assert.True(box.Focus());
+                window.KeyPress(Key.V, RawInputModifiers.Control, PhysicalKey.V, "v");
+                window.KeyRelease(Key.V, RawInputModifiers.Control, PhysicalKey.V, "v");
+                await WaitForOtpAsync(box, text => text == "1234");
+                Assert.Equal("1234", box.Text);
+
+                await clipboard.SetTextAsync("xyz");
+                box.Clear();
+                Assert.True(box.Focus());
+                box.Paste();
+                await WaitForOtpAsync(box, text => string.IsNullOrEmpty(text));
+                window.KeyPress(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, null);
+                window.KeyRelease(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, null);
+                window.KeyPress(Key.Delete, RawInputModifiers.None, PhysicalKey.Delete, null);
+                window.KeyRelease(Key.Delete, RawInputModifiers.None, PhysicalKey.Delete, null);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.True(string.IsNullOrEmpty(box.Text));
+
+                box.Text = "1234";
+                Assert.True(box.Focus());
                 for (int i = 0; i < 6; i++)
                 {
                     window.KeyPress(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, null);
@@ -1768,6 +1801,18 @@ public sealed class AccessTests
         }
         finally { window.Close(); }
     });
+
+    /// <summary>Ожидает завершения асинхронной вставки в поле 2FA.</summary>
+    private static async Task WaitForOtpAsync(TextBox box, Func<string?, bool> ready)
+    {
+        for (int attempt = 0; attempt < 50; attempt++)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            if (ready(box.Text)) return;
+            await Task.Delay(10);
+        }
+        Assert.Fail($"Поле 2FA не достигло ожидаемого значения, сейчас '{box.Text}'.");
+    }
 
     /// <summary>Проверяет SegmentStrip вместо ProgressBar в ModelInstallView, отступы и остановку таймера при закрытии окна.</summary>
     [Fact]

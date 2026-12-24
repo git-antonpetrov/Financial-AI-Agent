@@ -11,6 +11,8 @@ internal sealed record DocumentEntry(string Key, string Title, string Descriptio
     public string? DetailsLabel { get; init; }
     public string? CancelLabel { get; init; }
     public bool CanCancel { get; init; }
+    /// <summary>Показывает подпись отмены на месте кнопки для редакции со статусом cancelled.</summary>
+    public bool HasCancelledStatus { get; init; }
     public KeyValueRow[] Details { get; init; } = [];
     public bool IsRevision => Revision != null;
     public bool HasStatus => Status.Length > 0;
@@ -166,6 +168,7 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
                 DetailsLabel = Text.HistoryDetails,
                 CancelLabel = Text.CancelRevision,
                 CanCancel = rawStatus is "queued" or "needs_review",
+                HasCancelledStatus = rawStatus == "cancelled",
                 Details = BuildStatusRows(item)
             },
             _ => new(Field("id"), new[] { Field("system_name"), Field("short_name"), Field("filename") }

@@ -103,6 +103,19 @@ internal static class AvaloniaHeadlessFixture
         }
     }
 
+    /// <summary>Ожидает целевую прозрачность элемента, пока анимация тоста не завершится или не истечёт срок.</summary>
+    internal static async Task WaitOpacityAsync(Control target, double expected, int timeoutMs = 2_000)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        while (Math.Abs(target.Opacity - expected) > 0.005)
+        {
+            if (stopwatch.ElapsedMilliseconds > timeoutMs)
+                throw new TimeoutException(
+                    $"Прозрачность не достигла {expected} за {timeoutMs} мс, текущее значение {target.Opacity}.");
+            await Task.Delay(5);
+        }
+    }
+
     /// <summary>Изолирует переменные профиля пользователя на время синхронной проверки настроек.</summary>
     internal static void WithIsolatedProfile(Action action)
     {

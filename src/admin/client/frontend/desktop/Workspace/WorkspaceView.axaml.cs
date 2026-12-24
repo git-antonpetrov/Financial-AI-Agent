@@ -21,6 +21,7 @@ internal partial class WorkspaceView : UserControl
     public WorkspaceView()
     {
         InitializeComponent();
+        _ = new OtpDigitsBinding(Otp);
         SetLanguage(false);
     }
 

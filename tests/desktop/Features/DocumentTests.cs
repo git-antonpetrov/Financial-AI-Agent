@@ -307,14 +307,14 @@ public sealed class DocumentTests
             double dialogBeforeY = approvalContent.TranslatePoint(new Point(0, 0), window)!.Value.Y;
 
             dialog.ShowToast("Ошибка согласования");
-            await Task.Delay(70);
+            await AvaloniaHeadlessFixture.WaitOpacityAsync(approvalNotice, 1);
             window.UpdateLayout();
             Assert.Equal("Ошибка согласования", warning.Text);
             Assert.Equal(1, approvalNotice.Opacity, 2);
             Assert.True(approvalNotice.IsHitTestVisible);
             Assert.Equal(dialogBeforeY, approvalContent.TranslatePoint(new Point(0, 0), window)!.Value.Y, 1);
 
-            await Task.Delay(220);
+            await AvaloniaHeadlessFixture.WaitOpacityAsync(approvalNotice, 0);
             Assert.Equal(0, approvalNotice.Opacity, 2);
             Assert.False(approvalNotice.IsHitTestVisible);
         }
@@ -694,7 +694,10 @@ public sealed class DocumentTests
 
             var modeTabs = catalogView.GetVisualDescendants().OfType<WrapPanel>().First()
                 .Children.OfType<Button>().Select(button => button.Content?.ToString()).ToArray();
-            Assert.Equal(new[] { catalog.Text.Catalog, catalog.Text.Versions }, modeTabs);
+            Assert.Equal("История", catalog.Text.History);
+            Assert.Equal("History", new DocumentText(true).History);
+            Assert.Equal("Редакции", catalog.Text.Versions);
+            Assert.Equal(new[] { catalog.Text.Catalog, catalog.Text.History }, modeTabs);
 
             await catalog.LoadAsync(CatalogMode.Registry);
             window.UpdateLayout();
@@ -1184,6 +1187,9 @@ public sealed class DocumentTests
             Assert.True(catalog.Rows[1].CanCancel);
             Assert.Equal("Нужно подтверждение", catalog.Rows[1].Status);
             Assert.False(catalog.Rows[2].CanCancel);
+            Assert.False(catalog.Rows[0].HasCancelledStatus);
+            Assert.False(catalog.Rows[1].HasCancelledStatus);
+            Assert.False(catalog.Rows[2].HasCancelledStatus);
 
             var historyView = catalogView.GetVisualDescendants().OfType<DocumentHistoryView>().Single();
             var buttons = historyView.GetVisualDescendants().OfType<Button>().ToArray();
@@ -1200,6 +1206,25 @@ public sealed class DocumentTests
             Assert.Contains($"/api/local/documents/registry/{queuedId:D}/cancel", postRoutes);
             Assert.Equal("Отменено", catalog.Rows[0].Status);
             Assert.False(catalog.Rows[0].CanCancel);
+            Assert.True(catalog.Rows[0].HasCancelledStatus);
+            Assert.True(catalog.Rows[1].CanCancel);
+            Assert.False(catalog.Rows[1].HasCancelledStatus);
+            window.UpdateLayout();
+            historyView = catalogView.GetVisualDescendants().OfType<DocumentHistoryView>().Single();
+            var cancelledCard = historyView.GetVisualDescendants().OfType<Border>()
+                .Single(border => border.Classes.Contains("card") && ReferenceEquals(border.DataContext, catalog.Rows[0]));
+            Assert.DoesNotContain(cancelledCard.GetVisualDescendants().OfType<Button>(),
+                button => button.IsVisible && Equals(button.Content, "Отменить"));
+            Assert.True(window.TryFindResource("FailureBrush", window.ActualThemeVariant, out object? failObj));
+            var failureColor = Assert.IsAssignableFrom<ISolidColorBrush>(failObj).Color;
+            var cancelledLabels = cancelledCard.GetVisualDescendants().OfType<TextBlock>()
+                .Where(block => block.IsVisible && block.Text == "Отменено")
+                .ToArray();
+            Assert.Equal(2, cancelledLabels.Length);
+            Assert.All(cancelledLabels, block =>
+                Assert.Equal(failureColor, Assert.IsAssignableFrom<ISolidColorBrush>(block.Foreground).Color));
+            var cancelledStatus = cancelledLabels.Single(block => block.HorizontalAlignment == HorizontalAlignment.Left);
+            Assert.Equal(HorizontalAlignment.Left, cancelledStatus.HorizontalAlignment);
 
             await catalog.ShowRevisionAsync(oversizedId);
             Assert.False(catalog.HasReviewItems);

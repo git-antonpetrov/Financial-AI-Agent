@@ -141,6 +141,7 @@ internal sealed class DocumentText(bool english)
     public string Find => english ? "Search" : "Найти";
     public string Catalog => english ? "Catalog" : "Каталог";
     public string Versions => english ? "Revisions" : "Редакции";
+    public string History => english ? "History" : "История";
     public string Query => english ? "Name, collection or hash" : "Имя, коллекция или хеш";
     public string Origins => english ? "Origins" : "Основания";
     public string Verify => english ? "Verify and refresh" : "Проверить и обновить";

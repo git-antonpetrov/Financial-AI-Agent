@@ -177,6 +177,141 @@ def test_processed(queue: UploadQueue, version: str, registry_sessions) -> None:
         queue.handle("b", Request(operation="begin", upload_id=other.upload_id, manifest=other))
 
 
+def _processed_artifact(data: bytes, document_id: str, text: str) -> tuple[Result, bytes]:
+    """Собирает совместимый JSONL с заданным document_id и текстом блока."""
+    document = Document(
+        document_id=document_id, filename="приказ.txt", actual_format="txt", original_sha256=sha256(data).hexdigest()
+    )
+    result = Result(stages=(Stage(name="extract", status="completed"),))
+    output = BytesIO()
+    write_artifact(
+        output,
+        BytesIO(data),
+        document,
+        [Block(block_id="b", source_address="/0", reading_order=0, raw_text=text)],
+        result,
+    )
+    return result, output.getvalue()
+
+
+def _finish_processed(
+    queue: UploadQueue, data: bytes, document_id: str, artifact: bytes, result: Result, owner: str = "a"
+):
+    """Передаёт комплект PROCESSED и возвращает квитанцию finish."""
+    manifest = _manifest(
+        data,
+        document_id=document_id,
+        pipeline_version=PIPELINE_VERSION,
+        quality_report=result,
+        artifact_size=len(artifact),
+        artifact_sha256=sha256(artifact).hexdigest(),
+    )
+    uid = manifest.upload_id
+    queue.handle(owner, Request(operation="begin", upload_id=uid, manifest=manifest))
+    queue.handle(owner, _chunk(uid, artifact, kind="artifact"))
+    queue.handle(owner, _chunk(uid, data))
+    return queue.handle(owner, Request(operation="finish", upload_id=uid))
+
+
+def _materialize_pending(queue: UploadQueue, sessions_bundle, receipt) -> None:
+    """Сохраняет клиентский результат через штатный materialize под занятым местом."""
+    sessions, key, _, _ = sessions_bundle
+    worker = DocumentStore(Registry(sessions[3], key), queue.store.client, "uploads")
+    task = claim(sessions[3], receipt.upload_id)
+    assert task is not None and task.result == receipt.result_id
+    materialize(worker, task.revision, task.result)
+
+
+def test_rebind_processed_after_cancelled_raw(queue: UploadQueue, registry_sessions) -> None:  # noqa: F811
+    """После отмены RAW принимает повторный PROCESSED тех же байт с другим document_id."""
+    data = b"source"
+    raw = _manifest(data)
+    first = queue.handle("a", Request(operation="begin", upload_id=raw.upload_id, manifest=raw))
+    queue.handle("a", _chunk(raw.upload_id, data))
+    queued = queue.handle("a", Request(operation="finish", upload_id=raw.upload_id))
+    assert queued.status == "queued" and queued.route == "extraction" and queued.result_id is None
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute(
+            """UPDATE document_registry.uploads
+               SET status='cancelled', pending_result=NULL, slot=NULL, lease_token=NULL, lease_until=NULL
+               WHERE upload_id=%s""",
+            (raw.upload_id,),
+        )
+        cur.execute(
+            "UPDATE document_registry.upload_chunks SET encrypted_data=NULL WHERE upload_id=%s",
+            (raw.upload_id,),
+        )
+    rebound_id = str(uuid4())
+    result, artifact = _processed_artifact(data, rebound_id, "готовый текст")
+    receipt = _finish_processed(queue, data, rebound_id, artifact, result)
+    assert receipt.revision_id == first.revision_id
+    assert receipt.document_id == first.document_id != rebound_id
+    assert receipt.route == "metadata" and receipt.result_id and receipt.reason is None
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute(
+            "SELECT pending_result, status FROM document_registry.uploads WHERE upload_id=%s",
+            (receipt.upload_id,),
+        )
+        pending, status = cur.fetchone()
+        assert status == "queued" and str(pending) == receipt.result_id
+        cur.execute(
+            """SELECT count(*) FROM document_registry.upload_chunks
+               WHERE upload_id=%s AND kind='artifact' AND encrypted_data IS NOT NULL""",
+            (receipt.upload_id,),
+        )
+        assert cur.fetchone()[0] > 0
+    _materialize_pending(queue, registry_sessions, receipt)
+    texts: list[str] = []
+    headers: list[str] = []
+    queue.store.read(
+        receipt.revision_id,
+        receipt.result_id,
+        lambda block: texts.append(block.raw_text),
+        on_header=lambda header: headers.append(header.document_id),
+    )
+    assert texts == ["готовый текст"]
+    assert headers == [first.document_id]
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute(
+            "SELECT pending_result, result_id FROM document_registry.uploads WHERE upload_id=%s",
+            (receipt.upload_id,),
+        )
+        pending, saved = cur.fetchone()
+        assert pending is None and str(saved) == receipt.result_id
+        cur.execute(
+            """SELECT count(*) FROM document_registry.processing_results
+               WHERE revision_id=%s AND successful""",
+            (receipt.revision_id,),
+        )
+        assert cur.fetchone()[0] == 1
+
+
+def test_processed_repeat_keeps_successful_text(queue: UploadQueue, registry_sessions) -> None:  # noqa: F811
+    """Не затирает уже сохранённый успешный текст повторной загрузкой тех же байт."""
+    data = b"source"
+    first_id = str(uuid4())
+    first_result, first_artifact = _processed_artifact(data, first_id, "первый текст")
+    first = _finish_processed(queue, data, first_id, first_artifact, first_result)
+    assert first.route == "metadata" and first.result_id
+    _materialize_pending(queue, registry_sessions, first)
+    second_id = str(uuid4())
+    second_result, second_artifact = _processed_artifact(data, second_id, "второй текст")
+    second = _finish_processed(queue, data, second_id, second_artifact, second_result, owner="b")
+    assert second.revision_id == first.revision_id
+    assert second.document_id == first.document_id
+    assert second.status == "completed" and second.result_id == first.result_id
+    texts: list[str] = []
+    queue.store.read(first.revision_id, first.result_id, lambda block: texts.append(block.raw_text))
+    assert texts == ["первый текст"]
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute(
+            """SELECT count(*) FROM document_registry.processing_results
+               WHERE revision_id=%s AND successful""",
+            (first.revision_id,),
+        )
+        assert cur.fetchone()[0] == 1
+
+
 def test_integrity_error(queue: UploadQueue) -> None:
     """Не регистрирует повреждённый оригинал и не ставит его в очередь."""
     manifest = _manifest(b"expected")
