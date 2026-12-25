@@ -515,6 +515,73 @@ public sealed class DocumentTests
         finally { window.Close(); }
     });
 
+    /// <summary>Проверяет расположение кнопки карточки редакции правее хеша в нижней строке карточки каталога.</summary>
+    [Theory]
+    [InlineData("abc123", 900)]
+    [InlineData("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 900)]
+    [InlineData("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 480)]
+    public Task CatalogCardFooterAlignsDetailsButtonWithHash(string fileHash, double windowWidth) => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        var revisionId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        using var handler = new RequestCaptureHandler((_, _, _) => JsonSerializer.Serialize(new
+        {
+            total = 1,
+            items = new[]
+            {
+                new
+                {
+                    revision_id = revisionId,
+                    document_id = "11111111-2222-3333-4444-555555555555",
+                    filename = "policy.pdf",
+                    file_hash = fileHash,
+                    created_at = "2026-12-01T00:00:00Z",
+                    published_at = "2026-12-02T00:00:00Z",
+                    publication = "published",
+                    legal_status = "applicable"
+                }
+            }
+        }));
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = windowWidth, Height = 720, Content = catalogView };
+        try
+        {
+            window.Show();
+            await catalog.LoadAsync(CatalogMode.Catalog);
+            window.UpdateLayout();
+
+            var hashBlock = catalogView.GetVisualDescendants().OfType<SelectableTextBlock>()
+                .Single(block => block.IsEffectivelyVisible && block.Text == fileHash);
+            var detailsButton = catalogView.GetVisualDescendants().OfType<Button>()
+                .Single(button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Details);
+            var card = detailsButton.GetVisualAncestors().OfType<Border>()
+                .First(border => border.Classes.Contains("card"));
+
+            Point hashPos = hashBlock.TranslatePoint(new Point(0, 0), window)!.Value;
+            Point detailsPos = detailsButton.TranslatePoint(new Point(0, 0), window)!.Value;
+            Point cardPos = card.TranslatePoint(new Point(0, 0), window)!.Value;
+
+            double hashRight = hashPos.X + hashBlock.Bounds.Width;
+            double hashBottom = hashPos.Y + hashBlock.Bounds.Height;
+            double detailsRight = detailsPos.X + detailsButton.Bounds.Width;
+            double detailsBottom = detailsPos.Y + detailsButton.Bounds.Height;
+            double cardRight = cardPos.X + card.Bounds.Width;
+
+            Assert.True(hashBlock.Bounds.Width > 0 && hashBlock.Bounds.Height > 0);
+            Assert.True(detailsButton.Bounds.Width > 0 && detailsButton.Bounds.Height > 0);
+            Assert.True(detailsPos.X >= hashRight,
+                $"Кнопка деталей перекрывает хеш: detailsX={detailsPos.X:F1}, hashRight={hashRight:F1}.");
+            Assert.True(detailsRight <= cardRight + 1.0,
+                $"Кнопка деталей вышла за правый край карточки: detailsRight={detailsRight:F1}, cardRight={cardRight:F1}.");
+            Assert.True(detailsBottom > hashPos.Y && hashBottom > detailsPos.Y,
+                $"Кнопка деталей не на одном уровне с хешем: details=[{detailsPos.Y:F1}..{detailsBottom:F1}], hash=[{hashPos.Y:F1}..{hashBottom:F1}].");
+            Assert.True(detailsBottom >= hashBottom - 1.0,
+                $"Кнопка деталей висит выше нижней границы хеша: detailsBottom={detailsBottom:F1}, hashBottom={hashBottom:F1}.");
+        }
+        finally { window.Close(); }
+    });
+
     [Fact]
     /// <summary>Передаёт каждый фильтр истории и меняет выборку мока по этому параметру.</summary>
     public Task RegistryEachFilterChangesRequestAndSelection() => AvaloniaHeadlessFixture.RunAsync(async () =>

@@ -20,6 +20,7 @@ internal sealed record DocumentEntry(string Key, string Title, string Descriptio
     public bool HasDetails => Details.Length > 0;
     public bool HasFilename => Filename.Length > 0;
     public bool HasHash => Hash.Length > 0;
+    public bool HasFooter => IsRevision || HasHash;
 }
 
 /// <summary>Фиксирует фильтры при поиске и сохраняет выбор при обновлении той же страницы.</summary>

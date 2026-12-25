@@ -70,13 +70,13 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding IsRevision}">
+            <TextBlock IsVisible="{Binding HasFilename}" Text="{Binding Filename}" TextWrapping="Wrap"/>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding HasFooter}">
+              <SelectableTextBlock Grid.Column="0" IsVisible="{Binding HasHash}" Foreground="{DynamicResource Muted}" Text="{Binding Hash}" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
               <Button Grid.Column="0" IsVisible="{Binding CanCancel}" Content="{Binding CancelLabel}" Click="CancelRevision" HorizontalAlignment="Left"/>
               <TextBlock Grid.Column="0" IsVisible="{Binding HasCancelledStatus}" Text="{Binding Status}" Foreground="{DynamicResource FailureBrush}" VerticalAlignment="Center" HorizontalAlignment="Left"/>
-              <Button Grid.Column="1" Classes="accent" Content="{Binding DetailsLabel}" Click="ShowDetails" HorizontalAlignment="Right"/>
+              <Button Grid.Column="1" IsVisible="{Binding IsRevision}" Classes="accent" Content="{Binding DetailsLabel}" Click="ShowDetails" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
             </Grid>
-            <TextBlock IsVisible="{Binding HasFilename}" Text="{Binding Filename}" TextWrapping="Wrap"/>
-            <SelectableTextBlock IsVisible="{Binding HasHash}" Foreground="{DynamicResource Muted}" Text="{Binding Hash}" FontSize="12" TextWrapping="Wrap"/>
           </StackPanel>
         </Border>
       </DataTemplate>
