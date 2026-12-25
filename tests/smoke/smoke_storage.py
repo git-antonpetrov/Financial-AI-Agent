@@ -258,8 +258,8 @@ class Cluster:
         self.sql("SELECT 1", database="postgres", failure="rejects connection")
         self.sql("SELECT file_limit FROM document_registry.worker_settings", "vector_app")
         for statement in (
-            "SELECT * FROM system_settings",
-            "CREATE TABLE unwanted(id int)",
+            "SELECT * FROM public.system_settings",
+            "CREATE TABLE public.unwanted(id int)",
         ):
             self.sql(statement, "vector_app", failure="permission denied")
 
