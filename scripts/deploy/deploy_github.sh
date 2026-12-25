@@ -21,6 +21,83 @@ owner=$(stat -c '%U' "$project")
 [[ "$owner" != root && "$owner" != UNKNOWN ]]
 git_site() { runuser -u "$owner" -- git -C "$project" "$@"; }
 
+# Возвращает успех для секретов и служебных путей, которые выпуск не открывает.
+is_protected_release_path() {
+    local candidate=${1#./}
+    case "$candidate" in
+        .env|.secrets|.secrets/*|data|data/*|.monitoring|.monitoring/*|.venv|.venv/*|.git|.git/*)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# umask 077 оставляет секреты и временные файлы выпуска закрытыми. Git на Linux
+# создаёт рабочие файлы с учётом umask, поэтому после checkout режим 100644
+# становится 600. Тогда контейнер не читает bind-mount, а служба мониторинга
+# без CAP_DAC_OVERRIDE не открывает collect_metrics.py. Режимы возвращаются
+# по индексу git, без обхода неотслеживаемых секретов.
+restore_tracked_file_modes() {
+    local listing record mode path target parent
+    local -A directories=()
+
+    listing=$(mktemp "$stage/tracked-modes.XXXXXXXX")
+    git_site ls-files -s -z >"$listing"
+    while IFS= read -r -d '' record || [[ -n "$record" ]]; do
+        [[ -n "$record" ]] || continue
+        mode=${record%% *}
+        path=${record#*$'\t'}
+        [[ "$path" != "$record" && -n "$path" ]] || continue
+        case "$path" in
+            /*|*../*|../*|*/..) continue ;;
+        esac
+        is_protected_release_path "$path" && continue
+        target="$project/$path"
+        case "$mode" in
+            100644)
+                if [[ -f "$target" && ! -L "$target" ]]; then
+                    chmod 0644 -- "$target"
+                fi
+                ;;
+            100755)
+                if [[ -f "$target" && ! -L "$target" ]]; then
+                    chmod 0755 -- "$target"
+                fi
+                ;;
+            *)
+                continue
+                ;;
+        esac
+        parent=$(dirname -- "$path")
+        while true; do
+            if is_protected_release_path "$parent"; then
+                break
+            fi
+            directories["$parent"]=1
+            [[ "$parent" == "." ]] && break
+            parent=$(dirname -- "$parent")
+        done
+    done <"$listing"
+    rm -f -- "$listing"
+
+    if ((${#directories[@]} > 0)); then
+        for parent in "${!directories[@]}"; do
+            if [[ "$parent" == "." ]]; then
+                target="$project"
+            else
+                target="$project/$parent"
+            fi
+            if [[ -d "$target" && ! -L "$target" ]]; then
+                chmod a+rX -- "$target"
+            fi
+        done
+    fi
+
+    if [[ -f "$project/.env" && ! -L "$project/.env" ]]; then
+        chmod 600 -- "$project/.env"
+    fi
+}
+
 test -x .venv/bin/python
 test -f .env && test ! -L .env
 test "$(git_site branch --show-current)" = main
@@ -101,6 +178,7 @@ rollback() {
         git_site reset --keep "$old" || true
     fi
     if ! cmp -s "$stage/env.before" .env; then cp --preserve=mode,ownership -- "$stage/env.before" .env; fi
+    restore_tracked_file_modes || true
     "${live[@]}" up -d --no-build --pull never || true
     exit "$status"
 }
@@ -109,6 +187,7 @@ test "$(git_site rev-parse HEAD)" = "$old"
 test -z "$(git_site status --porcelain)"
 trap rollback ERR
 git_site merge --ff-only "$revision"
+restore_tracked_file_modes
 while IFS=$'\t' read -r service target image backup; do
     docker image tag "$image" "$target"
 done < "$stage/images.tsv"

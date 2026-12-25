@@ -391,6 +391,9 @@
     <Compile Include="..\..\tests\infra\test_docker_compose_config.py">
       <Link>Infrastructure\test_docker_compose_config.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\infra\test_github_deploy_file_modes.py">
+      <Link>Infrastructure\test_github_deploy_file_modes.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\infra\test_monitoring_collector.py">
       <Link>Infrastructure\test_monitoring_collector.py</Link>
     </Compile>
