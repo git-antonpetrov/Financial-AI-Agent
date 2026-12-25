@@ -2,10 +2,16 @@
 
 import os
 
-from src.common.security.production_secrets import (
-    is_known_placeholder_secret,
-    strict_security_enabled,
-)
+try:
+    from src.common.security.production_secrets import (
+        is_known_placeholder_secret,
+        strict_security_enabled,
+    )
+except ImportError:
+    from common.security.production_secrets import (
+        is_known_placeholder_secret,
+        strict_security_enabled,
+    )
 
 
 def resolve_root_ca_passphrase(env_var_name: str = "ROOT_CA_PASSPHRASE") -> str:
