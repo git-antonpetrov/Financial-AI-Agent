@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from time import sleep
 import json
 import os
+import warnings
 
 from ..contracts import Block, BoundingBox, Component, Document, Page, Result, Stage
 from ..correction.models import CASCADE_STAGES, DEEPSEEK, VISUAL_FORMATS, identify, verify
@@ -19,6 +20,9 @@ from .engine import deepseek_page, qwen_page
 _SKIP = {"[Нераспознанная область]", "[Изображение]"}
 _KEEP_TYPES = {"image", "chart"}
 _COPY_SUFFIX = {"png": ".png", "jpeg": ".jpg", "bmp": ".bmp", "webp": ".webp"}
+_MAX_PIXELS = 50_000_000
+_MAX_RENDER_SIDE = 4000
+_MAX_RENDER_SCALE = 2.0
 _OCR_PAGE_TYPES = frozenset(
     {"scanned", "image_only", "outlined_text", "broken_text_layer", "unreadable", "ambiguous", "mixed"}
 )
@@ -37,6 +41,95 @@ def paddle_pages(blocks: list[Block]) -> dict[int, str]:
     return {number: "\n".join(lines) for number, lines in pages.items()}
 
 
+def _pdf_scale(width: float, height: float) -> float:
+    """Ограничивает масштаб растеризации PDF предельной длиной стороны кадра."""
+    longest = max(float(width), float(height), 1.0)
+    return min(_MAX_RENDER_SCALE, _MAX_RENDER_SIDE / longest)
+
+
+def _save_checked_frame(frame, path: Path) -> Path:
+    """Проверяет лимит пикселей, уменьшает слишком крупный кадр и сохраняет PNG."""
+    width, height = frame.size
+    if width * height > _MAX_PIXELS:
+        raise ValueError("Кадр изображения превышает предел в 50 мегапикселей")
+    rgb = frame.convert("RGB")
+    if max(width, height) > _MAX_RENDER_SIDE:
+        ratio = _MAX_RENDER_SIDE / max(width, height)
+        rgb = rgb.resize((max(1, int(width * ratio)), max(1, int(height * ratio))))
+    rgb.save(path)
+    return path
+
+
+def _source_page_numbers(source: Path, fmt: str) -> list[int]:
+    """Определяет номера страниц источника без одновременного рендера всех растров."""
+    if fmt in _COPY_SUFFIX:
+        return [1]
+    if fmt == "tiff":
+        from PIL import Image
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            previous_max = Image.MAX_IMAGE_PIXELS
+            Image.MAX_IMAGE_PIXELS = _MAX_PIXELS
+            try:
+                with Image.open(source) as image:
+                    count = getattr(image, "n_frames", 1)
+                    return list(range(1, max(1, int(count)) + 1))
+            finally:
+                Image.MAX_IMAGE_PIXELS = previous_max
+    if fmt != "pdf":
+        raise ValueError("Для каскада нужен PDF или изображение")
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(str(source))
+    try:
+        return list(range(1, len(document) + 1))
+    finally:
+        document.close()
+
+
+def _render_single_page(source: Path, directory: Path, fmt: str, number: int) -> Path:
+    """Растеризует одну страницу PDF или кадр изображения с защитой от переполнения ОЗУ."""
+    if fmt in _COPY_SUFFIX:
+        if number != 1:
+            raise ValueError("Нет растра страницы для каскада")
+        target = directory / f"page1{_COPY_SUFFIX[fmt]}"
+        target.write_bytes(source.read_bytes())
+        return target
+    if fmt == "tiff":
+        from PIL import Image
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            previous_max = Image.MAX_IMAGE_PIXELS
+            Image.MAX_IMAGE_PIXELS = _MAX_PIXELS
+            try:
+                with Image.open(source) as image:
+                    try:
+                        image.seek(number - 1)
+                    except EOFError:
+                        raise ValueError("Нет растра страницы для каскада") from None
+                    return _save_checked_frame(image, directory / f"page{number}.png")
+            finally:
+                Image.MAX_IMAGE_PIXELS = previous_max
+    if fmt != "pdf":
+        raise ValueError("Для каскада нужен PDF или изображение")
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(str(source))
+    try:
+        if not 1 <= number <= len(document):
+            raise ValueError("Нет растра страницы для каскада")
+        page = document[number - 1]
+        width, height = page.get_size()
+        image = page.render(scale=_pdf_scale(width, height)).to_pil()
+        path = directory / f"page{number}.png"
+        image.save(path)
+        return path
+    finally:
+        document.close()
+
+
 def render_pages(source: Path, directory: Path, fmt: str | None = None) -> dict[int, Path]:
     """Сохраняет страницы PDF или кадры изображения для зрительных моделей.
 
@@ -50,7 +143,7 @@ def render_pages(source: Path, directory: Path, fmt: str | None = None) -> dict[
         Словарь «номер страницы → путь к растру».
 
     Вызывает:
-        ValueError: Если формат не относится к PDF или изображению.
+        ValueError: Если формат не относится к PDF или изображению либо кадр превышает лимит пикселей.
     """
     if fmt is None:
         fmt = detect_format(source)
@@ -62,17 +155,22 @@ def render_pages(source: Path, directory: Path, fmt: str | None = None) -> dict[
         from PIL import Image
 
         pages = {}
-        with Image.open(source) as image:
-            index = 1
-            while True:
-                path = directory / f"page{index}.png"
-                image.convert("RGB").save(path)
-                pages[index] = path
-                try:
-                    image.seek(image.tell() + 1)
-                except EOFError:
-                    break
-                index += 1
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            previous_max = Image.MAX_IMAGE_PIXELS
+            Image.MAX_IMAGE_PIXELS = _MAX_PIXELS
+            try:
+                with Image.open(source) as image:
+                    index = 1
+                    while True:
+                        pages[index] = _save_checked_frame(image, directory / f"page{index}.png")
+                        try:
+                            image.seek(image.tell() + 1)
+                        except EOFError:
+                            break
+                        index += 1
+            finally:
+                Image.MAX_IMAGE_PIXELS = previous_max
         return pages
     if fmt != "pdf":
         raise ValueError("Для каскада нужен PDF или изображение")
@@ -82,13 +180,17 @@ def render_pages(source: Path, directory: Path, fmt: str | None = None) -> dict[
     document = pdfium.PdfDocument(str(source))
     try:
         for index, page in enumerate(document, 1):
-            image = page.render(scale=2).to_pil()
+            width, height = page.get_size()
+            image = page.render(scale=_pdf_scale(width, height)).to_pil()
             path = directory / f"page{index}.png"
             image.save(path)
             pages[index] = path
     finally:
         document.close()
     return pages
+
+
+_DEFAULT_RENDER_PAGES = render_pages
 
 
 def _page_png(image: Path) -> tuple[bytes, float, float]:
@@ -184,7 +286,7 @@ def _digital(header: Document, blocks: list[Block], result: Result) -> tuple[Doc
                 update={"corrected_text": block.corrected_text if block.corrected_text is not None else text}
             )
         )
-    stages = [stage for stage in result.stages if stage.name not in {*CASCADE_STAGES, "rules", "sage", "verify"}]
+    stages = [stage for stage in result.stages if stage.name not in CASCADE_STAGES]
     stages.extend(Stage(name=name, status="skipped") for name in CASCADE_STAGES)
     return header, updated, Result(stages=tuple(stages), warnings=result.warnings)
 
@@ -307,18 +409,21 @@ def _kill_tree(pid: int) -> None:
         psutil.wait_procs([process, *descendants], timeout=3)
 
 
-def _spawn_stage(stage: str, job: dict, directory: Path) -> dict:
-    """Запускает стадию в отдельном процессе и ждёт его завершения.
+def _spawn_stage(stage: str, job: dict, directory: Path, *, timeout: float | None = None) -> dict:
+    """Запускает стадию в отдельном процессе и ждёт его завершения с ограничением времени.
 
     Аргументы:
         stage: Имя стадии paddle, deepseek или qwen.
         job: Сериализуемое задание стадии.
         directory: Рабочий каталог для задания и результата.
+        timeout: Необязательный предел ожидания процесса в секундах. По умолчанию
+            берётся из ``job["timeout"]``.
 
     Возвращает:
         Результат стадии после выхода дочернего процесса.
 
     Вызывает:
+        TimeoutError: Если процесс стадии не завершился за отведённое время.
         ValueError: Если процесс стадии завершился с ошибкой или не записал результат.
 
     Побочные эффекты:
@@ -333,13 +438,20 @@ def _spawn_stage(stage: str, job: dict, directory: Path) -> dict:
     if error_path.exists():
         error_path.unlink()
     job_path.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    raw_timeout = timeout if timeout is not None else job.get("timeout")
+    join_timeout = float(raw_timeout) if raw_timeout is not None else None
     child = get_context("spawn").Process(
         target=_stage_process_main,
         args=(stage, str(job_path), str(result_path)),
     )
     child.start()
     try:
-        child.join()
+        child.join(timeout=join_timeout)
+        if child.is_alive():
+            _kill_tree(child.pid)
+            child.kill()
+            child.join(timeout=5)
+            raise TimeoutError(f"Превышено время ожидания стадии каскада ({stage})")
         if child.exitcode != 0 or not result_path.is_file():
             reason = error_path.read_text(encoding="utf-8")[:64] if error_path.is_file() else "сбой стадии"
             raise ValueError(f"Не удалось выполнить стадию каскада ({reason})")
@@ -350,8 +462,62 @@ def _spawn_stage(stage: str, job: dict, directory: Path) -> dict:
     finally:
         if child.is_alive():
             _kill_tree(child.pid)
-            child.join()
-        child.close()
+            child.kill()
+            child.join(timeout=5)
+        if not child.is_alive():
+            child.close()
+
+
+def _load_page_checkpoint(
+    checkpoint_dir: Path | None,
+    header: Document,
+    model_title: str,
+) -> tuple[dict[int, str], list[dict]]:
+    """Читает сохранённый постраничный прогресс каскада для того же документа и модели."""
+    if checkpoint_dir is None:
+        return {}, []
+    progress_file = checkpoint_dir / "cascade_pages.json"
+    if not progress_file.is_file():
+        return {}, []
+    try:
+        saved = json.loads(progress_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, []
+    if (
+        not isinstance(saved, dict)
+        or saved.get("document_id") != header.document_id
+        or saved.get("original_sha256") != header.original_sha256
+        or saved.get("model") != model_title
+        or not isinstance(saved.get("pages"), dict)
+    ):
+        return {}, []
+    pages = {int(number): str(text) for number, text in saved["pages"].items()}
+    models = list(saved.get("ocr_models") or []) if isinstance(saved.get("ocr_models"), list) else []
+    return pages, models
+
+
+def _save_page_checkpoint(
+    checkpoint_dir: Path | None,
+    header: Document,
+    model_title: str,
+    qwen_texts: dict[int, str],
+    ocr_models: list[dict],
+) -> None:
+    """Атомарно сохраняет готовые страницы каскада, чтобы не терять прогресс при таймауте."""
+    if checkpoint_dir is None:
+        return
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    progress_file = checkpoint_dir / "cascade_pages.json"
+    temp_file = progress_file.with_suffix(".tmp")
+    payload = {
+        "document_id": header.document_id,
+        "original_sha256": header.original_sha256,
+        "model": model_title,
+        "pages": {str(number): text for number, text in sorted(qwen_texts.items())},
+        "ocr_models": ocr_models,
+    }
+    temp_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp_file, progress_file)
 
 
 def _texts_by_page(payload: dict) -> dict[int, str]:
@@ -367,6 +533,7 @@ def apply(
     models: Path,
     timeout: float = 600,
     ocr_dir: Path | None = None,
+    checkpoint_dir: Path | None = None,
 ) -> tuple[Document, list[Block], Result]:
     """Заменяет текст страниц ответом Qwen и сохраняет метаданные документа.
 
@@ -374,9 +541,12 @@ def apply(
     стадии каскада получают ``skipped``. Иначе каждая страница, которой нужен
     OCR, проходит PaddleOCR, DeepSeek-OCR-2 и Qwen по очереди: после стадии
     процесс завершается, одновременно жива только одна модель. Пустые страницы
-    и цифровые страницы без ``ocr_required`` пропускаются. Итоговый текст
-    страницы каскада — ответ Qwen. После успешного PDF ``pdf_validation``
-    становится ``completed``, блокирующие ``problem_areas`` и ``retries`` снимаются.
+    и цифровые страницы без ``ocr_required`` пропускаются. Растр страницы
+    готовится по одной странице и удаляется после её завершения. При передаче
+    ``checkpoint_dir`` прогресс по страницам сохраняется после каждой страницы.
+    Итоговый текст страницы каскада — ответ Qwen. После успешного PDF
+    ``pdf_validation`` становится ``completed``, блокирующие ``problem_areas``
+    и ``retries`` снимаются.
     """
     if not needs_cascade(header, result):
         return _digital(header, blocks, result)
@@ -385,76 +555,92 @@ def apply(
     verify(models / "deepseek.mmproj.gguf", DEEPSEEK.mmproj_sha256)
     ocr_directory = _require_ocr_dir(ocr_dir)
     final_blocks: list[Block] = []
-    ocr_models: list[dict] = []
+    qwen_texts, ocr_models = _load_page_checkpoint(checkpoint_dir, header, spec.title)
     cascaded: set[int] = set()
     with TemporaryDirectory(prefix="cascade-") as temporary:
         work = Path(temporary)
-        images = render_pages(source, work, header.actual_format)
-        numbers = sorted(set(images) | {page.number for page in header.pages})
-        pages_job: list[dict] = []
+        lazy_render = render_pages is _DEFAULT_RENDER_PAGES
+        if lazy_render:
+            images: dict[int, Path] = {}
+            source_numbers = _source_page_numbers(source, header.actual_format)
+        else:
+            images = render_pages(source, work, header.actual_format)
+            source_numbers = list(images)
+        numbers = sorted(set(source_numbers) | {page.number for page in header.pages})
+        pages_meta = {page.number: page for page in header.pages}
+        extras = _job_overrides()
         for number in numbers:
-            page = next((item for item in header.pages if item.number == number), None)
+            page = pages_meta.get(number)
             if page is not None and not page_needs_ocr(page) and header.actual_format == "pdf":
                 continue
             if page is not None and page.content_type == "blank":
                 continue
-            image = images.get(number)
-            if image is None:
-                raise ValueError("Нет растра страницы для каскада")
-            pages_job.append(
-                {
-                    "number": number,
-                    "image": str(image),
-                    "page": page.model_dump(mode="json") if page is not None else None,
-                }
-            )
-        qwen_texts: dict[int, str] = {}
-        extras = _job_overrides()
-        for item in pages_job:
-            number = int(item["number"])
-            mark("paddle")
-            paddle_result = _spawn_stage(
-                "paddle",
-                {"ocr_dir": str(ocr_directory), "pages": [item], **extras},
-                work,
-            )
-            paddle_text = _texts_by_page(paddle_result).get(number, "")
-            if paddle_result.get("models"):
-                ocr_models = list(paddle_result.get("models") or [])
-            mark("deepseek")
-            deepseek_result = _spawn_stage(
-                "deepseek",
-                {
-                    "models": str(models),
-                    "timeout": timeout,
-                    "pages": [{"number": number, "image": item["image"]}],
-                    **extras,
-                },
-                work,
-            )
-            deepseek_text = _texts_by_page(deepseek_result).get(number, "")
-            mark("qwen")
-            qwen_result = _spawn_stage(
-                "qwen",
-                {
-                    "models": str(models),
-                    "timeout": timeout,
-                    "thinking": spec.thinking,
-                    "spec_title": spec.title,
-                    "pages": [
-                        {
-                            "number": number,
-                            "image": item["image"],
-                            "paddle": paddle_text,
-                            "deepseek": deepseek_text,
-                        }
-                    ],
-                    **extras,
-                },
-                work,
-            )
-            qwen_texts[number] = _texts_by_page(qwen_result).get(number, "")
-            cascaded.add(number)
+            if number in qwen_texts:
+                cascaded.add(number)
+                continue
+            if lazy_render:
+                image = _render_single_page(source, work, header.actual_format, number)
+            else:
+                image = images.get(number)
+                if image is None:
+                    raise ValueError("Нет растра страницы для каскада")
+            item = {
+                "number": number,
+                "image": str(image),
+                "page": page.model_dump(mode="json") if page is not None else None,
+            }
+            try:
+                mark("paddle")
+                paddle_result = _spawn_stage(
+                    "paddle",
+                    {"ocr_dir": str(ocr_directory), "timeout": timeout, "pages": [item], **extras},
+                    work,
+                )
+                paddle_text = _texts_by_page(paddle_result).get(number, "")
+                if paddle_result.get("models"):
+                    ocr_models = list(paddle_result.get("models") or [])
+                mark("deepseek")
+                deepseek_result = _spawn_stage(
+                    "deepseek",
+                    {
+                        "models": str(models),
+                        "timeout": timeout,
+                        "pages": [{"number": number, "image": item["image"]}],
+                        **extras,
+                    },
+                    work,
+                )
+                deepseek_text = _texts_by_page(deepseek_result).get(number, "")
+                mark("qwen")
+                qwen_result = _spawn_stage(
+                    "qwen",
+                    {
+                        "models": str(models),
+                        "timeout": timeout,
+                        "thinking": spec.thinking,
+                        "spec_title": spec.title,
+                        "pages": [
+                            {
+                                "number": number,
+                                "image": item["image"],
+                                "paddle": paddle_text,
+                                "deepseek": deepseek_text,
+                            }
+                        ],
+                        **extras,
+                    },
+                    work,
+                )
+                qwen_texts[number] = _texts_by_page(qwen_result).get(number, "")
+                cascaded.add(number)
+                _save_page_checkpoint(checkpoint_dir, header, spec.title, qwen_texts, ocr_models)
+            finally:
+                if image.parent == work:
+                    with suppress(OSError):
+                        image.unlink(missing_ok=True)
+        if checkpoint_dir is not None:
+            with suppress(OSError):
+                (checkpoint_dir / "cascade_pages.json").unlink(missing_ok=True)
         order = 0
         emitted: set[int] = set()
         for number in numbers:
@@ -510,7 +696,7 @@ def apply(
     stages = [
         stage
         for stage in result.stages
-        if stage.name not in {*CASCADE_STAGES, "rules", "sage", "verify", "ocr", "pdf_validation"}
+        if stage.name not in {*CASCADE_STAGES, "ocr", "pdf_validation"}
     ]
     if header.actual_format == "pdf":
         stages.append(Stage(name="pdf_validation", status="completed"))

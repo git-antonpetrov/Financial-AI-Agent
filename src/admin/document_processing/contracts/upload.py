@@ -169,7 +169,7 @@ class Receipt(Record):
     upload_id: Identifier
     receipt_id: Identifier
     manifest_sha256: Digest
-    status: Literal["uploading", "queued", "running", "completed", "failed"]
+    status: Literal["uploading", "queued", "running", "needs_review", "completed", "failed", "cancelled"]
     original_offset: int = Field(ge=0)
     artifact_offset: int = Field(ge=0)
     route: Literal["extraction", "metadata"]

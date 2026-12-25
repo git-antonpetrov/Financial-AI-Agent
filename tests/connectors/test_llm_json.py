@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 def test_get_client_ip_anti_spoofing() -> None:
     """Проверяет защиту от спуфинга IP-адреса клиента в заголовке X-Forwarded-For."""
-    from src.admin.servers.app.routers.auth import get_client_ip
+    from src.admin.servers.app.security.rate_limit import get_client_ip
 
     # 1. Заголовок со спуфингом: проверяет извлечение последнего надежного адреса
     req = MagicMock()

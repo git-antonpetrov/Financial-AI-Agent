@@ -1,7 +1,6 @@
 """Читает офисные документы без запуска приложений, макросов и обновления ссылок."""
 
-from collections.abc import Iterable, Iterator
-from itertools import islice
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryFile
 from xml.etree.ElementTree import ParseError
@@ -11,50 +10,26 @@ from defusedxml import ElementTree as xml
 from defusedxml.common import DefusedXmlException
 from lxml.etree import XMLSyntaxError
 
-from ..contracts import Block, BlockType, Cell, Table
-
-
-class FormatLimit(ValueError):
-    """Прерывает извлечение до раздувания повторяющихся структур."""
-
-
-def _block(kind: BlockType, text: str, address: str, table: Table | None = None) -> Block:
-    return Block(block_id="part", reading_order=0, block_type=kind, raw_text=text, source_address=address, table=table)
-
-
-def rows(values: Iterable[Iterable[str]], address: str) -> Iterator[Block]:
-    """Разделяет длинные таблицы по строкам, сохраняя позицию в исходном листе."""
-    start = 1
-    matrix: list[list[str]] = []
-    length = 0
-    for row in values:
-        data = list(islice(row, 16385))
-        if len(data) > 16384:
-            raise FormatLimit("Слишком много столбцов")
-        if matrix and (length > 262144 or len(matrix) >= 128):
-            yield from _grid(matrix, address, start)
-            start += len(matrix)
-            matrix, length = [], 0
-        matrix.append(data)
-        length += sum(len(value) for value in data) + len(data) * 64
-    yield from _grid(matrix, address, start)
-
-
-def _grid(matrix: list[list[str]], address: str, start: int) -> Iterator[Block]:
-    width = max(map(len, matrix), default=0)
-    if not width:
-        return
-    cells = tuple(Cell(row=i, column=j, text=text) for i, row in enumerate(matrix) for j, text in enumerate(row))
-    table = Table(rows=len(matrix), columns=width, cells=cells)
-    yield _block("table", "\n".join("\t".join(row) for row in matrix), f"{address}/row/{start}", table)
+from ..contracts import Block, BlockType
+from .office_common import (
+    MAX_ARCHIVE_BYTES as MAX_ARCHIVE_BYTES,
+    MAX_ENTRY_BYTES as MAX_ENTRY_BYTES,
+    FormatLimit as FormatLimit,
+    _ArchiveBudget as _ArchiveBudget,
+    _block,
+    _BoundedStream as _BoundedStream,
+    _open_bounded as _open_bounded,
+    rows as rows,
+)
 
 
 def _preflight(archive: ZipFile) -> None:
-    """Запрещает DTD и сущности до передачи XML библиотекам Office и резервному движку."""
+    """Запрещает DTD, сущности и превышение фактического объёма распаковки до передачи XML библиотекам."""
+    budget = _ArchiveBudget(limit=MAX_ARCHIVE_BYTES)
     for name in archive.namelist():
         if not name.lower().endswith((".xml", ".rels")):
             continue
-        with archive.open(name) as stream:
+        with _open_bounded(archive, name, entry_limit=MAX_ENTRY_BYTES, budget=budget) as stream:
             for _, element in xml.iterparse(stream, forbid_dtd=True):
                 element.clear()
 
@@ -84,6 +59,7 @@ def _word(path: Path) -> Iterator[Block]:
             if label:
                 yield _block("caption", label, address)
     with ZipFile(path) as package:
+        budget = _ArchiveBudget(limit=MAX_ARCHIVE_BYTES)
         for name in package.namelist():
             if not name.startswith("word/") or not name.endswith(".xml"):
                 continue
@@ -94,7 +70,7 @@ def _word(path: Path) -> Iterator[Block]:
                 kind = "header" if part.startswith("header") else "footer"
             else:
                 continue
-            with package.open(name) as stream:
+            with _open_bounded(package, name, entry_limit=MAX_ENTRY_BYTES, budget=budget) as stream:
                 for _, elem in xml.iterparse(stream, forbid_dtd=True):
                     if elem.tag.endswith("}p"):
                         text = "".join(child.text or "" for child in elem.iter() if child.tag.endswith("}t"))
@@ -152,13 +128,14 @@ def _slides(path: Path) -> Iterator[Block]:
 def _resources(path: Path) -> Iterator[Block]:
     """Сохраняет адреса вложений в оригинале и цели ссылок без сетевых запросов."""
     with ZipFile(path) as package:
+        budget = _ArchiveBudget(limit=MAX_ARCHIVE_BYTES)
         for name in package.namelist():
             if name.startswith(("word/media/", "xl/media/", "ppt/media/")) and name.lower().endswith(
                 (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".svg", ".emf", ".wmf")
             ):
                 yield _block("image", "[изображение]", name)
             if name.endswith(".rels"):
-                with package.open(name) as stream:
+                with _open_bounded(package, name, entry_limit=MAX_ENTRY_BYTES, budget=budget) as stream:
                     for _, rel in xml.iterparse(stream, forbid_dtd=True):
                         target = rel.get("Target")
                         if rel.get("Type", "").endswith("/hyperlink") and target:
@@ -199,6 +176,10 @@ def extract(path: Path, fmt: str) -> Iterator[Block]:
     else:
         with ZipFile(path) as archive:
             _preflight(archive)
-        blocks = odt(path) if fmt == "odt" else _office_xml(path, fmt)
+        blocks = (
+            odt(path, entry_limit=MAX_ENTRY_BYTES, archive_limit=MAX_ARCHIVE_BYTES)
+            if fmt == "odt"
+            else _office_xml(path, fmt)
+        )
     for i, block in enumerate(blocks):
         yield block.model_copy(update={"block_id": f"office-{i}", "reading_order": i})

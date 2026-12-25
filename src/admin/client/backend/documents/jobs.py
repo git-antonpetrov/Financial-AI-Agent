@@ -95,6 +95,7 @@ class DocumentJobs:
         if job:
             job.cancelled.set()
             job.revoked = True
+            self.scheduler.cancel(job)
             job.updated.set()
             self.changed("jobs")
 
@@ -128,7 +129,7 @@ class DocumentJobs:
         """Отменяет только до отправки. После передачи сохраняет наблюдение за результатом."""
         if not job.transmitted and job.finished_at is None:
             job.cancelled.set()
-            self.scheduler.wake()
+            self.scheduler.cancel(job)
 
     def submit(self, path: Path, client: UploadClient, generation: int) -> None:
         """После регистрации передаёт владение файлом и сессией диспетчеру."""
@@ -164,7 +165,7 @@ class DocumentJobs:
         def publish(status: str, message: str) -> None:
             loop.call_soon_threadsafe(job.publish, {"status": status, "message": message, "filename": path.name})
 
-        def progress(filename: str, status: str, message: str) -> None:
+        def progress(_filename: str, status: str, message: str) -> None:
             publish(status, message)
 
         try:

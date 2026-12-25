@@ -21,8 +21,7 @@
 | `VERTEX_PROJECT` | Проект Google Cloud |
 | `VERTEX_LOCATION` | Регион моделей. В примере `global` |
 | `MAIN_MODEL_NAME` | Модель Supervisor в Vertex AI. По умолчанию `vertex_ai/gemini-4-neon` |
-| `MAIN_REASONING_EFFORT` | Усилие рассуждения основной модели |
-| `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP. Compose задаёт его как `/app/data/gcp-service-account.json` для `agent-runtime`, `app-server`, `rag-api` и `vector-worker` |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP. Compose задаёт его как `/app/data/gcp-service-account.json` для `agent-runtime`, `rag-api` и `vector-worker` |
 
 Клиенты используют LiteLLM и Google Application Default Credentials (ADC). Для ядра Compose направляет TLS к Google через [vertex-egress](../architecture/gramine.md). При изменении VERTEX_LOCATION пересоздай шлюз и agent-runtime вместе.
 
@@ -81,7 +80,10 @@
 | `REFRESH_TOKEN_EXPIRE_DAYS` | Срок обновления, в примере 7 дней |
 | `ADMIN_TOTP_SECRET` | Секрет TOTP в Base32 |
 | `REQUIRE_2FA` | Требовать второй фактор |
-| `ADMIN_PASSWORD_HASH` | Хэш bcrypt пароля администратора |
+| `ADMIN_SETUP_TOKEN` | Необязательный токен восстановления / повторной привязки 2FA администратора |
+| `ADMIN_PASSWORD_HASH` | Хэш bcrypt пароля администратора (`superadmin`) |
+| `OPERATOR_PASSWORD_HASH` | Необязательный хэш bcrypt пароля оператора |
+| `AUDITOR_PASSWORD_HASH` | Необязательный хэш bcrypt пароля аудитора |
 
 Пути `JWT_PRIVATE_KEY_PATH` и `JWT_PUBLIC_KEY_PATH` в примере закомментированы. В Compose административный сервер по умолчанию читает ключ сервиса из тома сертификатов.
 
@@ -111,9 +113,11 @@
 | Переменная | Назначение |
 | --- | --- |
 | `DATA_ENCRYPTION_KEY` | Мастер-ключ AES-256-GCM, 64 шестнадцатеричных символа |
+| `KEY_DERIVATION_METHOD` | Метод деривации ключа для произвольной кодовой фразы в `DATA_ENCRYPTION_KEY` (по умолчанию `sha256`, для обратной совместимости) |
 | `MINIO_IMAGE` | Необязательный образ MinIO с зафиксированным digest (`elestio/minio@sha256:...`); по умолчанию `elestio/minio:latest` |
 | `MINIO_ACCESS_KEY` | Имя корневого пользователя MinIO |
 | `MINIO_SECRET_KEY` | Пароль MinIO |
+| `VECTOR_MINIO_PASSWORD` | Отдельный обязательный пароль учётной записи `vector-worker` в MinIO |
 | `MINIO_SECURE` | Ходить в MinIO по HTTPS |
 | `MINIO_SSE_ENABLED` | Включить шифрование объектов |
 | `MINIO_SSE_TYPE` | `s3` или `ssec` |
@@ -138,4 +142,4 @@
 | Переменная | Назначение |
 | --- | --- |
 | `STRICT_SECURITY` | Включённый строгий контур. В Compose для административного API задано `true` |
-| `ISOLATE_ADMIN_CLIENT_KEY` | Compose задаёт `true` для `root-ca`. Ранее выпущенный клиентский PEM-ключ сохраняется только в `admin_client_certs`. Ключ для регистрации Windows создаётся на рабочей станции. |
+| `ISOLATE_PRIVATE_KEYS` | Compose задаёт `true` для `root-ca`. Закрытые ключи сервисов и ранее выпущенный клиентский PEM-ключ администратора сохраняются только в выделенных томах и не попадают в общий каталог сертификатов. Ключ для регистрации Windows создаётся на рабочей станции. |

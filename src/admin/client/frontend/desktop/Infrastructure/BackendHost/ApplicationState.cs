@@ -58,18 +58,6 @@ internal sealed record ApplicationState(
             throw new JsonException();
         return state;
     }
-
-    /// <summary>Читает необязательный блок состояния подключения из отдельного ответа IPC.</summary>
-    internal static ConnectionInfo? ParseConnection(JsonElement data) =>
-        data.ValueKind == JsonValueKind.Object && data.TryGetProperty("connection", out var field)
-        && field.ValueKind == JsonValueKind.Object
-            ? field.Deserialize<ConnectionInfo>(Options) : null;
-
-    /// <summary>Читает необязательный блок состояния продления сертификата из отдельного ответа IPC.</summary>
-    internal static RenewalInfo? ParseRenewal(JsonElement data) =>
-        data.ValueKind == JsonValueKind.Object && data.TryGetProperty("renewal", out var field)
-        && field.ValueKind == JsonValueKind.Object
-            ? field.Deserialize<RenewalInfo>(Options) : null;
 }
 
 /// <summary>Обозначает несовместимые компоненты установочного комплекта.</summary>

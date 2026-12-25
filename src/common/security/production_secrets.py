@@ -18,12 +18,22 @@ _EXACT_PLACEHOLDER_SECRETS: frozenset[str] = frozenset(
         "change_this_strong_password_in_production",
         "change_this_admin_db_password",
         "change_this_vector_db_password",
+        "change_this_document_db_password",
+        "change_this_rag_api_db_password",
+        "change_this_document_minio_password",
+        "change_this_vector_minio_password",
         "change_this_runtime_db_password",
         "change_this_bank_db_password",
         "change_this_invest_db_password",
         "change_this_digital_db_password",
         "change_this_redis_password",
+        "change_this_redis_rag_password",
+        "change_this_redis_document_password",
         "change_this_pgadmin_password",
+        "change_this_admin_setup_token",
+        "change_this_strong_root_ca_passphrase",
+        "change_this_proxy_app_secret",
+        "change_this_proxy_rag_secret",
         "minio_access_key_placeholder",
         "minio_secret_key_placeholder",
         "chroma_token_secret_placeholder",
@@ -74,7 +84,8 @@ def is_known_placeholder_secret(name: str, value: str) -> bool:
     if not text:
         return False
     lowered_name = name.lower()
-    if text.lower() in _EXACT_PLACEHOLDER_SECRETS:
+    lowered_text = text.lower()
+    if lowered_text in _EXACT_PLACEHOLDER_SECRETS or lowered_text.startswith("change_this_"):
         return True
     if "totp" in lowered_name and text.upper().startswith(_TOTP_PLACEHOLDER_PREFIX):
         return True

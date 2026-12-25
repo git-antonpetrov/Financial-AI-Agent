@@ -53,14 +53,8 @@ class Settings:
 
     # Параметры шифрования при хранении (Data at Rest / AES-256-GCM / MinIO SSE)
     DATA_ENCRYPTION_KEY: str = os.getenv("DATA_ENCRYPTION_KEY", "").strip()
-    MINIO_SSE_ENABLED: bool = os.getenv("MINIO_SSE_ENABLED", "true").lower() in (
-        "true",
-        "1",
-        "yes",
-    )
     MINIO_SSE_TYPE: str = os.getenv("MINIO_SSE_TYPE", "s3").lower().strip()
     MINIO_SSE_C_KEY: str = os.getenv("MINIO_SSE_C_KEY", "").strip()
-    MINIO_KMS_SECRET_KEY: str = os.getenv("MINIO_KMS_SECRET_KEY", "").strip()
 
     # Параметры взаимного TLS (mTLS) и защиты сетевого трафика (In-Transit Encryption)
     REQUIRE_MTLS: bool = os.getenv("REQUIRE_MTLS", "true").lower() in (
@@ -78,8 +72,6 @@ class Settings:
         "yes",
     )
     REDIS_SSL: bool = os.getenv("REDIS_SSL", "true").lower() in ("true", "1", "yes")
-    STRICT_SECURITY: bool = os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes")
-    POSTGRES_SSLMODE: str = os.getenv("POSTGRES_SSLMODE", "verify-full").strip()
 
     PRIVATE_KEY: str = ""
     PUBLIC_KEY: str = ""
@@ -282,12 +274,6 @@ class Settings:
         """Проверяет, включена ли обязательная двухфакторная аутентификация 2FA."""
         return bool(self.ADMIN_TOTP_SECRET or self.REQUIRE_2FA)
 
-    def is_minio_sse_enabled(self) -> bool:
-        """Проверяет, включено ли серверное шифрование MinIO SSE."""
-        if self.MINIO_SSE_ENABLED:
-            return True
-        return bool(self.MINIO_KMS_SECRET_KEY or self.MINIO_SSE_C_KEY)
-
     def validate_production_env(self) -> None:
         """Проверяет обязательные секреты и файлы ключей перед боевым запуском.
 
@@ -357,7 +343,6 @@ class Settings:
                     "ADMIN_PASSWORD_HASH": str(getattr(self, "ADMIN_PASSWORD_HASH", "") or ""),
                     "ADMIN_TOTP_SECRET": str(getattr(self, "ADMIN_TOTP_SECRET", "") or ""),
                     "DATA_ENCRYPTION_KEY": str(getattr(self, "DATA_ENCRYPTION_KEY", "") or ""),
-                    "MINIO_KMS_SECRET_KEY": str(getattr(self, "MINIO_KMS_SECRET_KEY", "") or ""),
                     "MINIO_SSE_C_KEY": str(getattr(self, "MINIO_SSE_C_KEY", "") or ""),
                 }
             )
@@ -393,11 +378,8 @@ try:
             use_ssl=settings.REDIS_SSL,
             ca_file=REDIS_SSL_CA,
         )
+        # Не обнуляет клиент при разовом сбое сети на импорте, чтобы он восстановился вместе с Redis.
         redis_blacklist = redis.Redis(**redis_kwargs)
-        try:
-            redis_blacklist.ping()
-        except Exception:
-            redis_blacklist = None
     else:
         redis_blacklist = None
 except Exception as e:

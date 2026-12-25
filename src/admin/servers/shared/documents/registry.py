@@ -67,6 +67,21 @@ def _lock(cur: Cursor, revision_id: str) -> None:
     cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))", (revision_id,))
 
 
+def lock_revision(cur: Cursor, revision_id: str) -> None:
+    """Сериализует изменения одной редакции на время транзакции по общему ключу реестра."""
+    _lock(cur, revision_id)
+
+
+def try_lock_revision(cur: Cursor, revision_id: str) -> bool:
+    """Пытается взять ту же транзакционную блокировку редакции и возвращает признак успеха."""
+    cur.execute(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))",
+        (revision_id,),
+    )
+    row = cur.fetchone()
+    return bool(row and row[0])
+
+
 def _latest(cur: Cursor, revision_id: str) -> str | None:
     """Возвращает последнюю успешную обработку по порядку записи."""
     cur.execute(

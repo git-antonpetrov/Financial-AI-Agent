@@ -171,3 +171,41 @@ def test_document_request_allows_cancel_and_confirm_review() -> None:
     with pytest.raises(ValueError, match="Неизвестная операция с документами"):
         documents.document_request(remote, "POST", f"/api/documents/registry/{revision}/delete")
     remote.request.assert_not_called()
+
+
+def test_registry_forwards_safe_409_422_detail_and_hides_unsafe(monkeypatch) -> None:
+    """Пробрасывает короткий безопасный detail для 409/422 и скрывает утечки или прочие коды."""
+    import json
+
+    import requests
+
+    from src.admin.client.backend.app import create_app
+    from src.admin.client.backend.remote import documents
+
+    secret = str(uuid4())
+    remote = Mock()
+    remote.public_identity.return_value = (1, True, "admin", "operator")
+    monkeypatch.setattr(documents, "document_request", remote.document_request)
+    api_client = TestClient(create_app(secret, remote_client=remote), headers={"X-Local-Secret": secret})
+    revision = uuid4()
+
+    def make_error(status: int, detail: str) -> requests.HTTPError:
+        resp = requests.Response()
+        resp.status_code = status
+        resp._content = json.dumps({"detail": detail}).encode("utf-8")
+        return requests.HTTPError(f"HTTP {status}", response=resp)
+
+    remote.document_request.side_effect = make_error(409, "Редакция уже в обработке")
+    res_409 = api_client.post(f"/api/local/documents/registry/{revision}/cancel")
+    assert res_409.status_code == 409
+    assert res_409.json()["detail"] == "Редакция уже в обработке"
+
+    remote.document_request.side_effect = make_error(422, "Некорректный диапазон фрагмента")
+    res_422 = api_client.post(f"/api/local/documents/registry/{revision}/cancel")
+    assert res_422.status_code == 422
+    assert res_422.json()["detail"] == "Некорректный диапазон фрагмента"
+
+    remote.document_request.side_effect = make_error(409, "Traceback: sqlalchemy error with password=secret")
+    res_unsafe = api_client.post(f"/api/local/documents/registry/{revision}/cancel")
+    assert res_unsafe.status_code == 409
+    assert res_unsafe.json()["detail"] == "Document operation unavailable"

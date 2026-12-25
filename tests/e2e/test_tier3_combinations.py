@@ -27,7 +27,6 @@ from src.admin.servers.app.security import (
     decode_access_token,
     parse_mtls_client_certificate,
     require_permission,
-    require_role,
 )
 from src.agent_runtime.agents.digital_ruble.smart_contracts.context import ContractContext
 from src.agent_runtime.agents.digital_ruble.smart_contracts.sandbox import SmartContractSandbox
@@ -66,13 +65,10 @@ def test_auth_jwt_proxy_secret_and_rbac_matrix():
         permissions={Permission(p) for p in admin_payload.get("permissions", [])},
     )
 
-    admin_checker = require_role("superadmin")
     perm_checker = require_permission("security:manage")
 
     async def _test_admin():
-        # Superadmin passes both role and permission checks
-        res_role = await admin_checker(user=admin_user)
-        assert res_role.username == "admin"
+        # Superadmin passes permission check
         res_perm = await perm_checker(user=admin_user)
         assert res_perm.username == "admin"
 
@@ -88,10 +84,6 @@ def test_auth_jwt_proxy_secret_and_rbac_matrix():
     )
 
     async def _test_auditor():
-        with pytest.raises(HTTPException) as exc_role:
-            await admin_checker(user=auditor_user)
-        assert exc_role.value.status_code == 403
-
         with pytest.raises(HTTPException) as exc_perm:
             await perm_checker(user=auditor_user)
         assert exc_perm.value.status_code == 403

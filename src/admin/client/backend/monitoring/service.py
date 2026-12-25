@@ -74,15 +74,22 @@ class MonitoringService:
             and not self._inflight_task.done()
             and self._inflight_generation == generation
         ):
-            return await self._inflight_task
-
-        task = asyncio.create_task(self._fetch_and_validate(active_client, generation, refresh))
-        self._inflight_generation = generation
-        self._inflight_task = task
+            task = self._inflight_task
+            owns_task = False
+        else:
+            task = asyncio.create_task(self._fetch_and_validate(active_client, generation, refresh))
+            self._inflight_generation = generation
+            self._inflight_task = task
+            owns_task = True
         try:
             return await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            raise HTTPException(status_code=401, detail="Session expired") from None
         finally:
-            if self._inflight_task is task:
+            if owns_task and self._inflight_task is task:
                 self._inflight_task = None
                 self._inflight_generation = None
 

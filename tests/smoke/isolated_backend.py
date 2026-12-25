@@ -115,5 +115,5 @@ if __name__ == "__main__":
     transport.configure_mtls = lambda *args: (None, None, None)
     transport.WindowsMtlsSession.send = registry.send
     session.get_active_windows_identity = lambda: None
-    uploads._prepare_upload_client = lambda url, token: registry
+    uploads._prepare_upload_client = lambda url, token, *_args, **_kwargs: registry
     main()

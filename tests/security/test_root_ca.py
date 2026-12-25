@@ -1,4 +1,8 @@
 from pathlib import Path
+import shutil
+import subprocess
+import sys
+
 import pytest
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
@@ -30,6 +34,88 @@ def test_passphrase_vault_short_rejection(monkeypatch):
     monkeypatch.setenv("ROOT_CA_PASSPHRASE", "short-phrase")
     with pytest.raises(ValueError, match="слишком короткая"):
         resolve_root_ca_passphrase()
+
+
+def test_passphrase_vault_placeholder_rejection_in_strict_mode(monkeypatch):
+    """Проверяет отклонение шаблонной парольной фразы в строгом режиме и допуск при STRICT_SECURITY=false."""
+    monkeypatch.setenv("ROOT_CA_PASSPHRASE", "change_this_strong_root_ca_passphrase")
+    monkeypatch.setenv("STRICT_SECURITY", "true")
+    with pytest.raises(RuntimeError, match="STRICT_SECURITY"):
+        resolve_root_ca_passphrase()
+
+    monkeypatch.setenv("STRICT_SECURITY", "false")
+    assert resolve_root_ca_passphrase() == "change_this_strong_root_ca_passphrase"
+
+
+def _copy_dockerfile_sources(dockerfile: Path, project_root: Path, image_root: Path) -> None:
+    """Раскладывает в каталог файлы, которые src/pki/Dockerfile копирует в /app.
+
+    Аргументы:
+        dockerfile: Путь к Dockerfile образа PKI.
+        project_root: Корень репозитория, от которого заданы исходные пути COPY.
+        image_root: Каталог, соответствующий WORKDIR /app внутри контейнера.
+
+    Вызывает:
+        AssertionError: Инструкция COPY указывает путь вне /app или неизвестный источник.
+    """
+    for raw_line in dockerfile.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("COPY "):
+            continue
+        tokens = [token for token in line.split()[1:] if not token.startswith("--")]
+        if len(tokens) < 2:
+            continue
+        destination = tokens[-1]
+        sources = tokens[:-1]
+        if destination == "/app" or destination.startswith("/app/"):
+            relative_destination = destination[len("/app") :].lstrip("/")
+        else:
+            raise AssertionError(f"COPY в Dockerfile PKI должен класть файлы в /app, получено: {destination}")
+        target = image_root / relative_destination if relative_destination else image_root
+        for source in sources:
+            source_path = project_root / source
+            if source_path.is_dir():
+                shutil.copytree(source_path, target, dirs_exist_ok=True)
+            elif source_path.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if destination.endswith("/") or len(sources) > 1 or target.is_dir() or not relative_destination:
+                    target.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source_path, target / source_path.name)
+                else:
+                    shutil.copy2(source_path, target)
+            else:
+                raise AssertionError(f"Источник COPY не найден: {source}")
+
+
+def test_passphrase_vault_imports_in_container_layout_without_src_package(tmp_path: Path) -> None:
+    """Проверяет импорт core.passphrase_vault в раскладке образа PKI без пакета src.
+
+    Контейнер root-ca кладёт код в /app и не содержит дерево src. Импорт должен
+    находить common.security.production_secrets среди файлов, которые копирует Dockerfile.
+    """
+    project_root = Path(__file__).resolve().parents[2]
+    image_root = tmp_path / "app"
+    image_root.mkdir()
+    _copy_dockerfile_sources(project_root / "src" / "pki" / "Dockerfile", project_root, image_root)
+
+    probe = (
+        "import importlib.util, sys\n"
+        "from pathlib import Path\n"
+        "image_root = str(Path.cwd().resolve())\n"
+        "sys.path.insert(0, image_root)\n"
+        "assert importlib.util.find_spec('src') is None, 'пакет src не должен быть доступен в раскладке образа'\n"
+        "from core.passphrase_vault import resolve_root_ca_passphrase\n"
+        "assert callable(resolve_root_ca_passphrase)\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-I", "-c", probe],
+        cwd=image_root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
 
 
 def test_root_ca_engine_initialization_and_encryption(tmp_path: Path):
@@ -205,3 +291,27 @@ def test_bootstrap_pki_full_flow(tmp_path: Path, monkeypatch):
             padding.PKCS1v15(),
             svc_cert.signature_hash_algorithm,
         )
+
+
+def test_parse_x509_certificate_rejects_local_file_path_by_default(tmp_path: Path):
+    """Запрещает чтение локальных файлов через HTTP-заголовки сертификатов без allow_file_path=True."""
+    from fastapi import HTTPException
+    from src.admin.servers.shared.security.x509 import parse_x509_certificate, validate_x509_certificate_chain
+
+    engine = RootCAEngine(data_dir=tmp_path, passphrase="test-passphrase-1234", key_size=2048)
+    ca_cert, _ = engine.ensure_initialized()
+    ca_path = tmp_path / "ca.crt"
+
+    # По умолчанию локальный путь отклоняется.
+    assert parse_x509_certificate(str(ca_path)) is None
+    assert parse_x509_certificate(ca_path) is None
+
+    # Явно доверенное чтение CA-файла с allow_file_path=True работает.
+    loaded = parse_x509_certificate(str(ca_path), allow_file_path=True)
+    assert loaded is not None
+    assert loaded.serial_number == ca_cert.serial_number
+
+    # Передача пути файла в validate_x509_certificate_chain отклоняется с HTTP 401.
+    with pytest.raises(HTTPException) as exc_info:
+        validate_x509_certificate_chain(str(ca_path), root_ca_input=ca_cert)
+    assert exc_info.value.status_code == 401

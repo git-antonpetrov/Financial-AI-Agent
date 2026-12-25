@@ -302,3 +302,172 @@ else:
     client._send = send
     assert client.upload(source, first, "txt").status == "queued"
     assert not list(client.pending_dir.iterdir())
+
+
+def test_bearer_header_sent_on_all_upload_operations(tmp_path: Path) -> None:
+    """Передаёт Authorization: Bearer на всех операциях begin, chunk, finish и status."""
+    original = tmp_path / "doc.txt"
+    original.write_bytes(b"hello")
+    upload_id, receipt_id = str(uuid4()), str(uuid4())
+    seen_ops: list[tuple[str, str | None]] = []
+
+    pipeline = UploadClient("https://test.invalid", Mock(verify=True), {"Authorization": "Bearer jwt-token"}, Mock())
+    pipeline.session.get.return_value.status_code = 200
+    pipeline.session.get.return_value.json.return_value = {"public_key": "trusted"}
+    pipeline.signer.create_rag_request_headers.return_value = {"X-Nonce": "current"}
+    pipeline.signer.verify_server_receipt.return_value = True
+    digest = {"value": ""}
+    offset = {"original": 0}
+
+    def handle(url, *, data, headers, timeout, allow_redirects):
+        request = Request.model_validate_json(data)
+        seen_ops.append((request.operation, headers.get("Authorization")))
+        if request.manifest is not None:
+            digest["value"] = request.manifest.digest()
+        if request.operation == "chunk":
+            offset["original"] += len(request.chunk_bytes())
+        status = "queued" if request.operation == "finish" else "uploading"
+        receipt = Receipt(
+            upload_id=upload_id,
+            receipt_id=receipt_id,
+            status=status,
+            route="extraction",
+            document_id=str(uuid4()),
+            revision_id=str(uuid4()),
+            artifact_offset=0,
+            original_offset=offset["original"],
+            manifest_sha256=digest["value"],
+        )
+        signed = SignedReceipt(
+            receipt=receipt,
+            timestamp=int(time.time()),
+            nonce="current",
+            request_sha256=sha256(data).hexdigest(),
+        )
+        envelope = Envelope(receipt=signed, signature="signature", server_cert="untrusted", server_key_fingerprint="fp")
+        return Mock(status_code=200, content=envelope.model_dump_json().encode())
+
+    pipeline.session.post.side_effect = handle
+    result = pipeline.upload(original, upload_id=upload_id, actual_format="txt")
+    assert result.status == "queued"
+    assert [op for op, _ in seen_ops] == ["begin", "chunk", "finish"]
+    assert all(auth == "Bearer jwt-token" for _, auth in seen_ops)
+
+
+@pytest.mark.parametrize("terminal_status", ["cancelled", "needs_review"])
+def test_resume_stops_on_cancelled_and_needs_review(tmp_path: Path, terminal_status: str) -> None:
+    """Прекращает догрузку и удаляет маркер при получении cancelled или needs_review."""
+    source = tmp_path / "doc.txt"
+    source.write_bytes(b"abcd")
+    client = UploadClient("https://test.invalid", requests.Session(), {}, Mock())
+    client.pending_dir = tmp_path / "pending"
+    client.signer.get_certificate_pem.return_value = "-----BEGIN CERTIFICATE-----YWJj-----END CERTIFICATE-----"
+    upload_id = str(uuid4())
+    client._send = Mock(
+        side_effect=[
+            Mock(status="uploading", original_offset=0, artifact_offset=0),
+            Mock(status=terminal_status, original_offset=0, artifact_offset=0, upload_id=upload_id),
+        ]
+    )
+
+    result = client.upload(source, upload_id, "txt")
+    assert result.status == terminal_status
+    assert [call.args[1].operation for call in client._send.call_args_list] == ["begin", "chunk"]
+    assert not list(client.pending_dir.iterdir())
+
+
+def test_key_prefers_server_certificate_over_public_key() -> None:
+    """Выбирает X.509-сертификат сервера приоритетнее сырого public_key и поддерживает fallback."""
+    session_both = Mock(verify=True)
+    session_both.get.return_value.status_code = 200
+    session_both.get.return_value.json.return_value = {
+        "certificate": "server-cert-pem",
+        "public_key": "raw-public-key",
+    }
+    client_both = UploadClient("https://test.invalid", session_both, {}, Mock())
+    assert client_both._key() == "server-cert-pem"
+
+    session_fallback = Mock(verify=True)
+    session_fallback.get.return_value.status_code = 200
+    session_fallback.get.return_value.json.return_value = {"public_key": "raw-public-key"}
+    client_fallback = UploadClient("https://test.invalid", session_fallback, {}, Mock())
+    assert client_fallback._key() == "raw-public-key"
+
+
+def test_upload_refreshes_expired_bearer_token_on_401(tmp_path: Path) -> None:
+    """При 401 обновляет Bearer-токен, переподписывает запрос с новым nonce и завершает загрузку."""
+    original = tmp_path / "doc.txt"
+    original.write_bytes(b"hello")
+    upload_id, receipt_id = str(uuid4()), str(uuid4())
+    refresh_calls = 0
+
+    def refresh_auth() -> str:
+        """Возвращает обновлённый access-токен после истечения предыдущего."""
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return "fresh-token"
+
+    pipeline = UploadClient(
+        "https://test.invalid",
+        Mock(verify=True),
+        {"Authorization": "Bearer expired-token"},
+        Mock(),
+        refresh_auth=refresh_auth,
+    )
+    pipeline.session.get.return_value.status_code = 200
+    pipeline.session.get.return_value.json.return_value = {"certificate": "server-cert-pem"}
+    nonce_counter = {"value": 0}
+
+    def create_headers(_payload: bytes) -> dict[str, str]:
+        """Генерирует уникальный nonce на каждую попытку отправки."""
+        nonce_counter["value"] += 1
+        return {"X-Nonce": f"nonce-{nonce_counter['value']}"}
+
+    pipeline.signer.create_rag_request_headers.side_effect = create_headers
+    pipeline.signer.verify_server_receipt.return_value = True
+
+    digest = {"value": ""}
+    offset = {"original": 0}
+    attempts: list[tuple[str, str | None, str | None]] = []
+
+    def handle(url, *, data, headers, timeout, allow_redirects):
+        """Отклоняет первый запрос с истекшим токеном и принимает повтор с обновлённым Bearer."""
+        request = Request.model_validate_json(data)
+        attempts.append((request.operation, headers.get("Authorization"), headers.get("X-Nonce")))
+        if headers.get("Authorization") == "Bearer expired-token":
+            response = requests.Response()
+            response.status_code = 401
+            return response
+        if request.manifest is not None:
+            digest["value"] = request.manifest.digest()
+        if request.operation == "chunk":
+            offset["original"] += len(request.chunk_bytes())
+        status = "queued" if request.operation == "finish" else "uploading"
+        receipt = Receipt(
+            upload_id=upload_id,
+            receipt_id=receipt_id,
+            status=status,
+            route="extraction",
+            document_id=str(uuid4()),
+            revision_id=str(uuid4()),
+            artifact_offset=0,
+            original_offset=offset["original"],
+            manifest_sha256=digest["value"],
+        )
+        signed = SignedReceipt(
+            receipt=receipt,
+            timestamp=int(time.time()),
+            nonce=headers["X-Nonce"],
+            request_sha256=sha256(data).hexdigest(),
+        )
+        envelope = Envelope(receipt=signed, signature="signature", server_cert="untrusted", server_key_fingerprint="fp")
+        return Mock(status_code=200, content=envelope.model_dump_json().encode())
+
+    pipeline.session.post.side_effect = handle
+    result = pipeline.upload(original, upload_id=upload_id, actual_format="txt")
+    assert result.status == "queued"
+    assert refresh_calls == 1
+    assert attempts[0] == ("begin", "Bearer expired-token", "nonce-1")
+    assert attempts[1] == ("begin", "Bearer fresh-token", "nonce-2")
+    assert [op for op, _, _ in attempts[2:]] == ["chunk", "finish"]
+    assert all(auth == "Bearer fresh-token" for _, auth, _ in attempts[1:])

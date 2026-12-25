@@ -4,7 +4,7 @@ import os
 import secrets
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.admin.servers.app.db import crud, schemas
@@ -15,18 +15,30 @@ from src.admin.servers.app.security import (
     VALID_ADMIN_USERS,
     CurrentUser,
     Permission,
+    check_rate_limit,
+    clear_login_failures,
     generate_qr_svg,
     generate_totp_secret,
+    get_client_ip,
+    get_pending_totp_secret,
     get_totp_uri,
+    is_login_failure_blocked,
+    record_login_failure,
     require_permission,
     set_pending_totp_secret,
     settings,
+    totp_setting_key,
     verify_password,
     verify_totp_code,
 )
 from src.common.logging import log_error, log_warning
 
-router = APIRouter(tags=["TwoFactor"])
+def _no_cache(response: Response) -> None:
+    """Запрещает кэширование ответов маршрутов двухфакторной аутентификации."""
+    response.headers["Cache-Control"] = "no-store"
+
+
+router = APIRouter(tags=["TwoFactor"], dependencies=[Depends(_no_cache)])
 
 
 def _get_redis_client() -> Any | None:
@@ -34,21 +46,19 @@ def _get_redis_client() -> Any | None:
     return config.redis_client
 
 
-def _get_auth_helpers():
-    """Возвращает вспомогательные функции из роутера аутентификации."""
-    from src.admin.servers.app.routers import auth as auth_router
-
-    return auth_router
-
-
-def _totp_setting_key(username: str) -> str:
-    """Возвращает единый ключ хранения TOTP-секрета пользователя в настройках."""
-    normalized = (username or "admin").strip()
-    return "ADMIN_TOTP_SECRET" if normalized.lower() == "admin" else f"{normalized.upper()}_TOTP_SECRET"
-
-
 async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool:
-    """Проверяет, завершена ли первичная привязка 2FA хотя бы одним успешным входом."""
+    """Проверяет, завершена ли первичная привязка 2FA хотя бы одним успешным входом.
+
+    Аргументы:
+        db: Асинхронная сессия базы данных.
+        username: Имя учётной записи администратора.
+
+    Возвращает:
+        True, если первичная привязка 2FA завершена, иначе False.
+
+    Вызывает:
+        HTTPException: Ошибка 503 при сбое чтения статуса 2FA из базы данных.
+    """
     normalized_user = (username or "admin").strip().lower()
     if _get_redis_client():
         try:
@@ -57,18 +67,22 @@ async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool
                 return str(val) == "1"
         except Exception:
             pass
-    setting_key = _totp_setting_key(normalized_user)
+    setting_key = totp_setting_key(normalized_user)
     try:
         db_secret = await crud.get_system_setting(db, setting_key)
-        if db_secret:
-            if _get_redis_client():
-                try:
-                    _get_redis_client().set(f"auth:totp_enrolled:{normalized_user}", "1")
-                except Exception:
-                    pass
-            return True
-    except Exception:
-        pass
+    except Exception as exc:
+        log_error("Auth", f"Ошибка чтения настройки 2FA из БД для {normalized_user}: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Не удалось проверить статус 2FA",
+        ) from exc
+    if db_secret:
+        if _get_redis_client():
+            try:
+                _get_redis_client().set(f"auth:totp_enrolled:{normalized_user}", "1")
+            except Exception:
+                pass
+        return True
     if normalized_user != "admin":
         if os.getenv(setting_key, "").strip():
             return True
@@ -79,19 +93,25 @@ async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool
 
         res = await db.execute(
             select(AuditLog.id)
-            .where(AuditLog.action.in_(["AUTH_LOGIN_SUCCESS", "AUTH_2FA_ONBOARDED_PERSISTED"]))
+            .where(
+                AuditLog.actor == "admin",
+                AuditLog.action.in_(["AUTH_LOGIN_SUCCESS", "AUTH_2FA_ONBOARDED_PERSISTED"]),
+            )
             .limit(1)
         )
         has_login = res.scalar_one_or_none() is not None
-        if has_login and _get_redis_client():
-            try:
-                _get_redis_client().set("auth:totp_enrolled:admin", "1")
-            except Exception:
-                pass
-        return has_login
-    except Exception:
-        pass
-    return False
+    except Exception as exc:
+        log_error("Auth", f"Ошибка чтения журнала аудита 2FA из БД: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Не удалось проверить статус 2FA",
+        ) from exc
+    if has_login and _get_redis_client():
+        try:
+            _get_redis_client().set("auth:totp_enrolled:admin", "1")
+        except Exception:
+            pass
+    return has_login
 
 
 @router.get("/api/auth/2fa/status")
@@ -119,10 +139,9 @@ async def pair_2fa(
     ЛИБО если передан валидный токен восстановления / bootstrap-токен.
     Защищен ограничением частоты запросов (rate limiting) и аудитом.
     """
-    auth_helpers = _get_auth_helpers()
-    client_ip = auth_helpers.get_client_ip(request)
+    client_ip = get_client_ip(request)
     failed_key = f"ratelimit:login_failed:{client_ip}"
-    if not auth_helpers.check_rate_limit(f"2fa_pair:{client_ip}", max_requests=10, window_seconds=60):
+    if not check_rate_limit(f"2fa_pair:{client_ip}", max_requests=10, window_seconds=60):
         log_warning("Auth", f"Too many 2FA pair attempts from IP: {client_ip} (In-Memory)")
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -130,7 +149,7 @@ async def pair_2fa(
         )
 
     # Единая защита от брутфорса через Redis с потокобезопасным in-memory fallback
-    if auth_helpers._is_login_failure_blocked(failed_key):
+    if is_login_failure_blocked(failed_key):
         log_warning(
             "Auth",
             f"Too many failed login/2fa-pair attempts from IP: {client_ip}",
@@ -152,7 +171,7 @@ async def pair_2fa(
         None,
     )
     if not matched_user:
-        auth_helpers._record_login_failure(failed_key)
+        record_login_failure(failed_key)
         log_warning(
             "Auth",
             f"Failed 2FA pair attempt for user: {payload.username} from IP: {client_ip}",
@@ -174,7 +193,7 @@ async def pair_2fa(
         raise HTTPException(status_code=400, detail="Incorrect username or password")
 
     if not verify_password(payload.password, expected_hash):
-        auth_helpers._record_login_failure(failed_key)
+        record_login_failure(failed_key)
         log_warning("Auth", f"Failed 2FA pair attempt (bad password) from IP: {client_ip}")
         await audit.log_audit_event(
             db,
@@ -199,7 +218,7 @@ async def pair_2fa(
 
     if is_enrolled and not has_valid_setup_token:
         if supplied_setup_token:
-            auth_helpers._record_login_failure(failed_key)
+            record_login_failure(failed_key)
         log_warning("Auth", f"2FA pair request rejected: already enrolled for IP: {client_ip}")
         await audit.log_audit_event(
             db,
@@ -217,13 +236,13 @@ async def pair_2fa(
         )
 
     # Сбрасывает счетчик неудачных попыток только после прохождения пароля и проверки допуска.
-    auth_helpers._clear_login_failures(failed_key)
+    clear_login_failures(failed_key)
 
-    # 1. Если это супер-администратор и ADMIN_TOTP_SECRET уже настроен:
-    #    - Отдаёт настроенный постоянный секрет супер-администратора.
-    # 2. Для оператора, аудитора или при первом онбординге:
-    #    - Генерирует новый персональный 160-битный секрет и сохраняет его в pending до подтверждения кодом.
-    if settings.ADMIN_TOTP_SECRET and normalized_user == "admin":
+    # 1. При первичной привязке супер-администратора с преднастроенным ADMIN_TOTP_SECRET
+    #    отдаёт постоянный секрет.
+    # 2. При восстановлении доступа (is_enrolled и валидный setup_token), для оператора/аудитора
+    #    или при чистом онбординге генерирует новый 160-битный секрет и сохраняет его в pending.
+    if settings.ADMIN_TOTP_SECRET and normalized_user == "admin" and not (is_enrolled and has_valid_setup_token):
         secret = settings.ADMIN_TOTP_SECRET
     else:
         secret = generate_totp_secret()
@@ -254,9 +273,37 @@ async def pair_2fa(
 @router.get("/api/auth/2fa/setup")
 async def get_2fa_setup(
     current_admin: CurrentUser = Depends(require_permission(Permission.SECURITY_MANAGE)),
+    db: AsyncSession = Depends(get_db),
 ):
     """Возвращает данные подключения 2FA (секрет, URI, SVG QR-код) для текущего или нового ключа."""
-    secret = settings.ADMIN_TOTP_SECRET or generate_totp_secret()
+    normalized_user = current_admin.username.lower()
+    setting_key = totp_setting_key(normalized_user)
+    try:
+        stored_secret = await crud.get_system_setting(db, setting_key)
+    except Exception as exc:
+        log_error("Auth", f"Ошибка чтения секрета 2FA из БД для {normalized_user}: {type(exc).__name__}")
+        stored_secret = None
+    env_secret = (
+        settings.ADMIN_TOTP_SECRET if normalized_user == "admin" else os.getenv(setting_key, "").strip()
+    )
+    configured_secret = stored_secret or env_secret
+    if configured_secret:
+        secret = configured_secret
+        is_configured = True
+    else:
+        redis_conn = _get_redis_client()
+        pending_secret = get_pending_totp_secret(normalized_user, redis_conn=redis_conn)
+        if pending_secret:
+            secret = pending_secret
+        else:
+            secret = generate_totp_secret()
+            set_pending_totp_secret(
+                normalized_user,
+                secret,
+                ttl_seconds=300,
+                redis_conn=redis_conn,
+            )
+        is_configured = False
     uri = get_totp_uri(secret, username=current_admin.username)
     qr_svg = generate_qr_svg(uri)
     return {
@@ -264,7 +311,7 @@ async def get_2fa_setup(
         "provisioning_uri": uri,
         "issuer": "Financial-AI-Agent",
         "qr_svg": qr_svg,
-        "is_configured": bool(settings.ADMIN_TOTP_SECRET),
+        "is_configured": is_configured,
     }
 
 
@@ -272,8 +319,14 @@ async def get_2fa_setup(
 async def setup_2fa(
     current_admin: CurrentUser = Depends(require_permission(Permission.SECURITY_MANAGE)),
 ):
-    """Генерирует новый секрет TOTP, URI и SVG QR-код для перенастройки приложения аутентификации."""
+    """Генерирует новый секрет TOTP, сохраняет его в pending и возвращает URI и SVG QR-код."""
     new_secret = generate_totp_secret()
+    set_pending_totp_secret(
+        current_admin.username.lower(),
+        new_secret,
+        ttl_seconds=300,
+        redis_conn=_get_redis_client(),
+    )
     uri = get_totp_uri(new_secret, username=current_admin.username)
     qr_svg = generate_qr_svg(uri)
     return {
@@ -290,9 +343,22 @@ async def verify_2fa_test(
     code: str = Form(...),
     secret: str | None = Form(default=None),
     current_admin: CurrentUser = Depends(require_permission(Permission.SECURITY_MANAGE)),
+    db: AsyncSession = Depends(get_db),
 ):
     """Проверяет одноразовый 6-значный код при привязке аутентификатора."""
-    check_secret = (secret or "").strip() or settings.ADMIN_TOTP_SECRET
+    check_secret = (secret or "").strip()
+    if not check_secret:
+        normalized_user = current_admin.username.lower()
+        setting_key = totp_setting_key(normalized_user)
+        try:
+            stored_secret = await crud.get_system_setting(db, setting_key)
+        except Exception as exc:
+            log_error("Auth", f"Ошибка чтения секрета 2FA из БД для {normalized_user}: {type(exc).__name__}")
+            stored_secret = None
+        env_secret = (
+            settings.ADMIN_TOTP_SECRET if normalized_user == "admin" else os.getenv(setting_key, "").strip()
+        )
+        check_secret = stored_secret or env_secret
     if not check_secret:
         raise HTTPException(status_code=400, detail="No TOTP secret configured to verify")
     if not verify_totp_code(check_secret, code):

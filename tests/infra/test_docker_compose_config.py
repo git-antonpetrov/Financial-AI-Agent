@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import re
 import shutil
 import subprocess
@@ -31,6 +32,7 @@ def test_document_worker_isolation() -> None:
     root = Path(__file__).resolve().parents[2]
     services = yaml.safe_load((root / "docker-compose.yml").read_text("utf-8"))["services"]
     worker = services["document-worker"]
+    assert worker["container_name"] == "document-worker"
     assert worker["networks"] == ["data_net"]
     assert worker["read_only"] and worker["cap_drop"] == ["ALL"]
     assert worker["user"] == "10001:10001" and "ports" not in worker
@@ -38,8 +40,10 @@ def test_document_worker_isolation() -> None:
     tmpfs = worker["tmpfs"][0]
     assert "size=1g" in tmpfs
     assert all(flag in tmpfs for flag in ("noexec", "nosuid", "nodev"))
+    assert "healthcheck" in worker and "/tmp/registry" in " ".join(worker["healthcheck"]["test"])
     assert worker["mem_limit"] == worker["memswap_limit"] == "6144m"
     env = dict(item.split("=", 1) for item in worker["environment"])
+    assert env["PYTHONUNBUFFERED"] == "1"
     assert env["POSTGRES_USER"] == "document_app"
     assert env["MINIO_ACCESS_KEY"] == "document-worker"
     assert env["DOCUMENT_MIN_FREE_BYTES"] == "268435456"
@@ -623,7 +627,7 @@ def test_vertex_services_use_adc_and_public_tls_roots():
 
     blocked_variables = {"SSL_CERT_FILE", "VERTEX_BASE_URL", "GATEWAY_SECRET"}
     assert blocked_variables.isdisjoint(template_variables)
-    for service_name in ("app-server", "vector-worker", "agent-runtime"):
+    for service_name in ("rag-api", "vector-worker", "agent-runtime"):
         service = services[service_name]
         environment = set(service["environment"])
         env_keys = {item.partition("=")[0] for item in environment}
@@ -633,10 +637,17 @@ def test_vertex_services_use_adc_and_public_tls_roots():
         external = {name for name in service["networks"] if not networks[name].get("internal")}
         assert external == (set() if service_name == "agent-runtime" else {"vertex_net"})
 
-    rag_api = services["rag-api"]
-    assert "GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json" in set(rag_api["environment"])
-    assert "./data:/app/data:ro" in rag_api["volumes"]
-    assert "vertex_net" in rag_api["networks"]
+    app_env_keys = {item.partition("=")[0] for item in services["app-server"]["environment"]}
+    assert {
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "VERTEX_PROJECT",
+        "VERTEX_LOCATION",
+        "EMBEDDING_MODEL_NAME",
+        "CHROMA_HOST",
+        "CHROMA_PORT",
+        "CHROMA_AUTH_TOKEN",
+    }.isdisjoint(app_env_keys)
+    assert "./data:/app/data:ro" not in services["app-server"]["volumes"]
     assert not networks["vertex_net"].get("internal", False)
 
     vector_env = services["vector-worker"]["environment"]
@@ -731,3 +742,55 @@ def test_docker_compose_cli_validates_without_physical_dotenv(tmp_path: Path) ->
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_app_server_and_vector_worker_hardening_and_minio_least_privilege() -> None:
+    """Проверяет hardening app-server и vector-worker, а также read-only права MinIO для vector-worker."""
+    root = Path(__file__).resolve().parents[2]
+    services = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+
+    expected_limits = {
+        "app-server": ("size=1024m", "2048m", "2048M"),
+        "vector-worker": ("size=768m", "2048m", "2048M"),
+    }
+    for service_name, (tmp_size, mem_limit, deploy_mem) in expected_limits.items():
+        service = services[service_name]
+        assert service["user"] == "10001:10001"
+        assert service["read_only"] is True
+        assert service["cap_drop"] == ["ALL"]
+        assert "no-new-privileges:true" in service["security_opt"]
+        assert service["mem_limit"] == mem_limit
+        assert service["deploy"]["resources"]["limits"]["memory"] == deploy_mem
+        tmpfs_entries = service["tmpfs"]
+        tmp_mount = next((entry for entry in tmpfs_entries if entry.startswith("/tmp:")), None)
+        assert tmp_mount is not None, f"{service_name} должен монтировать ограниченный tmpfs /tmp"
+        assert all(flag in tmp_mount for flag in ("noexec", "nosuid", "nodev", tmp_size))
+
+    vector = services["vector-worker"]
+    assert any(entry.startswith("/run/vector-health:") for entry in vector["tmpfs"])
+    assert vector["depends_on"]["document-storage-init"]["condition"] == "service_completed_successfully"
+    vector_env = dict(item.split("=", 1) for item in vector["environment"])
+    assert vector_env["PYTHONUNBUFFERED"] == "1"
+    assert vector_env["MINIO_ACCESS_KEY"] == "vector-worker"
+    assert vector_env["MINIO_SECRET_KEY"] == "${VECTOR_MINIO_PASSWORD:?VECTOR_MINIO_PASSWORD is required}"
+    assert "${MINIO_SECRET_KEY}" not in vector_env["MINIO_SECRET_KEY"]
+
+    storage_init = services["document-storage-init"]
+    assert "./src/infra/storage/minio/vector-policy.json:/vector-policy.json:ro" in storage_init["volumes"]
+    init_env = dict(item.split("=", 1) for item in storage_init["environment"])
+    assert init_env["VECTOR_MINIO_PASSWORD"] == "${VECTOR_MINIO_PASSWORD:?VECTOR_MINIO_PASSWORD is required}"
+
+    policy = json.loads((root / "src/infra/storage/minio/vector-policy.json").read_text(encoding="utf-8"))
+    statements = policy["Statement"]
+    bucket_stmt = next(s for s in statements if s["Resource"] == ["arn:aws:s3:::document-registry"])
+    object_stmt = next(s for s in statements if s["Resource"] == ["arn:aws:s3:::document-registry/*"])
+    assert set(bucket_stmt["Action"]) == {"s3:GetBucketLocation", "s3:ListBucket"}
+    assert object_stmt["Action"] == ["s3:GetObject"]
+
+    setup_bytes = (root / "src/infra/storage/minio/document-user.sh").read_bytes()
+    assert b"\r\n" not in setup_bytes, "Shell-скрипт document-user.sh должен использовать окончания строк LF"
+    setup_text = setup_bytes.decode("utf-8")
+    assert 'test "$DOCUMENT_MINIO_PASSWORD" != "$VECTOR_MINIO_PASSWORD"' in setup_text
+    assert "mc admin policy create storage vector-worker /vector-policy.json" in setup_text
+    assert "mc admin user add storage vector-worker" in setup_text
+    assert "mc admin policy attach storage vector-worker --user vector-worker" in setup_text

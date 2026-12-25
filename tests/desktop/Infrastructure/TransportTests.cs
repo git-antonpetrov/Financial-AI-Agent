@@ -358,4 +358,26 @@ public sealed class TransportTests
                 Assert.Empty(deniedBuffer.ToArray());
             });
     }
+
+    private sealed class HangingHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
+    [Fact]
+    /// <summary>Таймаут локального запроса не переводит LocalApi в недоступное состояние.</summary>
+    public async Task LocalTimeoutDoesNotMarkClientUnreachable()
+    {
+        var notifications = new List<bool>();
+        using var api = new LocalApi(12456, "timeout-secret-fixture", () => true, new HangingHandler());
+        api.ReachabilityChanged += value => notifications.Add(value);
+
+        await Assert.ThrowsAsync<TaskCanceledException>(() => api.TransferAsync("qwen3-vl-4b"));
+        Assert.True(api.Reachable);
+        Assert.Empty(notifications);
+    }
 }

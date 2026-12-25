@@ -1,16 +1,12 @@
 """
-Тесты для устранения замечаний независимого аудита безопасности:
-SEC-07: Запрет дефолтной роли SUPERADMIN при отсутствии или невалидной роли в токене (401).
-SEC-10: Строгая валидация режима STRICT_SECURITY (REQUIRE_MTLS, REQUIRE_2FA, слабые пароли).
-SEC-11: Поддержка Key ID (KID) в формате ENC2 с обратной совместимостью для legacy ENC1.
-SEC-12: Прерывание операции с 500 Storage failure при сбое MinIO и удаление осиротевших записей.
-
-SEC-16: Обязательная проверка срока действия токена (exp) для админа и агентов.
-SEC-17: Неблокирующий слушатель отзывов Redis в отдельном потоке (asyncio.to_thread).
-SEC-18: Очистка пула соединений engine.dispose() и закрытие redis_client при shutdown.
-SEC-19: Логирование предупреждений при сбоях advisory lock без тихого подавления.
-SEC-24: Логирование сбоев Redis в rate limiter и блокировке подбора паролей.
-SEC-26: Маскирование одноразовых TOTP кодов в логах и усиленная деривация ключей derive_key (PBKDF2/HKDF).
+Проверяет устранение замечаний аудита безопасности административного API:
+- SEC-07: запрет роли по умолчанию SUPERADMIN при отсутствии или невалидной роли в токене (401);
+- SEC-10: строгая валидация режима STRICT_SECURITY (REQUIRE_MTLS, REQUIRE_2FA, слабые пароли и плейсхолдеры);
+- SEC-11: поддержка Key ID (KID) в формате ENC2 с обратной совместимостью для legacy ENC1;
+- SEC-16: обязательная проверка срока действия токена (exp);
+- SEC-24: определение IP клиента и отказоустойчивый in-memory fallback rate limiter и блокировки входа при отказе Redis;
+- SEC-26: деривация ключей derive_key (PBKDF2, HKDF и совместимость с SHA-256);
+- mTLS middleware: блокировка сертификата из RAG_CLIENT_CERT_SHA256 (403) и закрытие /docs и /openapi.json при STRICT_SECURITY=true.
 """
 
 import os
@@ -19,19 +15,27 @@ from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 import pytest
 import jwt
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
+from fastapi.testclient import TestClient
 
 os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
 
 from src.admin.servers.app.security import (
     settings,
+    config,
     decode_access_token,
     get_current_admin,
     encrypt_data_at_rest,
     decrypt_data_at_rest,
     derive_key,
+    get_client_ip,
+    check_rate_limit,
+    is_login_failure_blocked,
+    record_login_failure,
+    clear_login_failures,
     MAGIC_ENCRYPTION_V1,
 )
+from src.admin.servers.app.security import rate_limit as rate_limit_module
 
 
 # --- SEC-07: Запрет дефолтной роли SUPERADMIN ---
@@ -156,11 +160,10 @@ def test_sec10_strict_security_rejects_example_placeholders(name, value):
         with patch.object(settings, "REQUIRE_MTLS", True), patch.object(settings, "REQUIRE_2FA", True):
             with patch.object(settings, "DATA_ENCRYPTION_KEY", env["DATA_ENCRYPTION_KEY"]):
                 with patch.object(settings, "ADMIN_TOTP_SECRET", env["ADMIN_TOTP_SECRET"]):
-                    with patch.object(settings, "MINIO_KMS_SECRET_KEY", env["MINIO_KMS_SECRET_KEY"]):
-                        with patch.object(settings, "MINIO_SSE_C_KEY", env["MINIO_SSE_C_KEY"]):
-                            with patch.object(settings, "ADMIN_PASSWORD_HASH", ""):
-                                with pytest.raises(RuntimeError, match=f"detected in {name}"):
-                                    settings.validate_production_env()
+                    with patch.object(settings, "MINIO_SSE_C_KEY", env["MINIO_SSE_C_KEY"]):
+                        with patch.object(settings, "ADMIN_PASSWORD_HASH", ""):
+                            with pytest.raises(RuntimeError, match=f"detected in {name}"):
+                                settings.validate_production_env()
 
 
 def test_placeholder_key_remains_allowed_when_strict_disabled(monkeypatch):
@@ -237,3 +240,127 @@ def test_sec26_derive_key_methods():
     expected_sha = hashlib.sha256(passphrase.encode("utf-8")).digest()
     k_legacy = derive_key(passphrase, method="sha256")
     assert k_legacy == expected_sha
+
+
+# --- SEC-24: get_client_ip и in-memory fallback при отказе Redis ---
+
+def _make_request(
+    *,
+    headers: list[tuple[bytes, bytes]] | None = None,
+    client: tuple[str, int] | None = None,
+) -> Request:
+    """Создаёт минимальный объект Request для проверки извлечения IP клиента."""
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": headers or [],
+            "client": client,
+        }
+    )
+
+
+def test_get_client_ip_uses_last_forwarded_ip_and_fallbacks():
+    """Выбирает последний IP из X-Forwarded-For от Caddy и откатывается на client.host и 127.0.0.1."""
+    # Защита от подставного первого IP: Caddy добавляет реальный адрес клиента в конец списка.
+    req_forwarded = _make_request(
+        headers=[(b"x-forwarded-for", b"203.0.113.99, 198.51.100.42")],
+        client=("192.0.2.10", 50000),
+    )
+    assert get_client_ip(req_forwarded) == "198.51.100.42"
+
+    # Невалидный последний адрес в X-Forwarded-For -> fallback на request.client.host.
+    req_invalid_xff = _make_request(
+        headers=[(b"x-forwarded-for", b"203.0.113.99, not-an-ip")],
+        client=("192.0.2.15", 50001),
+    )
+    assert get_client_ip(req_invalid_xff) == "192.0.2.15"
+
+    # Без X-Forwarded-For -> использует request.client.host.
+    req_direct = _make_request(client=("192.0.2.20", 50002))
+    assert get_client_ip(req_direct) == "192.0.2.20"
+
+    # Невалидный client.host или отсутствие client -> fallback на 127.0.0.1.
+    assert get_client_ip(_make_request(client=("testclient", 50003))) == "127.0.0.1"
+    assert get_client_ip(_make_request(client=None)) == "127.0.0.1"
+
+
+def test_rate_limit_and_login_failures_fallback_to_memory_on_redis_error(monkeypatch):
+    """Переключает check_rate_limit и is_login_failure_blocked на in-memory fallback при отказе Redis."""
+
+    class _BrokenRedis:
+        """Имитирует недоступный Redis, поднимающий ConnectionError на каждой операции."""
+
+        def incr(self, *_args, **_kwargs):
+            raise ConnectionError("redis unavailable")
+
+        def get(self, *_args, **_kwargs):
+            raise ConnectionError("redis unavailable")
+
+        def delete(self, *_args, **_kwargs):
+            raise ConnectionError("redis unavailable")
+
+    monkeypatch.setattr(config, "redis_client", _BrokenRedis())
+    monkeypatch.setattr(rate_limit_module, "_in_memory_rate_limits", {})
+    monkeypatch.setattr(rate_limit_module, "_in_memory_login_failures", {})
+
+    rl_key = f"test:rl:{uuid.uuid4()}"
+    assert check_rate_limit(rl_key, max_requests=2, window_seconds=60) is True
+    assert check_rate_limit(rl_key, max_requests=2, window_seconds=60) is True
+    assert check_rate_limit(rl_key, max_requests=2, window_seconds=60) is False
+
+    fail_key = f"test:login_fail:{uuid.uuid4()}"
+    assert is_login_failure_blocked(fail_key) is False
+    for _ in range(4):
+        record_login_failure(fail_key)
+        assert is_login_failure_blocked(fail_key) is False
+
+    record_login_failure(fail_key)
+    assert is_login_failure_blocked(fail_key) is True
+
+    clear_login_failures(fail_key)
+    assert is_login_failure_blocked(fail_key) is False
+
+
+# --- mTLS middleware: блокировка RAG-сертификата и закрытие /docs, /openapi.json в STRICT_SECURITY ---
+
+def test_mtls_middleware_rejects_rag_client_certificate_with_403(monkeypatch):
+    """Возвращает 403 при предъявлении клиентского сертификата с отпечатком из RAG_CLIENT_CERT_SHA256."""
+    from src.admin.servers.app.app import app
+
+    rag_fingerprint = "ab" * 32
+    monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", rag_fingerprint)
+    monkeypatch.setenv("PROXY_APP_SECRET", "unit-test-proxy-secret")
+
+    client = TestClient(app)
+    resp = client.get(
+        "/health",
+        headers={
+            "X-Proxy-Secret": "unit-test-proxy-secret",
+            "X-Client-Cert-Verify": "SUCCESS",
+            "X-Client-Cert-Fingerprint": rag_fingerprint.upper(),
+        },
+    )
+    assert resp.status_code == status.HTTP_403_FORBIDDEN
+    assert "только для чтения базы знаний" in resp.json()["detail"]
+
+
+def test_mtls_middleware_disables_public_docs_and_openapi_when_strict_security(monkeypatch):
+    """При STRICT_SECURITY=true маршруты /docs и /openapi.json недоступны без mTLS (401/404)."""
+    from src.admin.servers.app.app import app
+    from src.admin.servers.shared.security._state import _strict_security_enabled
+
+    client = TestClient(app)
+    monkeypatch.setattr(settings, "REQUIRE_MTLS", True)
+    monkeypatch.setenv("STRICT_SECURITY", "true")
+
+    assert _strict_security_enabled() is True
+    assert client.get("/health").status_code == status.HTTP_200_OK
+    assert client.get("/docs").status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND)
+    assert client.get("/openapi.json").status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND)
+
+    monkeypatch.setenv("STRICT_SECURITY", "false")
+    assert _strict_security_enabled() is False
+    assert client.get("/docs").status_code == status.HTTP_200_OK
+    assert client.get("/openapi.json").status_code == status.HTTP_200_OK

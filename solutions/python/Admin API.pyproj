@@ -73,6 +73,9 @@
     <Compile Include="..\..\src\admin\servers\app\security\config.py">
       <Link>Security\config.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\servers\app\security\rate_limit.py">
+      <Link>Security\rate_limit.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\servers\app\security\rbac.py">
       <Link>Security\rbac.py</Link>
     </Compile>
@@ -81,6 +84,9 @@
     </Compile>
     <Compile Include="..\..\src\admin\servers\app\services\__init__.py">
       <Link>Services\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\services\device_renewal.py">
+      <Link>Services\device_renewal.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\app\services\document_admin.py">
       <Link>Services\document_admin.py</Link>
@@ -96,6 +102,9 @@
     </Compile>
     <Compile Include="..\..\src\admin\servers\app\services\monitoring\snapshot.py">
       <Link>Services\Monitoring\snapshot.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\app\services\registry_store.py">
+      <Link>Services\registry_store.py</Link>
     </Compile>
   </ItemGroup>
   <ItemGroup>

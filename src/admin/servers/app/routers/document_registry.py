@@ -12,13 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from src.admin.servers.app.db import database
-from src.admin.servers.app.routers.document_upload import (
-    Registry,
-    open_registry_store,
-    registry_connection,
-    resolve_encryption_key,
-)
-from src.admin.servers.app.security import CurrentUser, Permission, require_permission
+from src.admin.servers.app.security import CurrentUser, Permission, require_permission, resolve_encryption_key
 from src.admin.servers.app.services.document_admin import (
     OriginFilter,
     ReviewConflictError,
@@ -28,7 +22,9 @@ from src.admin.servers.app.services.document_admin import (
     overview,
     restart,
 )
+from src.admin.servers.app.services.registry_store import open_registry_store, registry_connection
 from src.admin.servers.shared.db import audit
+from src.admin.servers.shared.documents.registry import Registry
 from src.common.logging import log_warning
 
 

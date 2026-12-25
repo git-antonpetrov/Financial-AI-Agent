@@ -2,6 +2,7 @@
 
 import hashlib
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -31,7 +32,12 @@ class UploadTransport:
     """Отправляет подписанные операции и сверяет квитанции с исходным манифестом."""
 
     def __init__(
-        self, origin: str, session: requests.Session, headers: dict[str, str], signer: "ZeroTrustClientSigner"
+        self,
+        origin: str,
+        session: requests.Session,
+        headers: dict[str, str],
+        signer: "ZeroTrustClientSigner",
+        refresh_auth: Callable[[], str | None] | None = None,
     ) -> None:
         """Принимает только HTTPS с проверкой доверия сервера."""
         url = urlsplit(origin)
@@ -46,11 +52,22 @@ class UploadTransport:
             raise ValueError("Для загрузки требуется проверенное HTTPS-соединение.")
         self.origin = origin
         self.session = session
-        self.headers = headers
+        self.headers = dict(headers)
         self.signer = signer
+        self._refresh_auth = refresh_auth
         self._server_key: str | None = None
         self._origins_version: str | None = None
         self.pending_dir: Path | None = None
+
+    def _refresh_bearer(self) -> bool:
+        """Обновляет Bearer-токен в заголовках через переданный провайдер."""
+        if self._refresh_auth is None:
+            return False
+        new_token = self._refresh_auth()
+        if not isinstance(new_token, str) or not new_token.strip():
+            return False
+        self.headers["Authorization"] = f"Bearer {new_token.strip()}"
+        return True
 
     def _key(self) -> str:
         """Получает ключ и заголовок возможностей через доверенный маршрут."""
@@ -58,6 +75,10 @@ class UploadTransport:
             response = self.session.get(
                 self.origin + "/api/auth/public-key", headers=self.headers, timeout=(5, 10), allow_redirects=False
             )
+            if response.status_code == 401 and self._refresh_bearer():
+                response = self.session.get(
+                    self.origin + "/api/auth/public-key", headers=self.headers, timeout=(5, 10), allow_redirects=False
+                )
             response.raise_for_status()
             if response.status_code != 200:
                 raise ValueError("Не удалось получить ключ сервера.")
@@ -66,7 +87,7 @@ class UploadTransport:
                 version = headers.get(ORIGIN_CAPABILITY_HEADER)
                 self._origins_version = version.strip() if isinstance(version, str) else None
             keys = response.json()
-            key = keys.get("public_key") or keys.get("certificate")
+            key = keys.get("certificate") or keys.get("public_key")
             if not isinstance(key, str) or not key.strip():
                 raise ValueError("Пустой ключ сервера.")
             self._server_key = key
@@ -92,14 +113,18 @@ class UploadTransport:
             body = request.model_dump_json(exclude={"manifest": {"origin"}}).encode()
         else:
             body = request.model_dump_json().encode()
-        auth = self.signer.create_rag_request_headers(SIGNATURE_PREFIX + body)
-        response = self.session.post(
-            self.origin + UPLOAD_PATH,
-            data=body,
-            headers={**self.headers, **auth, "Content-Type": "application/json"},
-            timeout=(5, 120),
-            allow_redirects=False,
-        )
+        for attempt in range(2):
+            auth = self.signer.create_rag_request_headers(SIGNATURE_PREFIX + body)
+            response = self.session.post(
+                self.origin + UPLOAD_PATH,
+                data=body,
+                headers={**self.headers, **auth, "Content-Type": "application/json"},
+                timeout=(5, 120),
+                allow_redirects=False,
+            )
+            if response.status_code == 401 and attempt == 0 and self._refresh_bearer():
+                continue
+            break
         response.raise_for_status()
         if not 200 <= response.status_code < 300:
             raise ValueError("Переадресация загрузки запрещена.")
@@ -122,7 +147,7 @@ class UploadTransport:
             )
         ):
             raise ValueError("Неверная подпись или привязка квитанции загрузки.")
-        if receipt.status != "uploading" and (
+        if receipt.status not in ("uploading", "cancelled") and (
             receipt.original_offset != manifest.original_size
             or receipt.artifact_offset != (manifest.artifact_size or 0)
         ):

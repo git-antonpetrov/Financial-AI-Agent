@@ -66,7 +66,7 @@ def test_driver_signed_exchange(rag_system, monkeypatch):  # noqa: F811
     revision, generation = str(uuid4()), str(uuid4())
     item = SimpleNamespace(revision_id=revision, generation_id=generation, position=3, alias="law", text="deposit")
     registry = AsyncMock(side_effect=[[item], "deposit", "deposit"])
-    monkeypatch.setattr("src.admin.servers.rag.api.routers.rag_search._registry", registry)
+    monkeypatch.setattr("src.admin.servers.rag.api.routers.search._registry", registry)
     now = datetime.now(UTC)
     signer = SimpleNamespace(
         public_key=lambda: public,

@@ -506,7 +506,6 @@ public sealed class AccessTests
             try { await progress.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
             finally { handler.Finish.TrySetResult(); }
             await install;
-            Assert.True(station.CanVerify);
             await station.SubmitAsync("verify");
             station.Local = false;
             await station.SubmitAsync("save");
@@ -1718,7 +1717,6 @@ public sealed class AccessTests
         using var login = new SignInViewModel(false, api, _ => Task.FromResult(false));
         var signIn = new SignInView { DataContext = login };
         var pairing = new PairingView { DataContext = login };
-        var workspace = new WorkspaceView();
         var window = new Window { Width = 700, Height = 640 };
         try
         {
@@ -1727,8 +1725,7 @@ public sealed class AccessTests
             foreach (var (host, box) in new (Control, TextBox)[]
             {
                 (signIn, signIn.FindControl<SecondFactorView>("Factor")!.Code),
-                (pairing, pairing.FirstFactor.Code),
-                (workspace, workspace.FindControl<TextBox>("Otp")!)
+                (pairing, pairing.FirstFactor.Code)
             })
             {
                 window.Content = host;

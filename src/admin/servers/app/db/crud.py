@@ -92,6 +92,7 @@ async def update_agent_request_status(
                     "changed": False,
                     "version": None,
                     "error": "Заявка не найдена",
+                    "error_code": "not_found",
                 }
             )
             continue
@@ -104,6 +105,7 @@ async def update_agent_request_status(
                     "changed": False,
                     "version": current_version,
                     "error": None,
+                    "error_code": None,
                 }
             )
             continue
@@ -115,6 +117,7 @@ async def update_agent_request_status(
                     "changed": False,
                     "version": current_version,
                     "error": f"Заявка уже находится в статусе '{req.status}'",
+                    "error_code": "already_processed",
                 }
             )
             continue
@@ -134,6 +137,7 @@ async def update_agent_request_status(
                 "changed": True,
                 "version": req.version,
                 "error": None,
+                "error_code": None,
             }
         )
     await db.commit()

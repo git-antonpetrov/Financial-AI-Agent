@@ -147,6 +147,7 @@ _MODULES = frozenset((
     "log_details.py",
     "main.py",
     "models.py",
+    "minio_client.py",
     "mtls.py",
     "network_catalog.py",
     "normalizer.py",
@@ -162,26 +163,28 @@ _MODULES = frozenset((
     "production_secrets.py",
     "queue.py",
     "rag.py",
-    "rag_search.py",
     "rag_wire.py",
+    "rate_limit.py",
     "rbac.py",
     "redis_factory.py",
     "registry.py",
+    "registry_store.py",
     "reindex.py",
     "remote_client.py",
     "renew_admin_device.py",
     "reporting.py",
     "rerank.py",
-    "results.py",
     "runtime.py",
     "sandbox.py",
     "schemas.py",
+    "search.py",
     "security.py",
     "semantic.py",
     "server.py",
     "service.py",
     "service_auth.py",
     "signatures.py",
+    "signed.py",
     "signer.py",
     "snapshot.py",
     "software_bridge.py",
@@ -485,8 +488,3 @@ def parse_log(service: str, raw: bytes) -> ParsedLog:
     if not validate_detail(detail):
         detail = None
     return ParsedLog(line, detail, status, level)
-
-
-def log_detail(service: str, raw: bytes) -> str | None:
-    """Возвращает только безопасную техническую деталь без служебного текста."""
-    return parse_log(service, raw).detail

@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from src.admin.servers.rag.engine import hybrid, semantic
-from src.admin.servers.shared.legal import validity as legal
+from src.admin.servers.rag.engine import validity as legal
 
 
 def local_chroma(module, db):

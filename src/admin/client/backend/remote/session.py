@@ -96,16 +96,24 @@ class RemoteAdminClient(RemoteTransport):
         resp = self.session.post(endpoint, data=form_data, headers=headers, timeout=15.0, allow_redirects=False)
         if resp.status_code == 200:
             data = resp.json()
+            access_token = data.get("access_token")
+            refresh_token = data.get("refresh_token")
+            raw_role = data.get("role")
+            role = raw_role.strip() if isinstance(raw_role, str) and raw_role.strip() else None
+            if role is None:
+                role = self._fetch_role(login_url, access_token)
+            if role is None:
+                role = "admin"
             with self._lock:
                 if generation != self._session_generation:
                     raise SessionExpiredError("Session changed")
                 self.server_url = login_url
                 self._authenticated_server_url = login_url
                 self._session_generation += 1
-                self.access_token = data.get("access_token")
-                self.refresh_token = data.get("refresh_token")
+                self.access_token = access_token
+                self.refresh_token = refresh_token
                 self.username = username
-                self.role = data.get("role", "admin")
+                self.role = role
             return {
                 "status": "ok",
                 "username": self.username,
@@ -114,6 +122,25 @@ class RemoteAdminClient(RemoteTransport):
             }
 
         self._raise_auth_error(resp)
+
+    def _fetch_role(self, server_url: str, access_token: str | None) -> str | None:
+        """Запрашивает каноническую роль пользователя через /api/auth/me при отсутствии поля role в /login."""
+        if not isinstance(access_token, str) or not access_token:
+            return None
+        try:
+            resp = self.session.get(
+                f"{server_url}/api/auth/me",
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=10.0,
+                allow_redirects=False,
+            )
+            if resp.status_code != 200:
+                return None
+            payload = resp.json()
+        except (requests.RequestException, ValueError):
+            return None
+        role = payload.get("role") if isinstance(payload, dict) else None
+        return role.strip() if isinstance(role, str) and role.strip() else None
 
     @staticmethod
     def _raise_auth_error(response: requests.Response, *, pairing: bool = False) -> None:

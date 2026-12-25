@@ -14,6 +14,7 @@ def run_cascade(
     models: Path,
     timeout: float = 600,
     ocr_dir: Path | None = None,
+    checkpoint_dir: Path | None = None,
 ) -> None:
     """Проверяет вход и сохраняет итоговый текст страниц.
 
@@ -25,10 +26,20 @@ def run_cascade(
         timeout: Предел ожидания одной модели в секундах.
         ocr_dir: Каталог моделей PaddleOCR. Нужен только если каскад
             действительно запускается.
+        checkpoint_dir: Каталог постраничных контрольных точек каскада.
     """
     blocks: list[Block] = []
     with previous.open("rb") as artifact, source.open("rb") as original:
         header, result, _ = read_artifact(artifact, original, blocks.append)
-    header, blocks, result = apply(source, header, blocks, result, models, timeout, ocr_dir)
+    header, blocks, result = apply(
+        source,
+        header,
+        blocks,
+        result,
+        models,
+        timeout,
+        ocr_dir,
+        checkpoint_dir=checkpoint_dir or output.parent,
+    )
     with source.open("rb") as original, output.open("xb") as stream:
         write_artifact(stream, original, header, blocks, result)

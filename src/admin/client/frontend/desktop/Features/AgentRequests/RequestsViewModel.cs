@@ -151,8 +151,10 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
         {
             long id = result.GetProperty("request_id").GetInt64();
             if (!ids.Contains(id) || !seen.Add(id)) throw new JsonException();
-            if (result.GetProperty("status").GetString() == (approve ? "approved" : "rejected") &&
-                (!result.TryGetProperty("error", out var error) || string.IsNullOrEmpty(error.ToString()))) accepted.Add(id);
+            bool hasError = result.TryGetProperty("error", out var error) && !string.IsNullOrEmpty(error.ToString())
+                || result.TryGetProperty("error_code", out var errorCode) && !string.IsNullOrEmpty(errorCode.ToString());
+            if (result.GetProperty("status").GetString() == (approve ? "approved" : "rejected") && !hasError)
+                accepted.Add(id);
         }
         return accepted;
     }
@@ -197,8 +199,12 @@ internal sealed class RequestsViewModel(bool english, LocalApi api) : PageViewMo
         ApprovalAccepted = approve && accepted.Count > 0;
         int queued = 0;
         var outcomes = new List<string>();
+        static bool IsAlreadyProcessed(JsonElement item) =>
+            item.TryGetProperty("error_code", out var errorCode) && errorCode.ToString() == "already_processed"
+            || item.TryGetProperty("error", out var error) && error.ToString() == "already_processed";
+
         var conflicts = result.TryGetProperty("results", out var items) && items.ValueKind == JsonValueKind.Array
-            ? items.EnumerateArray().Where(item => item.TryGetProperty("error", out var code) && code.ToString() == "already_processed")
+            ? items.EnumerateArray().Where(IsAlreadyProcessed)
                 .Select(item => item.GetProperty("request_id").GetInt64()).ToHashSet() : [];
         foreach (var row in selection)
         {

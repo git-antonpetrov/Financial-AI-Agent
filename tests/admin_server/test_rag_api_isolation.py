@@ -169,7 +169,8 @@ def test_rag_signed_request_strict_security_with_acl_redis(tmp_path: Path, monke
     from redis.exceptions import ResponseError
     from starlette.requests import Request
 
-    from src.admin.servers.rag.api.routers import rag_search
+    from src.admin.servers.rag.api import signed as rag_signed
+    from src.admin.servers.rag.api.routers import search as rag_search
     from src.admin.servers.shared.security import mtls, signatures, x509 as x509_mod
     from src.common.wire.rag import request_payload
 
@@ -309,7 +310,7 @@ def test_rag_signed_request_strict_security_with_acl_redis(tmp_path: Path, monke
 
     body = b'{"query": "test"}'
     req, expected_nonce = _build_signed_request(body)
-    nonce, canonical = rag_search._signed_request(req, body)
+    nonce, canonical = rag_signed.verify_signed_request(req, body)
     assert nonce == expected_nonce
     assert canonical
     assert req.state.rag_principal == client_fp
@@ -318,7 +319,7 @@ def test_rag_signed_request_strict_security_with_acl_redis(tmp_path: Path, monke
     acl_redis.keys.add("revoked:agent:rag-driver")
     revoked_req, _ = _build_signed_request(body)
     with pytest.raises(HTTPException) as exc_info:
-        rag_search._signed_request(revoked_req, body)
+        rag_signed.verify_signed_request(revoked_req, body)
     assert exc_info.value.status_code == 401
 
 

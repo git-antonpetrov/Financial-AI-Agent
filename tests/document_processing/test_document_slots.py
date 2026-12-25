@@ -97,6 +97,8 @@ def test_retries(registry_sessions, monkeypatch):  # noqa: F811
             assert job
             finish(worker, job, outcome)
         with closing(_db(database)) as root, root, root.cursor() as cur:
+            cur.execute("SELECT status,slot FROM document_registry.uploads WHERE upload_id=%s", (upload,))
+            assert cur.fetchone() == ("queued", None)
             cur.execute("UPDATE document_registry.uploads SET retry_at=now()")
     assert not claim(sessions[3], upload)
     with sessions[0], sessions[0].cursor() as cur:
@@ -130,3 +132,36 @@ def test_ten_uploads_share_two_places(registry_sessions) -> None:  # noqa: F811
                     finish(workers[job.upload], job, "completed")
                     pending.remove(job.upload)
     assert not pending
+
+
+def test_candidate_skips_locked_slot_head_of_line(registry_sessions) -> None:  # noqa: F811
+    """Исключает задание с удерживаемой сеансовой блокировкой слота, не блокируя очередь."""
+    sessions, key, roles, database = registry_sessions
+    admin = Registry(sessions[0], key)
+    first, second = _queued(admin), _queued(admin)
+    with closing(_db(database)) as root, root, root.cursor() as cur:
+        cur.execute("UPDATE document_registry.worker_settings SET file_limit=2")
+    with closing(_db(database, roles["document_app"])) as holder, closing(_db(database, roles["document_app"])) as other:
+        job = claim(holder, first)
+        assert job is not None
+        with closing(_db(database)) as root, root, root.cursor() as cur:
+            cur.execute("UPDATE document_registry.uploads SET lease_until=now()-interval '1 second' WHERE upload_id=%s", (first,))
+        assert candidate(other) == second
+    with closing(_db(database, roles["document_app"])) as other:
+        assert candidate(other) == first
+
+
+def test_force_reindex_propagates_and_resets_on_complete(registry_sessions) -> None:  # noqa: F811
+    """Передаёт флаг force_reindex в Job и сбрасывает его при завершении задания."""
+    sessions, key, roles, database = registry_sessions
+    admin = Registry(sessions[0], key)
+    upload = _queued(admin)
+    with admin.db, admin.db.cursor() as cur:
+        cur.execute("UPDATE document_registry.uploads SET force_reindex=true WHERE upload_id=%s", (upload,))
+    with closing(_db(database, roles["document_app"])) as worker:
+        job = claim(worker, upload)
+        assert job is not None and job.force_reindex is True
+        finish(worker, job, "completed")
+    with admin.db, admin.db.cursor() as cur:
+        cur.execute("SELECT status, force_reindex FROM document_registry.uploads WHERE upload_id=%s", (upload,))
+        assert cur.fetchone() == ("completed", False)

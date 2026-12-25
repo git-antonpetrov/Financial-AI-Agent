@@ -9,6 +9,8 @@ import pytest
 from src.admin.document_processing import Block, extract_file, read_artifact
 from src.admin.document_processing.contracts import BoundingBox
 from src.admin.document_processing.extractors import visual as visual_formats
+from src.admin.document_processing.extractors.pdf.inventory import pdf_inventory
+from src.admin.document_processing.pipeline.runner import _worker
 
 
 def _recognize(png: bytes, number: int, region: BoundingBox) -> list[Block]:
@@ -101,6 +103,31 @@ def test_local_review_preserves_partial_page(tmp_path: Path, monkeypatch, recove
         assert items[1].bounding_box.model_dump() == pytest.approx(calls[1].model_dump())
 
 
+def _digital(path: Path) -> None:
+    """Создаёт одностраничный цифровой PDF с читаемым текстом."""
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((50, 50), "Native")
+        pdf.save(path)
+
+
+def _syntax_warnings(monkeypatch) -> None:
+    """Подменяет предупреждения pikepdf, которые Acrobat обычно открывает."""
+    import pikepdf
+
+    original = pikepdf.open
+
+    def open_with_warnings(*args, **kwargs):
+        """Возвращает открытый документ с ложными предупреждениями синтаксиса."""
+        document = original(*args, **kwargs)
+        document.check_pdf_syntax = lambda: [
+            "WARNING: linearized file contains an uncompressed object after a compressed one"
+        ]
+        document.get_warnings = lambda: ["WARNING: first shared object offset mismatch"]
+        return document
+
+    monkeypatch.setattr(pikepdf, "open", open_with_warnings)
+
+
 def test_truncated(tmp_path: Path) -> None:
     """Даже после автоматического восстановления не выдаёт обрыв за полный оригинал."""
     path = tmp_path / "truncated.pdf"
@@ -108,6 +135,85 @@ def test_truncated(tmp_path: Path) -> None:
     path.write_bytes(path.read_bytes().split(b"%%EOF")[0])
     doc = extract_file(path, BytesIO())
     assert "pdf_incomplete" in doc.warnings
+
+
+def test_truncated_original_stays_incomplete_after_qpdf_recovery(tmp_path: Path, monkeypatch) -> None:
+    """Оставляет обрыв оригинала без %%EOF даже если qpdf собрал читаемую копию."""
+    from hashlib import sha256
+
+    path = tmp_path / "truncated.pdf"
+    _digital(path)
+    path.write_bytes(path.read_bytes().split(b"%%EOF")[0])
+    native = visual_formats._pdf
+
+    def fail_original(source: Path, spool, ocr=None):
+        """Роняет основной разбор оригинала и пропускает чтение восстановленной копии."""
+        if source.name != "repaired.pdf":
+            raise ValueError("Ошибка парсера")
+        return native(source, spool, ocr) if ocr else native(source, spool)
+
+    monkeypatch.setattr(visual_formats, "_pdf", fail_original)
+    pages, blocks, notes = visual_formats.extract(path, "pdf")
+    assert [page.content_type for page in pages] == ["digital"]
+    assert [block.raw_text for block in blocks] == ["Native"]
+    assert "qpdf_repaired" in notes
+    assert "pdf_incomplete" in notes
+    assert "pdf_truncated" in notes
+    dest = tmp_path / "result.jsonl"
+    digest = sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr("src.admin.document_processing.pipeline.runner.offline", lambda: None)
+    _worker(path, dest, path.name, digest, "truncated-doc", None)
+    with path.open("rb") as original, dest.open("rb") as artifact:
+        header, result, _ = read_artifact(artifact, original, lambda _: None)
+    statuses = {stage.name: stage.status for stage in result.stages}
+    assert "pdf_incomplete" in header.warnings
+    assert statuses["pdf_validation"] == "failed"
+
+
+def test_syntax_warnings_do_not_fail_readable_pdf(tmp_path: Path, monkeypatch) -> None:
+    """Пропускает читаемый PDF, если pikepdf сообщает только предупреждения синтаксиса."""
+    from hashlib import sha256
+
+    path = tmp_path / "syntax.pdf"
+    _digital(path)
+    _syntax_warnings(monkeypatch)
+    assert len(pdf_inventory(path)) == 1
+    pages, blocks, notes = visual_formats.extract(path, "pdf")
+    assert [page.content_type for page in pages] == ["digital"]
+    assert [block.raw_text for block in blocks] == ["Native"]
+    assert "pdf_incomplete" not in notes
+    assert "pdf_page_count_unverified" not in notes
+    dest = tmp_path / "result.jsonl"
+    digest = sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr("src.admin.document_processing.pipeline.runner.offline", lambda: None)
+    _worker(path, dest, path.name, digest, "syntax-doc", None)
+    with path.open("rb") as original, dest.open("rb") as artifact:
+        header, result, _ = read_artifact(artifact, original, lambda _: None)
+    statuses = {stage.name: stage.status for stage in result.stages}
+    assert "pdf_incomplete" not in header.warnings
+    assert statuses["pdf_validation"] == "completed"
+
+
+def test_nonblank_page_without_text(tmp_path: Path, monkeypatch) -> None:
+    """Отклоняет непустую страницу, с которой после извлечения не получен текст."""
+    path = tmp_path / "hollow.pdf"
+    _digital(path)
+    analyze = visual_formats.analyze_page
+
+    def hollow(page, *args):
+        """Оставляет страницу непустой и убирает извлечённый текст."""
+        report, items, warnings = analyze(page, *args)
+        empty = report.model_copy(
+            update={"content_type": "digital", "method": "native", "coverage": 0, "problem_areas": ()}
+        )
+        return empty, [], warnings
+
+    monkeypatch.setattr(visual_formats, "analyze_page", hollow)
+    pages, blocks, warnings = visual_formats.extract(path, "pdf")
+    assert pages[0].content_type == "digital"
+    assert list(blocks) == []
+    assert "pdf_incomplete" in warnings
+    assert "pdf_missing_content:1" in warnings
 
 
 def test_damaged_page(tmp_path: Path, monkeypatch) -> None:

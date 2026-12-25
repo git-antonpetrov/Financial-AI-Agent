@@ -15,9 +15,8 @@ if TYPE_CHECKING:
 _EMAIL = "coreprobe@example.test"
 _DOCUMENT = "Памятка. Правило opalquartz действует по будням."
 _SEED_DOCUMENT = """
-import hashlib, os, sys, psycopg2
+import hashlib, io, os, sys, psycopg2
 from uuid import uuid4
-from src.admin.servers.shared.legal.validity import stage
 from src.admin.servers.shared.documents.registry import Artifact, Registry
 from src.admin.document_processing import Block, Result, Stage
 
@@ -38,10 +37,11 @@ if os.environ["POSTGRES_USER"] == "admin_app":
     ]
     registry.save_result(revision, rid, artifacts, [block], Result(stages=(Stage(name="extract", status="completed"),)))
 else:
-    from src.admin.servers.rag.workers.shared.worker_store import _key
-    registry = Registry(db, _key(os.environ["DATA_ENCRYPTION_KEY"]))
+    from src.admin.servers.rag.engine.validity import stage_stream
+    from src.admin.servers.shared.security.encryption import resolve_encryption_key
+    registry = Registry(db, resolve_encryption_key(os.environ["DATA_ENCRYPTION_KEY"]))
     generation, _ = registry.start_index(revision)
-    stage(registry, generation, [block])
+    stage_stream(registry, generation, io.BytesIO(block.model_dump_json().encode() + b"\\n"))
     registry.finish_index(generation, True)
     print(generation)
 db.close()

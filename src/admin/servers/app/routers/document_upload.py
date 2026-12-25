@@ -1,16 +1,13 @@
 """Принимает подписанные части оригиналов и результатов обработки через API v2."""
 
-from contextlib import closing, contextmanager
 from hashlib import sha256
 import hmac
-import os
 import time
 from typing import Any
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import NameOID
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
-import psycopg2
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -27,7 +24,12 @@ from src.admin.document_processing.contracts.upload import (
 )
 
 from src.admin.servers.app.db import database
-from src.admin.servers.app.routers.device_renewal import get_rag_workstation_issuer
+from src.admin.servers.app.services.device_renewal import get_rag_workstation_issuer
+from src.admin.servers.app.services.registry_store import (
+    UPLOAD_BUCKET,
+    open_registry_store,
+    registry_connection,
+)
 from src.admin.servers.app.security import (
     CurrentUser,
     Permission,
@@ -47,8 +49,6 @@ from src.admin.servers.app.security import (
 from src.admin.servers.shared.db import audit
 from src.common.logging import log_error, log_warning
 from src.common.security.crl import parse_serial_number
-from src.admin.servers.shared.documents.registry import Registry
-from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.documents.uploads import (
     UploadActor,
     UploadConflict,
@@ -58,7 +58,6 @@ from src.admin.servers.shared.documents.uploads import (
     UploadUnauthorized,
 )
 
-UPLOAD_BUCKET = "document-registry"
 router = APIRouter(tags=["Загрузка документов"])
 
 
@@ -130,8 +129,6 @@ def _authorize_rag_write_certificate(
         cert_input=raw_cert, enclave_cert_input=x_enclave_cert, root_ca_input=renewal_issuer, redis_conn=redis_client
     )
 
-    from cryptography.x509.oid import NameOID
-
     leaf_fp = leaf_cert.fingerprint(hashes.SHA256()).hex().lower()
     mtls_fp = str(cert_identity.get("fingerprint") or "").strip().lower()
     if mtls_fp and not hmac.compare_digest(leaf_fp, mtls_fp):
@@ -200,34 +197,6 @@ def _authorize_rag_write_certificate(
     return leaf_cert, client_pub_key
 
 
-@contextmanager
-def registry_connection():
-    """Открывает сеанс реестра с проверкой имени сервера."""
-    params = dict(
-        host=database.DB_HOST,
-        dbname=database.POSTGRES_DB,
-        user=database.POSTGRES_USER,
-        password=database.POSTGRES_PASSWORD,
-        sslmode="verify-full",
-        sslrootcert=os.getenv("SSL_CERT_FILE", "/certs/ca.crt"),
-        connect_timeout=5,
-    )
-    with closing(psycopg2.connect(**params)) as db:
-        yield db
-
-
-def open_registry_store(db) -> DocumentStore:
-    """Использует один ключ шифрования для загрузки и чтения оригинала."""
-    from src.admin.servers.app.app import minio_client as client
-
-    if client is None:
-        raise RuntimeError("Хранилище недоступно")
-    sse = None
-    if settings.MINIO_SSE_TYPE == "ssec":
-        sse = resolve_encryption_key(settings.MINIO_SSE_C_KEY or settings.DATA_ENCRYPTION_KEY)
-    return DocumentStore(Registry(db, resolve_encryption_key()), client, UPLOAD_BUCKET, sse)
-
-
 def dispatch(
     owner: str,
     request: UploadRequest,
@@ -238,7 +207,9 @@ def dispatch(
 ) -> Receipt:
     """Изолирует транзакции загрузки и постоянного реестра на время одной операции."""
     with registry_connection() as db, registry_connection() as registry_db:
-        queue = UploadQueue(db, resolve_encryption_key(), open_registry_store(registry_db))
+        queue = UploadQueue(
+            db, resolve_encryption_key(), open_registry_store(registry_db, bucket=UPLOAD_BUCKET)
+        )
         receipt = queue.handle(owner, request, uploaded_by=uploaded_by, actor=actor)
         if meta is not None:
             meta["origins_created"] = queue.last_origins_created
@@ -271,17 +242,15 @@ def _extract_bearer_token(request: Request) -> str | None:
     return token.strip()
 
 
-def _cert_actor(leaf_cert: Any) -> str:
-    """Возвращает CN клиентского сертификата для legacy-загрузок без JWT."""
-    cns = [attr.value for attr in leaf_cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
-    return str(cns[0]).strip() if cns and str(cns[0]).strip() else leaf_cert.subject.rfc4514_string()
-
-
-async def _resolve_upload_user(request: Request) -> CurrentUser | None:
-    """Проверяет переданный JWT-токен и базовое право записи документов."""
+async def _resolve_upload_user(request: Request) -> CurrentUser:
+    """Проверяет обязательный Bearer JWT и право записи документов."""
     token = _extract_bearer_token(request)
     if token is None:
-        return None
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Для загрузки документов требуется Bearer-токен авторизации",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     user = await get_current_admin(token)
     if not user.has_permission(Permission.DOCUMENTS_WRITE):
         raise HTTPException(
@@ -324,7 +293,7 @@ def _submit(
     nonce: str,
     signature: str,
     body: bytes,
-    current_user: CurrentUser | None,
+    current_user: CurrentUser,
 ) -> tuple[Envelope, str, UploadRequest, bool]:
     """Проверяет полномочия и подпись до декодирования частей и обращения к очереди."""
     if abs(time.time() - timestamp) > _TIMESTAMP_WINDOW_SECONDS:
@@ -357,26 +326,17 @@ def _submit(
         ) from None
     origin = operation.manifest.origin if operation.manifest is not None else None
     if origin is not None and origin.source_type == "agent_request":
-        if current_user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Для загрузки по заявке агента требуется авторизация пользователя",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
         if not current_user.has_permission(Permission.REQUESTS_READ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Недостаточно прав для привязки заявок агента",
             )
-    if current_user is not None:
-        actor = UploadActor(
-            username=current_user.username,
-            is_authenticated=True,
-            can_write_documents=current_user.has_permission(Permission.DOCUMENTS_WRITE),
-            can_read_requests=current_user.has_permission(Permission.REQUESTS_READ),
-        )
-    else:
-        actor = UploadActor(username=_cert_actor(leaf), is_authenticated=False)
+    actor = UploadActor(
+        username=current_user.username,
+        is_authenticated=True,
+        can_write_documents=current_user.has_permission(Permission.DOCUMENTS_WRITE),
+        can_read_requests=current_user.has_permission(Permission.REQUESTS_READ),
+    )
     meta: dict[str, Any] = {}
     try:
         receipt = dispatch(

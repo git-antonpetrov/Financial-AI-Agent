@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from tempfile import TemporaryFile
 
+from psycopg2.errors import LockNotAvailable
 from psycopg2.extras import RealDictCursor
 
 from src.admin.document_processing import Block, Document, Result, write_artifact
@@ -12,10 +13,16 @@ from src.admin.document_processing.contracts import MIN_CONFIDENCE, Correction
 from src.admin.document_processing.contracts.stages import GAP_MARKER
 from src.admin.document_processing.correction import guard
 
-from src.admin.servers.rag.workers.shared.pdf_publication import review_previews
-from src.admin.servers.shared.documents.registry import Registry, ReviewConflictError, index_text
+from src.admin.servers.shared.documents.pdf_publication import review_previews
+from src.admin.servers.shared.documents.registry import (
+    Registry,
+    ReviewConflictError,
+    index_text,
+    lock_revision,
+    try_lock_revision,
+)
 from src.admin.servers.shared.documents.store import DocumentStore
-from src.admin.servers.shared.legal import validity as legal
+from src.admin.servers.shared.legal.predicates import APPLICABLE_SQL
 
 
 _MOSCOW = timezone(timedelta(hours=3))
@@ -188,7 +195,7 @@ def overview(
         ids = [row["generation_id"] for row in rows if row["act_id"]]
         if ids:
             cur.execute(
-                "SELECT DISTINCT ready_id FROM (" + legal._APPLICABLE + " AND p.ready_id=ANY(%(ids)s::uuid[])) a",
+                "SELECT DISTINCT ready_id FROM (" + APPLICABLE_SQL + " AND p.ready_id=ANY(%(ids)s::uuid[])) a",
                 {"day": datetime.now(_MOSCOW).date(), "ids": ids},
             )
             active = {row["ready_id"] for row in cur}
@@ -602,8 +609,6 @@ def details(
         )
         item["revisions"] = [dict(row) for row in cur]
     if result:
-        allow_review = is_review or not bool(result["successful"])
-
         if is_review:
             item["review_result_id"] = str(result["result_id"])
             item["review_items"] = []
@@ -640,7 +645,6 @@ def details(
             revision,
             str(result["result_id"]),
             consume,
-            allow_review=allow_review,
             on_header=remember_format if is_review else None,
         )
         if regions:
@@ -691,18 +695,23 @@ def _apply_block_review(block: Block, edits: list[dict]) -> Block:
             )
             updated_text = updated_text[:start] + replacement + updated_text[end:]
 
+    is_empty_ocr_gap = "ocr_gap" in block.quality_flags and not updated_text.strip()
     flags = [flag for flag in block.quality_flags if flag not in _REVIEW_WARNING_FLAGS]
+    if is_empty_ocr_gap:
+        flags = [flag for flag in flags if flag != "ocr_gap"]
     if "operator_verified" not in flags:
         flags.append("operator_verified")
     readings = tuple(reading.model_copy(update={"uncertain": False}) for reading in block.readings)
-    return block.model_copy(
-        update={
-            "corrected_text": updated_text,
-            "corrections": tuple(new_corrections),
-            "quality_flags": tuple(flags),
-            "readings": readings,
-        }
-    )
+    updates: dict[str, object] = {
+        "corrected_text": "" if is_empty_ocr_gap else updated_text,
+        "corrections": () if is_empty_ocr_gap else tuple(new_corrections),
+        "quality_flags": tuple(flags),
+        "readings": readings,
+    }
+    if is_empty_ocr_gap:
+        updates["raw_text"] = ""
+        updates["normalized_text"] = None
+    return block.model_copy(update=updates)
 
 
 def confirm_review(store: DocumentStore, revision: str, items: list[dict], review_result_id: str) -> str:
@@ -731,7 +740,7 @@ def confirm_review(store: DocumentStore, revision: str, items: list[dict], revie
         if source_result_id != review_result_id:
             raise ReviewConflictError("Результат изменился. Обнови карточку редакции.")
 
-    header, blocks, report = store.read_bundle(revision, source_result_id, allow_review=True)
+    header, blocks, report = store.read_bundle(revision, source_result_id)
     expected = {
         (item["block_id"], item["span_start"], item["span_end"])
         for block in blocks
@@ -809,13 +818,16 @@ def cancel_revision(db, revision: str) -> str:
         rows = cur.fetchall()
         if not rows:
             raise LookupError
+        if any(row[1] == "running" for row in rows):
+            raise ReviewConflictError("Редакция уже обрабатывается и не может быть отменена.")
         cancellable = [row[0] for row in rows if row[1] in ("queued", "needs_review")]
         if not cancellable:
             raise ValueError
         cur.execute(
             """UPDATE document_registry.uploads
                SET status='cancelled', slot=NULL, lease_token=NULL, lease_until=NULL,
-                   index_result=NULL, pending_result=NULL, retry_at=NULL, progress=NULL
+                   index_result=NULL, pending_result=NULL, retry_at=NULL, progress=NULL,
+                   force_reindex=FALSE
                WHERE upload_id = ANY(%s::uuid[])""",
             (cancellable,),
         )
@@ -827,16 +839,29 @@ def cancel_revision(db, revision: str) -> str:
         return "cancelled"
 
 
-def restart(db, revision: str, reindex: bool) -> str:
-    """Сериализует повтор с обработчиком, сохраняя связи оснований и не сбрасывая активную аренду."""
-    with db, db.cursor() as cur:
-        cur.execute(
-            """SELECT upload_id, status FROM document_registry.uploads
+_REVISION_UPLOADS_SQL = """SELECT upload_id, status FROM document_registry.uploads
                WHERE revision_id=%s
                ORDER BY queued_at DESC NULLS LAST, upload_id DESC
-               FOR UPDATE""",
-            (revision,),
-        )
+               FOR UPDATE"""
+
+
+def _wait_revision_uploads(db, revision: str) -> None:
+    """Ждёт освобождения строк загрузок редакции в том же порядке, что restart и cancel."""
+    with db, db.cursor() as cur:
+        cur.execute(_REVISION_UPLOADS_SQL, (revision,))
+        cur.fetchall()
+
+
+def _restart_locked(db, revision: str, reindex: bool) -> str:
+    """Выполняет повтор после сериализации с реестром и строками загрузок редакции."""
+    with db, db.cursor() as cur:
+        # Если advisory lock уже занят первой регистрацией, ждёт его без строк uploads.
+        # Иначе берёт строки через NOWAIT: finish может держать upload до store.register().
+        if try_lock_revision(cur, revision):
+            cur.execute(_REVISION_UPLOADS_SQL + " NOWAIT", (revision,))
+        else:
+            lock_revision(cur, revision)
+            cur.execute(_REVISION_UPLOADS_SQL, (revision,))
         rows = cur.fetchall()
         if not rows:
             raise LookupError
@@ -855,8 +880,19 @@ def restart(db, revision: str, reindex: bool) -> str:
             result = saved[0]
         cur.execute(
             """UPDATE document_registry.uploads SET status='queued',queued_at=clock_timestamp(),
-                      index_result=NULL,result_id=%s,pending_result=NULL,attempts=0,retry_at=NULL,progress=NULL
+                      index_result=NULL,result_id=%s,pending_result=NULL,attempts=0,retry_at=NULL,progress=NULL,
+                      force_reindex=%s
                WHERE upload_id=%s""",
-            (result, target_upload),
+            (result, bool(reindex), target_upload),
         )
         return "queued"
+
+
+def restart(db, revision: str, reindex: bool) -> str:
+    """Сериализует повтор с обработчиком и дедупликацией, сохраняя связи оснований и не сбрасывая аренду."""
+    while True:
+        try:
+            return _restart_locked(db, revision, reindex)
+        except LockNotAvailable:
+            # Снимает advisory lock вместе с транзакцией и ждёт строку, которую держит finish.
+            _wait_revision_uploads(db, revision)

@@ -13,11 +13,13 @@ try:
 except ImportError:
     redis = None
 
-from src.admin.servers.rag.api.routers.rag_search import router as rag_search_router
+from src.admin.servers.rag.api.routers.runtime import router as rag_runtime_router
+from src.admin.servers.rag.api.routers.search import router as rag_search_router
 from src.admin.servers.shared.db.database import engine, validate_database_env
 from src.admin.servers.shared.security._state import _strict_security_enabled
 from src.admin.servers.shared.security.mtls import resolve_proxy_secret, run_revocation_listener
 from src.common.logging import log_error, log_info, log_warning
+from src.common.security.production_secrets import reject_known_placeholder_secrets
 from src.common.storage.redis_factory import redis_connection_kwargs
 
 REDIS_HOST = os.getenv("REDIS_HOST", "redis")
@@ -56,10 +58,20 @@ redis_blacklist = _open_redis_blacklist()
 async def lifespan(_app: FastAPI):
     """Проверяет настройки и в строгом режиме требует доступный Redis до начала приёма запросов."""
     validate_database_env()
-    if _strict_security_enabled() and not resolve_proxy_secret("PROXY_RAG_SECRET"):
-        raise RuntimeError("STRICT_SECURITY: PROXY_RAG_SECRET must be set")
-    if _strict_security_enabled() and redis_blacklist is None:
-        raise RuntimeError("STRICT_SECURITY: Redis is required for RAG certificate revocation and replay protection")
+    if _strict_security_enabled():
+        reject_known_placeholder_secrets(
+            extra={
+                "PROXY_RAG_SECRET": resolve_proxy_secret("PROXY_RAG_SECRET"),
+                "DATA_ENCRYPTION_KEY": os.getenv("DATA_ENCRYPTION_KEY", ""),
+                "CHROMA_AUTH_TOKEN": os.getenv("CHROMA_AUTH_TOKEN", ""),
+                "POSTGRES_PASSWORD": os.getenv("POSTGRES_PASSWORD", ""),
+                "REDIS_PASSWORD": REDIS_PASSWORD,
+            }
+        )
+        if not resolve_proxy_secret("PROXY_RAG_SECRET"):
+            raise RuntimeError("STRICT_SECURITY: PROXY_RAG_SECRET must be set")
+        if redis_blacklist is None:
+            raise RuntimeError("STRICT_SECURITY: Redis is required for RAG certificate revocation and replay protection")
 
     listener_task = None
     if redis_blacklist is not None:
@@ -95,7 +107,12 @@ async def lifespan(_app: FastAPI):
         log_warning("RAG API", f"Сбой при закрытии redis_blacklist: {exc}")
 
 
-app = FastAPI(title="Financial MAS - RAG API", version="1.0.0", lifespan=lifespan)
+_OPENAPI_KWARGS: dict[str, None] = (
+    {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    if _strict_security_enabled()
+    else {}
+)
+app = FastAPI(title="Financial MAS - RAG API", version="1.0.0", lifespan=lifespan, **_OPENAPI_KWARGS)
 
 
 @app.middleware("http")
@@ -112,6 +129,7 @@ async def rag_proxy_secret_middleware(request: Request, call_next):
 
 app.state.redis = redis_blacklist
 app.include_router(rag_search_router)
+app.include_router(rag_runtime_router)
 
 
 @app.get("/health")

@@ -24,9 +24,9 @@ from src.admin.servers.app.security import CurrentUser, Permission
 from src.admin.servers.app.security.rbac import Role
 from src.admin.servers.app.services import document_admin
 from src.admin.servers.rag.workers.documents import processor
-from src.admin.servers.rag.workers.shared.pdf_publication import review_previews
+from src.admin.servers.shared.documents.pdf_publication import review_previews
 from src.admin.servers.shared.documents.registry import Artifact, Revision, _queue_review
-from src.admin.servers.shared.documents.store import DocumentStore, ReviewRequiredError
+from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.documents.uploads import materialize
 
 
@@ -192,15 +192,13 @@ def test_store_separates_hard_errors_from_review_and_saves_unsuccessful() -> Non
     # Жёсткие ошибки должны отклоняться обычным ValueError даже при allow_review=True.
     hard_report = Result(stages=(Stage(name="extraction", status="failed"),))
     hard_doc, hard_stream = _build_artifact(original_bytes, revision.document_id, [uncertain_block], hard_report)
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError):
         DocumentStore.validate(hard_doc, BytesIO(original_bytes), hard_stream, hard_report, allow_review=True)
-    assert not isinstance(exc_info.value, ReviewRequiredError)
 
     ocr_failed_report = _full_report(warnings=("ocr_failed",))
     ocr_doc, ocr_stream = _build_artifact(original_bytes, revision.document_id, [uncertain_block], ocr_failed_report)
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError):
         DocumentStore.validate(ocr_doc, BytesIO(original_bytes), ocr_stream, ocr_failed_report, allow_review=True)
-    assert not isinstance(exc_info.value, ReviewRequiredError)
 
 
 def test_pdf_review_preview_ignores_opaque_annotation() -> None:
@@ -661,7 +659,7 @@ def test_confirm_review_applies_multiple_spans_and_strictly_saves(monkeypatch) -
     assert db.queued_result_id == new_result_id
     assert registry.saved_results[new_result_id]["successful"] is None
 
-    _, new_blocks, new_report = store.read_bundle(revision.revision_id, new_result_id, allow_review=False)
+    _, new_blocks, new_report = store.read_bundle(revision.revision_id, new_result_id)
     assert len(new_blocks) == 1
     assert new_blocks[0].corrected_text == "Первое слово коммерческий банк в начале. Второе слово расчётный счёт в конце."
     assert "operator_verified" in new_blocks[0].quality_flags
@@ -719,8 +717,11 @@ def test_cancel_revision_and_restart() -> None:
                         ]
                     elif "UPDATE document_registry.upload_chunks" in sql_text:
                         db.chunks_cleared = True
+                    elif "SELECT result_id FROM document_registry.processing_results" in sql_text:
+                        self._rows = [("res-1",)]
                     elif "SET status='queued'" in sql_text:
-                        db.restarted_upload = params[1]
+                        db.restarted_force_reindex = params[1]
+                        db.restarted_upload = params[2]
                         db.rows = [
                             (uid, "queued" if uid == db.restarted_upload else status)
                             for uid, status in db.rows
@@ -744,12 +745,27 @@ def test_cancel_revision_and_restart() -> None:
         # Отменённую редакцию можно снова поставить в очередь через restart.
         assert document_admin.restart(db, rev_id, reindex=False) == "queued"
         assert db.restarted_upload == uid
+        assert db.restarted_force_reindex is False
+
+    # Переиндексация выставляет force_reindex=True.
+    reindex_uid = str(uuid4())
+    reindex_db = _CancelDb([(reindex_uid, "completed")])
+    assert document_admin.restart(reindex_db, rev_id, reindex=True) == "queued"
+    assert reindex_db.restarted_upload == reindex_uid
+    assert reindex_db.restarted_force_reindex is True
 
     # Неактивные статусы отклоняются с ValueError (409).
     for inactive_status in ("completed", "failed", "cancelled", "running"):
         db = _CancelDb([(str(uuid4()), inactive_status)])
         with pytest.raises(ValueError):
             document_admin.cancel_revision(db, rev_id)
+
+    # При наличии активной строки running рядом с queued/needs_review отмена отклоняется с ReviewConflictError (409).
+    mixed_db = _CancelDb([(str(uuid4()), "running"), (str(uuid4()), "queued")])
+    with pytest.raises(document_admin.ReviewConflictError):
+        document_admin.cancel_revision(mixed_db, rev_id)
+    assert mixed_db.cancelled_ids == []
+    assert mixed_db.chunks_cleared is False
 
     # Отсутствие загрузок редакции даёт LookupError (404).
     with pytest.raises(LookupError):
@@ -845,3 +861,108 @@ def test_document_registry_router_confirm_review_and_cancel_routes(monkeypatch) 
 
     monkeypatch.setattr(registry_router_module, "cancel_revision", Mock(side_effect=LookupError))
     assert client.post(f"/api/documents/registry/{revision_id}/cancel").status_code == 404
+
+
+def test_confirm_review_empty_ocr_gap_clears_marker_and_saves() -> None:
+    """Подтверждение пустой области ocr_gap очищает GAP_MARKER, снимает флаг и сохраняется без ошибки."""
+    from src.admin.document_processing.artifacts.presentation import value as presentation_value
+    from src.admin.document_processing.contracts.stages import GAP_MARKER
+    from src.admin.servers.shared.documents.registry import index_text
+
+    original_bytes = "Основной текст документа.".encode("utf-8")
+    upload_id = str(uuid4())
+
+    class _FakeDb:
+        """Имитирует таблицу uploads для сценария подтверждения пустой области ocr_gap."""
+
+        def __init__(self) -> None:
+            self.uploads = [{"upload_id": upload_id, "status": "needs_review", "result_id": None}]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self, *args, **kwargs):
+            db = self
+
+            class _Cur:
+                rowcount = 1
+                _rows: list = []
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def execute(self, sql_text: str, params=None):
+                    if "FROM document_registry.revisions" in sql_text:
+                        self._rows = [{"?column?": 1}]
+                    elif "SELECT upload_id, status, result_id FROM document_registry.uploads" in sql_text:
+                        self._rows = list(db.uploads)
+                    elif "UPDATE document_registry.uploads" in sql_text:
+                        db.uploads[0]["status"] = "queued"
+                        db.uploads[0]["result_id"] = params[0]
+                        self.rowcount = 1
+
+                def fetchone(self):
+                    return self._rows[0] if self._rows else None
+
+                def fetchall(self):
+                    return list(self._rows)
+
+            return _Cur()
+
+    db = _FakeDb()
+    store, registry, revision = _make_memory_store(original_bytes, db=db)
+    text_block = Block(
+        block_id="b1",
+        reading_order=0,
+        page_number=1,
+        source_address="page:1:block:0",
+        raw_text="Основной текст документа.",
+        corrected_text="Основной текст документа.",
+    )
+    gap_block = Block(
+        block_id="b2",
+        reading_order=1,
+        page_number=1,
+        source_address="page:1:gap:0",
+        raw_text=GAP_MARKER,
+        quality_flags=("ocr_gap",),
+    )
+    page = Page(number=1, width=200, height=200, content_type="scanned", method="ocr", coverage=1.0)
+    report = _full_report()
+    _, stream = _build_artifact(
+        original_bytes, revision.document_id, [text_block, gap_block], report, pages=(page,)
+    )
+    old_result_id = store.save(revision.revision_id, stream, allow_review=True)
+    db.uploads[0]["result_id"] = old_result_id
+
+    review_items = document_admin._extract_review_items(gap_block)
+    assert len(review_items) == 1
+    assert review_items[0]["reason"] == "ocr_gap"
+    edits = [
+        {
+            "block_id": review_items[0]["block_id"],
+            "span_start": review_items[0]["span_start"],
+            "span_end": review_items[0]["span_end"],
+            "text": "",
+        }
+    ]
+
+    new_result_id = document_admin.confirm_review(store, revision.revision_id, edits, old_result_id)
+    assert new_result_id != old_result_id
+    assert db.uploads[0]["status"] == "queued"
+
+    _, new_blocks, _ = store.read_bundle(revision.revision_id, new_result_id)
+    confirmed_gap = next(block for block in new_blocks if block.block_id == "b2")
+    assert confirmed_gap.raw_text == ""
+    assert confirmed_gap.corrected_text == ""
+    assert "ocr_gap" not in confirmed_gap.quality_flags
+    assert "operator_verified" in confirmed_gap.quality_flags
+    assert presentation_value(confirmed_gap) == ""
+    assert index_text(confirmed_gap) == ""
+    assert GAP_MARKER not in index_text(confirmed_gap)

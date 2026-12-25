@@ -1,12 +1,16 @@
 """Изолирует оригиналы документов до завершения передачи."""
 
+import os
 import re
 import time
 from contextlib import suppress
 from pathlib import Path, PureWindowsPath
-from tempfile import gettempdir
 from typing import Protocol
 from uuid import uuid4
+
+from src.admin.document_processing.correction.runner import private_path
+
+from ..workstation.settings import root_path
 
 MAX_BYTES = 100 * 1024 * 1024
 
@@ -26,17 +30,18 @@ class SizeExceeded(ValueError):
 
 
 def _root() -> Path:
-    """Возвращает каталог загрузок текущего пользователя."""
-    return Path(gettempdir()) / "financial_ai_admin_uploads"
+    """Возвращает приватный каталог временных загрузок рабочей станции."""
+    return root_path() / "temp_uploads"
 
 
 def cleanup() -> None:
     """Удаляет оставшиеся после сбоя файлы старше суток."""
     root = _root()
     cutoff = time.time() - 86400
-    if not root.is_dir():
+    if not root.exists():
         return
-    with suppress(OSError):
+    with suppress(OSError, ValueError):
+        private_path(root, directory=True)
         for folder in root.iterdir():
             with suppress(OSError):
                 if not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", folder.name):
@@ -67,11 +72,16 @@ def _safe_name(filename: str | None) -> str:
 
 
 async def save(file: Source, job_id: str | None = None) -> Path:
-    """Сохраняет не более 100 МиБ в отдельном каталоге с идентификатором задания."""
-    path = _root() / (job_id or str(uuid4())) / _safe_name(file.filename)
-    path.parent.mkdir(mode=0o700, parents=True)
+    """Сохраняет не более 100 МиБ в приватном каталоге с идентификатором задания."""
+    root = _root()
+    private_path(root, directory=True)
+    path = root / (job_id or str(uuid4())) / _safe_name(file.filename)
+    path.parent.mkdir(mode=0o700, parents=False)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
-        with path.open("xb") as buffer:
+        private_path(path.parent, directory=True)
+        fd = os.open(path, flags, 0o600)
+        with os.fdopen(fd, "wb") as buffer:
             while chunk := await file.read(5 * 1024 * 1024):
                 if buffer.tell() + len(chunk) > MAX_BYTES:
                     raise SizeExceeded

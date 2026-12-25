@@ -41,11 +41,14 @@ Visual Studio показывает имя файла без расширения
 | Admin Package | `Admin.Package` |
 | Agent Runtime Services | `Runtime` |
 | Certificate Services | `Pki` |
+| Client Build Scripts | `Client.Scripts` |
 | Document Processing Pipeline | `Documents` |
 | Document Worker | `Rag.Documents` |
 | Local Backend | `Admin.Backend` |
 | Python Tests | `Tests` |
 | RAG API | `Rag.Api` |
+| RAG Engine | `Rag.Engine` |
+| RAG Worker Shared | `Rag.Workers.Shared` |
 | Repository Tools | `Tools` |
 | Service Connectors | `Connectors` |
 | Shared Libraries | `Common` |
@@ -87,9 +90,9 @@ Visual Studio показывает имя файла без расширения
 | `ClientPackaging` | `src/admin/client` | Markdown | C T | `.` | `python -m pytest tests/admin_client` | Документация и общие материалы рабочей станции в `src/admin/client/README.md`. |
 | `Admin.Api` | `src/admin/servers/app` | Python | S T | `.` | `python -m pytest tests/admin_server` | app-server, Uvicorn с src.admin.servers.app.app:app на 8000. Нужны PostgreSQL, Redis и сертификаты. |
 | `Admin.Shared` | `src/admin/servers` | Python | S T | `.` | `python -m pytest tests/admin_server` | Пакет servers и shared обслуживают API и воркеры. Проверяются доступ к данным, безопасность и маршруты администратора. |
-| `Admin.Shared` | `src/admin/servers/shared` | Python | S T | `.` | `python -m pytest tests/document_processing` | Договорённости по хранению документов, PostgreSQL и MinIO. Библиотеку проверяют через потребителей. |
-| `Admin.Shared` | `src/admin/servers/rag/engine` | Python | S T | `.` | `python -m pytest tests/rag` | Поиск и подготовка контекста, используется RAG API и векторным обработчиком. Модели и ChromaDB нужны для живого поиска. |
-| `Admin.Shared` | `src/admin/servers/rag/workers/shared` | Python | S T | `.` | `python -m pytest tests/document_processing` | Общие модули воркеров. pdf_publication.py принимает путь от родительского процесса для отдельной проверки PDF. |
+| `Admin.Shared` | `src/admin/servers/shared` | Python | S T | `.` | `python -m pytest tests/document_processing` | Договорённости по хранению документов, PDF-публикации, PostgreSQL и MinIO. Библиотеку проверяют через потребителей. |
+| `Rag.Engine` | `src/admin/servers/rag/engine` | Python | S T | `.` | `python -m pytest tests/rag` | Поиск и подготовка контекста, используется RAG API и векторным обработчиком. Модели и ChromaDB нужны для живого поиска. |
+| `Rag.Workers.Shared` | `src/admin/servers/rag/workers/shared` | Python | S T | `.` | `python -m pytest tests/document_processing` | Общие модули воркеров (слоты и подключение к хранилищу). |
 | `Rag.Api` | `src/admin/servers/rag/api` | Python | S T | `.` | `python -m pytest tests/rag` | rag-api, Uvicorn с src.admin.servers.rag.api.app:app на 8000. Читает опубликованные поколения. |
 | `Rag.Documents` | `src/admin/servers/rag/workers/documents` | Python | S T | `.` | `python -m pytest tests/document_processing` | document-worker, python -m src.admin.servers.rag.workers.documents.worker. Обработка очереди с доступом к PostgreSQL и MinIO. |
 | `Rag.Vectors` | `src/admin/servers/rag/workers/vectors` | Python | S T | `.` | `python -m pytest tests/rag` | vector-worker, python -m src.admin.servers.rag.workers.vectors.worker. Для индексации нужны модели и ChromaDB. |

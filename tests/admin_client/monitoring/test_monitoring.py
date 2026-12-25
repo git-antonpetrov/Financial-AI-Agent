@@ -536,9 +536,53 @@ def test_monitoring_service_invalidates_inflight_on_logout() -> None:
             remote.logout()
             service.invalidate()
             release.set()
-            with pytest.raises((asyncio.CancelledError, HTTPException)):
+            with pytest.raises(HTTPException) as exc_info:
                 await task
+            assert exc_info.value.status_code == 401
             assert service._cached_report is None
             assert service._inflight_task is None
+
+    asyncio.run(scenario())
+
+
+def test_monitoring_service_invalidate_raises_401_for_coalesced_and_propagates_external_cancel() -> None:
+    """Переводит отмену от invalidate() в 401 для всех ожидающих и сохраняет внешнюю отмену."""
+    from fastapi import HTTPException
+
+    clock = FakeClock()
+    app = create_app(IPC_SECRET)
+    remote = app.state.remote_client
+    remote.access_token = "tok"
+    remote._authenticated_server_url = "https://admin.example.test"
+    service = MonitoringService(remote, clock=clock)
+    entered, release = Event(), Event()
+
+    def slow_read(*args: object, **kwargs: object) -> dict[str, Any]:
+        entered.set()
+        assert release.wait(5)
+        return _sample_report()
+
+    async def scenario() -> None:
+        with patch.object(reports, "read_dashboard", side_effect=slow_read):
+            first = asyncio.create_task(service.get_report())
+            await asyncio.to_thread(entered.wait, 5)
+            second = asyncio.create_task(service.get_report())
+            await asyncio.sleep(0)
+            service.invalidate()
+            release.set()
+            for task in (first, second):
+                with pytest.raises(HTTPException) as exc_info:
+                    await task
+                assert exc_info.value.status_code == 401
+
+        entered.clear()
+        release.clear()
+        with patch.object(reports, "read_dashboard", side_effect=slow_read):
+            outer = asyncio.create_task(service.get_report())
+            await asyncio.to_thread(entered.wait, 5)
+            outer.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await outer
 
     asyncio.run(scenario())

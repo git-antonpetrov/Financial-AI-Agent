@@ -477,6 +477,8 @@ def setup_vps(
         "RAG_API_DB_PASSWORD": ("change_this_rag_api_db_password", lambda: secrets.token_hex(24)),
         "REDIS_DOCUMENT_PASSWORD": ("change_this_redis_document_password", lambda: secrets.token_urlsafe(24)),
         "DOCUMENT_MINIO_PASSWORD": ("change_this_document_minio_password", lambda: secrets.token_hex(24)),
+        "VECTOR_MINIO_PASSWORD": ("change_this_vector_minio_password", lambda: secrets.token_hex(24)),
+        "ADMIN_SETUP_TOKEN": ("change_this_admin_setup_token", lambda: secrets.token_urlsafe(32)),
         "REDIS_PASSWORD": ("change_this_redis_password", lambda: secrets.token_urlsafe(24)),
         "REDIS_RAG_PASSWORD": ("change_this_redis_rag_password", lambda: secrets.token_urlsafe(24)),
         "PGADMIN_DEFAULT_PASSWORD": ("change_this_pgadmin_password", lambda: secrets.token_urlsafe(24)),

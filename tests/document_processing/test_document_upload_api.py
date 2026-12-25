@@ -48,13 +48,17 @@ def signed_upload(client_keypair, client_x509_cert, root_ca_fixture, monkeypatch
     monkeypatch.setattr(document_upload, "dispatch", dispatch)
 
     def post(body: bytes, *, prefix=SIGNATURE_PREFIX, timestamp=None, nonce=None, serial="100500", signed=None,
-             certificate=None):
+             certificate=None, auth_token="default"):
         """Подписывает запрос и передаёт идентификаторы mTLS от тестового прокси."""
         headers = signer.create_rag_request_headers(
             prefix + (body if signed is None else signed), nonce=nonce, timestamp=timestamp
         )
         if certificate is not None:
             headers["X-Cert"] = certificate
+        if auth_token == "default":
+            auth_token = create_access_token({"sub": "operator"}, role=Role.OPERATOR)
+        if auth_token is not None:
+            headers["Authorization"] = f"Bearer {auth_token}"
         headers.update(
             {
                 "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
@@ -67,6 +71,20 @@ def signed_upload(client_keypair, client_x509_cert, root_ca_fixture, monkeypatch
 
     yield post
     dispatch.assert_not_called()
+
+
+def test_v2_requires_bearer_jwt_and_documents_write_permission(signed_upload):
+    """Отклоняет запросы POST /api/v2/rag/uploads без Bearer JWT (401) и без DOCUMENTS_WRITE (403)."""
+    body = json.dumps({"operation": "status", "upload_id": str(uuid4())}).encode()
+
+    # Без Bearer-токена любая операция отклоняется с 401.
+    no_auth = signed_upload(body, auth_token=None)
+    assert no_auth.status_code == 401
+
+    # С ролью auditor (нет DOCUMENTS_WRITE) любая операция отклоняется с 403.
+    auditor_token = create_access_token({"sub": "auditor"}, role=Role.AUDITOR)
+    auditor_resp = signed_upload(body, auth_token=auditor_token)
+    assert auditor_resp.status_code == 403
 
 
 def test_v2_requires_write_role(signed_upload, root_ca_fixture, client_x509_cert, monkeypatch):  # noqa: F811

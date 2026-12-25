@@ -18,7 +18,7 @@ from src.admin.servers.rag.engine import hybrid, semantic
 from src.admin.servers.rag.workers.vectors.reindex import published_collection, reindex
 from src.admin.servers.shared.documents.registry import Registry, StaleGenerationError
 from src.admin.servers.shared.documents.store import DocumentStore
-from src.admin.servers.shared.legal.validity import generations, read, search
+from src.admin.servers.rag.engine.validity import generations, read, search
 from src.admin.document_processing import Block, Document, Page, Result, Stage, write_artifact
 from tests.helpers.pdf_sample import sample_pdf
 

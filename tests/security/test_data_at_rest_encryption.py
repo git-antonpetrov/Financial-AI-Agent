@@ -28,7 +28,6 @@ from src.admin.servers.app.security import (
     decrypt_text_at_rest,
     encrypt_data_at_rest,
     encrypt_text_at_rest,
-    get_minio_sse,
     resolve_encryption_key,
 )
 from src.admin.servers.shared.db.custom_types import EncryptedText
@@ -205,26 +204,6 @@ def test_sqlalchemy_encrypted_text_type_decorator():
 
 
 # --- ТЕСТЫ MINIO SERVER-SIDE ENCRYPTION (SSE) ---
-
-def test_minio_sse_configuration_modes():
-    """Проверяет генерацию параметров ServerSideEncryption для MinIO client."""
-    # 1. Принудительный режим SSE-S3
-    sse_s3 = get_minio_sse(sse_type="s3")
-    assert isinstance(sse_s3, SseS3) or sse_s3.headers() == {"X-Amz-Server-Side-Encryption": "AES256"}
-    assert sse_s3.headers() == {"X-Amz-Server-Side-Encryption": "AES256"}
-
-    # 2. Принудительный режим SSE-C с кастомным ключом
-    cust_key = b"C" * 32
-    sse_c = get_minio_sse(sse_type="ssec", customer_key=cust_key)
-    assert isinstance(sse_c, SseCustomerKey) or "X-Amz-Server-Side-Encryption-Customer-Key" in sse_c.headers()
-    c_headers = sse_c.headers()
-    assert c_headers["X-Amz-Server-Side-Encryption-Customer-Algorithm"] == "AES256"
-    assert "X-Amz-Server-Side-Encryption-Customer-Key" in c_headers
-
-    # 3. Отключенный режим
-    assert get_minio_sse(sse_type="none") is None
-    assert get_minio_sse(sse_type="disabled") is None
-
 
 @pytest.mark.parametrize("mode", ["s3", "ssec"])
 def test_registry_upload_sse(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:

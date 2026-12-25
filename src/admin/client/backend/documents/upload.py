@@ -134,6 +134,8 @@ class UploadClient(UploadTransport):
                     data=base64.b64encode(data).decode("ascii"),
                 )
                 receipt = self._exchange(manifest, request)
+                if receipt.status != "uploading":
+                    break
                 updated = receipt.original_offset if kind == "original" else receipt.artifact_offset
                 if updated < offset + len(data):
                     raise ValueError("Сервер не подтвердил передачу части файла.")

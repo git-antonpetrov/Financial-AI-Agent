@@ -7,8 +7,6 @@ internal sealed record DesktopText(bool English)
     private static readonly DesktopText EnglishText = new(true);
     internal static DesktopText For(bool english) => english ? EnglishText : Russian;
 
-    public string Benchmark => English ? "Benchmark" : "Тест обработки";
-    public string Rollback => English ? "Roll back" : "Откатить";
     public string Home => English ? "Home" : "Домой";
     public string Back => English ? "Back" : "Назад";
     public string Empty => English ? "No entries" : "Нет записей";
@@ -93,7 +91,6 @@ internal sealed record DesktopText(bool English)
     public string Monitoring => English ? "Monitoring" : "Мониторинг";
     public string Network => English ? "Network map" : "Карта сети";
     public string Server => English ? "Server address" : "Адрес сервера";
-    public string User => English ? "Username" : "Логин";
     public string Password => English ? "Password" : "Пароль";
     public string Pair => English ? "Set up 2FA" : "Настроить 2FA";
     public string PairHint => English ? "Scan the QR code or enter the key manually. Enter the first code to confirm." : "Отсканируй QR-код или введи ключ вручную. Для подтверждения введи первый код из приложения.";
@@ -105,9 +102,7 @@ internal sealed record DesktopText(bool English)
     public string Logout => English ? "Sign out" : "Выйти";
     public string Reload => English ? "Refresh" : "Обновить";
     public string Theme => English ? "Theme" : "Тема";
-    public string Loading => English ? "Loading…" : "Загрузка…";
     public string Failed => English ? "Operation failed. Refresh to retry." : "Операция не выполнена. Обнови раздел.";
-    public string Ready => English ? "Signed in" : "Вход выполнен";
     public string Connected => English ? "Python connected" : "Python подключён";
     public string Section => English ? "Section" : "Раздел";
     public string Request => English ? "Create request" : "Создать запрос";
@@ -118,7 +113,6 @@ internal sealed record DesktopText(bool English)
     public string NoCertificate => English ? "No active certificate" : "Нет действующего сертификата";
     public string Unavailable => English ? "Unavailable" : "Недоступно";
     public string Pending => English ? "Awaiting issuance" : "Ожидает выдачи";
-    public string Probe => English ? "Check connection" : "Проверить соединение";
     public string Last => English ? "Last successful connection" : "Последнее успешное подключение";
     public string Unknown => English ? "No data" : "Нет данных";
     public string Checking => English ? "Checking…" : "Проверка…";
@@ -130,15 +124,11 @@ internal sealed record DesktopText(bool English)
     public string SaveRequest => English ? "Save request" : "Сохранить запрос";
     public string Save => English ? "Save" : "Сохранить";
     public string SaveServer => English ? "Save for all administrators" : "Сохранить для всех администраторов";
-    public string Diagnose => English ? "Run diagnostics" : "Повторить диагностику";
     public string Model => English ? "Correction model" : "Модель коррекции";
-    public string Recommended => English ? "Recommended" : "Рекомендуется";
     public string Install => English ? "Install" : "Установить";
-    public string Repair => English ? "Repair" : "Восстановить";
     public string Remove => English ? "Remove" : "Удалить";
     public string Confirm => English ? "Confirm package removal" : "Подтвердить удаление пакета";
     public string Check => English ? "Verify" : "Проверить";
-    public string Setup => English ? "First launch. Choose where to process documents and save your preferences." : "Первый запуск. Выбери место обработки и сохрани настройки.";
     public string Installed => English ? "Installed" : "Установлено";
     public string HubDownload => English
         ? "Download from Hugging Face with SHA-256 verification for each file."
@@ -151,14 +141,12 @@ internal sealed record DesktopText(bool English)
     public string Verify => English ? "mTLS verification" : "Проверка mTLS";
     public string Legend => English ? "Connection shows the last Python check. Refresh stale results." : "Подключение отражает последнюю проверку Python. Устаревшее состояние требует повторной проверки.";
     public string MapName => English ? "Docker network map" : "Карта сетей Docker";
-    public string MapConnections => English ? "Connections" : "Соединения";
     public string NoReport => English ? "No report available" : "Отчёт недоступен";
     public string StaleReport => English ? "Stale report" : "Устаревший отчёт";
     public string NoContainers => English ? "No containers" : "Нет контейнеров";
     public string TcpUnavailable => English ? "TCP unavailable" : "TCP недоступен";
     public string TcpPartial => English ? "Partial TCP data" : "Неполные данные TCP";
     public string MapHelp => English ? "Wheel to zoom · Drag to pan · Home to fit" : "Колесо — масштаб · Потяни для сдвига · Home — обзор";
-    public string Isolated => English ? "Isolated" : "Без сети";
     public string SessionDenied => English ? "Access denied. Sign in again." : "Доступ закрыт. Выполни вход повторно.";
     public string PermissionDenied => English ? "Permission denied." : "Недостаточно прав.";
     public string RetryOperation => English ? "Operation failed. Refresh to retry." : "Операция не выполнена. Обнови раздел.";

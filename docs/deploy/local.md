@@ -65,10 +65,12 @@ docker compose down
 
 | Профиль | Сервис | Когда нужен |
 | --- | --- | --- |
-| `connectors` | `connector-api`, `connector-browser`, `connector-mcp` | [При наличии открытого ключа и подготовленных каталогов](../architecture/connectors.md) |
+| `connectors` | `rag-connector`, `connector-api`, `connector-browser`, `connector-mcp` | [При наличии открытого ключа и подготовленных каталогов](../architecture/connectors.md) |
+| `web` | `tavily-driver` | Веб-поиск через Tavily (запускается вместе с `connectors` при заданном `TAVILY_API_KEY`) |
 | `tools` | `pgadmin` | Просмотр PostgreSQL. В обычный контур не входит |
 
 ```bash
 docker compose --profile connectors config --quiet
+docker compose --profile connectors --profile web up -d
 docker compose --profile tools up -d pgadmin
 ```

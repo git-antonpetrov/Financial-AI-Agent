@@ -84,6 +84,11 @@ def _insert_agent_request(
             return int(cur.fetchone()[0])
 
 
+def _auth_actor(username: str = "operator") -> UploadActor:
+    """Возвращает аутентифицированного пользователя с полными правами загрузки."""
+    return UploadActor(username, is_authenticated=True, can_write_documents=True, can_read_requests=True)
+
+
 def _upload_raw(
     queue: UploadQueue,  # noqa: F811
     data: bytes,
@@ -96,6 +101,7 @@ def _upload_raw(
 ):
     """Выполняет полный цикл begin -> chunk -> finish для RAW-файла."""
     uid = upload_id or str(uuid4())
+    actor = _auth_actor(uploaded_by)
     manifest = Manifest(
         upload_id=uid,
         schema_version=2,
@@ -106,13 +112,14 @@ def _upload_raw(
         original_size=len(data),
         origin=origin,
     )
-    queue.handle(owner, Request(operation="begin", upload_id=uid, manifest=manifest), uploaded_by=uploaded_by)
+    queue.handle(owner, Request(operation="begin", upload_id=uid, manifest=manifest), uploaded_by=uploaded_by, actor=actor)
     queue.handle(
         owner,
         Request(operation="chunk", upload_id=uid, kind="original", offset=0, data=b64encode(data).decode()),
         uploaded_by=uploaded_by,
+        actor=actor,
     )
-    return queue.handle(owner, Request(operation="finish", upload_id=uid), uploaded_by=uploaded_by), manifest
+    return queue.handle(owner, Request(operation="finish", upload_id=uid), uploaded_by=uploaded_by, actor=actor), manifest
 
 
 def test_document_origins_role_isolation(registry_sessions) -> None:  # noqa: F811
@@ -220,6 +227,7 @@ def test_manual_agent_dedup_conflicts_and_filters(
         "cert-1",
         Request(operation="finish", upload_id=manual_manifest.upload_id),
         uploaded_by="admin",
+        actor=_auth_actor("admin"),
     )
     assert repeat_finish.origin_ids == manual_text_receipt.origin_ids
 
@@ -232,6 +240,7 @@ def test_manual_agent_dedup_conflicts_and_filters(
             "cert-1",
             Request(operation="begin", upload_id=manual_manifest.upload_id, manifest=changed_manifest),
             uploaded_by="admin",
+            actor=_auth_actor("admin"),
         )
 
     # 4. Машинная загрузка с 2 заявками и длинными текстами RU/EN > 500 символов.
@@ -265,6 +274,12 @@ def test_manual_agent_dedup_conflicts_and_filters(
     )
     artifact_stream.seek(0)
     rid = queue.store.save(agent_receipt.revision_id, artifact_stream)
+    sessions, key, _, _ = registry_sessions
+    from src.admin.servers.shared.documents.registry import Registry
+
+    vector_registry = Registry(sessions[1], key)
+    generation, _ = vector_registry.start_index(agent_receipt.revision_id)
+    vector_registry.finish_index(generation, True)
 
     # 5. Дедупликация содержимого: другой upload_id с теми же байтами привязывается к той же revision_id
     # и добавляет ручное основание, не сбрасывая существующий результат.
@@ -443,18 +458,29 @@ def test_request_version_conflict_between_begin_and_finish(
         original_size=len(data),
         origin=UploadOrigin(source_type="agent_request", request_ids=(req_id,)),
     )
-    queue.handle("cert-1", Request(operation="begin", upload_id=uid, manifest=manifest), uploaded_by="operator")
+    queue.handle(
+        "cert-1",
+        Request(operation="begin", upload_id=uid, manifest=manifest),
+        uploaded_by="operator",
+        actor=_auth_actor("operator"),
+    )
     queue.handle(
         "cert-1",
         Request(operation="chunk", upload_id=uid, kind="original", offset=0, data=b64encode(data).decode()),
         uploaded_by="operator",
+        actor=_auth_actor("operator"),
     )
     # Имитируем изменение версии заявки до finish.
     with closing(psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)) as owner_conn:
         with owner_conn, owner_conn.cursor() as cur:
             cur.execute("UPDATE public.agent_requests SET version = version + 1 WHERE id=%s", (req_id,))
     with pytest.raises(UploadConflict, match="изменились"):
-        queue.handle("cert-1", Request(operation="finish", upload_id=uid), uploaded_by="operator")
+        queue.handle(
+            "cert-1",
+            Request(operation="finish", upload_id=uid),
+            uploaded_by="operator",
+            actor=_auth_actor("operator"),
+        )
 
 
 def test_agent_request_approve_reject_race_and_idempotency(registry_sessions) -> None:  # noqa: F811
@@ -511,6 +537,7 @@ def test_agent_request_approve_reject_race_and_idempotency(registry_sessions) ->
                     "changed": False,
                     "version": 2,
                     "error": None,
+                    "error_code": None,
                 }
             ]
         finally:
@@ -617,17 +644,24 @@ def test_finish_retry_after_partial_db_failure(
         origin=UploadOrigin(source_type="manual", reason="После сбоя", reason_language="ru"),
         **manifest_kwargs,
     )
-    queue.handle("cert-1", Request(operation="begin", upload_id=uid, manifest=manifest), uploaded_by="admin")
+    queue.handle(
+        "cert-1",
+        Request(operation="begin", upload_id=uid, manifest=manifest),
+        uploaded_by="admin",
+        actor=_auth_actor("admin"),
+    )
     queue.handle(
         "cert-1",
         Request(operation="chunk", upload_id=uid, kind="original", offset=0, data=b64encode(data).decode()),
         uploaded_by="admin",
+        actor=_auth_actor("admin"),
     )
     if processed:
         queue.handle(
             "cert-1",
             Request(operation="chunk", upload_id=uid, kind="artifact", offset=0, data=b64encode(artifact_bytes).decode()),
             uploaded_by="admin",
+            actor=_auth_actor("admin"),
         )
 
     # Имитируем отказ сразу после store.register() внутри _record_origins (до коммита self.db).
@@ -642,10 +676,15 @@ def test_finish_retry_after_partial_db_failure(
 
     monkeypatch.setattr(queue, "_record_origins", fail_once)
     with pytest.raises(RuntimeError, match="simulated db failure"):
-        queue.handle("cert-1", Request(operation="finish", upload_id=uid), uploaded_by="admin")
+        queue.handle("cert-1", Request(operation="finish", upload_id=uid), uploaded_by="admin", actor=_auth_actor("admin"))
 
     # Повторный finish для того же upload_id должен успешно восстановиться без 409.
-    receipt = queue.handle("cert-1", Request(operation="finish", upload_id=uid), uploaded_by="admin")
+    receipt = queue.handle(
+        "cert-1",
+        Request(operation="finish", upload_id=uid),
+        uploaded_by="admin",
+        actor=_auth_actor("admin"),
+    )
     assert receipt.status == "queued"
     assert receipt.origin_ids and len(receipt.origin_ids) == 1
     if processed:
@@ -703,18 +742,30 @@ def test_dedup_processed_rebinds_document_id_without_materialize_crash(
         artifact_sha256=sha256(artifact_bytes).hexdigest(),
         origin=UploadOrigin(source_type="manual", reason="Вторая", reason_language="ru"),
     )
-    queue.handle("cert-1", Request(operation="begin", upload_id=uid2, manifest=manifest2), uploaded_by="operator")
+    queue.handle(
+        "cert-1",
+        Request(operation="begin", upload_id=uid2, manifest=manifest2),
+        uploaded_by="operator",
+        actor=_auth_actor("operator"),
+    )
     queue.handle(
         "cert-1",
         Request(operation="chunk", upload_id=uid2, kind="original", offset=0, data=b64encode(data).decode()),
         uploaded_by="operator",
+        actor=_auth_actor("operator"),
     )
     queue.handle(
         "cert-1",
         Request(operation="chunk", upload_id=uid2, kind="artifact", offset=0, data=b64encode(artifact_bytes).decode()),
         uploaded_by="operator",
+        actor=_auth_actor("operator"),
     )
-    receipt2 = queue.handle("cert-1", Request(operation="finish", upload_id=uid2), uploaded_by="operator")
+    receipt2 = queue.handle(
+        "cert-1",
+        Request(operation="finish", upload_id=uid2),
+        uploaded_by="operator",
+        actor=_auth_actor("operator"),
+    )
     assert receipt2.revision_id == first_receipt.revision_id
     assert receipt2.document_id == first_receipt.document_id != new_doc_id
     assert receipt2.status == "queued"
@@ -774,7 +825,7 @@ def test_dedup_active_upload_failure_does_not_mask_status(
     )
     assert first_receipt.status == "queued"
 
-    # Вторая загрузка дедуплицируется на активную первую и получает completed без собственного результата.
+    # Вторая загрузка дедуплицируется на активную первую и отражает её реальный статус, а не ложный completed.
     second_receipt, _ = _upload_raw(
         queue,
         data,
@@ -783,8 +834,11 @@ def test_dedup_active_upload_failure_does_not_mask_status(
         uploaded_by="operator",
     )
     assert second_receipt.revision_id == first_receipt.revision_id
-    assert second_receipt.status == "completed"
+    assert second_receipt.status == "queued"
     assert second_receipt.result_id is None
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute("SELECT status, result_id FROM document_registry.uploads WHERE upload_id=%s", (second_receipt.upload_id,))
+        assert cur.fetchone() == ("cancelled", None)
 
     # Первая загрузка падает в failed.
     with queue.db, queue.db.cursor() as cur:

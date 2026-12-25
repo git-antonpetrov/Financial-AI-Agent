@@ -81,6 +81,43 @@ def test_inconsistent_report(last: str) -> None:
         _validate(_original(), last=last)
 
 
+def test_diagnostic_warnings_do_not_block_digital_pdf() -> None:
+    """Принимает цифровой PDF без каскада при диагностических кодах синтаксиса и восстановления."""
+    data = _original()
+    pages = (
+        Page(number=1, width=240, height=120, content_type="digital", method="native", coverage=1),
+        Page(number=2, width=240, height=120, content_type="digital", method="native", coverage=1),
+    )
+    blocks = [
+        Block(block_id="first", reading_order=0, raw_text="First", page_number=1),
+        Block(block_id="last", reading_order=1, raw_text="Last", page_number=2),
+    ]
+    source = Document(
+        document_id=str(uuid4()), filename="act.pdf", actual_format="pdf", original_sha256=sha256(data).hexdigest()
+    )
+    document = source.model_copy(
+        update={
+            "pages": pages,
+            "warnings": ("pdf_syntax", "pdf_page_count_unverified", "pdf_repaired", "qpdf_repaired"),
+        }
+    )
+    result = Result(
+        stages=(
+            Stage(name="extraction", status="completed"),
+            Stage(name="pdf_validation", status="completed"),
+            Stage(name="paddle", status="skipped"),
+            Stage(name="deepseek", status="skipped"),
+            Stage(name="qwen", status="skipped"),
+        )
+    )
+    stream = BytesIO()
+    write_artifact(stream, BytesIO(data), document, blocks, result)
+    stream.seek(0)
+    accepted = DocumentStore.validate(source, BytesIO(data), stream, result)
+    assert accepted.warnings == document.warnings
+    assert [page.method for page in accepted.pages] == ["native", "native"]
+
+
 def test_cascade_accepts_first_pass_pdf_incomplete() -> None:
     """Принимает готовый каскадный JSONL, даже если первый проход оставил pdf_incomplete."""
     data = _original()

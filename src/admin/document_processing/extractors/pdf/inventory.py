@@ -18,22 +18,67 @@ def matches(first: Size, second: Size) -> bool:
     return all(abs(a - b) <= 0.5 for a, b in zip(first, second, strict=True))
 
 
+def has_eof(path: Path) -> bool:
+    """Проверяет маркер ``%%EOF`` в хвосте указанного файла.
+
+    Аргументы:
+        path: Путь к проверяемому PDF. Для решения о полноте это должен быть
+            оригинал, а не восстановленная копия.
+
+    Возвращает:
+        True, если последние 1024 байта после обрезки пробелов заканчиваются
+        на ``%%EOF``.
+    """
+    with path.open("rb") as source:
+        source.seek(max(0, path.stat().st_size - 1024))
+        return source.read().rstrip().endswith(b"%%EOF")
+
+
+def _syntax_notices(pdf) -> None:
+    """Читает предупреждения синтаксиса открытого документа и не превращает их в отказ.
+
+    Вызывает:
+        MemoryError: Если проверка синтаксиса исчерпала память.
+    """
+    try:
+        pdf.check_pdf_syntax()
+        pdf.get_warnings()
+    except MemoryError:
+        raise
+    except Exception:
+        return
+
+
 def pdf_inventory(path: Path) -> tuple[Size, ...]:
-    """Требует согласия дерева страниц, размеров и физической структуры оригинала."""
+    """Сверяет число и размеры страниц открываемого оригинала.
+
+    Предупреждения синтаксиса pikepdf не отклоняют документ, если файл
+    открывается, дерево страниц согласовано и размеры совпадают у движков.
+    Обрыв без ``%%EOF``, отказ открытия, недопустимое число страниц и
+    расхождение размеров по-прежнему считаются ошибкой реестра.
+
+    Аргументы:
+        path: Путь к оригиналу PDF.
+
+    Возвращает:
+        Размеры страниц в пунктах после учёта ``user_unit`` и поворота.
+
+    Вызывает:
+        ValueError: Если файл оборван, pikepdf не открывает документ,
+            число страниц недопустимо или размеры страниц расходятся.
+        MemoryError: Если сверка исчерпала память.
+    """
     import pikepdf
     import pypdfium2
     from pypdf import PdfReader
 
-    with path.open("rb") as source:
-        source.seek(max(0, path.stat().st_size - 1024))
-        if not source.read().rstrip().endswith(b"%%EOF"):
-            raise ValueError("pdf_truncated")
+    if not has_eof(path):
+        raise ValueError("pdf_truncated")
     with pikepdf.open(path, attempt_recovery=False) as pdf:
         count = len(pdf.pages)
         if not 0 < count <= 10000 or count != int(pdf.Root.Pages.Count):
             raise ValueError("pdf_page_count")
-        if pdf.check_pdf_syntax() or pdf.get_warnings():
-            raise ValueError("pdf_syntax")
+        _syntax_notices(pdf)
     with path.open("rb") as source, closing(pypdfium2.PdfDocument(path)) as engine:
         reader = PdfReader(source, strict=True)
         if len(engine) != count or len(reader.pages) != count:

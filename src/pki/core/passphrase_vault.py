@@ -1,14 +1,32 @@
+"""Разрешает и проверяет парольную фразу для шифрования приватного ключа Root CA."""
+
 import os
+
+try:
+    from src.common.security.production_secrets import (
+        is_known_placeholder_secret,
+        strict_security_enabled,
+    )
+except ImportError:
+    from common.security.production_secrets import (
+        is_known_placeholder_secret,
+        strict_security_enabled,
+    )
 
 
 def resolve_root_ca_passphrase(env_var_name: str = "ROOT_CA_PASSPHRASE") -> str:
-    """
-    Разрешает и валидирует секретную парольную фразу для шифрования приватного ключа Root CA.
+    """Возвращает и валидирует парольную фразу для шифрования приватного ключа Root CA.
 
-    В соответствии со строгой Zero-Trust моделью:
-    - Требует обязательного наличия ROOT_CA_PASSPHRASE в переменных окружения.
-    - Минимальная допустимая длина — 16 символов.
-    - Эфемерная генерация паролей в оперативной памяти запрещена.
+    Аргументы:
+        env_var_name: Имя переменной окружения с парольной фразой.
+
+    Возвращает:
+        Проверенная парольная фраза без крайних пробелов.
+
+    Вызывает:
+        RuntimeError: Переменная не задана или содержит известный плейсхолдер
+            при включённом STRICT_SECURITY.
+        ValueError: Длина парольной фразы меньше 16 символов.
     """
     passphrase = os.getenv(env_var_name, "").strip()
 
@@ -22,6 +40,11 @@ def resolve_root_ca_passphrase(env_var_name: str = "ROOT_CA_PASSPHRASE") -> str:
         raise ValueError(
             f"Парольная фраза {env_var_name} слишком короткая ({len(passphrase)} символов). "
             f"Минимальная допустимая длина для Root CA — 16 символов (рекомендуется 32+)."
+        )
+
+    if strict_security_enabled() and is_known_placeholder_secret(env_var_name, passphrase):
+        raise RuntimeError(
+            f"STRICT_SECURITY: обнаружена шаблонная парольная фраза в {env_var_name}."
         )
 
     return passphrase

@@ -11,6 +11,17 @@ from ..contracts import Block, Cell, Table
 from ..pipeline.formats import delimiter, encoding
 
 
+_MAX_SPAN = 1024
+
+
+def _span_value(attrs: dict, attr: str) -> int:
+    """Проверяет атрибут colspan или rowspan и ограничивает его диапазоном 1..1024."""
+    value = int(attrs.get(attr, "1"))
+    if not 1 <= value <= _MAX_SPAN:
+        raise ValueError(f"Значение {attr} вне допустимого диапазона 1..{_MAX_SPAN}")
+    return value
+
+
 def _block(n: int, kind: str, text: str, address: str, table: Table | None = None) -> Block:
     return Block(block_id=f"b{n}", reading_order=n, raw_text=text, block_type=kind, source_address=address, table=table)
 
@@ -161,13 +172,13 @@ class _Markup:
         if name in {"td", "th"}:
             if self.row < 0:
                 raise ValueError("Ячейка вне строки")
-            span = int(attrs.get("colspan", "1"))
+            span = _span_value(attrs, "colspan")
             while self.column in self.spans:
                 end, width = self.spans[self.column]
                 if self.row >= end:
                     break
                 self.column += width
-            height = int(attrs.get("rowspan", "1"))
+            height = _span_value(attrs, "rowspan")
             if height > 1:
                 self.spans[self.column] = (self.row + height, span)
             self.cells.append(
@@ -213,7 +224,7 @@ def _markup(chunks: Iterable[str], *, html: bool) -> Iterator[Block]:
         )
     tail = ""
     for chunk in chunks:
-        if not html and "<!DOCTYPE" in tail + chunk:
+        if not html and "<!DOCTYPE" in (tail + chunk).upper():
             raise ValueError("DTD отключены")
         tail = chunk[-16:]
         parser.feed(chunk.encode())

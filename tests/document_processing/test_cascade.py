@@ -613,3 +613,99 @@ def test_extract_file_digital_pdf_skips_cascade(tmp_path: Path, monkeypatch: pyt
     assert statuses["paddle"] == statuses["deepseek"] == statuses["qwen"] == "skipped"
     assert statuses["pdf_validation"] == "completed"
     assert "ocr_required" not in header.warnings
+
+
+def test_complete_passes_prompt_via_temp_file_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Передаёт промпт через -f <файл> вместо -p и удаляет временный файл в finally."""
+    captured: dict[str, object] = {}
+
+    def fake_run(command, **_kwargs):
+        """Читает файл промпта во время вызова CLI и проверяет отсутствие -p."""
+        cmd = list(command)
+        assert "-p" not in cmd
+        prompt_file = Path(cmd[cmd.index("-f") + 1])
+        captured["path"] = prompt_file
+        captured["content"] = prompt_file.read_text(encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="Ответ модели")
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.engine.cli_path", lambda _: tmp_path / "llama-mtmd-cli")
+    monkeypatch.setattr("src.admin.document_processing.cascade.engine.subprocess.run", fake_run)
+    text = complete(tmp_path, tmp_path / "qwen.gguf", "секретный текст документа")
+    assert text == "Ответ модели"
+    assert captured["content"] == "секретный текст документа"
+    assert not captured["path"].exists()
+
+
+def test_spawn_stage_enforces_timeout_and_kills_hung_process(tmp_path: Path) -> None:
+    """При зависании дочерней стадии (включая paddle) завершает дерево процессов по таймауту."""
+    with pytest.raises(TimeoutError, match="paddle"):
+        runner._spawn_stage(
+            "paddle",
+            {"double": True, "double_pause": 5.0, "timeout": 0.2, "pages": [{"number": 1}]},
+            tmp_path,
+        )
+
+
+def test_cascade_page_checkpoint_resumes_after_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сохраняет постраничный прогресс в checkpoint_dir и не пересчитывает готовые страницы."""
+    source = tmp_path / "scan.png"
+    source.write_bytes(b"png")
+    checkpoint = tmp_path / "ckpt"
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.identify", lambda _: QWEN_MODELS["qwen3-vl-2b"])
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.verify", lambda *_: None)
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.render_pages", lambda *_: {1: source, 2: source})
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner._spawn_stage", _run_stage_here)
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.paddle_page", lambda *_: "paddle")
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.deepseek_page", lambda *_: "deepseek")
+
+    processed_pages: list[int] = []
+    fail_second = {"value": True}
+
+    def flaky_qwen(_models, _image, _paddle, _deepseek, _spec, _timeout=600):
+        page_num = 1 if len(processed_pages) == 0 else 2
+        processed_pages.append(page_num)
+        if page_num == 2 and fail_second["value"]:
+            fail_second["value"] = False
+            raise TimeoutError("timeout on page 2")
+        return f"готово-{page_num}"
+
+    monkeypatch.setattr("src.admin.document_processing.cascade.runner.qwen_page", flaky_qwen)
+    pages = (
+        Page(number=1, width=32, height=16, content_type="image_only", method="none", coverage=0),
+        Page(number=2, width=32, height=16, content_type="image_only", method="none", coverage=0),
+    )
+    header = _header(pages=pages, warnings=("ocr_required",))
+    blocks = [
+        Block(block_id="p1", reading_order=0, page_number=1, source_address="frame:0", raw_text="[Изображение]"),
+        Block(block_id="p2", reading_order=1, page_number=2, source_address="frame:1", raw_text="[Изображение]"),
+    ]
+    report = Result(stages=(Stage(name="extraction", status="completed"), Stage(name="ocr", status="pending")))
+
+    with pytest.raises(TimeoutError, match="page 2"):
+        apply(source, header, blocks, report, tmp_path, ocr_dir=tmp_path, checkpoint_dir=checkpoint)
+    assert (checkpoint / "cascade_pages.json").is_file()
+    assert processed_pages == [1, 2]
+
+    # Второй запуск пропускает уже сохранённую страницу 1 и обрабатывает только страницу 2.
+    _, result_blocks, _ = apply(source, header, blocks, report, tmp_path, ocr_dir=tmp_path, checkpoint_dir=checkpoint)
+    assert processed_pages == [1, 2, 2]
+    assert [b.corrected_text for b in result_blocks] == ["готово-1", "готово-2"]
+    assert not (checkpoint / "cascade_pages.json").exists()
+
+
+def test_render_pages_caps_large_pdf_resolution(tmp_path: Path) -> None:
+    """Ограничивает масштаб растеризации больших страниц PDF стороной не более 4000 пикселей."""
+    import pymupdf
+    from PIL import Image
+
+    source = tmp_path / "poster.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page(width=3000, height=1500)
+        pdf.save(source)
+    pages_dir = tmp_path / "pages"
+    pages_dir.mkdir()
+    pages = render_pages(source, pages_dir, "pdf")
+    with Image.open(pages[1]) as img:
+        assert max(img.size) <= 4000

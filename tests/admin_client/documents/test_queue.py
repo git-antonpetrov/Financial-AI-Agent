@@ -314,3 +314,32 @@ def test_busy_slot_waits_before_transfer(queue, monkeypatch):
     assert sum(e["status"] == "transferring" for e in history) == 1
     assert any(e["message"] == "Обработчик занят" for e in history)
     assert history[-1]["status"] == "done"
+
+
+def test_scheduler_cancel_unblocks_head_of_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отмена задания в голове очереди немедленно пропускает следующее задание без блокировки."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from src.admin.client.backend.documents.queue.scheduler import Scheduler
+    from src.admin.client.backend.documents.queue.state import DocumentJob
+
+    monkeypatch.setenv("FAA_WORKSTATION_ROOT", str(tmp_path))
+    settings.save(tmp_path, "local", "qwen3-vl-2b", 1, transfer_limit=1)
+    scheduler = Scheduler()
+    first = DocumentJob(lambda _: None)
+    second = DocumentJob(lambda _: None)
+    scheduler.enqueue(first)
+    scheduler.enqueue(second)
+    first.cancelled.set()
+    scheduler.cancel(first)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(scheduler.begin, second)
+        future.result(timeout=2)
+    scheduler.release(second)
+
+
+def test_temporary_files_root_is_inside_workstation_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Хранит временные загрузки внутри приватного каталога рабочей станции, а не в общем TEMP."""
+    monkeypatch.setenv("FAA_WORKSTATION_ROOT", str(tmp_path / "station"))
+    assert temporary_files._root() == (tmp_path / "station").resolve() / "temp_uploads"

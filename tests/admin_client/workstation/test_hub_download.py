@@ -45,7 +45,6 @@ def test_pinned_files() -> None:
         assert len(entries) == expected
         assert entries["correction/qwen.gguf"][1] == spec.sha256
         assert "correction/deepseek.gguf" in entries
-        assert "correction/sage" not in "".join(entries)
         for url, checksum in entries.values():
             assert re.fullmatch(r"https://huggingface\.co/[^/]+/[^/]+/resolve/[a-f0-9]{40}/[^/]+", url)
             assert re.fullmatch("[a-f0-9]{64}", checksum)

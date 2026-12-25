@@ -430,7 +430,7 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
         "msg": "upstream roundtrip",
         "error": "tls: certificate required",
     }).encode("utf-8")
-    caddy_detail = log_details.log_detail("caddy-app", caddy_json)
+    caddy_detail = log_details.parse_log("caddy-app", caddy_json).detail
     assert caddy_detail == (
         f"POST /api/documents/search · {log_details._STATUS[422]}"
         " · certificate required · upstream roundtrip"
@@ -441,45 +441,45 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
         "request": {"method": "GET", "uri": "/api/v1/rag/sources/12/deadbeef?token=abc"},
         "status": 404,
     }).encode("utf-8")
-    assert log_details.log_detail("caddy-rag", param_json) == "GET [path omitted] · HTTP 404 Not Found"
+    assert log_details.parse_log("caddy-rag", param_json).detail == "GET [path omitted] · HTTP 404 Not Found"
 
-    assert log_details.log_detail(
+    assert log_details.parse_log(
         "caddy",
         b"2026/12/14 10:00:00 http: TLS handshake error from 10.90.10.1:54321: remote error: tls: unknown certificate authority",
-    ) == "TLS handshake error · unknown certificate authority"
-    assert log_details.log_detail(
+    ).detail == "TLS handshake error · unknown certificate authority"
+    assert log_details.parse_log(
         "caddy",
         b"2026/12/14 10:00:00 http: TLS handshake error from 10.90.10.1:54321: remote error: tls: certificate required",
-    ) == "TLS handshake error · certificate required"
+    ).detail == "TLS handshake error · certificate required"
 
-    assert log_details.log_detail(
+    assert log_details.parse_log(
         "app-server",
         rb'  File "C:\Users\dev\app\routers\snapshot.py", line 42, in handle_syntax_error',
-    ) == "File snapshot.py, line 42"
-    assert log_details.log_detail(
+    ).detail == "File snapshot.py, line 42"
+    assert log_details.parse_log(
         "app-server",
         b'  File "/app/src/admin/servers/app/routers/document_upload.py", line 512, in submit',
-    ) == "File document_upload.py, line 512"
-    assert log_details.log_detail(
+    ).detail == "File document_upload.py, line 512"
+    assert log_details.parse_log(
         "app-server",
         b'  File "/tmp/postgres-db:5432/unknown_secret.py", line 17, in raise_syntax_error',
-    ) is None
+    ).detail is None
 
-    assert log_details.log_detail(
+    assert log_details.parse_log(
         "app-server", b"sqlalchemy.exc.OperationalError: secret detail"
-    ) == "OperationalError"
-    assert log_details.log_detail("agent-runtime", b"httpx.ReadTimeout") == "ReadTimeout"
-    assert log_details.log_detail("agent-runtime", b"TimeoutError") == "TimeoutError"
-    assert log_details.log_detail("agent-runtime", b"MyValueError: custom") is None
+    ).detail == "OperationalError"
+    assert log_details.parse_log("agent-runtime", b"httpx.ReadTimeout").detail == "ReadTimeout"
+    assert log_details.parse_log("agent-runtime", b"TimeoutError").detail == "TimeoutError"
+    assert log_details.parse_log("agent-runtime", b"MyValueError: custom").detail is None
 
-    assert log_details.log_detail(
+    assert log_details.parse_log(
         "vertex-egress",
         b"[WARNING] (1) : vertex/global IP changed from 1.2.3.4 to 5.6.7.8 by docker/dns.",
-    ) == "vertex/global · IP changed by docker/dns"
-    assert log_details.log_detail(
+    ).detail == "vertex/global · IP changed by docker/dns"
+    assert log_details.parse_log(
         "vertex-egress",
         b"[WARNING] (1) : oauth/token changed its IP from (none) to 142.250.74.106 by resolver/dns.",
-    ) == "oauth/token · IP changed via DNS"
+    ).detail == "oauth/token · IP changed via DNS"
 
     # Проверяет усечение по длине 512 с сохранением префикса и дедупликацией вместо возврата None.
     assert all(
@@ -489,7 +489,9 @@ def test_log_details_contract_and_boundaries(monkeypatch) -> None:
     long_reasons = ("a" * 70, "b" * 70, "c" * 70, "d" * 70, "e" * 70, "f" * 70, "g" * 70, "h" * 70)
     monkeypatch.setattr(log_details, "_REASONS", long_reasons)
     monkeypatch.setattr(log_details, "_FIXED", frozenset((*log_details._FIXED, *long_reasons)))
-    packed = log_details.log_detail("app-server", (" ".join((long_reasons[0], long_reasons[0], *long_reasons[1:]))).encode("ascii"))
+    packed = log_details.parse_log(
+        "app-server", (" ".join((long_reasons[0], long_reasons[0], *long_reasons[1:]))).encode("ascii")
+    ).detail
     assert packed is not None
     assert len(packed) <= 512
     assert packed.split(log_details._SEPARATOR) == list(long_reasons[:7])
@@ -584,7 +586,16 @@ def test_two_operators_conflicting_agent_request_actions(monkeypatch) -> None:
         assert first.status_code == 200
         assert first.json() == {
             "status": "ok",
-            "results": [{"request_id": 1, "status": "approved", "changed": True, "version": 2, "error": None}],
+            "results": [
+                {
+                    "request_id": 1,
+                    "status": "approved",
+                    "changed": True,
+                    "version": 2,
+                    "error": None,
+                    "error_code": None,
+                }
+            ],
         }
 
         # 2. Второй оператор пытается отклонить ту же заявку и получает понятный конфликт без перезаписи.
@@ -599,6 +610,7 @@ def test_two_operators_conflicting_agent_request_actions(monkeypatch) -> None:
                     "changed": False,
                     "version": 2,
                     "error": "Заявка уже находится в статусе 'approved'",
+                    "error_code": "already_processed",
                 }
             ],
         }
@@ -608,11 +620,20 @@ def test_two_operators_conflicting_agent_request_actions(monkeypatch) -> None:
         assert repeat.status_code == 200
         assert repeat.json() == {
             "status": "ok",
-            "results": [{"request_id": 1, "status": "approved", "changed": False, "version": 2, "error": None}],
+            "results": [
+                {
+                    "request_id": 1,
+                    "status": "approved",
+                    "changed": False,
+                    "version": 2,
+                    "error": None,
+                    "error_code": None,
+                }
+            ],
         }
 
         # 4. В пакетном действии конфликт по заявке 1 не мешает отклонить свободную заявку 2 (status=partial).
-        partial = client.post("/api/agent-requests/reject", json={"request_ids": [1, 2]}, headers=op_b)
+        partial = client.post("/api/agent-requests/reject", json={"request_ids": [1, 2, 999]}, headers=op_b)
         assert partial.status_code == 200
         assert partial.json() == {
             "status": "partial",
@@ -623,8 +644,24 @@ def test_two_operators_conflicting_agent_request_actions(monkeypatch) -> None:
                     "changed": False,
                     "version": 2,
                     "error": "Заявка уже находится в статусе 'approved'",
+                    "error_code": "already_processed",
                 },
-                {"request_id": 2, "status": "rejected", "changed": True, "version": 2, "error": None},
+                {
+                    "request_id": 2,
+                    "status": "rejected",
+                    "changed": True,
+                    "version": 2,
+                    "error": None,
+                    "error_code": None,
+                },
+                {
+                    "request_id": 999,
+                    "status": "not_found",
+                    "changed": False,
+                    "version": None,
+                    "error": "Заявка не найдена",
+                    "error_code": "not_found",
+                },
             ],
         }
 

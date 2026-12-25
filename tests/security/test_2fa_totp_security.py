@@ -60,14 +60,19 @@ class InMemoryRedisMock:
 
 
 class MockAuditSession:
-    """Имитатор AsyncSession для моделей AuditLog в памяти."""
+    """Имитатор AsyncSession для моделей AuditLog и SystemSetting в памяти."""
+
     def __init__(self):
         self.logs = []
+        self.settings: dict[str, object] = {}
 
     def get_bind(self):
         return None
 
     def add(self, entry):
+        if hasattr(entry, "key") and hasattr(entry, "value"):
+            self.settings[entry.key] = entry
+            return
         if not hasattr(entry, "id") or entry.id is None:
             entry.id = len(self.logs) + 1
         if entry not in self.logs:
@@ -87,16 +92,55 @@ class MockAuditSession:
             self.logs.remove(entry)
 
     async def execute(self, statement):
+        import re
+
+        try:
+            sql_text = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        except Exception:
+            sql_text = str(statement)
+        sql_lower = sql_text.lower()
+
+        if "system_settings" in sql_lower:
+            key_match = re.search(r"system_settings\.key\s*=\s*'([^']+)'", sql_text, re.IGNORECASE)
+            if key_match:
+                setting = self.settings.get(key_match.group(1))
+                items = [setting] if setting is not None else []
+            else:
+                items = list(self.settings.values())
+        elif "audit_logs" in sql_lower:
+            items = list(self.logs)
+            actor_match = re.search(r"audit_logs\.actor\s*=\s*'([^']+)'", sql_text, re.IGNORECASE)
+            if actor_match:
+                items = [entry for entry in items if getattr(entry, "actor", None) == actor_match.group(1)]
+            if "auth_login_success" in sql_lower or "auth_2fa_onboarded_persisted" in sql_lower:
+                items = [
+                    entry
+                    for entry in items
+                    if getattr(entry, "action", None) in {"AUTH_LOGIN_SUCCESS", "AUTH_2FA_ONBOARDED_PERSISTED"}
+                ]
+        else:
+            items = list(self.logs)
+
         class ScalarResult:
             def __init__(self, res_list):
                 self._list = res_list
+
             def scalars(self):
                 return self
+
             def all(self):
                 return list(self._list)
+
             def first(self):
                 return self._list[0] if self._list else None
-        return ScalarResult(list(self.logs))
+
+            def scalar_one_or_none(self):
+                if not self._list:
+                    return None
+                first_item = self._list[0]
+                return getattr(first_item, "id", first_item)
+
+        return ScalarResult(items)
 
 
 @pytest.fixture(autouse=True)
@@ -209,9 +253,11 @@ def test_login_enforces_2fa_and_rejects_missing_or_bad_code(monkeypatch):
         data={"username": "admin", "password": test_password, "otp_code": valid_code}
     )
     assert res_good_otp.status_code == 200
+    assert res_good_otp.headers.get("cache-control") == "no-store"
     data = res_good_otp.json()
     assert "access_token" in data
     assert "refresh_token" in data
+    assert data["role"] == "superadmin"
 
 
 def test_login_totp_replay_attack_blocked(monkeypatch):
@@ -272,12 +318,15 @@ def test_2fa_status_and_setup_endpoints(monkeypatch):
         headers={"Authorization": f"Bearer {admin_token}"}
     )
     assert res_setup_auth.status_code == 200
+    assert res_setup_auth.headers.get("cache-control") == "no-store"
     setup_data = res_setup_auth.json()
     assert "secret" in setup_data
     assert "provisioning_uri" in setup_data
     assert "otpauth://totp/" in setup_data["provisioning_uri"]
     assert "qr_svg" in setup_data
     assert "<svg" in setup_data["qr_svg"]
+    from src.admin.servers.app.security import get_pending_totp_secret
+    assert get_pending_totp_secret("admin", redis_conn=config.redis_client) == setup_data["secret"]
 
     # 4. GET /api/auth/2fa/setup возвращает данные текущего секрета
     res_setup_get = client.get(
@@ -388,7 +437,7 @@ def test_2fa_pair_endpoint_flow(monkeypatch):
     assert res_pair_again.status_code == 403
     assert "already enrolled" in res_pair_again.json()["detail"]
 
-    # 7. Повторная попытка с токеном восстановления успешна
+    # 7. Повторная попытка с токеном восстановления выполняет ротацию секрета в pending
     res_pair_recovery = client.post(
         "/api/auth/2fa/pair",
         json={
@@ -398,7 +447,11 @@ def test_2fa_pair_endpoint_flow(monkeypatch):
         }
     )
     assert res_pair_recovery.status_code == 200
-    assert res_pair_recovery.json()["secret"] == "JBSWY3DPEHPK3PXP"
+    assert res_pair_recovery.headers.get("cache-control") == "no-store"
+    rotated_secret = res_pair_recovery.json()["secret"]
+    assert rotated_secret != "JBSWY3DPEHPK3PXP"
+    from src.admin.servers.app.security import get_pending_totp_secret
+    assert get_pending_totp_secret("admin", redis_conn=config.redis_client) == rotated_secret
 
 
 def test_2fa_dynamic_onboarding_clean_instance_flow(monkeypatch):
@@ -479,8 +532,8 @@ def test_operator_and_auditor_2fa_recovery_with_setup_token_and_rate_limit(
     monkeypatch.setattr(settings, f"{username.upper()}_PASSWORD_HASH", get_password_hash(test_password))
     monkeypatch.setattr(settings, "REQUIRE_2FA", True)
     monkeypatch.setenv("ADMIN_SETUP_TOKEN", "recovery-setup-token-777")
-    monkeypatch.setattr("src.admin.servers.app.routers.auth._in_memory_login_failures", {})
-    monkeypatch.setattr("src.admin.servers.app.routers.auth._in_memory_rate_limits", {})
+    monkeypatch.setattr("src.admin.servers.app.security.rate_limit._in_memory_login_failures", {})
+    monkeypatch.setattr("src.admin.servers.app.security.rate_limit._in_memory_rate_limits", {})
 
     stored_settings: dict[str, str] = {}
     old_secret = generate_totp_secret()
@@ -567,5 +620,261 @@ def test_operator_and_auditor_2fa_recovery_with_setup_token_and_rate_limit(
         data={"username": username, "password": test_password, "otp_code": "123456"},
     )
     assert blocked_login.status_code == 429
+
+
+@pytest.mark.anyio
+async def test_check_totp_enrolled_admin_filters_by_actor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет, что check_totp_enrolled для admin учитывает только записи AuditLog с actor=='admin'."""
+    from src.admin.servers.app.routers.two_factor import check_totp_enrolled
+
+    captured_sql: list[str] = []
+
+    class _FakeDb:
+        async def execute(self, statement):
+            captured_sql.append(str(statement.compile(compile_kwargs={"literal_binds": True})))
+
+            class _Res:
+                def scalar_one_or_none(self):
+                    return None
+
+                def scalars(self):
+                    return self
+
+                def first(self):
+                    return None
+
+            return _Res()
+
+    monkeypatch.setattr(config, "redis_client", None)
+    enrolled = await check_totp_enrolled(_FakeDb(), username="admin")
+    assert enrolled is False
+    assert any("audit_logs.actor = 'admin'" in sql for sql in captured_sql)
+
+
+def test_admin_login_prefers_db_totp_secret_over_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет, что сохранённый в БД секрет ADMIN_TOTP_SECRET имеет приоритет над значением из .env."""
+    from src.admin.servers.app.db import crud
+
+    client = TestClient(app)
+    test_password = "AdminPriorityPassword123!"
+    env_secret = generate_totp_secret()
+    db_secret = generate_totp_secret()
+
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD_HASH", get_password_hash(test_password))
+    monkeypatch.setattr(settings, "ADMIN_TOTP_SECRET", env_secret)
+    monkeypatch.setattr(settings, "REQUIRE_2FA", True)
+
+    async def _fake_get_setting(_db, key: str):
+        return db_secret if key == "ADMIN_TOTP_SECRET" else None
+
+    monkeypatch.setattr(crud, "get_system_setting", _fake_get_setting)
+
+    # Старый код из .env должен отклоняться, если в БД сохранён новый секрет.
+    res_old = client.post(
+        "/login",
+        data={"username": "admin", "password": test_password, "otp_code": pyotp.TOTP(env_secret).now()},
+    )
+    assert res_old.status_code == 401
+
+    # Код от секрета из БД должен проходить успешно.
+    res_db = client.post(
+        "/login",
+        data={"username": "admin", "password": test_password, "otp_code": pyotp.TOTP(db_secret).now()},
+    )
+    assert res_db.status_code == 200
+
+
+@pytest.mark.anyio
+async def test_check_totp_enrolled_fails_closed_on_db_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет fail-closed HTTP 503 при сбое чтения БД в check_totp_enrolled."""
+    from fastapi import HTTPException
+    from src.admin.servers.app.db import crud
+    from src.admin.servers.app.routers.two_factor import check_totp_enrolled
+
+    monkeypatch.setattr(config, "redis_client", None)
+
+    # 1. Ошибка в crud.get_system_setting -> HTTP 503.
+    async def _broken_get_setting(_db, _key: str):
+        raise RuntimeError("database read failure")
+
+    monkeypatch.setattr(crud, "get_system_setting", _broken_get_setting)
+    with pytest.raises(HTTPException) as exc_setting:
+        await check_totp_enrolled(MockAuditSession(), username="admin")
+    assert exc_setting.value.status_code == 503
+    assert exc_setting.value.detail == "Не удалось проверить статус 2FA"
+
+    # Проверка через HTTP-эндпоинт /api/auth/2fa/status.
+    client = TestClient(app)
+    resp_status = client.get("/api/auth/2fa/status")
+    assert resp_status.status_code == 503
+    assert resp_status.json()["detail"] == "Не удалось проверить статус 2FA"
+
+    # 2. Ошибка при чтении AuditLog для admin -> HTTP 503.
+    async def _empty_get_setting(_db, _key: str):
+        return None
+
+    class _BrokenAuditDb:
+        async def execute(self, _statement):
+            raise RuntimeError("audit table unavailable")
+
+    monkeypatch.setattr(crud, "get_system_setting", _empty_get_setting)
+    with pytest.raises(HTTPException) as exc_audit:
+        await check_totp_enrolled(_BrokenAuditDb(), username="admin")
+    assert exc_audit.value.status_code == 503
+    assert exc_audit.value.detail == "Не удалось проверить статус 2FA"
+
+
+def test_totp_replay_store_unavailable_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет fail-closed HTTP 503 в /login при STRICT_SECURITY=true и недоступном Redis."""
+    from src.admin.servers.app.security.rate_limit import check_and_record_totp_replay
+    from src.admin.servers.shared.security.signatures import ReplayStoreUnavailable
+
+    client = TestClient(app)
+    test_password = "StrictReplayPassword123!"
+    test_secret = pyotp.random_base32()
+    code = pyotp.TOTP(test_secret).now()
+
+    monkeypatch.setenv("STRICT_SECURITY", "true")
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD_HASH", get_password_hash(test_password))
+    monkeypatch.setattr(settings, "ADMIN_TOTP_SECRET", test_secret)
+    monkeypatch.setattr(settings, "REQUIRE_2FA", True)
+
+    # 1. Redis отсутствует -> ReplayStoreUnavailable и HTTP 503.
+    monkeypatch.setattr(config, "redis_client", None)
+    with pytest.raises(ReplayStoreUnavailable):
+        check_and_record_totp_replay("admin", code)
+    resp_none = client.post(
+        "/login",
+        data={"username": "admin", "password": test_password, "otp_code": code},
+    )
+    assert resp_none.status_code == 503
+
+    # 2. Redis падает на set(nx=True) -> ReplayStoreUnavailable и HTTP 503.
+    class _FailingSetRedis(InMemoryRedisMock):
+        def set(self, key: str, value: str, nx: bool = False, ex: int | None = None):
+            raise ConnectionError("redis write timeout")
+
+    monkeypatch.setattr(config, "redis_client", _FailingSetRedis())
+    with pytest.raises(ReplayStoreUnavailable):
+        check_and_record_totp_replay("admin", code)
+    resp_err = client.post(
+        "/login",
+        data={"username": "admin", "password": test_password, "otp_code": code},
+    )
+    assert resp_err.status_code == 503
+
+
+def test_login_brute_force_lockout_reset_and_ttl_repair(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет блокировку /login после 5 ошибок, сброс при успешном входе и ремонт ttl == -1."""
+    from src.admin.servers.app.security.rate_limit import (
+        _LOGIN_FAILURE_WINDOW_SECONDS,
+        record_login_failure,
+    )
+
+    client = TestClient(app)
+    test_password = "BruteForcePassword123!"
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD_HASH", get_password_hash(test_password))
+    monkeypatch.setattr(settings, "REQUIRE_2FA", False)
+    monkeypatch.setattr(settings, "ADMIN_TOTP_SECRET", "")
+
+    # 1. 4 неудачные попытки и последующий успешный вход сбрасывают счётчик.
+    for _ in range(4):
+        resp = client.post("/login", data={"username": "admin", "password": "wrong"})
+        assert resp.status_code == 400
+    resp_ok = client.post("/login", data={"username": "admin", "password": test_password})
+    assert resp_ok.status_code == 200
+
+    # После сброса ещё 4 ошибки не вызывают 429, а 5 ошибок блокируют 6-ю попытку.
+    for _ in range(5):
+        resp = client.post("/login", data={"username": "admin", "password": "wrong"})
+        assert resp.status_code == 400
+    resp_locked = client.post("/login", data={"username": "admin", "password": test_password})
+    assert resp_locked.status_code == 429
+
+    # 2. Если ключ в Redis остался без TTL (ttl == -1) при curr > 1, record_login_failure восстанавливает expire.
+    expire_calls: list[tuple[str, int]] = []
+
+    class _NoTtlRedis:
+        def __init__(self) -> None:
+            self.counter = 1
+
+        def incr(self, _key: str) -> int:
+            self.counter += 1
+            return self.counter
+
+        def ttl(self, _key: str) -> int:
+            return -1
+
+        def expire(self, key: str, seconds: int) -> None:
+            expire_calls.append((key, seconds))
+
+    monkeypatch.setattr(config, "redis_client", _NoTtlRedis())
+    record_login_failure("ratelimit:login_failed:10.0.0.5")
+    assert expire_calls == [("ratelimit:login_failed:10.0.0.5", _LOGIN_FAILURE_WINDOW_SECONDS)]
+
+
+def test_logout_fails_closed_when_redis_blacklist_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет fail-closed HTTP 503 в POST /api/auth/logout при недоступном redis_blacklist."""
+    client = TestClient(app)
+    token = create_access_token({"sub": "admin"}, role="superadmin")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. redis_blacklist is None -> 503.
+    monkeypatch.setattr(config, "redis_blacklist", None)
+    resp_none = client.post("/api/auth/logout", headers=headers)
+    assert resp_none.status_code == 503
+
+    # 2. redis_blacklist.setex падает с ошибкой -> 503.
+    class _BrokenBlacklistRedis:
+        def exists(self, _key: str) -> bool:
+            return False
+
+        def setex(self, _key: str, _ttl: int, _value: str) -> None:
+            raise ConnectionError("redis blacklist write failed")
+
+    monkeypatch.setattr(config, "redis_blacklist", _BrokenBlacklistRedis())
+    resp_err = client.post("/api/auth/logout", headers=headers)
+    assert resp_err.status_code == 503
+
+
+def test_2fa_get_setup_persists_generated_secret_and_reads_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет сохранение сгенерированного секрета в pending и чтение секрета из БД в GET /api/auth/2fa/setup."""
+    from src.admin.servers.app.db import crud
+    from src.admin.servers.app.security import get_pending_totp_secret
+
+    client = TestClient(app)
+    admin_token = create_access_token({"sub": "admin"}, role="superadmin")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    monkeypatch.setattr(settings, "ADMIN_TOTP_SECRET", "")
+
+    # 1. Без секрета в env/БД/pending GET генерирует новый секрет и сохраняет его в pending.
+    resp_first = client.get("/api/auth/2fa/setup", headers=headers)
+    assert resp_first.status_code == 200
+    first_data = resp_first.json()
+    assert first_data["is_configured"] is False
+    assert first_data["secret"]
+    assert get_pending_totp_secret("admin", redis_conn=config.redis_client) == first_data["secret"]
+
+    # 2. Повторный GET возвращает уже сохранённый pending-секрет, а не перезаписывает его.
+    resp_second = client.get("/api/auth/2fa/setup", headers=headers)
+    assert resp_second.status_code == 200
+    assert resp_second.json()["secret"] == first_data["secret"]
+    assert resp_second.json()["is_configured"] is False
+
+    # 3. Если секрет сохранён в БД, GET возвращает его с is_configured=True.
+    db_secret = pyotp.random_base32()
+
+    async def _fake_get_setting(_db, key: str) -> str | None:
+        return db_secret if key == "ADMIN_TOTP_SECRET" else None
+
+    monkeypatch.setattr(crud, "get_system_setting", _fake_get_setting)
+    resp_db = client.get("/api/auth/2fa/setup", headers=headers)
+    assert resp_db.status_code == 200
+    db_data = resp_db.json()
+    assert db_data["secret"] == db_secret
+    assert db_data["is_configured"] is True
+
+
 
 

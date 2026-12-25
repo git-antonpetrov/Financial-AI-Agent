@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import declarative_base
 
 from src.common.storage.asyncpg_ssl import build_asyncpg_ssl, database_url_without_ssl_query
+from src.common.storage.pg_sync import connect_sync as _connect_sync
 
 POSTGRES_USER = os.getenv("POSTGRES_USER", "admin_app")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
@@ -50,3 +51,27 @@ async def get_db():
     """Создает и возвращает асинхронную сессию базы данных PostgreSQL."""
     async with async_session() as session:
         yield session
+
+
+def connect_sync(
+    *,
+    host: str | None = None,
+    dbname: str | None = None,
+    user: str | None = None,
+    password: str | None = None,
+    connect_timeout: int = 5,
+    statement_timeout_ms: int | None = 15000,
+    tcp_user_timeout_ms: int | None = 10000,
+    sslrootcert: str | None = None,
+):
+    """Открывает синхронное соединение psycopg2 с проверкой имени сервера PostgreSQL (TLS verify-full)."""
+    return _connect_sync(
+        host=host if host is not None else os.getenv("DB_HOST", DB_HOST),
+        dbname=dbname if dbname is not None else os.getenv("POSTGRES_DB", POSTGRES_DB),
+        user=user if user is not None else os.getenv("POSTGRES_USER", POSTGRES_USER),
+        password=password if password is not None else os.getenv("POSTGRES_PASSWORD", POSTGRES_PASSWORD),
+        connect_timeout=connect_timeout,
+        statement_timeout_ms=statement_timeout_ms,
+        tcp_user_timeout_ms=tcp_user_timeout_ms,
+        sslrootcert=sslrootcert,
+    )

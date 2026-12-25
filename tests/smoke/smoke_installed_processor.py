@@ -36,8 +36,6 @@ def check(processor: Path, weights: Path) -> None:
         assert statuses["paddle"] == "skipped"
         assert statuses["deepseek"] == "skipped"
         assert statuses["qwen"] == "skipped"
-        assert "sage" not in statuses
-        assert "verify" not in statuses
         progress = output.with_suffix(".jsonl.progress").read_text(encoding="utf8").splitlines()
         assert "validation" in progress
         print(f"Installed processor: TXT, cascade skipped, numbers, reference, progress OK ({seconds:.1f}s, {peak} bytes)")

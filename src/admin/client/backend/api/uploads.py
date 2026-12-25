@@ -1,17 +1,18 @@
 """Принимает документы из очереди Avalonia и транслирует прогресс."""
 
 import hashlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import requests
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from src.admin.document_processing.contracts.upload import UploadOrigin
+from src.admin.document_processing.contracts.upload import MAX_ORIGIN_REQUEST_IDS, UploadOrigin
 
 from ..documents import temporary_files
 from ..documents.client import create_upload_client
@@ -21,14 +22,46 @@ from ..documents.provenance import build_upload_origin, origin_digest
 from ..documents.queue.state import DocumentJob
 from ..documents.upload import UploadClient
 from ..remote.errors import SessionExpiredError
+from ..remote.session import RemoteAdminClient
 from ..security.identity import EnrollmentError, get_active_windows_identity
 
 router = APIRouter()
 
 
-def _prepare_upload_client(url: str, token: str) -> UploadClient:
+def _make_refresh_auth(
+    remote_client: RemoteAdminClient,
+    server_url: str,
+    initial_token: str,
+    expected_generation: int,
+) -> Callable[[], str | None]:
+    """Создаёт провайдер обновления Bearer-токена в пределах одного поколения сеанса."""
+    last_token = initial_token
+
+    def _refresh() -> str | None:
+        """Обновляет access-токен сессии или возвращает None при её истечении."""
+        nonlocal last_token
+        try:
+            new_token = remote_client._refresh_bound_session(
+                remote_client.session,
+                server_url,
+                last_token,
+                expected_generation,
+            )
+        except (SessionExpiredError, requests.RequestException, ValueError):
+            return None
+        last_token = new_token
+        return new_token
+
+    return _refresh
+
+
+def _prepare_upload_client(
+    url: str,
+    token: str,
+    refresh_auth: Callable[[], str | None] | None = None,
+) -> UploadClient:
     """Читает удостоверение и настраивает защищённую сессию в рабочем потоке."""
-    return create_upload_client(url, token, get_active_windows_identity())
+    return create_upload_client(url, token, get_active_windows_identity(), refresh_auth)
 
 
 async def _stream(request: Request, jobs: DocumentJobs, job_id: str, job: DocumentJob) -> AsyncIterator[bytes]:
@@ -121,16 +154,22 @@ async def process_document(request: Request) -> dict[str, str | None]:
             raise HTTPException(401, "Session changed")
         job = jobs.reserve(job_id)
         parser = MultiPartParser(
-            request.headers, _stream(request, jobs, job_id, job), max_files=1, max_fields=16, max_part_size=8192
+            request.headers,
+            _stream(request, jobs, job_id, job),
+            max_files=1,
+            max_fields=MAX_ORIGIN_REQUEST_IDS + 16,
+            max_part_size=8192,
         )
         form = await parser.parse()
         try:
             file, origin = _validate(form)
             if request.state.session_id != monitor.snapshot()["session_id"]:
                 raise HTTPException(401, "Session changed")
-            url, token = request.app.state.remote_client.upload_credentials()
+            remote_client = request.app.state.remote_client
+            url, token = remote_client.upload_credentials()
+            refresh_auth = _make_refresh_auth(remote_client, url, token, request.state.generation)
             try:
-                client = await run_in_threadpool(_prepare_upload_client, url, token)
+                client = await run_in_threadpool(_prepare_upload_client, url, token, refresh_auth)
             except EnrollmentError:
                 raise
             except (ValueError, OSError, RuntimeError) as exc:

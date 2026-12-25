@@ -1,28 +1,9 @@
 """Проверяет ограничения песочницы, цепочки сертификатов и ролей администратора."""
 
-import sys
-from datetime import datetime, timezone, timedelta
-from unittest.mock import MagicMock
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
-
-# Добавляем пути к модулям admin_server и fastapi
-
-MOCK_MODULES = [
-    "redis",
-    "minio",
-    "litellm",
-    "asyncpg",
-    "psycopg2",
-    "psycopg2.pool",
-    "chromadb",
-    "chromadb.config",
-    "langchain_text_splitters",
-]
-for mod in MOCK_MODULES:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
 
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend

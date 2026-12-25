@@ -4,13 +4,12 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
-using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 
 namespace FinancialAdmin.Desktop.Tests;
 
-/// <summary>Запускает интеграционные CLI-режимы (--backend, --isolated, --window, --dialogs) и автономный прогон.</summary>
+/// <summary>Запускает интеграционные CLI-режимы (--backend, --isolated, --window) и автономный прогон.</summary>
 internal static class Program
 {
     /// <summary>Изолирует профиль запуска и передаёт управление выбранному режиму проверки.</summary>
@@ -24,7 +23,6 @@ internal static class Program
             foreach (string name in new[] { "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "XDG_CONFIG_HOME" })
                 Environment.SetEnvironmentVariable(name, profile.FullName);
             Environment.SetEnvironmentVariable("FAA_WORKSTATION_ROOT", Path.Combine(profile.FullName, "station"));
-            if (args is ["--dialogs"]) Environment.CurrentDirectory = profile.FullName;
             Run(args);
         }
         finally
@@ -44,17 +42,17 @@ internal static class Program
             RunHeadlessSuiteAsync().GetAwaiter().GetResult();
             return;
         }
-        if (args is not ["--backend" or "--isolated" or "--window" or "--dialogs"])
-            throw new ArgumentException("Expected --backend, --isolated, --window or --dialogs.");
+        if (args is not ["--backend" or "--isolated" or "--window"])
+            throw new ArgumentException("Expected --backend, --isolated or --window.");
 
         var start = Stopwatch.StartNew();
         var builder = AppBuilder.Configure<App>();
-        if (args is ["--window" or "--dialogs"]) builder.UsePlatformDetect();
+        if (args is ["--window"]) builder.UsePlatformDetect();
         else builder.UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
         builder.SetupWithoutStarting();
 
         using var done = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        Task test = args[0] == "--dialogs" ? CheckDialogsAsync() : CheckSessionAsync(start, args[0]);
+        Task test = CheckSessionAsync(start, args[0]);
         _ = test.ContinueWith(_ => done.Cancel(), TaskScheduler.Default);
         Dispatcher.UIThread.MainLoop(done.Token);
         if (!test.IsCompleted) throw new TimeoutException();
@@ -84,13 +82,6 @@ internal static class Program
         await access.EnrollmentFailuresShowExplicitStateWithoutSoftwareFallback(false, "Недоступен TPM.");
         await access.EnrollmentFailuresShowExplicitStateWithoutSoftwareFallback(true, "Срок действия сертификата истёк.");
         await access.WorkstationSettingsCancelsModelInstallation();
-
-        var workspace = new WorkspaceTests();
-        workspace.PasswordAndOtpInputMaskingFocusAndCleanup();
-        workspace.QueueSummaryDisplaysHundredJobs();
-        workspace.TenThousandRecordsUseVirtualizationAndScroll();
-        workspace.ThousandStateUpdatesPreserveSelectionAndUserInput();
-        workspace.InvalidRequestsRejectedAndSessionLossClearsData();
 
         var network = new NetworkTests();
         network.TopologyNodesRoutesPanZoomKeyboardAndBounds(false);
@@ -124,44 +115,6 @@ internal static class Program
     /// <summary>Выполняет команду через обработчик кнопки.</summary>
     private static void Click(Control owner, string name) =>
         owner.FindControl<Button>(name)!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-
-    /// <summary>Проверяет сохранение и повторный выбор файла через системные диалоги в пустом профиле.</summary>
-    private static async Task CheckDialogsAsync()
-    {
-        var view = new WorkspaceView();
-        var window = new Window { Content = view, Width = 900, Height = 600 };
-        try
-        {
-            window.Show();
-            view.SetLanguage(true);
-            view.UpdateState(new ApplicationState("test", "local", 1, DateTimeOffset.UtcNow, true,
-                null, null, null, null, null, null));
-            const string reason = "Тест сохранения";
-            view.UpdateRequests(System.Text.Json.JsonSerializer.SerializeToElement(new[]
-            {
-                new { id = 1, agent_name = "test", document_name_en = "Document", justification_en = reason }
-            }));
-            view.FindControl<ListBox>("Requests")!.SelectedIndex = 0;
-            string path = Path.Combine(Path.GetTempPath(), "request-1.txt");
-            using var folder = await window.StorageProvider.TryGetFolderFromPathAsync(Path.GetTempPath());
-            view.InitialFolder = folder ?? throw new DirectoryNotFoundException();
-            Console.WriteLine($"DIALOG_PATH={path}");
-            await Task.Delay(100);
-            Click(view, "Save");
-            var notice = view.FindControl<TextBlock>("Notice")!;
-            while (string.IsNullOrEmpty(notice.Text)) await Task.Delay(100);
-            if (await File.ReadAllTextAsync(path) != reason) throw new InvalidOperationException("Save failed");
-            notice.Text = "";
-            Click(view, "Choose");
-            while (string.IsNullOrEmpty(notice.Text)) await Task.Delay(100);
-            if (!notice.Text.EndsWith(Path.GetFileName(path))) throw new InvalidOperationException("Open failed");
-            Console.WriteLine("Dialogs OK");
-        }
-        finally
-        {
-            window.Close();
-        }
-    }
 
     /// <summary>Получает снимок и проверяет карту только при явном запуске с учебным процессом.</summary>
     private static async Task CheckSessionAsync(Stopwatch start, string mode)

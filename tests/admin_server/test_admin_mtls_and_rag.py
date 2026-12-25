@@ -137,10 +137,55 @@ def test_certificate_revocation_lifecycle():
     assert is_certificate_revoked_in_redis(serial=serial) is True
     assert is_certificate_revoked_in_redis(serial="11111111") is False
 
-    # Отзываем по отпечатку
+    # Отзываем по отпечатку с префиксом и проверяем в обоих форматах (sha256: и голый hex)
     revoke_certificate_in_redis(fingerprint=fingerprint)
     assert is_certificate_revoked_in_redis(fingerprint=fingerprint) is True
+    assert is_certificate_revoked_in_redis(fingerprint="aabbccddeeff") is True
+    assert is_certificate_revoked_in_redis(fingerprint="AABBCCDDEEFF") is True
     assert is_certificate_revoked_in_redis(fingerprint="sha256:00000000") is False
+
+    # Отзываем по голому hex-отпечатку и проверяем по формату sha256:<hex> из x509.py
+    bare_fp = "112233445566"
+    revoke_certificate_in_redis(fingerprint=bare_fp)
+    assert is_certificate_revoked_in_redis(fingerprint=f"sha256:{bare_fp}") is True
+    assert is_certificate_revoked_in_redis(fingerprint=bare_fp) is True
+
+
+def test_certificate_revocation_normalizes_hex_and_decimal_serials():
+    """Проверяет нормализацию серийных номеров в hex и десятичной форме при отзыве и проверке."""
+
+    class _MemoryRedis:
+        def __init__(self) -> None:
+            self.keys: set[str] = set()
+
+        def setex(self, key: str, _ttl: int, _value: str) -> None:
+            self.keys.add(key)
+
+        def publish(self, _channel: str, _message: str) -> None:
+            pass
+
+        def exists(self, key: str) -> int:
+            return 1 if key in self.keys else 0
+
+    fake_redis = _MemoryRedis()
+    revoke_certificate_in_redis(serial="0a1b2c", redis_conn=fake_redis)
+
+    # Проверяем через in-memory кэш и через Redis после очистки локального кэша.
+    assert is_certificate_revoked_in_redis(serial="662316", redis_conn=fake_redis) is True
+    assert is_certificate_revoked_in_redis(serial="a1b2c", redis_conn=fake_redis) is True
+    assert is_certificate_revoked_in_redis(serial="0x0a1b2c", redis_conn=fake_redis) is True
+
+    _revoked_certs_memory.clear()
+    assert is_certificate_revoked_in_redis(serial="662316", redis_conn=fake_redis, require_redis=True) is True
+    assert is_certificate_revoked_in_redis(serial="a1b2c", redis_conn=fake_redis, require_redis=True) is True
+    assert is_certificate_revoked_in_redis(serial="0a1b2c", redis_conn=fake_redis, require_redis=True) is True
+    assert is_certificate_revoked_in_redis(serial="deadbeef", redis_conn=fake_redis, require_redis=True) is False
+
+    # Серийный номер с ведущим нулём не падает и находится по каноническим формам.
+    revoke_certificate_in_redis(serial="012345", redis_conn=fake_redis)
+    _revoked_certs_memory.clear()
+    assert is_certificate_revoked_in_redis(serial="12345", redis_conn=fake_redis, require_redis=True) is True
+    assert is_certificate_revoked_in_redis(serial="3039", redis_conn=fake_redis, require_redis=True) is True
 
 
 def test_mtls_blocks_revoked_certificate():
@@ -243,3 +288,22 @@ def test_sign_server_receipt():
     # Проверяем подпись квитанции публичным ключом сервера
     canonical_receipt = json.dumps(receipt_data, sort_keys=True, ensure_ascii=False).encode("utf-8")
     assert verify_digital_signature(settings.PUBLIC_KEY, sig_b64, canonical_receipt) is True
+
+
+def test_mtls_middleware_hides_internal_exception_details(monkeypatch):
+    """Проверяет, что mtls_enforcement_middleware не раскрывает текст внутреннего исключения."""
+    from fastapi.testclient import TestClient
+    from src.admin.servers.app import app as app_module
+
+    monkeypatch.setattr(settings, "REQUIRE_MTLS", True)
+
+    def _boom(_request):
+        raise RuntimeError("secret-internal-stack-token")
+
+    monkeypatch.setattr(app_module, "verify_mtls_client_certificate", _boom)
+
+    client = TestClient(app)
+    resp = client.get("/api/auth/me")
+    assert resp.status_code == 401
+    assert resp.json() == {"detail": "mTLS verification failed"}
+    assert "secret-internal-stack-token" not in resp.text

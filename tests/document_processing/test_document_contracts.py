@@ -243,3 +243,25 @@ def test_receipt_origin_ids_backward_compatible() -> None:
     assert modern.origin_ids == (oid,)
     from_json = Receipt.model_validate_json(json.dumps({**base, "origin_ids": [oid]}))
     assert from_json.origin_ids == (oid,)
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["uploading", "queued", "running", "needs_review", "completed", "failed", "cancelled"],
+)
+def test_receipt_accepts_extended_statuses(status: str) -> None:
+    """Принимает все допустимые статусы загрузки, включая needs_review и cancelled."""
+    receipt = Receipt.model_validate(
+        {
+            "upload_id": str(uuid4()),
+            "receipt_id": str(uuid4()),
+            "manifest_sha256": "b" * 64,
+            "status": status,
+            "original_offset": 0,
+            "artifact_offset": 0,
+            "route": "extraction",
+            "document_id": str(uuid4()),
+            "revision_id": str(uuid4()),
+        }
+    )
+    assert receipt.status == status

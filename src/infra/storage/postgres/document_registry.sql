@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS document_registry.uploads (
     queued_at timestamptz,
     lease_until timestamptz,
     lease_token uuid,
+    force_reindex boolean NOT NULL DEFAULT false,
     CHECK ((status = 'uploading') = (queued_at IS NULL)),
     CHECK ((status = 'running') = (lease_until IS NOT NULL)),
     CHECK ((status = 'running') = (lease_token IS NOT NULL)),
@@ -249,7 +250,8 @@ ALTER TABLE document_registry.uploads
     ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS retry_at timestamptz,
     ADD COLUMN IF NOT EXISTS uploaded_by text,
-    ADD COLUMN IF NOT EXISTS request_snapshots bytea;
+    ADD COLUMN IF NOT EXISTS request_snapshots bytea,
+    ADD COLUMN IF NOT EXISTS force_reindex boolean NOT NULL DEFAULT false;
 ALTER TABLE document_registry.uploads
     DROP CONSTRAINT IF EXISTS uploads_status_check,
     ADD CONSTRAINT uploads_status_check
@@ -317,7 +319,7 @@ GRANT SELECT, INSERT ON document_registry.document_origins TO admin_app;
 GRANT SELECT, INSERT, UPDATE (encrypted_data) ON document_registry.upload_chunks TO admin_app;
 GRANT SELECT ON document_registry.worker_settings TO vector_app, document_app;
 GRANT SELECT, UPDATE (file_limit) ON document_registry.worker_settings TO admin_app;
-GRANT UPDATE (progress,index_result,attempts,retry_at,slot) ON document_registry.uploads TO admin_app;
+GRANT UPDATE (progress,index_result,attempts,retry_at,slot,force_reindex) ON document_registry.uploads TO admin_app;
 GRANT UPDATE (progress) ON document_registry.uploads TO document_app;
 GRANT SELECT ON document_registry.search_epoch TO admin_app;
 GRANT SELECT ON document_registry.acts, document_registry.legal_records, document_registry.legal_effects,
@@ -327,8 +329,8 @@ GRANT SELECT,INSERT ON document_registry.acts, document_registry.legal_records, 
 GRANT SELECT ON document_registry.categories, document_registry.source_profiles,
     document_registry.source_categories TO admin_app, vector_app;
 GRANT INSERT ON document_registry.source_profiles, document_registry.source_categories TO vector_app;
-GRANT SELECT (upload_id,revision_id,result_id,index_result,status,queued_at,slot,lease_token,lease_until,attempts,retry_at),
-    UPDATE (slot,lease_token,lease_until,status,attempts,retry_at)
+GRANT SELECT (upload_id,revision_id,result_id,index_result,status,queued_at,slot,lease_token,lease_until,attempts,retry_at,force_reindex),
+    UPDATE (slot,lease_token,lease_until,status,attempts,retry_at,force_reindex)
     ON document_registry.uploads TO vector_app, document_app;
 GRANT UPDATE (pending_result) ON document_registry.uploads TO admin_app;
 GRANT SELECT (pending_result) ON document_registry.uploads TO vector_app;

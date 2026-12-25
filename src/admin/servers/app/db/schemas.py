@@ -14,6 +14,7 @@ class TokenResponse(BaseModel):
     token_type: str = Field(default="bearer", description="Тип токена")
     refresh_token: str | None = Field(default=None, description="JWT-токен обновления для ротации (RTR)")
     expires_in: int | None = Field(default=None, description="Срок действия токена доступа в секундах")
+    role: str | None = Field(default=None, description="Каноническая роль пользователя RBAC")
 
 
 class RefreshTokenRequest(BaseModel):
@@ -26,15 +27,6 @@ class LogoutRequest(BaseModel):
     """Схема запроса выхода с опциональным отзывом refresh-токена."""
 
     refresh_token: str | None = Field(default=None, description="Опциональный refresh-токен для отзыва")
-
-
-class UploadResponse(BaseModel):
-    """Схема ответа при загрузке документа в очередь обработки."""
-
-    status: str = Field(..., description="Статус постановки задачи в очередь")
-    message: str = Field(..., description="Поясняющее сообщение")
-    agent: str | None = Field(default=None, description="Имя агента")
-    action: str | None = Field(default=None, description="Действие над документом")
 
 
 class LinkedRevisionResponse(BaseModel):
@@ -56,6 +48,7 @@ class AgentRequestActionResult(BaseModel):
     changed: bool
     version: int | None = None
     error: str | None = None
+    error_code: str | None = None
 
 
 class BatchActionResponse(BaseModel):

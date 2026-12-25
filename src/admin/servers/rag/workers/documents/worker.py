@@ -13,12 +13,14 @@ import psutil
 from redis import Redis
 import urllib3
 
+from src.common.security.production_secrets import reject_known_placeholder_secrets
 from src.common.storage.redis_factory import redis_connection_kwargs
 
 from src.admin.document_processing.correction.models import QWEN_MODELS, ModelSpec, identify
 from src.admin.servers.rag.workers.documents.processor import ResourcesUnavailable, process
 from src.admin.servers.rag.workers.shared.document_slots import candidate, claim, finish, supervise
 from src.admin.servers.rag.workers.shared.worker_store import connect, open_store
+from src.admin.servers.shared.documents.minio_client import create_minio_client
 
 _QUEUE = "document_jobs"
 _LOG = logging.getLogger(__name__)
@@ -80,13 +82,15 @@ def available(work: Path) -> bool:
 
 def run_once(queue: Redis, client: Minio, root: Path) -> bool:
     """БД восстанавливает потерянные сообщения, Redis передаёт только идентификаторы."""
+    if not available(root):
+        return False
     with closing(connect()) as db:
         if not queue.llen(_QUEUE):
             upload = candidate(db)
             if upload:
                 queue.lpush(_QUEUE, upload)
         hint = queue.rpop(_QUEUE)
-        if not hint or not available(root):
+        if not hint:
             return False
         job = claim(db, str(UUID(hint)))
         if not job:
@@ -124,6 +128,7 @@ def run_once(queue: Redis, client: Minio, root: Path) -> bool:
 
 def main() -> None:
     """Запускает последовательный обработчик с общим ограничением числа процессов."""
+    reject_known_placeholder_secrets()
     ca = os.getenv("SSL_CERT_FILE", "/certs/ca.crt")
     queue = Redis(
         username="document_app",
@@ -135,14 +140,13 @@ def main() -> None:
             ca_file=os.getenv("REDIS_SSL_CA_CERTS", ca),
         ),
     )
-    client = Minio(
-        os.environ["MINIO_ENDPOINT"],
+    client = create_minio_client(
+        endpoint=os.getenv("MINIO_URL") or os.environ["MINIO_ENDPOINT"],
         access_key=os.environ["MINIO_ACCESS_KEY"],
         secret_key=os.environ["MINIO_SECRET_KEY"],
         secure=True,
-        http_client=urllib3.PoolManager(
-            cert_reqs="CERT_REQUIRED", ca_certs=ca, timeout=urllib3.Timeout(connect=5, read=60)
-        ),
+        ca_certs=ca,
+        timeout=urllib3.Timeout(connect=5, read=60),
     )
     root = Path(os.getenv("DOCUMENT_WORK_DIR", "/tmp")) / "registry"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)

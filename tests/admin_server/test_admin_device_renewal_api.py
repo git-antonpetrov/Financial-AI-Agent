@@ -22,6 +22,7 @@ from tests.helpers.memory_redis import MemoryRedis
 
 
 renewal = import_module("src.admin.servers.app.routers.device_renewal")
+renewal_service = import_module("src.admin.servers.app.services.device_renewal")
 security = import_module("src.admin.servers.app.security")
 server = import_module("src.admin.servers.app.app")
 _authorize_rag_write_certificate = import_module(
@@ -157,7 +158,7 @@ def flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RenewalFixture:
     candidate = {"csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode("ascii"), "proof": "dGVzdA=="}
     result = renewal.DeviceRenewalResponse(certificate_pem=_pem(new), issuer_pem=_pem(issuer.cert))
     signer = Mock(return_value=result)
-    monkeypatch.setattr(renewal, "_signer_exchange", signer)
+    monkeypatch.setattr(renewal_service, "signer_exchange", signer)
     return RenewalFixture(TestClient(server.app), db, root, issuer, old_key, old, new, new_key, crl_file, candidate, signer)
 
 
@@ -310,7 +311,7 @@ def test_rotated_jwt_preserves_only_the_validated_authentication_method(
     """Cохраняет признак TOTP штатного входа после ротации и не добавляет его старым сессиям."""
     claims = {"sub": "admin", "amr": ["pwd", "otp"]} if logged_in_with_totp else {"sub": "admin"}
     refresh = security.create_refresh_token(claims, role=security.Role.SUPERADMIN)
-    access, rotated = security.verify_and_rotate_refresh_token(refresh)
+    access, rotated, _username, _role = security.rotate_refresh_token(refresh)
 
     assert security.decode_access_token(access).get("amr") == claims.get("amr")
     assert security.decode_access_token(rotated).get("amr") == claims.get("amr")

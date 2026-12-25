@@ -169,16 +169,96 @@ async def log_audit_event(
     return audit_entry
 
 
-async def verify_audit_chain(db: AsyncSession) -> dict[str, Any]:
-    """
-    Проверяет криптографическую целостность всей цепочки журнала аудита (Tamper Verification).
-    Выявляет подделки данных внутри записей, удаление строк или ретроспективную вставку.
-    """
-    query = select(models.AuditLog).order_by(models.AuditLog.id.asc())
-    res = await db.execute(query)
-    entries = res.scalars().all()
+_AUDIT_VERIFY_BATCH_SIZE = 500
 
-    if not entries:
+
+async def verify_audit_chain(
+    db: AsyncSession,
+    batch_size: int = _AUDIT_VERIFY_BATCH_SIZE,
+) -> dict[str, Any]:
+    """Проверяет криптографическую целостность всей цепочки журнала аудита батчами по id.
+
+    Выявляет подделку данных внутри записей, удаление строк и ретроспективную вставку
+    без загрузки всей таблицы в память.
+
+    Аргументы:
+        db: Асинхронная сессия базы данных.
+        batch_size: Максимальное число записей в одном запросе (должно быть больше нуля).
+
+    Возвращает:
+        Словарь с результатом проверки: ``is_valid``, ``total_records``, ``broken_record_id``
+        и текстовым описанием ``details``.
+
+    Вызывает:
+        ValueError: Передан неположительный размер батча.
+    """
+    if batch_size <= 0:
+        raise ValueError("Размер батча проверки аудита должен быть положительным")
+
+    expected_prev_hash = GENESIS_HASH
+    last_id: int | None = None
+    total_records = 0
+
+    while True:
+        query = select(models.AuditLog)
+        if last_id is not None:
+            query = query.where(models.AuditLog.id > last_id)
+        query = query.order_by(models.AuditLog.id.asc()).limit(batch_size)
+        res = await db.execute(query)
+        batch = list(res.scalars().all())
+        if not batch:
+            break
+
+        for entry in batch:
+            idx = total_records
+            total_records += 1
+
+            # 1. Проверка связности с предыдущей записью.
+            if entry.prev_hash != expected_prev_hash:
+                return {
+                    "is_valid": False,
+                    "total_records": total_records,
+                    "broken_record_id": entry.id,
+                    "broken_record_index": idx,
+                    "details": (
+                        f"Нарушение целостности цепочки (разрыв связи) на записи id={entry.id}: "
+                        f"ожидался prev_hash='{expected_prev_hash}', фактически='{entry.prev_hash}'"
+                    ),
+                }
+
+            # 2. Проверка неизменности самой записи (пересчёт хэша).
+            ts_str = format_audit_timestamp(entry.timestamp)
+            recomputed_hash = compute_audit_hash(
+                timestamp_str=ts_str,
+                actor=entry.actor,
+                actor_ip=entry.actor_ip,
+                action=entry.action,
+                resource=entry.resource,
+                status=entry.status,
+                details=entry.details,
+                prev_hash=entry.prev_hash,
+            )
+
+            if entry.record_hash != recomputed_hash:
+                return {
+                    "is_valid": False,
+                    "total_records": total_records,
+                    "broken_record_id": entry.id,
+                    "broken_record_index": idx,
+                    "details": (
+                        f"Обнаружена подделка данных (Tamper detected) на записи id={entry.id}: "
+                        f"хэш в базе='{entry.record_hash}', вычисленный='{recomputed_hash}'"
+                    ),
+                }
+
+            expected_prev_hash = entry.record_hash
+
+        next_last_id = batch[-1].id
+        if len(batch) < batch_size or (last_id is not None and next_last_id <= last_id):
+            break
+        last_id = next_last_id
+
+    if total_records == 0:
         return {
             "is_valid": True,
             "total_records": 0,
@@ -186,54 +266,11 @@ async def verify_audit_chain(db: AsyncSession) -> dict[str, Any]:
             "details": "Журнал аудита пуст, цепочка не содержит записей.",
         }
 
-    expected_prev_hash = GENESIS_HASH
-
-    for idx, entry in enumerate(entries):
-        # 1. Проверка связности с предыдущей записью
-        if entry.prev_hash != expected_prev_hash:
-            return {
-                "is_valid": False,
-                "total_records": len(entries),
-                "broken_record_id": entry.id,
-                "broken_record_index": idx,
-                "details": (
-                    f"Нарушение целостности цепочки (разрыв связи) на записи id={entry.id}: "
-                    f"ожидался prev_hash='{expected_prev_hash}', фактически='{entry.prev_hash}'"
-                ),
-            }
-
-        # 2. Проверка неизменности самой записи (пересчет хэша)
-        ts_str = format_audit_timestamp(entry.timestamp)
-        recomputed_hash = compute_audit_hash(
-            timestamp_str=ts_str,
-            actor=entry.actor,
-            actor_ip=entry.actor_ip,
-            action=entry.action,
-            resource=entry.resource,
-            status=entry.status,
-            details=entry.details,
-            prev_hash=entry.prev_hash,
-        )
-
-        if entry.record_hash != recomputed_hash:
-            return {
-                "is_valid": False,
-                "total_records": len(entries),
-                "broken_record_id": entry.id,
-                "broken_record_index": idx,
-                "details": (
-                    f"Обнаружена подделка данных (Tamper detected) на записи id={entry.id}: "
-                    f"хэш в базе='{entry.record_hash}', вычисленный='{recomputed_hash}'"
-                ),
-            }
-
-        expected_prev_hash = entry.record_hash
-
     return {
         "is_valid": True,
-        "total_records": len(entries),
+        "total_records": total_records,
         "broken_record_id": None,
-        "details": f"Криптографическая цепочка полностью подтверждена: проверено {len(entries)} записей.",
+        "details": f"Криптографическая цепочка полностью подтверждена: проверено {total_records} записей.",
     }
 
 

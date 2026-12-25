@@ -88,30 +88,3 @@ def build_asyncpg_ssl(sslmode: str | None, ca_file: str | None = None) -> ssl.SS
             f"но файл CA не найден: {ca_path}"
         )
     return _context_for_mode(normalized, ca_path)
-
-
-def libpq_sslmode(sslmode: str | None, ca_file: str | None = None) -> str | None:
-    """Возвращает режим libpq, в котором клиент проверяет ``ca.crt``.
-
-    Аргументы:
-        sslmode: Исходное значение ``POSTGRES_SSLMODE``.
-        ca_file: Путь к корневому сертификату.
-
-    Возвращает:
-        Режим для psycopg. Пустая строка означает ``verify-full``.
-        ``require`` заменяется на ``verify-full``, если файл CA есть.
-        ``None``, если задан ``disable``.
-    """
-    normalized = (sslmode or "").strip().lower()
-    if normalized == "disable":
-        return None
-    if normalized == "":
-        return "verify-full"
-    if normalized == "require" and os.path.isfile(_ca_path(ca_file)):
-        return "verify-full"
-    if normalized == "require" and not os.path.isfile(_ca_path(ca_file)):
-        from src.common.security.production_secrets import strict_security_enabled
-
-        if strict_security_enabled():
-            raise RuntimeError("POSTGRES_SSLMODE=require без файла CA запрещён в строгом режиме")
-    return normalized

@@ -9,7 +9,7 @@ from defusedxml import ElementTree as xml
 from striprtf.striprtf import rtf_to_text
 
 from ..contracts import Block
-from .office import FormatLimit, _block, rows
+from .office_common import FormatLimit, _ArchiveBudget, _block, _open_bounded, rows
 
 
 def _name(value: str) -> str:
@@ -73,10 +73,18 @@ def _odt_rows(table):
             yield cells
 
 
-def odt(path: Path) -> Iterator[Block]:
+def odt(
+    path: Path,
+    *,
+    entry_limit: int | None = None,
+    archive_limit: int | None = None,
+) -> Iterator[Block]:
     """Выдаёт абзацы, ссылки и вложения в порядке следования в content.xml."""
     stack = []
-    with ZipFile(path) as package, package.open("content.xml") as stream:
+    budget = _ArchiveBudget(limit=archive_limit)
+    with ZipFile(path) as package, _open_bounded(
+        package, "content.xml", entry_limit=entry_limit, budget=budget
+    ) as stream:
         events = xml.iterparse(stream, events=("start", "end"), forbid_dtd=True)
         for i, (event, elem) in enumerate(events):
             name = _name(elem.tag)

@@ -100,7 +100,7 @@ async def test_get_current_admin_valid_and_invalid():
     assert exc_info2.value.status_code == 401
 
 
-def test_key_loading_from_file_and_derivation():
+def test_key_loading_from_file_and_derivation(monkeypatch: pytest.MonkeyPatch):
     """Проверяет загрузку приватного ключа из файла и автоматическую деривацию публичного ключа."""
     # Генерируем тестовую пару
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -119,21 +119,16 @@ def test_key_loading_from_file_and_derivation():
         temp_priv_path = f.name
 
     try:
-        old_path = os.environ.get("JWT_PRIVATE_KEY_PATH")
-        os.environ["JWT_PRIVATE_KEY_PATH"] = temp_priv_path
-        # Очищаем публичный путь и строковые ключи для проверки деривации
-        os.environ.pop("JWT_PUBLIC_KEY_PATH", None)
-        os.environ.pop("JWT_PRIVATE_KEY", None)
-        os.environ.pop("JWT_PUBLIC_KEY", None)
+        monkeypatch.setenv("JWT_PRIVATE_KEY_PATH", temp_priv_path)
+        # Очищаем публичный путь и строковые ключи для проверки деривации без утечки в os.environ
+        monkeypatch.delenv("JWT_PUBLIC_KEY_PATH", raising=False)
+        monkeypatch.delenv("JWT_PRIVATE_KEY", raising=False)
+        monkeypatch.delenv("JWT_PUBLIC_KEY", raising=False)
 
         custom_settings = Settings()
         assert custom_settings.PRIVATE_KEY.strip() == priv_pem.strip()
         assert custom_settings.PUBLIC_KEY.strip() == expected_pub_pem.strip()
     finally:
-        if old_path is not None:
-            os.environ["JWT_PRIVATE_KEY_PATH"] = old_path
-        else:
-            os.environ.pop("JWT_PRIVATE_KEY_PATH", None)
         if os.path.exists(temp_priv_path):
             os.remove(temp_priv_path)
 

@@ -20,7 +20,7 @@
 | `src/admin/document_processing` | Извлечение текста, OCR, локальная коррекция и управление пакетами моделей |
 | `src/agent_runtime` | Supervisor, privacy, состояние, доменные модули и подписанный API |
 | `src/connectors` | Изолированные сервисы API, MCP и Browser |
-| `src/infra/storage/postgres` | Инициализация PostgreSQL, роли и правила доступа |
+| `src/infra/storage/postgres`, `src/infra/storage/minio` | Инициализация PostgreSQL, роли, правила доступа и политики бакетов MinIO |
 | `src/pki`, `src/infra/caddy` | Выпуск сертификатов и периметр платформы |
 | `src/infra/vertex_egress` | Исходящий TLS-шлюз к Vertex AI и внешним LLM |
 | `src/common` | Общие библиотеки без зависимости от внутренних модулей прикладных сервисов |

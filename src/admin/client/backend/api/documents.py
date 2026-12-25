@@ -40,14 +40,59 @@ class ReviewConfirmRequest(BaseModel):
     items: list[ReviewConfirmItem] = Field(min_length=1, max_length=5000)
 
 
+_SAFE_DETAIL_MAX_LENGTH = 300
+_SENSITIVE_DETAIL_MARKERS = (
+    "access_token",
+    "refresh_token",
+    "local_secret",
+    "password",
+    "private_key",
+    "totp_secret",
+    "bearer ",
+    "traceback",
+    "exception",
+    "sqlalchemy",
+    "psycopg",
+    'file "',
+    "\\src\\",
+    "/src/",
+)
+
+
+def _safe_error_detail(response: requests.Response | None) -> str | None:
+    """Извлекает короткое прикладное сообщение сервера для 409/422 без утечки секретов и трассировок."""
+    if response is None:
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    detail = payload.get("detail")
+    if not isinstance(detail, str):
+        return None
+    cleaned = detail.strip()
+    if not cleaned or len(cleaned) > _SAFE_DETAIL_MAX_LENGTH or "\n" in cleaned or "\r" in cleaned:
+        return None
+    lowered = cleaned.lower()
+    if any(marker in lowered for marker in _SENSITIVE_DETAIL_MARKERS):
+        return None
+    return cleaned
+
+
 def _registry_request(client: Client, method: str, path: str, **options) -> requests.Response:
-    """Скрывает детали отказа."""
+    """Выполняет запрос к реестру, пробрасывая безопасный detail для 409/422 и скрывая прочие отказы."""
     try:
         return documents.document_request(client, method, "/api/documents/" + path, **options)
     except SessionExpiredError:
         raise HTTPException(401, "Session expired") from None
     except requests.HTTPError as exc:
         code = exc.response.status_code if exc.response is not None else 502
+        if code in (409, 422):
+            detail = _safe_error_detail(exc.response)
+            if detail is not None:
+                raise HTTPException(code, detail) from None
         raise HTTPException(code, "Document operation unavailable") from None
     except (RemoteClientError, requests.RequestException, ValueError):
         raise HTTPException(502, "Document operation unavailable") from None

@@ -184,9 +184,17 @@ def _validate(data: bytes, key: str, model: str) -> dict:
 
 
 def _publish(path: Path, content: bytes) -> None:
-    with NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        f.write(content)
-    Path(f.name).replace(path)
+    """Атомарно записывает содержимое файла и удаляет временный файл при ошибке."""
+    tmp_path: Path | None = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            tmp_path = Path(f.name)
+            f.write(content)
+        tmp_path.replace(path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 @contextmanager

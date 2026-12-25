@@ -450,3 +450,16 @@ def test_unknown_target_rejected(monkeypatch):
     monkeypatch.setattr(packages, "target", lambda: "linux-unknown")
     with pytest.raises(ValueError, match="обработчик"):
         packages.processor_command(Path("installed"))
+
+
+def test_publish_cleans_up_temp_file_on_replace_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Удаляет временный файл, если атомарная замена _publish завершилась ошибкой."""
+    target_path = tmp_path / "active"
+
+    def fail_replace(self: Path, _target: Path) -> Path:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        packages._publish(target_path, b"payload")
+    assert list(tmp_path.iterdir()) == []

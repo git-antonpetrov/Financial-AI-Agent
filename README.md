@@ -10,6 +10,18 @@
 - **Рабочая станция администратора** — настольное приложение на `.NET 10` (Avalonia) с локальным Python API для управления базой знаний, документами, пользователями, заявками и мониторингом.
 - **Автоматизация** — локальный запуск через Docker Compose, проверки в `CI Pipeline` и развёртывание на VPS через `CD Pipeline`.
 
+## Архитектура сервисов и хранилищ
+
+Стек разделён на изолированные сервисы и выделенные сети Docker:
+
+- **Административный и RAG-контур**: `app-server` (административный API, RBAC, аудит, реестр документов и мониторинг), `rag-api` (подписанный системный RAG API для поиска, отчётов и заявок), `document-worker` (серверный конвейер извлечения текста, OCR и коррекции) и `vector-worker` (векторизация и публикация поколений индекса).
+- **Периметр, PKI и исходящий шлюз**: `caddy-app` (публичный mTLS-шлюз административного API), `caddy-rag` (внутренний mTLS-шлюз для `rag-api`), `admin-device-renewal` (изолированный сервис продления сертификатов рабочих станций без доступа к сетям Docker) и `vertex-egress` (исходящий TLS-шлюз к Vertex AI и OAuth). Однократный `root-ca` выпускает внутренние сертификаты в выделенные тома.
+- **Ядро агента (`agent-runtime`)**: работает в **Gramine Direct** на Linux x86-64. Аппаратные **Intel SGX** и **HSM** ещё не подключены — подписи запросов, квитанций и каталогов проверяются в Python разными открытыми ключами, а закрытый ключ анклава в процесс API не передаётся.
+- **Внешние коннекторы**: сервисы профилей `connectors` (`rag-connector`, `connector-api`, `connector-browser`, `connector-mcp`) и `web` (`tavily-driver`) запускаются опциональными профилями Compose и требуют подписанных каталогов (`AGENT_RUNTIME_CONNECTOR_KEY`).
+- **Хранилища**: `PostgreSQL` (отдельные базы `admin_db` и `runtime_db` с ролями минимальных привилегий и TLS `verify-full`), `Redis` (сессии, отзыв сертификатов, защита от повторов и очередь обработки с TLS), `MinIO` (оригиналы и артефакты документов по HTTPS с SSE) и `ChromaDB` (векторы и метаданные поколений индекса).
+
+Подробная карта модулей, сетей и хранилищ приведена в [docs/architecture/src.md](docs/architecture/src.md), [docs/security/network.md](docs/security/network.md) и [docs/architecture/storage.md](docs/architecture/storage.md).
+
 ## Быстрый старт
 
 ### Visual Studio на Windows
@@ -30,7 +42,14 @@
 1. Создай файл окружения и сгенерируй локальные секреты:
 
 ```bash
+# Linux / macOS
 cp .env.example .env
+python scripts/deploy/setup_env.py
+```
+
+```powershell
+# Windows (PowerShell / cmd)
+Copy-Item .env.example .env
 python scripts/deploy/setup_env.py
 ```
 
@@ -42,29 +61,61 @@ python scripts/deploy/setup_env.py
 docker compose up -d --build
 ```
 
-Подробности по локальной среде, пакетам моделей и дополнительным профилям Compose см. в [docs/deploy/local.md](docs/deploy/local.md).
+Опциональные коннекторы (`connectors`, `web`) и `pgadmin` (`tools`) запускаются отдельными профилями Compose, например `docker compose --profile connectors up -d`. Подробности по локальной среде, пакетам моделей и дополнительным профилям см. в [docs/deploy/local.md](docs/deploy/local.md).
 
 ### Настольный клиент (.NET 10 и локальный Python API)
 
-Сборка и тесты оболочки Avalonia (Windows, macOS ARM64, Linux x64):
+| Платформа | Поддерживаемые возможности |
+| --- | --- |
+| **Windows x64** | Полный цикл: оболочка Avalonia, вход по mTLS с ключом в TPM 2.0, подпись загрузок, локальный обработчик документов и установщик NSIS |
+| **macOS ARM64** | Сборка оболочки Avalonia (`.app` / `.pkg`), локальный sidecar и диагностика; mTLS/TPM вход и проверенный комплект локального обработчика недоступны |
+| **Linux x64** | Сборка оболочки Avalonia (`.deb`), локальный sidecar и диагностика; mTLS/TPM вход и проверенный комплект локального обработчика недоступны |
+
+Сборка и тесты оболочки Avalonia (Windows x64, macOS ARM64, Linux x64):
 
 ```bash
 dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release
 dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
 ```
 
-Независимая публикация оболочки и Python-бэкенда в `artifacts/client/<rid>/<configuration>/` (подробнее в [src/admin/client/README.md](src/admin/client/README.md)):
+Независимая публикация оболочки и Python-бэкенда в `artifacts/client/<rid>/<configuration>/` (для включения локального обработчика документов на Windows добавь `--with-processor`):
 
 ```bash
 python src/admin/client/scripts/frontend/build.py --rid win-x64 --configuration Release
-python src/admin/client/scripts/backend/build.py --rid win-x64 --configuration Release
+python src/admin/client/scripts/backend/build.py --rid win-x64 --configuration Release --with-processor
+```
+
+Сборка полных комплектов и установщиков по платформам (подробнее в [src/admin/client/README.md](src/admin/client/README.md)):
+
+```powershell
+# Windows x64 (комплект + установщик NSIS)
+./src/admin/client/scripts/windows/build.ps1 -Configuration Release -Python $python -MakeNSIS "C:\Program Files (x86)\NSIS\makensis.exe"
+```
+
+```bash
+# macOS ARM64 (комплект .app + пакет .pkg)
+bash src/admin/client/scripts/macos/build.sh --configuration Release --installer
+
+# Linux x64 (комплект + пакет .deb)
+bash src/admin/client/scripts/linux/build.sh --configuration Release --installer
 ```
 
 ### Тесты и проверки
 
+Для полного прогона `pytest` требуются установленный пакет `httpx2` (используется `TestClient` Starlette, в CI зафиксирован `TEST_HTTPX2`) и переменная `TEST_POSTGRES_DSN`, указывающая на одноразовый локальный экземпляр PostgreSQL 15 (БД `postgres`; пример запуска контейнера см. в [.github/workflows/ci.yml](.github/workflows/ci.yml)).
+
 ```bash
 python -m pytest
 ruff check src scripts tests
+```
+
+Дополнительные проверки из `CI Pipeline`:
+
+```bash
+python scripts/check_solutions.py
+git ls-files -z -- '*.sh' | xargs -0 -r -n 1 bash -n --
+dotnet build src/admin/client/frontend/desktop/FinancialAdmin.csproj -c Release
+dotnet test tests/desktop/FinancialAdmin.Tests.csproj -c Release
 ```
 
 ## Структура репозитория

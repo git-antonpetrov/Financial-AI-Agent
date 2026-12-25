@@ -88,15 +88,18 @@ def verify_pdf(
     result: "Result",
     populated: set[int],
     *,
-    allow_review: bool = False,
     gap_pages: set[int] | None = None,
 ) -> None:
     """Блокирует неполные результаты независимо от заявленного успешного статуса.
 
-    Предупреждение ``pdf_incomplete`` первого прохода не блокирует публикацию,
-    если стадии ``paddle``, ``deepseek`` и ``qwen`` завершены: каскад уже
-    восстановил текст страниц. Обрыв оригинала, пустой реестр, незавершённые
-    стадии и ``ocr_required``/``ocr_failed`` по-прежнему отклоняются.
+    Цифровой PDF без каскада принимается при ``pdf_validation=completed``,
+    открываемом оригинале, страницах на месте и тексте. Коды ``pdf_syntax``,
+    ``pdf_page_count_unverified``, ``pdf_repaired`` и ``qpdf_repaired``
+    публикацию не блокируют. Предупреждение ``pdf_incomplete`` первого прохода
+    не блокирует публикацию, если стадии ``paddle``, ``deepseek`` и ``qwen``
+    завершены: каскад уже восстановил текст страниц. Обрыв оригинала, пустой
+    реестр, незавершённые стадии, пустая непустая страница и
+    ``ocr_required``/``ocr_failed`` по-прежнему отклоняются.
     """
     original.seek(0)
     signature = original.read(5)
@@ -119,13 +122,15 @@ def verify_pdf(
     blocking_warnings = {"ocr_required", "ocr_failed"}
     if not cascade_completed:
         blocking_warnings.add("pdf_incomplete")
+    diagnostic_warnings = {"pdf_syntax", "pdf_page_count_unverified", "pdf_repaired", "qpdf_repaired"}
+    reported = warnings - diagnostic_warnings
     if (
         signature != b"%PDF-"
         or not populated
         or not 1 <= len(document.pages) <= 10_000
         or stages.get("pdf_validation") != "completed"
         or invalid_stage
-        or blocking_warnings.intersection(warnings)
+        or blocking_warnings.intersection(reported)
     ):
         raise ValueError("Полнота PDF не подтверждена.")
     expected = []

@@ -13,19 +13,18 @@ from typing import Any
 import litellm
 
 try:
-    from src.common.logging import log_error, log_info, log_warning
+    from src.common.logging import log_error, log_warning
 except ImportError:
     try:
-        from common.logging import log_error, log_info, log_warning
+        from common.logging import log_error, log_warning
     except ImportError:
 
-        def log_info(p: str, m: str) -> None:
-            print(f"[Info][{p}]: {m}", flush=True)
-
         def log_warning(p: str, m: str) -> None:
+            """Выводит предупреждение в стандартный поток вывода при отсутствии модуля логирования."""
             print(f"[Warning][{p}]: {m}", flush=True)
 
         def log_error(p: str, m: str) -> None:
+            """Выводит ошибку в стандартный поток вывода при отсутствии модуля логирования."""
             print(f"[Error][{p}]: {m}", flush=True)
 
 

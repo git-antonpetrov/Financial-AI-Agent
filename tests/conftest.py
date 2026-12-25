@@ -188,6 +188,22 @@ def _is_source_module(filename: str) -> bool:
 
 
 @pytest.fixture(autouse=True)
+def reset_in_memory_rate_limit_state():
+    """Очищает локальные словари rate limiting и TOTP replay между тестами."""
+    rate_limit_mod = sys.modules.get("src.admin.servers.app.security.rate_limit")
+    if rate_limit_mod is not None:
+        rate_limit_mod._in_memory_rate_limits.clear()
+        rate_limit_mod._in_memory_login_failures.clear()
+        rate_limit_mod._in_memory_totp_replays.clear()
+    yield
+    rate_limit_mod = sys.modules.get("src.admin.servers.app.security.rate_limit")
+    if rate_limit_mod is not None:
+        rate_limit_mod._in_memory_rate_limits.clear()
+        rate_limit_mod._in_memory_login_failures.clear()
+        rate_limit_mod._in_memory_totp_replays.clear()
+
+
+@pytest.fixture(autouse=True)
 def disable_live_redis(monkeypatch):
     """Подменяет живые клиенты Redis, чтобы тесты не ждали молчащий порт."""
     client = MemoryRedis()
@@ -199,12 +215,6 @@ def disable_live_redis(monkeypatch):
             monkeypatch.setattr(module, "redis_blacklist", client, raising=False)
         if hasattr(module, "redis_client"):
             monkeypatch.setattr(module, "redis_client", client, raising=False)
-    try:
-        import src.common.storage.redis_factory as redis_factory
-
-        monkeypatch.setattr(redis_factory, "open_redis_or_none", lambda **kwargs: None)
-    except Exception:
-        pass
 
 
 def pytest_configure(config):
@@ -250,12 +260,13 @@ def setup_test_crypto_environment(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def setup_test_fastapi_db():
+def setup_test_fastapi_db(monkeypatch):
     """Обеспечивает валидную асинхронную сессию БД для тестов эндпоинтов FastAPI."""
     from unittest.mock import MagicMock
 
     apps = []
     overridden_deps = []
+    registry_store_restore = None
     try:
         for mod in [
             "redis",
@@ -286,7 +297,8 @@ def setup_test_fastapi_db():
             "src.admin.servers.shared.db.database",
             "src.admin.servers.app.db.database",
             "src.admin.servers.app.app",
-            "src.admin.servers.rag.api.routers.rag_search",
+            "src.admin.servers.rag.api.routers.search",
+            "src.admin.servers.rag.api.routers.runtime",
         ]:
             try:
                 mod = sys.modules.get(mod_name)
@@ -357,15 +369,23 @@ def setup_test_fastapi_db():
             mod = sys.modules.get(mod_name)
             if mod:
                 if hasattr(mod, "engine"):
-                    mod.engine.begin = _mock_engine_begin
+                    monkeypatch.setattr(mod.engine, "begin", _mock_engine_begin)
                 if hasattr(mod, "async_session"):
-                    setattr(mod, "async_session", _mock_async_session)
+                    monkeypatch.setattr(mod, "async_session", _mock_async_session)
                 if hasattr(mod, "run_revocation_listener"):
-                    setattr(mod, "run_revocation_listener", _mock_revocation_listener)
+                    monkeypatch.setattr(mod, "run_revocation_listener", _mock_revocation_listener)
                 if hasattr(mod, "minio_client") and not isinstance(getattr(mod, "minio_client"), MagicMock):
                     mock_minio = MagicMock()
                     mock_minio.bucket_exists.return_value = True
-                    setattr(mod, "minio_client", mock_minio)
+                    monkeypatch.setattr(mod, "minio_client", mock_minio)
+                    registry_store_mod = sys.modules.get("src.admin.servers.app.services.registry_store")
+                    if registry_store_mod and hasattr(registry_store_mod, "set_minio_client"):
+                        if registry_store_restore is None:
+                            registry_store_restore = (
+                                registry_store_mod,
+                                getattr(registry_store_mod, "_minio_client", None),
+                            )
+                        registry_store_mod.set_minio_client(mock_minio)
 
         def _override_routes(target_app, routes):
             for route in routes:
@@ -389,12 +409,20 @@ def setup_test_fastapi_db():
 
     except Exception:
         pass
-    yield
     try:
-        for target_app, dep in overridden_deps:
-            target_app.dependency_overrides.pop(dep, None)
-    except Exception:
-        pass
+        yield
+    finally:
+        if registry_store_restore is not None:
+            try:
+                registry_store_mod, previous_minio = registry_store_restore
+                registry_store_mod.set_minio_client(previous_minio)
+            except Exception:
+                pass
+        try:
+            for target_app, dep in overridden_deps:
+                target_app.dependency_overrides.pop(dep, None)
+        except Exception:
+            pass
 
 
 def pytest_addoption(parser):

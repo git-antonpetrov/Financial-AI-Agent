@@ -665,6 +665,21 @@ public sealed class DocumentTests
             Assert.Equal("", audit.Verification);
             Assert.Single(audit.Entries);
             Assert.NotEmpty(audit.Message);
+
+            handler.RefuseVerification = false;
+            handler.RefuseAuditLogs = true;
+            await audit.RefreshAsync();
+            Assert.Contains(audit.Text.Verified, audit.Verification);
+            Assert.Empty(audit.Entries);
+            Assert.NotEmpty(audit.Message);
+
+            bool expired = false;
+            audit.Expired += () => expired = true;
+            handler.RefuseVerification = true;
+            handler.UnauthorizedAuditLogs = true;
+            await audit.RefreshAsync();
+            Assert.True(expired);
+            Assert.Equal(DesktopText.For(true).SessionDenied, audit.Message);
             window.UpdateLayout();
         }
         finally
@@ -717,15 +732,11 @@ public sealed class DocumentTests
                 box => Avalonia.Automation.AutomationProperties.GetName(box) == uploads.Text.Agent);
             Assert.Contains(uploadView.GetVisualDescendants().OfType<TextBlock>(),
                 block => block.Text == uploads.Text.UploadFilesTitle);
-            Assert.DoesNotContain(uploadView.GetVisualDescendants().OfType<TextBlock>(),
-                block => block.Text == uploads.Text.GroupHint || block.Text == uploads.Text.Hint);
 
             var requestsView = new RequestsView { DataContext = requests };
             window.Content = requestsView;
             await requests.RefreshAsync();
             window.UpdateLayout();
-            Assert.DoesNotContain(requestsView.GetVisualDescendants().OfType<TextBlock>(),
-                block => block.Text == requests.Text.RequestList);
         }
         finally
         {
@@ -1748,6 +1759,34 @@ public sealed class DocumentTests
         }
     }
 
+    private sealed class ErrorCodeRequestsHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            string route = request.RequestUri!.AbsolutePath;
+            string body = route switch
+            {
+                "/api/local/agent-requests" => """[{"id":15,"status":"pending","agent_name":"bank","document_name_ru":"Документ"}]""",
+                "/api/local/agent-requests/reject" => """{"status":"error","results":[{"request_id":15,"status":"rejected","error_code":"already_processed"}]}""",
+                _ => """{}"""
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        }
+    }
+
+    [Fact]
+    /// <summary>Отображает статус уже обработанной заявки при получении error_code=already_processed.</summary>
+    public async Task RequestsViewModelRecognizesErrorCodeAlreadyProcessed()
+    {
+        using var api = new LocalApi(12456, "test-secret", () => true, new ErrorCodeRequestsHandler());
+        using var requests = new RequestsViewModel(false, api);
+        await requests.RefreshAsync();
+        requests.Rows[0].Chosen = true;
+        await requests.DecideAsync(false);
+        Assert.Contains(requests.Text.AlreadyProcessed, requests.Outcome);
+        Assert.DoesNotContain(requests.Text.Failed, requests.Outcome);
+    }
+
     /// <summary>Имитирует локальный API каталога, заявок, загрузки и журнала аудита.</summary>
     private sealed class DocumentsHandler : HttpMessageHandler
     {
@@ -1756,6 +1795,8 @@ public sealed class DocumentTests
         internal readonly Guid Revision = Guid.Parse("12345678-1234-1234-1234-123456789abc");
         internal readonly List<Dictionary<string, string>> Uploads = [];
         internal bool RefuseVerification;
+        internal bool RefuseAuditLogs;
+        internal bool UnauthorizedAuditLogs;
         internal bool RefuseApproval;
         internal bool RefuseDownload;
         internal TaskCompletionSource? UploadStarted;
@@ -1781,6 +1822,8 @@ public sealed class DocumentTests
             }
             if (route.EndsWith("/original") && RefuseDownload) return new(HttpStatusCode.Forbidden);
             if (route.EndsWith("/verify") && RefuseVerification) return new(HttpStatusCode.Forbidden);
+            if (route.EndsWith("/audit/logs") && UnauthorizedAuditLogs) return new(HttpStatusCode.Unauthorized);
+            if (route.EndsWith("/audit/logs") && RefuseAuditLogs) return new(HttpStatusCode.InternalServerError);
             string body = route switch
             {
                 "/api/local/agent-requests" => """

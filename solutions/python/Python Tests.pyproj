@@ -25,6 +25,9 @@
     <Compile Include="..\..\tests\admin_client\api\__init__.py">
       <Link>Admin Client\API\__init__.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_client\api\test_audit.py">
+      <Link>Admin Client\API\test_audit.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_client\api\test_auth.py">
       <Link>Admin Client\API\test_auth.py</Link>
     </Compile>
@@ -160,6 +163,9 @@
     <Compile Include="..\..\tests\admin_server\test_admin_vps_contracts.py">
       <Link>Admin Server\test_admin_vps_contracts.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_server\test_architecture.py">
+      <Link>Admin Server\test_architecture.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_server\test_rag_api_isolation.py">
       <Link>Admin Server\test_rag_api_isolation.py</Link>
     </Compile>
@@ -192,9 +198,6 @@
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_knowledge_limits.py">
       <Link>Agent Runtime\test_knowledge_limits.py</Link>
-    </Compile>
-    <Compile Include="..\..\tests\agent_runtime\test_proposals.py">
-      <Link>Agent Runtime\test_proposals.py</Link>
     </Compile>
     <Compile Include="..\..\tests\agent_runtime\test_runtime_import.py">
       <Link>Agent Runtime\test_runtime_import.py</Link>
@@ -448,8 +451,8 @@
     <Compile Include="..\..\tests\rag\test_rag_structure.py">
       <Link>RAG\test_rag_structure.py</Link>
     </Compile>
-    <Compile Include="..\..\tests\rag\test_registry_retirement.py">
-      <Link>RAG\test_registry_retirement.py</Link>
+    <Compile Include="..\..\tests\rag\test_rerank.py">
+      <Link>RAG\test_rerank.py</Link>
     </Compile>
     <Compile Include="..\..\tests\rag\test_vector_metadata.py">
       <Link>RAG\test_vector_metadata.py</Link>

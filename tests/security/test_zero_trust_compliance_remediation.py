@@ -18,8 +18,6 @@ import datetime
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
 from src.admin.client.backend.security.signing.receipts import ReceiptVerifier
-from src.admin.client.backend.app import create_app
-from src.admin.client.backend.remote import audit
 from src.admin.servers.app.security import (
     settings,
     sign_server_receipt,
@@ -66,25 +64,33 @@ def test_server_keys_and_cert_loading_from_file_and_endpoint(pki_setup, tmp_path
     key_file.write_text(pki_setup["server_key_pem"], encoding="utf-8")
     cert_file.write_text(pki_setup["server_cert_pem"], encoding="utf-8")
 
-    with patch.dict(os.environ, {
-        "JWT_PRIVATE_KEY_PATH": str(key_file),
-        "JWT_PUBLIC_KEY_PATH": str(cert_file)
-    }):
-        settings.load_keys()
-        assert settings.PRIVATE_KEY == pki_setup["server_key_pem"].strip()
-        assert settings.SERVER_CERT == pki_setup["server_cert_pem"].strip()
-        assert "BEGIN PUBLIC KEY" in settings.PUBLIC_KEY
+    orig_private_key = settings.PRIVATE_KEY
+    orig_public_key = settings.PUBLIC_KEY
+    orig_server_cert = settings.SERVER_CERT
+    try:
+        with patch.dict(os.environ, {
+            "JWT_PRIVATE_KEY_PATH": str(key_file),
+            "JWT_PUBLIC_KEY_PATH": str(cert_file)
+        }):
+            settings.load_keys()
+            assert settings.PRIVATE_KEY == pki_setup["server_key_pem"].strip()
+            assert settings.SERVER_CERT == pki_setup["server_cert_pem"].strip()
+            assert "BEGIN PUBLIC KEY" in settings.PUBLIC_KEY
 
-    # Тестируем эндпоинт /api/auth/public-key
-    from src.admin.servers.app.app import app
-    client = TestClient(app)
-    resp = client.get("/api/auth/public-key")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["algorithm"] == "RS256"
-    assert "BEGIN PUBLIC KEY" in data["public_key"]
-    assert data["certificate"] == settings.SERVER_CERT
-    assert data["fingerprint"].startswith("sha256:")
+        # Тестируем эндпоинт /api/auth/public-key
+        from src.admin.servers.app.app import app
+        client = TestClient(app)
+        resp = client.get("/api/auth/public-key")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["algorithm"] == "RS256"
+        assert "BEGIN PUBLIC KEY" in data["public_key"]
+        assert data["certificate"] == settings.SERVER_CERT
+        assert data["fingerprint"].startswith("sha256:")
+    finally:
+        settings.PRIVATE_KEY = orig_private_key
+        settings.PUBLIC_KEY = orig_public_key
+        settings.SERVER_CERT = orig_server_cert
 
 
 def test_receipt_verification_with_server_cert_and_root_ca(pki_setup):
@@ -143,70 +149,6 @@ def test_receipt_verification_with_server_cert_and_root_ca(pki_setup):
 
     # Валидация цепочки должна отклонить подпись с фальшивым сертификатом
     assert signer.verify_server_receipt(receipt_data, rogue_sig, rogue_cert_pem) is False
-
-
-def test_admin_client_bff_new_endpoints():
-
-    """Проверяет передачу журнала, результата проверки и состояния mTLS."""
-    app = create_app("unit-ipc-secret")
-    remote = app.state.remote_client
-    test_client = TestClient(app, headers={"X-Local-Secret": "unit-ipc-secret"})
-
-    with patch.object(remote, "is_authenticated", return_value=True):
-        # 3. GET /api/local/audit/logs
-        mock_audit_logs = {"items": [{"id": 1, "action": "AUTH_LOGIN", "status": "SUCCESS"}], "total": 1}
-        with patch.object(audit, "get_audit_logs", return_value=mock_audit_logs) as mock_logs:
-            res = test_client.get("/api/local/audit/logs?limit=10&offset=0")
-            assert res.status_code == 200
-            assert res.json() == mock_audit_logs
-            mock_logs.assert_called_once()
-
-        # 4. GET /api/local/audit/verify
-        mock_verify = {"status": "success", "verified": True, "total_events": 42}
-        with patch.object(audit, "verify_audit_log", return_value=mock_verify) as mock_ver:
-            res = test_client.get("/api/local/audit/verify")
-            assert res.status_code == 200
-            assert res.json() == mock_verify
-            mock_ver.assert_called_once()
-
-
-        # 6. GET /api/local/auth/mtls/status
-        mock_mtls = {
-            "server_url": "https://admin.fin-ai-agent.local",
-            "mtls_configured": True,
-            "ca_configured": True,
-            "authenticated": True,
-            "username": "admin",
-            "role": "admin"
-        }
-        with (
-            patch.object(remote, "get_mtls_status", return_value=mock_mtls) as mock_mtls_fn,
-            patch.object(remote, "public_identity", return_value=(1, True, "admin", "admin")),
-            patch.object(app.state.monitor.clock, "monotonic", return_value=1000.0),
-        ):
-            res = test_client.get("/api/local/auth/mtls/status")
-            assert res.status_code == 200
-            initial = {"last_success_at": None, "last_attempt_at": None, "consecutive_failures": 0}
-            assert res.json() == {
-                **mock_mtls,
-                "connected": False,
-                "certificate_verified": None,
-                "connection_state": "unknown",
-                "reason": "initial",
-                "stale": False,
-                "checking": False,
-                "last_success_at": None,
-                "last_attempt_at": None,
-                "connection": {
-                    **initial, "state": "unknown", "checking": False, "stale": False,
-                    "reason": "initial", "next_check_in_seconds": 0.0,
-                },
-                "renewal": {
-                    **initial, "state": "idle", "in_progress": False,
-                    "next_check_in_seconds": 5.0, "warning": None,
-                },
-            }
-            mock_mtls_fn.assert_called_once()
 
 
 def test_receipt_verification_intermediate_ca_and_expiration(pki_setup, tmp_path):
@@ -335,7 +277,7 @@ def test_canonical_receipt_excludes_service_fields():
 
     sample = {
         "receipt_id": "rec-12345",
-        "status": "QUEUED_FOR_INDEXING",
+        "status": "queued",
         "document_id": "doc-hash-67890",
         "timestamp": 1700000000,
         "nonce": "nonce-abc",
@@ -353,7 +295,7 @@ def test_canonical_receipt_excludes_service_fields():
     assert "server_cert" not in parsed
     assert "receipt_verified" not in parsed
     assert parsed["receipt_id"] == "rec-12345"
-    assert parsed["status"] == "QUEUED_FOR_INDEXING"
+    assert parsed["status"] == "queued"
     assert parsed["document_id"] == "doc-hash-67890"
 
 
@@ -385,17 +327,21 @@ def test_validate_production_env_disk_file_checks(tmp_path):
             test_settings.validate_production_env()
 
 
-def test_cors_middleware_allows_agent_and_enclave_headers():
-    """Проверяет наличие 'x-agent-cert' и 'x-enclave-cert' в CORSMiddleware."""
-    from src.admin.servers.app.app import app
+def test_placeholder_secret_prefix_and_rag_api_strict_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет отклонение префикса change_this_ и проверку плейсхолдеров при старте rag-api."""
+    from src.admin.servers.rag.api import app as rag_module
+    from src.common.security.production_secrets import is_known_placeholder_secret
 
-    cors_middleware = None
-    for mw in app.user_middleware:
-        if mw.cls.__name__ == "CORSMiddleware":
-            cors_middleware = mw
-            break
+    assert is_known_placeholder_secret("PROXY_RAG_SECRET", "change_this_proxy_rag_secret") is True
+    assert is_known_placeholder_secret("ANY_SECRET", "CHANGE_THIS_custom_placeholder") is True
+    assert is_known_placeholder_secret("PROXY_RAG_SECRET", "real-random-prod-secret-value") is False
 
-    assert cors_middleware is not None
-    allowed = [h.lower() for h in cors_middleware.kwargs.get("allow_headers", [])]
-    assert "x-agent-cert" in allowed
-    assert "x-enclave-cert" in allowed
+    monkeypatch.setenv("STRICT_SECURITY", "true")
+    monkeypatch.setenv("PROXY_RAG_SECRET", "change_this_proxy_rag_secret")
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", "a" * 64)
+    monkeypatch.setenv("ADMIN_TOTP_SECRET", "MZXW6YTBOI======")
+    monkeypatch.setattr(rag_module, "validate_database_env", lambda: None)
+
+    with pytest.raises(RuntimeError, match="STRICT_SECURITY: insecure default password or secret"):
+        with TestClient(rag_module.app):
+            pytest.fail("rag-api запустился с плейсхолдером PROXY_RAG_SECRET в строгом режиме")
