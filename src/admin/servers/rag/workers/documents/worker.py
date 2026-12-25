@@ -80,13 +80,15 @@ def available(work: Path) -> bool:
 
 def run_once(queue: Redis, client: Minio, root: Path) -> bool:
     """БД восстанавливает потерянные сообщения, Redis передаёт только идентификаторы."""
+    if not available(root):
+        return False
     with closing(connect()) as db:
         if not queue.llen(_QUEUE):
             upload = candidate(db)
             if upload:
                 queue.lpush(_QUEUE, upload)
         hint = queue.rpop(_QUEUE)
-        if not hint or not available(root):
+        if not hint:
             return False
         job = claim(db, str(UUID(hint)))
         if not job:

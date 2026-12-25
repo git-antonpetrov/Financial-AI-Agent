@@ -157,3 +157,32 @@ def test_remote_admin_client_session_expiration():
         assert client.is_authenticated() is False
         assert client.access_token is None
         assert client.refresh_token is None
+
+
+def test_remote_admin_client_login_role_fallback_via_me():
+    """Запрашивает /api/auth/me, если ответ /login старой версии сервера не содержит role."""
+    client = RemoteAdminClient()
+    login_resp = MagicMock()
+    login_resp.status_code = 200
+    login_resp.json.return_value = {
+        "access_token": "header.access_jwt.signature",
+        "refresh_token": "header.refresh_jwt.signature",
+    }
+    me_resp = MagicMock()
+    me_resp.status_code = 200
+    me_resp.json.return_value = {"username": "ops_admin", "role": "operator"}
+
+    with (
+        patch.object(client.session, "post", return_value=login_resp),
+        patch.object(client.session, "get", return_value=me_resp) as mock_get,
+    ):
+        res = client.login(server_url="https://admin.fin-ai-agent.ru", username="ops_admin", password="StrongPassword123!")
+
+    assert res["role"] == "operator"
+    assert client.public_identity()[3] == "operator"
+    mock_get.assert_called_once_with(
+        "https://admin.fin-ai-agent.ru/api/auth/me",
+        headers={"Authorization": "Bearer header.access_jwt.signature"},
+        timeout=10.0,
+        allow_redirects=False,
+    )

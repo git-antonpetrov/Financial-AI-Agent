@@ -4,7 +4,7 @@ import os
 import secrets
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.admin.servers.app.db import crud, schemas
@@ -26,7 +26,12 @@ from src.admin.servers.app.security import (
 )
 from src.common.logging import log_error, log_warning
 
-router = APIRouter(tags=["TwoFactor"])
+def _no_cache(response: Response) -> None:
+    """Запрещает кэширование ответов маршрутов двухфакторной аутентификации."""
+    response.headers["Cache-Control"] = "no-store"
+
+
+router = APIRouter(tags=["TwoFactor"], dependencies=[Depends(_no_cache)])
 
 
 def _get_redis_client() -> Any | None:
@@ -79,7 +84,10 @@ async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool
 
         res = await db.execute(
             select(AuditLog.id)
-            .where(AuditLog.action.in_(["AUTH_LOGIN_SUCCESS", "AUTH_2FA_ONBOARDED_PERSISTED"]))
+            .where(
+                AuditLog.actor == "admin",
+                AuditLog.action.in_(["AUTH_LOGIN_SUCCESS", "AUTH_2FA_ONBOARDED_PERSISTED"]),
+            )
             .limit(1)
         )
         has_login = res.scalar_one_or_none() is not None
@@ -219,11 +227,11 @@ async def pair_2fa(
     # Сбрасывает счетчик неудачных попыток только после прохождения пароля и проверки допуска.
     auth_helpers._clear_login_failures(failed_key)
 
-    # 1. Если это супер-администратор и ADMIN_TOTP_SECRET уже настроен:
-    #    - Отдаёт настроенный постоянный секрет супер-администратора.
-    # 2. Для оператора, аудитора или при первом онбординге:
-    #    - Генерирует новый персональный 160-битный секрет и сохраняет его в pending до подтверждения кодом.
-    if settings.ADMIN_TOTP_SECRET and normalized_user == "admin":
+    # 1. При первичной привязке супер-администратора с преднастроенным ADMIN_TOTP_SECRET
+    #    отдаёт постоянный секрет.
+    # 2. При восстановлении доступа (is_enrolled и валидный setup_token), для оператора/аудитора
+    #    или при чистом онбординге генерирует новый 160-битный секрет и сохраняет его в pending.
+    if settings.ADMIN_TOTP_SECRET and normalized_user == "admin" and not (is_enrolled and has_valid_setup_token):
         secret = settings.ADMIN_TOTP_SECRET
     else:
         secret = generate_totp_secret()
@@ -272,8 +280,14 @@ async def get_2fa_setup(
 async def setup_2fa(
     current_admin: CurrentUser = Depends(require_permission(Permission.SECURITY_MANAGE)),
 ):
-    """Генерирует новый секрет TOTP, URI и SVG QR-код для перенастройки приложения аутентификации."""
+    """Генерирует новый секрет TOTP, сохраняет его в pending и возвращает URI и SVG QR-код."""
     new_secret = generate_totp_secret()
+    set_pending_totp_secret(
+        current_admin.username.lower(),
+        new_secret,
+        ttl_seconds=300,
+        redis_conn=_get_redis_client(),
+    )
     uri = get_totp_uri(new_secret, username=current_admin.username)
     qr_svg = generate_qr_svg(uri)
     return {

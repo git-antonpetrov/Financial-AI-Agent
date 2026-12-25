@@ -46,7 +46,7 @@ class UploadTransport:
             raise ValueError("Для загрузки требуется проверенное HTTPS-соединение.")
         self.origin = origin
         self.session = session
-        self.headers = headers
+        self.headers = dict(headers)
         self.signer = signer
         self._server_key: str | None = None
         self._origins_version: str | None = None
@@ -122,7 +122,7 @@ class UploadTransport:
             )
         ):
             raise ValueError("Неверная подпись или привязка квитанции загрузки.")
-        if receipt.status != "uploading" and (
+        if receipt.status not in ("uploading", "cancelled") and (
             receipt.original_offset != manifest.original_size
             or receipt.artifact_offset != (manifest.artifact_size or 0)
         ):

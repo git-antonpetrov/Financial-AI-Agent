@@ -20,7 +20,15 @@ import pytest
 
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.documents.registry import Registry
-from src.admin.servers.shared.documents.uploads import UploadConflict, UploadNotFound, UploadQueue, materialize
+from src.admin.servers.shared.documents.uploads import (
+    UploadActor,
+    UploadConflict,
+    UploadForbidden,
+    UploadNotFound,
+    UploadQueue,
+    UploadUnauthorized,
+    materialize,
+)
 from src.admin.servers.rag.workers.shared.document_slots import Job, candidate, claim, finish
 from src.admin.document_processing import Block, Document, Result, Stage, write_artifact
 from src.admin.document_processing.contracts.upload import CHUNK_SIZE, PIPELINE_VERSION, Manifest, Request
@@ -61,6 +69,11 @@ def queue(registries: tuple[Registry, Registry], registry_sessions) -> Iterator[
         yield UploadQueue(db, registry_sessions[1], store)
 
 
+def _actor(username: str = "operator") -> UploadActor:
+    """Возвращает аутентифицированного пользователя с правами на загрузку документов."""
+    return UploadActor(username, is_authenticated=True, can_write_documents=True, can_read_requests=True)
+
+
 def _manifest(original: bytes, **fields) -> Manifest:
     """Составляет параметры для оригинала и необязательного результата."""
     return Manifest(
@@ -86,35 +99,39 @@ def test_resume_and_lease(queue: UploadQueue) -> None:
     manifest = _manifest(data)
     uid = manifest.upload_id
     begin = Request(operation="begin", upload_id=uid, manifest=manifest)
-    first = queue.handle("a", begin)
+    first = queue.handle("a", begin, actor=_actor())
     assert first.status == "uploading"
-    assert queue.handle("a", begin) == first
+    assert queue.handle("a", begin, actor=_actor()) == first
     with pytest.raises(UploadConflict):
-        queue.handle("a", begin.model_copy(update={"manifest": manifest.model_copy(update={"filename": "other"})}))
+        queue.handle(
+            "a",
+            begin.model_copy(update={"manifest": manifest.model_copy(update={"filename": "other"})}),
+            actor=_actor(),
+        )
     status = Request(operation="status", upload_id=uid)
     with pytest.raises(UploadNotFound):
         queue.handle("b", status)
     finish = Request(operation="finish", upload_id=uid)
     last = _chunk(uid, b"end", offset=CHUNK_SIZE)
     with pytest.raises(UploadConflict):
-        queue.handle("a", last)
+        queue.handle("a", last, actor=_actor())
     with pytest.raises(ValueError, match="Размер"):
-        queue.handle("a", _chunk(uid, b"X"))
+        queue.handle("a", _chunk(uid, b"X"), actor=_actor())
     head = _chunk(uid, data[:CHUNK_SIZE])
-    partial = queue.handle("a", head)
+    partial = queue.handle("a", head, actor=_actor())
     assert partial.original_offset == CHUNK_SIZE
-    assert partial == queue.handle("a", head) == queue.handle("a", status)
+    assert partial == queue.handle("a", head, actor=_actor()) == queue.handle("a", status)
     with pytest.raises(UploadConflict):
-        queue.handle("a", finish)
-    queue.handle("a", last)
+        queue.handle("a", finish, actor=_actor())
+    queue.handle("a", last, actor=_actor())
     with queue.db, queue.db.cursor() as cur:
         cur.execute("SELECT encrypted_data FROM document_registry.upload_chunks WHERE byte_offset=0")
         assert b"X" * 64 not in bytes(cur.fetchone()[0])
-    queued = queue.handle("a", finish)
+    queued = queue.handle("a", finish, actor=_actor())
     assert queued.route == "extraction" and queued.status == "queued"
-    assert queued == queue.handle("a", finish) == queue.handle("a", last)
+    assert queued == queue.handle("a", finish, actor=_actor()) == queue.handle("a", last, actor=_actor())
     with pytest.raises(UploadConflict):
-        queue.handle("a", _chunk(uid, b"bad", offset=CHUNK_SIZE))
+        queue.handle("a", _chunk(uid, b"bad", offset=CHUNK_SIZE), actor=_actor())
     with queue.db, queue.db.cursor() as cur:
         cur.execute("SELECT count(encrypted_data) FROM document_registry.upload_chunks")
         assert cur.fetchone() == (0,)
@@ -129,7 +146,7 @@ def test_resume_and_lease(queue: UploadQueue) -> None:
     with pytest.raises(UploadConflict):
         queue.complete(old, success=True)
     assert queue.complete(claim, success=True).status == "completed"
-    assert queue.handle("a", begin).status == "completed"
+    assert queue.handle("a", begin, actor=_actor()).status == "completed"
     assert queue.claim() is None
 
 
@@ -154,12 +171,12 @@ def test_processed(queue: UploadQueue, version: str, registry_sessions) -> None:
         artifact_sha256=sha256(artifact).hexdigest(),
     )
     uid = manifest.upload_id
-    queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest))
-    queue.handle("a", _chunk(uid, artifact, kind="artifact"))
-    queue.handle("a", _chunk(uid, data))
+    queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest), actor=_actor())
+    queue.handle("a", _chunk(uid, artifact, kind="artifact"), actor=_actor())
+    queue.handle("a", _chunk(uid, data), actor=_actor())
     finish = Request(operation="finish", upload_id=uid)
-    receipt = queue.handle("a", finish)
-    assert queue.handle("a", finish) == receipt
+    receipt = queue.handle("a", finish, actor=_actor())
+    assert queue.handle("a", finish, actor=_actor()) == receipt
     if version == PIPELINE_VERSION:
         assert receipt.route == "metadata" and receipt.result_id
         assert queue.store.registry.artifacts(receipt.revision_id, receipt.result_id) == []
@@ -174,7 +191,7 @@ def test_processed(queue: UploadQueue, version: str, registry_sessions) -> None:
         assert receipt.result_id is None
     other = manifest.model_copy(update={"upload_id": str(uuid4())})
     with pytest.raises(UploadConflict):
-        queue.handle("b", Request(operation="begin", upload_id=other.upload_id, manifest=other))
+        queue.handle("b", Request(operation="begin", upload_id=other.upload_id, manifest=other), actor=_actor("b"))
 
 
 def _processed_artifact(data: bytes, document_id: str, text: str) -> tuple[Result, bytes]:
@@ -207,10 +224,10 @@ def _finish_processed(
         artifact_sha256=sha256(artifact).hexdigest(),
     )
     uid = manifest.upload_id
-    queue.handle(owner, Request(operation="begin", upload_id=uid, manifest=manifest))
-    queue.handle(owner, _chunk(uid, artifact, kind="artifact"))
-    queue.handle(owner, _chunk(uid, data))
-    return queue.handle(owner, Request(operation="finish", upload_id=uid))
+    queue.handle(owner, Request(operation="begin", upload_id=uid, manifest=manifest), actor=_actor(owner))
+    queue.handle(owner, _chunk(uid, artifact, kind="artifact"), actor=_actor(owner))
+    queue.handle(owner, _chunk(uid, data), actor=_actor(owner))
+    return queue.handle(owner, Request(operation="finish", upload_id=uid), actor=_actor(owner))
 
 
 def _materialize_pending(queue: UploadQueue, sessions_bundle, receipt) -> None:
@@ -226,9 +243,9 @@ def test_rebind_processed_after_cancelled_raw(queue: UploadQueue, registry_sessi
     """После отмены RAW принимает повторный PROCESSED тех же байт с другим document_id."""
     data = b"source"
     raw = _manifest(data)
-    first = queue.handle("a", Request(operation="begin", upload_id=raw.upload_id, manifest=raw))
-    queue.handle("a", _chunk(raw.upload_id, data))
-    queued = queue.handle("a", Request(operation="finish", upload_id=raw.upload_id))
+    first = queue.handle("a", Request(operation="begin", upload_id=raw.upload_id, manifest=raw), actor=_actor())
+    queue.handle("a", _chunk(raw.upload_id, data), actor=_actor())
+    queued = queue.handle("a", Request(operation="finish", upload_id=raw.upload_id), actor=_actor())
     assert queued.status == "queued" and queued.route == "extraction" and queued.result_id is None
     with queue.db, queue.db.cursor() as cur:
         cur.execute(
@@ -316,10 +333,10 @@ def test_integrity_error(queue: UploadQueue) -> None:
     """Не регистрирует повреждённый оригинал и не ставит его в очередь."""
     manifest = _manifest(b"expected")
     uid = manifest.upload_id
-    first = queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest))
-    queue.handle("a", _chunk(uid, b"replaced"))
+    first = queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest), actor=_actor())
+    queue.handle("a", _chunk(uid, b"replaced"), actor=_actor())
     with pytest.raises(ValueError, match="SHA-256"):
-        queue.handle("a", Request(operation="finish", upload_id=uid))
+        queue.handle("a", Request(operation="finish", upload_id=uid), actor=_actor())
     with pytest.raises(ValueError):
         queue.store.registry.original(first.revision_id)
     assert queue.claim() is None
@@ -337,10 +354,10 @@ def test_existing_document(queue: UploadQueue) -> None:
     )
     queue.store.register(doc, str(uuid4()), BytesIO(data))
     uid = manifest.upload_id
-    queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest))
-    queue.handle("a", _chunk(uid, data))
+    queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest), actor=_actor())
+    queue.handle("a", _chunk(uid, data), actor=_actor())
     with pytest.raises(UploadConflict):
-        queue.handle("a", Request(operation="finish", upload_id=uid))
+        queue.handle("a", Request(operation="finish", upload_id=uid), actor=_actor())
     assert queue.claim() is None
 
 
@@ -368,11 +385,11 @@ def test_bad_processed(queue: UploadQueue) -> None:
         artifact_sha256=sha256(artifact).hexdigest(),
     )
     uid = manifest.upload_id
-    receipt = queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest))
-    queue.handle("a", _chunk(uid, data))
-    queue.handle("a", _chunk(uid, artifact, kind="artifact"))
+    receipt = queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest), actor=_actor())
+    queue.handle("a", _chunk(uid, data), actor=_actor())
+    queue.handle("a", _chunk(uid, artifact, kind="artifact"), actor=_actor())
     with pytest.raises(ValueError, match="Манифест"):
-        queue.handle("a", Request(operation="finish", upload_id=uid))
+        queue.handle("a", Request(operation="finish", upload_id=uid), actor=_actor())
     queue.store.client.put_object.assert_not_called()
     with pytest.raises(ValueError):
         queue.store.registry.original(receipt.revision_id)
@@ -402,7 +419,7 @@ def test_concurrent_finish(queue: UploadQueue) -> None:
                 Request(operation="finish", upload_id=uid),
             ):
                 barrier.wait()
-                receipts.append(worker.handle("a", request))
+                receipts.append(worker.handle("a", request, actor=_actor()))
             return receipts
 
         with ThreadPoolExecutor(max_workers=2) as executor:
@@ -421,9 +438,9 @@ def test_shared_worker_limit(queue: UploadQueue, registry_sessions, limit: int) 
         data = owner.encode()
         manifest = _manifest(data)
         uid = manifest.upload_id
-        queue.handle(owner, Request(operation="begin", upload_id=uid, manifest=manifest))
-        queue.handle(owner, _chunk(uid, data))
-        assert queue.handle(owner, Request(operation="finish", upload_id=uid)).status == "queued"
+        queue.handle(owner, Request(operation="begin", upload_id=uid, manifest=manifest), actor=_actor(owner))
+        queue.handle(owner, _chunk(uid, data), actor=_actor(owner))
+        assert queue.handle(owner, Request(operation="finish", upload_id=uid), actor=_actor(owner)).status == "queued"
         uploads.append(uid)
 
     with ExitStack() as stack:
@@ -473,3 +490,35 @@ def test_shared_worker_limit(queue: UploadQueue, registry_sessions, limit: int) 
         spare.close()
         with closing(_db(database, roles["document_app"])) as worker:
             assert claim(worker, waiting)
+
+
+def test_handle_requires_authenticated_actor(queue: UploadQueue) -> None:
+    """Требует аутентифицированного пользователя с правом записи для begin, chunk и finish."""
+    data = b"protected"
+    manifest = _manifest(data)
+    uid = manifest.upload_id
+    begin = Request(operation="begin", upload_id=uid, manifest=manifest)
+    chunk = _chunk(uid, data)
+    finish_req = Request(operation="finish", upload_id=uid)
+    unauth = UploadActor("cert-cn", is_authenticated=False)
+    readonly = UploadActor("viewer", is_authenticated=True, can_write_documents=False)
+
+    for bad_actor in (None, unauth):
+        with pytest.raises(UploadUnauthorized):
+            queue.handle("a", begin, actor=bad_actor)
+    with pytest.raises(UploadForbidden):
+        queue.handle("a", begin, actor=readonly)
+
+    queue.handle("a", begin, actor=_actor())
+    for bad_actor in (None, unauth):
+        with pytest.raises(UploadUnauthorized):
+            queue.handle("a", chunk, actor=bad_actor)
+    with pytest.raises(UploadForbidden):
+        queue.handle("a", chunk, actor=readonly)
+
+    queue.handle("a", chunk, actor=_actor())
+    for bad_actor in (None, unauth):
+        with pytest.raises(UploadUnauthorized):
+            queue.handle("a", finish_req, actor=bad_actor)
+    with pytest.raises(UploadForbidden):
+        queue.handle("a", finish_req, actor=readonly)

@@ -95,6 +95,7 @@ class DocumentJobs:
         if job:
             job.cancelled.set()
             job.revoked = True
+            self.scheduler.cancel(job)
             job.updated.set()
             self.changed("jobs")
 
@@ -128,7 +129,7 @@ class DocumentJobs:
         """Отменяет только до отправки. После передачи сохраняет наблюдение за результатом."""
         if not job.transmitted and job.finished_at is None:
             job.cancelled.set()
-            self.scheduler.wake()
+            self.scheduler.cancel(job)
 
     def submit(self, path: Path, client: UploadClient, generation: int) -> None:
         """После регистрации передаёт владение файлом и сессией диспетчеру."""

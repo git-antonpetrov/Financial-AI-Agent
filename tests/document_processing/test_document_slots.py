@@ -97,6 +97,8 @@ def test_retries(registry_sessions, monkeypatch):  # noqa: F811
             assert job
             finish(worker, job, outcome)
         with closing(_db(database)) as root, root, root.cursor() as cur:
+            cur.execute("SELECT status,slot FROM document_registry.uploads WHERE upload_id=%s", (upload,))
+            assert cur.fetchone() == ("queued", None)
             cur.execute("UPDATE document_registry.uploads SET retry_at=now()")
     assert not claim(sessions[3], upload)
     with sessions[0], sessions[0].cursor() as cur:

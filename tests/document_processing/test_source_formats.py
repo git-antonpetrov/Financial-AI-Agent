@@ -160,3 +160,24 @@ def test_timeout_refreshes_descendants(tmp_path: Path, monkeypatch: pytest.Monke
     child.kill.assert_called_once()
     child.join.assert_called_once()
     wait.assert_called_once_with({jvm}, timeout=3)
+
+
+def test_xml_rejects_lowercase_doctype(tmp_path: Path) -> None:
+    """Отклоняет DOCTYPE в XML независимо от регистра символов."""
+    from src.admin.document_processing.extractors.text import extract
+
+    path = tmp_path / "doc.xml"
+    path.write_text("<?xml version='1.0'?><!doctype foo [<!ENTITY x 'y'>]><foo/>", encoding="utf8")
+    with pytest.raises(ValueError, match="DTD"):
+        list(extract(path, "xml"))
+
+
+@pytest.mark.parametrize("attr,value", [("colspan", "0"), ("colspan", "1025"), ("rowspan", "0"), ("rowspan", "2000")])
+def test_html_table_rejects_out_of_range_span(tmp_path: Path, attr: str, value: str) -> None:
+    """Ограничивает colspan и rowspan диапазоном 1..1024."""
+    from src.admin.document_processing.extractors.text import extract
+
+    path = tmp_path / "table.html"
+    path.write_text(f"<table><tr><td {attr}='{value}'>x</td></tr></table>", encoding="utf8")
+    with pytest.raises(ValueError, match="1..1024"):
+        list(extract(path, "html"))

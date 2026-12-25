@@ -1,11 +1,13 @@
 """Запускает локальный llama-mtmd-cli для DeepSeek-OCR-2 и Qwen."""
 
+from contextlib import suppress
 from pathlib import Path
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from ..correction.models import ModelSpec
 
@@ -90,52 +92,63 @@ def complete(
     Побочные эффекты:
         Запускает llama-mtmd-cli и читает только stdout. Журнал CLI остаётся в stderr.
     """
-    command = [
-        str(cli_path(models)),
-        "-m",
-        str(weights),
-        "-p",
-        prompt,
-        "--temp",
-        "0",
-        "-n",
-        "4096" if thinking else "2048",
-        "--no-warmup",
-        "-t",
-        "8",
-    ]
-    if image is not None:
-        command.extend(["--image", str(image)])
-    if mmproj is not None:
-        command.extend(["--mmproj", str(mmproj)])
-    if deepseek:
-        command.extend(
-            [
-                "--chat-template",
-                "deepseek-ocr",
-                "--no-jinja",
-                "--flash-attn",
-                "off",
-                "--dry-multiplier",
-                "0.8",
-                "--dry-base",
-                "1.75",
-                "--dry-allowed-length",
-                "2",
-                "--dry-penalty-last-n",
-                "64",
-                "--dry-sequence-breaker",
-                "none",
-            ]
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", prefix="prompt-", suffix=".txt", delete=False
+    ) as prompt_file:
+        prompt_path = Path(prompt_file.name)
+        with suppress(OSError):
+            os.chmod(prompt_path, 0o600)
+        prompt_file.write(prompt)
+    try:
+        command = [
+            str(cli_path(models)),
+            "-m",
+            str(weights),
+            "-f",
+            str(prompt_path),
+            "--temp",
+            "0",
+            "-n",
+            "4096" if thinking else "2048",
+            "--no-warmup",
+            "-t",
+            "8",
+        ]
+        if image is not None:
+            command.extend(["--image", str(image)])
+        if mmproj is not None:
+            command.extend(["--mmproj", str(mmproj)])
+        if deepseek:
+            command.extend(
+                [
+                    "--chat-template",
+                    "deepseek-ocr",
+                    "--no-jinja",
+                    "--flash-attn",
+                    "off",
+                    "--dry-multiplier",
+                    "0.8",
+                    "--dry-base",
+                    "1.75",
+                    "--dry-allowed-length",
+                    "2",
+                    "--dry-penalty-last-n",
+                    "64",
+                    "--dry-sequence-breaker",
+                    "none",
+                ]
+            )
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=timeout,
+            check=False,
         )
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=timeout,
-        check=False,
-    )
+    finally:
+        with suppress(OSError):
+            prompt_path.unlink(missing_ok=True)
     if result.returncode != 0:
         raise ValueError("Модель не завершила распознавание страницы")
     text = _clean(result.stdout)

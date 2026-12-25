@@ -196,13 +196,20 @@ class UploadQueue(_Parts):
         nonce = os.urandom(12)
         return nonce + self.cipher.encrypt(nonce, data, context.encode())
 
-    def _receipt(self, row: DictRow, origin_ids: tuple[str, ...] | None = None) -> Receipt:
+    def _receipt(
+        self,
+        row: DictRow,
+        origin_ids: tuple[str, ...] | None = None,
+        *,
+        status_override: str | None = None,
+    ) -> Receipt:
         """Возвращает неизменяемые идентификаторы и подтверждённые смещения."""
         manifest = self._manifest(row)
         processed = manifest.processing_state == "PROCESSED"
         result_id = row["result_id"] or row["pending_result"]
         obsolete = processed and not manifest.compatible()
-        if row["status"] == "uploading":
+        effective_status = status_override or row["status"]
+        if effective_status == "uploading":
             route = "metadata" if processed and not obsolete else "extraction"
         else:
             route = "metadata" if processed and result_id is not None else "extraction"
@@ -210,7 +217,7 @@ class UploadQueue(_Parts):
             upload_id=str(row["upload_id"]),
             receipt_id=str(row["receipt_id"]),
             manifest_sha256=manifest.digest(),
-            status=row["status"],
+            status=effective_status,
             original_offset=row["original_offset"],
             artifact_offset=row["artifact_offset"],
             route=route,
@@ -300,27 +307,21 @@ class UploadQueue(_Parts):
     def _authorize_actor(
         self,
         actor: UploadActor | None,
-        manifest: Manifest,
+        manifest: Manifest | None = None,
         *,
         stored_uploaded_by: str | None = None,
         is_finish: bool = False,
     ) -> None:
-        """Проверяет пользовательскую аутентификацию и права RBAC для begin и finish."""
-        if actor is None:
-            return
-        if actor.is_authenticated and not actor.can_write_documents:
+        """Проверяет обязательную пользовательскую аутентификацию и права RBAC для операций загрузки."""
+        _ = stored_uploaded_by, is_finish
+        if actor is None or not actor.is_authenticated:
+            raise UploadUnauthorized("Для операции загрузки требуется авторизация пользователя")
+        if not actor.can_write_documents:
             raise UploadForbidden("Недостаточно прав для загрузки документов")
-        origin = manifest.origin
+        origin = manifest.origin if manifest is not None else None
         if origin is not None and origin.source_type == "agent_request":
-            if not actor.is_authenticated:
-                raise UploadUnauthorized("Для загрузки по заявке агента требуется авторизация пользователя")
-            if not actor.can_write_documents:
-                raise UploadForbidden("Недостаточно прав для загрузки документов")
             if not actor.can_read_requests:
                 raise UploadForbidden("Недостаточно прав для привязки заявок агента")
-        if is_finish and not actor.is_authenticated and stored_uploaded_by:
-            if stored_uploaded_by != actor.username:
-                raise UploadUnauthorized("Для завершения загрузки требуется авторизация пользователя")
 
     def _record_origins(
         self,
@@ -414,6 +415,19 @@ class UploadQueue(_Parts):
                 created = True
         return created
 
+    def _active_revision_status(self, cur: DictCursor, revision_id: str, upload_id: str) -> str | None:
+        """Возвращает статус другой активной загрузки той же редакции, если она существует."""
+        cur.execute(
+            """SELECT status FROM document_registry.uploads
+               WHERE revision_id=%s AND upload_id<>%s
+                 AND status IN ('queued', 'running', 'needs_review')
+               ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END
+               LIMIT 1""",
+            (revision_id, upload_id),
+        )
+        active = cur.fetchone()
+        return str(active["status"]) if active is not None else None
+
     def handle(
         self,
         owner: str,
@@ -425,18 +439,24 @@ class UploadQueue(_Parts):
         """Сериализует вызовы одной загрузки и подтверждает их после фиксации транзакции."""
         if not owner.strip():
             raise ValueError("Не указан владелец загрузки")
+        if request.operation in ("begin", "chunk", "finish"):
+            self._authorize_actor(
+                actor,
+                request.manifest if request.operation == "begin" else None,
+                is_finish=request.operation == "finish",
+            )
         self.last_origins_created = False
         self.last_uploaded_by = None
         identifier = str(UUID(request.upload_id))
         owner_hash = sha256(owner.encode()).hexdigest()
         effective_user = (actor.username if actor is not None else (uploaded_by or owner)).strip()
+        status_override: str | None = None
         with self.db, self.db.cursor(cursor_factory=DictCursor) as cur:
             cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 2))", (identifier,))
             cur.execute("SELECT * FROM document_registry.uploads WHERE upload_id=%s FOR UPDATE", (identifier,))
             row = cur.fetchone()
             if row is None and request.operation == "begin" and request.manifest is not None:
                 manifest = request.manifest
-                self._authorize_actor(actor, manifest, is_finish=False)
                 if manifest.document_id is not None:
                     cur.execute(
                         "SELECT 1 FROM document_registry.uploads WHERE document_id=%s LIMIT 1",
@@ -474,23 +494,37 @@ class UploadQueue(_Parts):
             if row is None or row["owner_hash"] != owner_hash:
                 raise UploadNotFound("Загрузка не найдена")
             stored = self._manifest(row)
+            if request.operation in ("begin", "chunk", "finish"):
+                self._authorize_actor(
+                    actor,
+                    stored,
+                    stored_uploaded_by=row.get("uploaded_by"),
+                    is_finish=request.operation == "finish",
+                )
             if request.operation == "begin" and request.manifest != stored:
                 raise UploadConflict("Параметры загрузки изменились")
             if request.operation == "chunk":
                 self._append(cur, row, stored, request)
             elif request.operation == "finish":
-                self._authorize_actor(
-                    actor,
-                    stored,
-                    stored_uploaded_by=row.get("uploaded_by"),
-                    is_finish=True,
-                )
                 self.last_uploaded_by = (row.get("uploaded_by") or effective_user).strip()
                 if row["status"] == "uploading":
-                    self.last_origins_created = self._finish(cur, row, stored, self.last_uploaded_by)
+                    self.last_origins_created, status_override = self._finish(
+                        cur, row, stored, self.last_uploaded_by
+                    )
             cur.execute("SELECT * FROM document_registry.uploads WHERE upload_id=%s", (identifier,))
             final_row = cur.fetchone()
-            return self._receipt(final_row, self._origin_ids(cur, identifier))
+            if (
+                status_override is None
+                and request.operation == "finish"
+                and final_row["status"] == "cancelled"
+                and final_row["result_id"] is None
+            ):
+                status_override = self._active_revision_status(cur, str(final_row["revision_id"]), identifier)
+            return self._receipt(
+                final_row,
+                self._origin_ids(cur, identifier),
+                status_override=status_override,
+            )
 
     def _append(self, cur: DictCursor, row: DictRow, manifest: Manifest, request: Request) -> None:
         """Принимает только следующую часть либо её точный повтор, включая повтор после завершения."""
@@ -530,7 +564,7 @@ class UploadQueue(_Parts):
             (len(data) if kind == "original" else 0, len(data) if kind == "artifact" else 0, identifier),
         )
 
-    def _finish(self, cur: DictCursor, row: DictRow, manifest: Manifest, actor: str) -> bool:
+    def _finish(self, cur: DictCursor, row: DictRow, manifest: Manifest, actor: str) -> tuple[bool, str | None]:
         """Проверяет обе части, дедуплицирует содержимое, пишет основания и ставит задачу в очередь."""
         identifier, revision = str(row["upload_id"]), str(row["revision_id"])
         row_doc = str(row["document_id"])
@@ -604,6 +638,7 @@ class UploadQueue(_Parts):
                     (target_rev,),
                 )
                 done_row = cur.fetchone()
+                active_status: str | None = None
                 if done_row is not None:
                     cur.execute(
                         """UPDATE document_registry.uploads
@@ -614,17 +649,13 @@ class UploadQueue(_Parts):
                     )
                     clear_all = True
                 else:
-                    cur.execute(
-                        """SELECT 1 FROM document_registry.uploads
-                           WHERE revision_id=%s AND upload_id<>%s
-                             AND status IN ('queued', 'running', 'needs_review') LIMIT 1""",
-                        (target_rev, identifier),
-                    )
-                    has_active = cur.fetchone() is not None
-                    if has_active:
+                    active_status = self._active_revision_status(cur, target_rev, identifier)
+                    if active_status is not None:
+                        # Не помечает дубль как completed с result_id=NULL и не ставит
+                        # повторную задачу в очередь, пока активная обработка ещё идёт.
                         cur.execute(
                             """UPDATE document_registry.uploads
-                               SET document_id=%s, revision_id=%s, status='completed',
+                               SET document_id=%s, revision_id=%s, status='cancelled',
                                    queued_at=clock_timestamp(), pending_result=NULL
                                WHERE upload_id=%s""",
                             (target_doc, target_rev, identifier),
@@ -649,7 +680,7 @@ class UploadQueue(_Parts):
                        WHERE upload_id=%s AND (kind='original' OR %s)""",
                     (identifier, clear_all),
                 )
-                return created
+                return created, active_status
 
             try:
                 self.store.register(document, revision, original, new_document=not already_own)
@@ -668,7 +699,7 @@ class UploadQueue(_Parts):
                     WHERE upload_id=%s AND (kind='original' OR %s)""",
             (identifier, result_id is None),
         )
-        return created
+        return created, None
 
     def claim(self, *, lease_seconds: int = 300) -> Claim | None:
         """Передаёт одну задачу обработчику, включая повтор после истечения аренды."""

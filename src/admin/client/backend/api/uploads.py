@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
-from src.admin.document_processing.contracts.upload import UploadOrigin
+from src.admin.document_processing.contracts.upload import MAX_ORIGIN_REQUEST_IDS, UploadOrigin
 
 from ..documents import temporary_files
 from ..documents.client import create_upload_client
@@ -121,7 +121,11 @@ async def process_document(request: Request) -> dict[str, str | None]:
             raise HTTPException(401, "Session changed")
         job = jobs.reserve(job_id)
         parser = MultiPartParser(
-            request.headers, _stream(request, jobs, job_id, job), max_files=1, max_fields=16, max_part_size=8192
+            request.headers,
+            _stream(request, jobs, job_id, job),
+            max_files=1,
+            max_fields=MAX_ORIGIN_REQUEST_IDS + 16,
+            max_part_size=8192,
         )
         form = await parser.parse()
         try:

@@ -209,9 +209,11 @@ def test_login_enforces_2fa_and_rejects_missing_or_bad_code(monkeypatch):
         data={"username": "admin", "password": test_password, "otp_code": valid_code}
     )
     assert res_good_otp.status_code == 200
+    assert res_good_otp.headers.get("cache-control") == "no-store"
     data = res_good_otp.json()
     assert "access_token" in data
     assert "refresh_token" in data
+    assert data["role"] == "superadmin"
 
 
 def test_login_totp_replay_attack_blocked(monkeypatch):
@@ -272,12 +274,15 @@ def test_2fa_status_and_setup_endpoints(monkeypatch):
         headers={"Authorization": f"Bearer {admin_token}"}
     )
     assert res_setup_auth.status_code == 200
+    assert res_setup_auth.headers.get("cache-control") == "no-store"
     setup_data = res_setup_auth.json()
     assert "secret" in setup_data
     assert "provisioning_uri" in setup_data
     assert "otpauth://totp/" in setup_data["provisioning_uri"]
     assert "qr_svg" in setup_data
     assert "<svg" in setup_data["qr_svg"]
+    from src.admin.servers.app.security import get_pending_totp_secret
+    assert get_pending_totp_secret("admin", redis_conn=config.redis_client) == setup_data["secret"]
 
     # 4. GET /api/auth/2fa/setup возвращает данные текущего секрета
     res_setup_get = client.get(
@@ -388,7 +393,7 @@ def test_2fa_pair_endpoint_flow(monkeypatch):
     assert res_pair_again.status_code == 403
     assert "already enrolled" in res_pair_again.json()["detail"]
 
-    # 7. Повторная попытка с токеном восстановления успешна
+    # 7. Повторная попытка с токеном восстановления выполняет ротацию секрета в pending
     res_pair_recovery = client.post(
         "/api/auth/2fa/pair",
         json={
@@ -398,7 +403,11 @@ def test_2fa_pair_endpoint_flow(monkeypatch):
         }
     )
     assert res_pair_recovery.status_code == 200
-    assert res_pair_recovery.json()["secret"] == "JBSWY3DPEHPK3PXP"
+    assert res_pair_recovery.headers.get("cache-control") == "no-store"
+    rotated_secret = res_pair_recovery.json()["secret"]
+    assert rotated_secret != "JBSWY3DPEHPK3PXP"
+    from src.admin.servers.app.security import get_pending_totp_secret
+    assert get_pending_totp_secret("admin", redis_conn=config.redis_client) == rotated_secret
 
 
 def test_2fa_dynamic_onboarding_clean_instance_flow(monkeypatch):
@@ -567,5 +576,34 @@ def test_operator_and_auditor_2fa_recovery_with_setup_token_and_rate_limit(
         data={"username": username, "password": test_password, "otp_code": "123456"},
     )
     assert blocked_login.status_code == 429
+
+
+@pytest.mark.anyio
+async def test_check_totp_enrolled_admin_filters_by_actor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет, что check_totp_enrolled для admin учитывает только записи AuditLog с actor=='admin'."""
+    from src.admin.servers.app.routers.two_factor import check_totp_enrolled
+
+    captured_sql: list[str] = []
+
+    class _FakeDb:
+        async def execute(self, statement):
+            captured_sql.append(str(statement.compile(compile_kwargs={"literal_binds": True})))
+
+            class _Res:
+                def scalar_one_or_none(self):
+                    return None
+
+                def scalars(self):
+                    return self
+
+                def first(self):
+                    return None
+
+            return _Res()
+
+    monkeypatch.setattr(config, "redis_client", None)
+    enrolled = await check_totp_enrolled(_FakeDb(), username="admin")
+    assert enrolled is False
+    assert any("audit_logs.actor = 'admin'" in sql for sql in captured_sql)
 
 

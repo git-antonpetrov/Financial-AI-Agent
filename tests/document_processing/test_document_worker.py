@@ -124,3 +124,18 @@ def test_worker_environment() -> None:
         check=True,
         timeout=15,
     )
+
+
+def test_run_once_checks_available_before_rpop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """При нехватке ресурсов не извлекает подсказку из Redis и не открывает БД."""
+    from unittest.mock import Mock
+
+    queue = Mock()
+    client = Mock()
+    connect = Mock(side_effect=AssertionError("connect не должен вызываться при нехватке ресурсов"))
+    monkeypatch.setattr(worker, "available", lambda _root: False)
+    monkeypatch.setattr(worker, "connect", connect)
+    assert worker.run_once(queue, client, tmp_path) is False
+    queue.rpop.assert_not_called()
+    queue.llen.assert_not_called()
+    connect.assert_not_called()

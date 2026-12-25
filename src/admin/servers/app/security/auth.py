@@ -1,5 +1,6 @@
 """Реализует аутентификацию JWT RS256, ротацию refresh-токенов и проверки RBAC."""
 
+import hashlib
 import os
 import uuid
 from collections.abc import Callable
@@ -140,6 +141,22 @@ def create_refresh_token(data: dict, role: str | Role | None = None) -> str:
     return encoded_jwt
 
 
+def token_blacklist_key(token: str, jti: str | None = None) -> str:
+    """Возвращает канонический ключ чёрного списка Redis без хранения сырого JWT.
+
+    Аргументы:
+        token: Строка JWT-токена.
+        jti: Идентификатор ``jti`` из полезной нагрузки токена, если он присутствует.
+
+    Возвращает:
+        Ключ вида ``blacklist:{jti}`` или ``blacklist:sha256:{digest}``.
+    """
+    if jti:
+        return f"blacklist:{jti}"
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return f"blacklist:sha256:{digest}"
+
+
 def decode_access_token(token: str) -> dict:
     """Декодирует и валидирует токен публичным RSA-ключом (RS256), защищая от подделки и подмены алгоритма."""
     return jwt.decode(
@@ -171,14 +188,13 @@ async def get_current_admin(token: str = Depends(oauth2_scheme)) -> CurrentUser:
     except jwt.PyJWTError:
         raise credentials_exception
 
-    # Проверяет отзыв токена в Redis по jti или по строке токена целиком.
+    # Проверяет отзыв токена в Redis по jti либо по SHA-256 токена без хранения сырого JWT.
     jti = payload.get("jti")
+    blacklist_key = token_blacklist_key(token, jti)
     is_revoked = False
     if get_redis_blacklist():
         try:
-            check_jti = (get_redis_blacklist().exists(f"blacklist:{jti}") in (1, True, "1")) if jti else False
-            check_tok = get_redis_blacklist().exists(f"blacklist:{token}") in (1, True, "1")
-            if check_jti or check_tok:
+            if get_redis_blacklist().exists(blacklist_key) in (1, True, "1"):
                 is_revoked = True
         except Exception as e:
             log_error(
@@ -250,11 +266,18 @@ async def get_current_admin(token: str = Depends(oauth2_scheme)) -> CurrentUser:
     )
 
 
-def verify_and_rotate_refresh_token(refresh_token: str) -> tuple[str, str]:
-    """
-    Проверяет refresh-токен, инвалидирует его в черном списке Redis (Refresh Token Rotation)
-    и выпускает новую пару (access_token, refresh_token).
-    Защищает от повторного использования токенов обновления (Reuse Detection).
+def rotate_refresh_token(refresh_token: str) -> tuple[str, str, str, str]:
+    """Проверяет refresh-токен, атомарно отзывает его в Redis и выпускает новую пару токенов.
+
+    Аргументы:
+        refresh_token: Действующий JWT типа ``refresh``.
+
+    Возвращает:
+        Кортеж ``(access_token, refresh_token, username, role)``.
+
+    Вызывает:
+        HTTPException: При невалидном, отозванном или повторно использованном токене (401),
+            либо при недоступности Redis в строгом режиме (503).
     """
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -271,16 +294,45 @@ def verify_and_rotate_refresh_token(refresh_token: str) -> tuple[str, str]:
     except jwt.PyJWTError:
         raise credentials_exception
 
-    # Обнаружение повторного использования (Reuse Detection)
-    if get_redis_blacklist():
+    role_str = payload.get("role")
+    if not role_str:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing role in refresh token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        canonical_role = Role(str(role_str).lower().strip()).value
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing role in refresh token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    redis_bl = get_redis_blacklist()
+    if redis_bl is not None:
+        now_ts = int(datetime.now(UTC).timestamp())
+        exp = payload.get("exp")
+        ttl = max(1, exp - now_ts) if exp else get_settings().REFRESH_TOKEN_EXPIRE_DAYS * 86400
+        blacklist_key = token_blacklist_key(refresh_token, jti)
         try:
-            check_jti = (get_redis_blacklist().exists(f"blacklist:{jti}") in (1, True, "1")) if jti else False
-            check_tok = get_redis_blacklist().exists(f"blacklist:{refresh_token}") in (
-                1,
-                True,
-                "1",
+            # Атомарный SET NX EX исключает гонку TOCTOU при одновременном использовании refresh-токена.
+            acquired = redis_bl.set(blacklist_key, "rotated", nx=True, ex=ttl)
+        except Exception as e:
+            log_error(
+                "Безопасность",
+                f"Сбой атомарной ротации refresh-токена в Redis: {e}",
             )
-            if check_jti or check_tok:
+            if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes") or os.getenv(
+                "AUTH_FAIL_CLOSED", "false"
+            ).lower() == "true":
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Authentication service temporarily unavailable",
+                ) from e
+        else:
+            if not acquired:
                 log_error(
                     "Безопасность",
                     f"Попытка повторного использования отозванного refresh-токена (jti={jti})! "
@@ -291,37 +343,6 @@ def verify_and_rotate_refresh_token(refresh_token: str) -> tuple[str, str]:
                     detail="Refresh token already used or revoked",
                     headers={"WWW-Authenticate": "Bearer"},
                 )
-        except HTTPException:
-            raise
-        except Exception as e:
-            log_error(
-                "Безопасность",
-                f"Сбой проверки черного списка Redis при ротации refresh-токена: {e}",
-            )
-            if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes") or os.getenv(
-                "AUTH_FAIL_CLOSED", "false"
-            ).lower() == "true":
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Authentication service temporarily unavailable",
-                )
-
-        # Инвалидирует использованный refresh-токен
-        try:
-            now_ts = int(datetime.now(UTC).timestamp())
-            exp = payload.get("exp")
-            ttl = max(1, exp - now_ts) if exp else get_settings().REFRESH_TOKEN_EXPIRE_DAYS * 86400
-            get_redis_blacklist().setex(f"blacklist:{jti}", ttl, "rotated")
-            get_redis_blacklist().setex(f"blacklist:{refresh_token}", ttl, "rotated")
-        except Exception as e:
-            log_error("Безопасность", f"Сбой инвалидации старого refresh-токена в Redis: {e}")
-            if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes") or os.getenv(
-                "AUTH_FAIL_CLOSED", "false"
-            ).lower() == "true":
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Authentication service temporarily unavailable",
-                ) from e
     else:
         if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes") or os.getenv(
             "AUTH_FAIL_CLOSED", "false"
@@ -331,18 +352,18 @@ def verify_and_rotate_refresh_token(refresh_token: str) -> tuple[str, str]:
                 detail="Authentication service temporarily unavailable",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-    role_str = payload.get("role")
-    if not role_str or str(role_str).lower().strip() not in [r.value for r in Role]:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or missing role in refresh token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+
     claims: dict[str, Any] = {"sub": username}
     if payload.get("amr") in (["pwd"], ["pwd", "otp"]):
         claims["amr"] = payload["amr"]
-    new_access = create_access_token(data=claims, role=role_str)
-    new_refresh = create_refresh_token(data=claims, role=role_str)
+    new_access = create_access_token(data=claims, role=canonical_role)
+    new_refresh = create_refresh_token(data=claims, role=canonical_role)
+    return new_access, new_refresh, str(username), canonical_role
+
+
+def verify_and_rotate_refresh_token(refresh_token: str) -> tuple[str, str]:
+    """Проверяет refresh-токен, атомарно отзывает его в Redis и возвращает новую пару токенов."""
+    new_access, new_refresh, _username, _role = rotate_refresh_token(refresh_token)
     return new_access, new_refresh
 
 
@@ -404,18 +425,13 @@ def require_role(*required_roles: Role | str) -> Callable:
 
 
 def require_permission(*required_permissions: Permission | str) -> Callable:
-    """
-    Фабрика зависимостей: проверяет, что текущий пользователь обладает всеми требуемыми разрешениями.
-    """
+    """Создаёт зависимость проверки обязательных разрешений и отклоняет неизвестные имена."""
     perm_enums: list[Permission] = []
     for p in required_permissions:
         if isinstance(p, Permission):
             perm_enums.append(p)
         else:
-            try:
-                perm_enums.append(Permission(p))
-            except ValueError:
-                pass
+            perm_enums.append(Permission(p))
 
     async def permission_checker(
         user: CurrentUser = Depends(get_current_user),

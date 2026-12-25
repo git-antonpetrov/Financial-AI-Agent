@@ -34,6 +34,12 @@ class InMemoryRedisMock:
     def setex(self, key: str, ttl: int, value: str):
         self.store[key] = value
 
+    def set(self, key: str, value: str, nx: bool = False, ex: int | None = None):
+        if nx and key in self.store:
+            return None
+        self.store[key] = value
+        return True
+
     def delete(self, key: str):
         self.store.pop(key, None)
 
@@ -159,9 +165,9 @@ def test_refresh_token_rotation_and_invalidation(setup_mock_redis):
     assert decode_access_token(new_access)["type"] == "access"
     assert decode_access_token(new_refresh)["type"] == "refresh"
 
-    # Старый токен должен оказаться в черном списке
+    # Старый токен должен оказаться в черном списке по jti без хранения сырого JWT.
     assert setup_mock_redis.exists(f"blacklist:{old_jti}")
-    assert setup_mock_redis.exists(f"blacklist:{old_refresh}")
+    assert not setup_mock_redis.exists(f"blacklist:{old_refresh}")
 
 
 def test_refresh_token_reuse_detection_blocked(setup_mock_redis):
@@ -178,22 +184,28 @@ def test_refresh_token_reuse_detection_blocked(setup_mock_redis):
     assert "already used or revoked" in exc_info.value.detail
 
 
-def test_api_auth_refresh_endpoint(setup_mock_redis, monkeypatch):
+def test_api_auth_refresh_endpoint(setup_mock_redis, setup_mock_db, monkeypatch):
     """Интеграционный тест FastAPI эндпоинта /api/auth/refresh."""
     from src.admin.servers.app.app import app
     client = TestClient(app)
 
-    # 1. Создаем начальный refresh токен
-    initial_refresh = create_refresh_token({"sub": "admin"}, role="superadmin")
+    # 1. Создаем начальный refresh токен для operator
+    initial_refresh = create_refresh_token({"sub": "operator"}, role="operator")
 
     # 2. Вызываем /api/auth/refresh
     response = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
     assert response.status_code == 200
+    assert response.headers.get("cache-control") == "no-store"
     data = response.json()
     assert "access_token" in data
     assert "refresh_token" in data
     assert data["token_type"] == "bearer"
     assert data["expires_in"] == settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    assert data["role"] == "operator"
+    assert any(
+        getattr(entry, "action", None) == "AUTH_TOKEN_REFRESH" and getattr(entry, "actor", None) == "operator"
+        for entry in setup_mock_db.logs
+    )
 
     # 3. Повторный вызов со старым токеном должен вернуть 401 Unauthorized
     reuse_response = client.post("/api/auth/refresh", json={"refresh_token": initial_refresh})
@@ -201,7 +213,7 @@ def test_api_auth_refresh_endpoint(setup_mock_redis, monkeypatch):
 
 
 def test_api_auth_logout_revokes_both_tokens(setup_mock_redis):
-    """Интеграционный тест /api/auth/logout с отзывом access и refresh токенов."""
+    """Интеграционный тест /api/auth/logout с отзывом access и refresh токенов без сырого JWT."""
     from src.admin.servers.app.app import app
     client = TestClient(app)
 
@@ -216,7 +228,49 @@ def test_api_auth_logout_revokes_both_tokens(setup_mock_redis):
         json={"refresh_token": refresh_token}
     )
     assert logout_res.status_code == 200
+    assert logout_res.headers.get("cache-control") == "no-store"
 
-    # Проверяем наличие обоих в черном списке
+    # Проверяем наличие обоих по jti и отсутствие сырых JWT в ключах Redis.
     assert setup_mock_redis.exists(f"blacklist:{access_jti}")
     assert setup_mock_redis.exists(f"blacklist:{refresh_jti}")
+    assert not setup_mock_redis.exists(f"blacklist:{access_token}")
+    assert not setup_mock_redis.exists(f"blacklist:{refresh_token}")
+
+
+def test_api_auth_logout_rejects_invalid_or_foreign_refresh_token_before_redis_write(setup_mock_redis):
+    """Проверяет отклонение битого, чужого или не-refresh токена в /logout до записи в Redis."""
+    from src.admin.servers.app.app import app
+    client = TestClient(app)
+
+    admin_access = create_access_token({"sub": "admin"}, role="superadmin")
+    admin_access_jti = decode_access_token(admin_access)["jti"]
+    foreign_refresh = create_refresh_token({"sub": "operator"}, role="operator")
+    foreign_jti = decode_access_token(foreign_refresh)["jti"]
+
+    # 1. Битый JWT -> 400, access_token не записан в Redis.
+    bad_jwt = client.post(
+        "/api/auth/logout",
+        headers={"Authorization": f"Bearer {admin_access}"},
+        json={"refresh_token": "not-a-valid-jwt"},
+    )
+    assert bad_jwt.status_code == 400
+    assert not setup_mock_redis.exists(f"blacklist:{admin_access_jti}")
+
+    # 2. Access-токен вместо refresh -> 400, ничего не записано.
+    wrong_type = client.post(
+        "/api/auth/logout",
+        headers={"Authorization": f"Bearer {admin_access}"},
+        json={"refresh_token": admin_access},
+    )
+    assert wrong_type.status_code == 400
+    assert not setup_mock_redis.exists(f"blacklist:{admin_access_jti}")
+
+    # 3. Чужой refresh-токен (sub != current_admin.username) -> 400, ничего не записано.
+    foreign = client.post(
+        "/api/auth/logout",
+        headers={"Authorization": f"Bearer {admin_access}"},
+        json={"refresh_token": foreign_refresh},
+    )
+    assert foreign.status_code == 400
+    assert not setup_mock_redis.exists(f"blacklist:{admin_access_jti}")
+    assert not setup_mock_redis.exists(f"blacklist:{foreign_jti}")

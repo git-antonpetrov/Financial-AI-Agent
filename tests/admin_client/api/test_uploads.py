@@ -182,3 +182,35 @@ def test_upload_origin_fields_and_retry_conflict(tmp_path: Path) -> None:
             files={"file": ("norm.pdf", b"same-content", "application/pdf")},
         )
         assert bad_agent_req.status_code == 422
+
+
+def test_upload_accepts_max_origin_request_ids_fields(tmp_path: Path) -> None:
+    """Принимает форму со 100 повторяющимися полями request_ids без отказа MultiPartParser."""
+    app = create_app(IPC_SECRET)
+    remote = app.state.remote_client
+    remote._authenticated_server_url = "https://localhost:8000"
+    remote.access_token = "session-token"
+    received_origins = []
+
+    def ok_upload(client, path, job_id, progress, **kwargs):
+        received_origins.append(kwargs.get("origin"))
+        return {"id": job_id}
+
+    fields = {"source_type": "agent_request", "request_ids": [str(i) for i in range(1, 101)]}
+    with (
+        patch.object(temporary_files, "_root", return_value=tmp_path),
+        patch.object(uploads, "get_active_windows_identity", return_value=object()),
+        patch.object(uploads, "create_upload_client"),
+        patch.object(jobs, "upload", side_effect=ok_upload),
+        TestClient(app, headers={"X-Local-Secret": IPC_SECRET}) as client,
+    ):
+        res = client.post(
+            "/api/local/process",
+            data=fields,
+            files={"file": ("bulk.pdf", b"bulk-content", "application/pdf")},
+        )
+        assert res.status_code == 200
+        job_id = res.json()["job_id"]
+        client.get(f"/api/local/progress/{job_id}")
+        assert len(received_origins) == 1
+        assert len(received_origins[0].request_ids) == 100

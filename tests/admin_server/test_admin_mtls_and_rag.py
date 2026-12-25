@@ -243,3 +243,22 @@ def test_sign_server_receipt():
     # Проверяем подпись квитанции публичным ключом сервера
     canonical_receipt = json.dumps(receipt_data, sort_keys=True, ensure_ascii=False).encode("utf-8")
     assert verify_digital_signature(settings.PUBLIC_KEY, sig_b64, canonical_receipt) is True
+
+
+def test_mtls_middleware_hides_internal_exception_details(monkeypatch):
+    """Проверяет, что mtls_enforcement_middleware не раскрывает текст внутреннего исключения."""
+    from fastapi.testclient import TestClient
+    from src.admin.servers.app import app as app_module
+
+    monkeypatch.setattr(settings, "REQUIRE_MTLS", True)
+
+    def _boom(_request):
+        raise RuntimeError("secret-internal-stack-token")
+
+    monkeypatch.setattr(app_module, "verify_mtls_client_certificate", _boom)
+
+    client = TestClient(app)
+    resp = client.get("/api/auth/me")
+    assert resp.status_code == 401
+    assert resp.json() == {"detail": "mTLS verification failed"}
+    assert "secret-internal-stack-token" not in resp.text

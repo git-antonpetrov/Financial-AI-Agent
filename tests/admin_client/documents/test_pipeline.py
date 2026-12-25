@@ -304,3 +304,27 @@ def test_process_forwards_repeated_cascade_stages(tmp_path: Path, monkeypatch: p
 
     assert result is None
     assert events == ["validation", "paddle", "deepseek", "qwen", "paddle", "deepseek"]
+
+
+@pytest.mark.parametrize("status", ["cancelled", "needs_review"])
+def test_pipeline_handles_cancelled_and_needs_review_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """Не падает при получении квитанции со статусом cancelled или needs_review."""
+    monkeypatch.setenv("FAA_WORKSTATION_ROOT", str(tmp_path))
+    source = tmp_path / "test.txt"
+    source.write_bytes(b"sample")
+    job = str(uuid4())
+    rev = str(uuid4())
+    client = Mock()
+    client.upload.return_value = SimpleNamespace(
+        upload_id=job,
+        revision_id=rev,
+        route="extraction",
+        status=status,
+        artifact_offset=0,
+    )
+    result = documents.upload(client, source, job, Mock())
+    assert result["upload_id"] == job
+    assert result["revision_id"] == rev
+    assert result["processing_state"] == "RAW"

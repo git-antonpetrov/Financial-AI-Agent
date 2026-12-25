@@ -19,8 +19,16 @@ from src.common.logging import log_warning
 _trusted_root_ca_cache: Any | None = None
 
 
-def parse_x509_certificate(cert_input: Any) -> Any | None:
-    """Разбирает сертификат X.509 из объекта, PEM, Base64, байтов DER/PEM или пути к файлу."""
+def parse_x509_certificate(cert_input: Any, allow_file_path: bool = False) -> Any | None:
+    """Разбирает сертификат X.509 из объекта, PEM, Base64, байтов DER/PEM или пути к файлу.
+
+    Аргументы:
+        cert_input: Объект сертификата, строка PEM/Base64, байты DER/PEM или путь к файлу.
+        allow_file_path: Разрешает чтение локального файла с диска только для доверенных путей CA.
+
+    Возвращает:
+        Объект ``x509.Certificate`` либо ``None`` при ошибке разбора.
+    """
     if not cert_input:
         return None
 
@@ -51,7 +59,7 @@ def parse_x509_certificate(cert_input: Any) -> Any | None:
             except ValueError:
                 pass
 
-            if len(cert_str) < 1024 and "\n" not in cert_str:
+            if allow_file_path and len(cert_str) < 1024 and "\n" not in cert_str:
                 path = Path(cert_str)
                 if path.exists() and path.is_file():
                     content = path.read_bytes()
@@ -81,7 +89,7 @@ def get_trusted_root_ca(custom_ca: Any | None = None) -> Any | None:
     """
     global _trusted_root_ca_cache
     if custom_ca is not None:
-        parsed = parse_x509_certificate(custom_ca)
+        parsed = parse_x509_certificate(custom_ca, allow_file_path=True)
         if parsed:
             return parsed
 
@@ -97,7 +105,7 @@ def get_trusted_root_ca(custom_ca: Any | None = None) -> Any | None:
     for var in env_vars:
         val = os.getenv(var, "").strip()
         if val and os.path.exists(val):
-            parsed = parse_x509_certificate(val)
+            parsed = parse_x509_certificate(val, allow_file_path=True)
             if parsed:
                 _trusted_root_ca_cache = parsed
                 return parsed
@@ -116,7 +124,7 @@ def get_trusted_root_ca(custom_ca: Any | None = None) -> Any | None:
 
     for p in default_paths:
         if p and os.path.exists(p):
-            parsed = parse_x509_certificate(p)
+            parsed = parse_x509_certificate(p, allow_file_path=True)
             if parsed:
                 _trusted_root_ca_cache = parsed
                 return parsed

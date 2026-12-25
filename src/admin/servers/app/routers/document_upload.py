@@ -130,8 +130,6 @@ def _authorize_rag_write_certificate(
         cert_input=raw_cert, enclave_cert_input=x_enclave_cert, root_ca_input=renewal_issuer, redis_conn=redis_client
     )
 
-    from cryptography.x509.oid import NameOID
-
     leaf_fp = leaf_cert.fingerprint(hashes.SHA256()).hex().lower()
     mtls_fp = str(cert_identity.get("fingerprint") or "").strip().lower()
     if mtls_fp and not hmac.compare_digest(leaf_fp, mtls_fp):
@@ -271,17 +269,15 @@ def _extract_bearer_token(request: Request) -> str | None:
     return token.strip()
 
 
-def _cert_actor(leaf_cert: Any) -> str:
-    """Возвращает CN клиентского сертификата для legacy-загрузок без JWT."""
-    cns = [attr.value for attr in leaf_cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
-    return str(cns[0]).strip() if cns and str(cns[0]).strip() else leaf_cert.subject.rfc4514_string()
-
-
-async def _resolve_upload_user(request: Request) -> CurrentUser | None:
-    """Проверяет переданный JWT-токен и базовое право записи документов."""
+async def _resolve_upload_user(request: Request) -> CurrentUser:
+    """Проверяет обязательный Bearer JWT и право записи документов."""
     token = _extract_bearer_token(request)
     if token is None:
-        return None
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Для загрузки документов требуется Bearer-токен авторизации",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     user = await get_current_admin(token)
     if not user.has_permission(Permission.DOCUMENTS_WRITE):
         raise HTTPException(
@@ -324,7 +320,7 @@ def _submit(
     nonce: str,
     signature: str,
     body: bytes,
-    current_user: CurrentUser | None,
+    current_user: CurrentUser,
 ) -> tuple[Envelope, str, UploadRequest, bool]:
     """Проверяет полномочия и подпись до декодирования частей и обращения к очереди."""
     if abs(time.time() - timestamp) > _TIMESTAMP_WINDOW_SECONDS:
@@ -357,26 +353,17 @@ def _submit(
         ) from None
     origin = operation.manifest.origin if operation.manifest is not None else None
     if origin is not None and origin.source_type == "agent_request":
-        if current_user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Для загрузки по заявке агента требуется авторизация пользователя",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
         if not current_user.has_permission(Permission.REQUESTS_READ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Недостаточно прав для привязки заявок агента",
             )
-    if current_user is not None:
-        actor = UploadActor(
-            username=current_user.username,
-            is_authenticated=True,
-            can_write_documents=current_user.has_permission(Permission.DOCUMENTS_WRITE),
-            can_read_requests=current_user.has_permission(Permission.REQUESTS_READ),
-        )
-    else:
-        actor = UploadActor(username=_cert_actor(leaf), is_authenticated=False)
+    actor = UploadActor(
+        username=current_user.username,
+        is_authenticated=True,
+        can_write_documents=current_user.has_permission(Permission.DOCUMENTS_WRITE),
+        can_read_requests=current_user.has_permission(Permission.REQUESTS_READ),
+    )
     meta: dict[str, Any] = {}
     try:
         receipt = dispatch(

@@ -117,9 +117,14 @@ internal sealed partial class LocalApi : IDisposable
             SetReachable(true);
             return await ParseResponseAsync(response, deadline.Token);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (HttpRequestException)
         {
             if (!token.IsCancellationRequested) SetReachable(false);
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            if (!token.IsCancellationRequested && !deadline.IsCancellationRequested) SetReachable(false);
             throw;
         }
         finally { if (!probe) pending--; }

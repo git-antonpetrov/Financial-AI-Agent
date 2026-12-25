@@ -584,7 +584,16 @@ def test_two_operators_conflicting_agent_request_actions(monkeypatch) -> None:
         assert first.status_code == 200
         assert first.json() == {
             "status": "ok",
-            "results": [{"request_id": 1, "status": "approved", "changed": True, "version": 2, "error": None}],
+            "results": [
+                {
+                    "request_id": 1,
+                    "status": "approved",
+                    "changed": True,
+                    "version": 2,
+                    "error": None,
+                    "error_code": None,
+                }
+            ],
         }
 
         # 2. Второй оператор пытается отклонить ту же заявку и получает понятный конфликт без перезаписи.
@@ -599,6 +608,7 @@ def test_two_operators_conflicting_agent_request_actions(monkeypatch) -> None:
                     "changed": False,
                     "version": 2,
                     "error": "Заявка уже находится в статусе 'approved'",
+                    "error_code": "already_processed",
                 }
             ],
         }
@@ -608,11 +618,20 @@ def test_two_operators_conflicting_agent_request_actions(monkeypatch) -> None:
         assert repeat.status_code == 200
         assert repeat.json() == {
             "status": "ok",
-            "results": [{"request_id": 1, "status": "approved", "changed": False, "version": 2, "error": None}],
+            "results": [
+                {
+                    "request_id": 1,
+                    "status": "approved",
+                    "changed": False,
+                    "version": 2,
+                    "error": None,
+                    "error_code": None,
+                }
+            ],
         }
 
         # 4. В пакетном действии конфликт по заявке 1 не мешает отклонить свободную заявку 2 (status=partial).
-        partial = client.post("/api/agent-requests/reject", json={"request_ids": [1, 2]}, headers=op_b)
+        partial = client.post("/api/agent-requests/reject", json={"request_ids": [1, 2, 999]}, headers=op_b)
         assert partial.status_code == 200
         assert partial.json() == {
             "status": "partial",
@@ -623,8 +642,24 @@ def test_two_operators_conflicting_agent_request_actions(monkeypatch) -> None:
                     "changed": False,
                     "version": 2,
                     "error": "Заявка уже находится в статусе 'approved'",
+                    "error_code": "already_processed",
                 },
-                {"request_id": 2, "status": "rejected", "changed": True, "version": 2, "error": None},
+                {
+                    "request_id": 2,
+                    "status": "rejected",
+                    "changed": True,
+                    "version": 2,
+                    "error": None,
+                    "error_code": None,
+                },
+                {
+                    "request_id": 999,
+                    "status": "not_found",
+                    "changed": False,
+                    "version": None,
+                    "error": "Заявка не найдена",
+                    "error_code": "not_found",
+                },
             ],
         }
 

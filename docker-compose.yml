@@ -332,6 +332,14 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
     environment:
       - STRICT_SECURITY=true
       - MINIO_URL=minio:9000
@@ -519,9 +527,11 @@ services:
       - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
       - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
       - DOCUMENT_MINIO_PASSWORD=${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}
+      - VECTOR_MINIO_PASSWORD=${VECTOR_MINIO_PASSWORD:-${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}}
     volumes:
       - ca_public:/certs:ro
       - ./src/infra/storage/minio/document-policy.json:/policy.json:ro
+      - ./src/infra/storage/minio/vector-policy.json:/vector-policy.json:ro
       - ./src/infra/storage/minio/document-user.sh:/setup.sh:ro
     entrypoint: ["/bin/sh", "/setup.sh"]
     user: "10001:10001"
@@ -539,6 +549,7 @@ services:
     build:
       context: .
       dockerfile: src/admin/servers/rag/workers/documents/Dockerfile
+    container_name: document-worker
     depends_on:
       document-storage-init:
         condition: service_completed_successfully
@@ -548,6 +559,7 @@ services:
         condition: service_healthy
     networks: [data_net]
     environment:
+      - PYTHONUNBUFFERED=1
       - DB_HOST=postgres-db
       - POSTGRES_DB=admin_db
       - POSTGRES_USER=document_app
@@ -582,6 +594,12 @@ services:
     security_opt: ["no-new-privileges:true"]
     tmpfs:
       - /tmp:size=1g,mode=1777,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD", "python", "-I", "-B", "-c", "import os; raise SystemExit(not os.path.isdir('/tmp/registry'))"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     mem_limit: 6144m
     memswap_limit: 6144m
     cpus: 1.5
@@ -600,11 +618,20 @@ services:
         condition: service_completed_successfully
       minio:
         condition: service_healthy
+      document-storage-init:
+        condition: service_completed_successfully
       chromadb:
         condition: service_healthy
       postgres-db:
         condition: service_healthy
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
+      - PYTHONUNBUFFERED=1
       - STRICT_SECURITY=true
       - MINIO_URL=minio:9000
       - CHROMA_HOST=chromadb
@@ -622,14 +649,15 @@ services:
       - MINIO_SSE_C_KEY=${MINIO_SSE_C_KEY:-}
       - MINIO_SECURE=true
       - POSTGRES_SSLMODE=verify-full
-      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
-      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
+      - MINIO_ACCESS_KEY=vector-worker
+      - MINIO_SECRET_KEY=${VECTOR_MINIO_PASSWORD:-${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}}
       - MINIO_SSE_TYPE=${MINIO_SSE_TYPE:-s3}
       - MINIO_SSL_CA_CERTS=/certs/ca.crt
       - VERTEX_PROJECT=${VERTEX_PROJECT:-}
       - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
       - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}
     tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
       - /run/vector-health:size=64k,mode=1777,noexec,nosuid,nodev
     healthcheck:
       test: ["CMD", "python", "-I", "-B", "-c", "import os,time;raise SystemExit(not 0 <= time.time()-os.stat('/run/vector-health/progress').st_mtime < 180)"]

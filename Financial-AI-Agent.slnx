@@ -422,6 +422,7 @@
   <Folder Name="/Source Code/Infrastructure/Storage/MinIO/">
     <File Path="src/infra/storage/minio/document-policy.json" />
     <File Path="src/infra/storage/minio/document-user.sh" />
+    <File Path="src/infra/storage/minio/vector-policy.json" />
   </Folder>
   <Folder Name="/Source Code/Infrastructure/Storage/PostgreSQL/">
     <File Path="src/infra/storage/postgres/document_registry.sql" />

@@ -67,9 +67,14 @@ def test_local_auth_login_and_status():
 
     client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
 
-    # 1. Проверка SSRF в server_url при логине
+    # 1. Проверка запрета HTTP и SSRF в server_url при логине
+    res_http = client.post(
+        "/api/local/auth/login", json={"server_url": "http://localhost:8000", "password": "secret"}
+    )
+    assert res_http.status_code == 400
+
     res_ssrf = client.post(
-        "/api/local/auth/login", json={"server_url": "http://192.168.1.1:8000", "password": "secret"}
+        "/api/local/auth/login", json={"server_url": "https://192.168.1.1:8000", "password": "secret"}
     )
     assert res_ssrf.status_code == 400
     assert "SSRF protection" in res_ssrf.text

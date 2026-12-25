@@ -8,6 +8,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+import jwt
 from fastapi import APIRouter, Body, Depends, Form, Header, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,14 +40,20 @@ from src.admin.servers.app.security import (
     require_permission,
     revoke_certificate_in_redis,
     settings,
-    verify_and_rotate_refresh_token,
     verify_mtls_client_certificate,
     verify_password,
     verify_totp_code,
 )
+from src.admin.servers.app.security.auth import rotate_refresh_token, token_blacklist_key
 from src.common.logging import log_error, log_info, log_success, log_warning
 
-router = APIRouter(tags=["Auth"])
+
+def _no_cache(response: Response) -> None:
+    """Запрещает кэширование ответов маршрутов аутентификации."""
+    response.headers["Cache-Control"] = "no-store"
+
+
+router = APIRouter(tags=["Auth"], dependencies=[Depends(_no_cache)])
 
 USER_ROLE_MAPPING: dict[str, Role] = {
     "admin": Role.SUPERADMIN,
@@ -483,6 +490,7 @@ async def login(
         "token_type": "bearer",
         "refresh_token": refresh_token,
         "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        "role": user_role.value,
     }
 
 
@@ -541,10 +549,10 @@ async def refresh_tokens(
     Старый refresh-токен немедленно инвалидируется в Redis.
     При попытке повторного использования возвращается 401 Unauthorized.
     """
-    new_access, new_refresh = verify_and_rotate_refresh_token(req.refresh_token)
+    new_access, new_refresh, username, role = rotate_refresh_token(req.refresh_token)
     await audit.log_audit_event(
         db,
-        actor="admin",
+        actor=username,
         action="AUTH_TOKEN_REFRESH",
         status="SUCCESS",
         actor_ip=get_client_ip(request),
@@ -554,6 +562,7 @@ async def refresh_tokens(
         "token_type": "bearer",
         "refresh_token": new_refresh,
         "expires_in": settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        "role": role,
     }
 
 
@@ -562,10 +571,10 @@ async def logout(
     request: Request,
     req: schemas.LogoutRequest | None = Body(default=None),
     token: str = Depends(oauth2_scheme),
-    current_admin: str = Depends(get_current_admin),
+    current_admin: CurrentUser = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Отзывает токены и добавляет jti и токен доступа в чёрный список Redis."""
+    """Отзывает токены и записывает их ключи в чёрный список Redis без сырых JWT."""
     redis_blacklist = config.redis_blacklist
 
     if redis_blacklist is None:
@@ -573,27 +582,46 @@ async def logout(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Не удалось отозвать токен: хранилище отзыва недоступно",
         )
+
+    actor_username = current_admin.username if isinstance(current_admin, CurrentUser) else str(current_admin)
+    now_ts = int(datetime.now(UTC).timestamp())
     try:
-        now_ts = int(datetime.now(UTC).timestamp())
         payload = decode_access_token(token)
-        jti = payload.get("jti")
-        exp = payload.get("exp")
-        ttl = max(1, exp - now_ts) if exp else settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+    ttl = max(1, exp - now_ts) if exp else settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    access_key = token_blacklist_key(token, jti)
 
-        if jti:
-            redis_blacklist.setex(f"blacklist:{jti}", ttl, "revoked")
-        redis_blacklist.setex(f"blacklist:{token}", ttl, "revoked")
-
-        if req and req.refresh_token:
+    refresh_key: str | None = None
+    refresh_ttl: int | None = None
+    if req and req.refresh_token:
+        try:
             ref_payload = decode_access_token(req.refresh_token)
-            ref_jti = ref_payload.get("jti")
-            ref_exp = ref_payload.get("exp")
-            ref_ttl = max(1, ref_exp - now_ts) if ref_exp else settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-            if ref_jti:
-                redis_blacklist.setex(f"blacklist:{ref_jti}", ref_ttl, "revoked")
-            redis_blacklist.setex(f"blacklist:{req.refresh_token}", ref_ttl, "revoked")
-    except HTTPException:
-        raise
+        except jwt.PyJWTError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid refresh token",
+            ) from exc
+        if ref_payload.get("type") != "refresh" or ref_payload.get("sub") != actor_username:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid refresh token for current user",
+            )
+        ref_jti = ref_payload.get("jti")
+        ref_exp = ref_payload.get("exp")
+        refresh_ttl = max(1, ref_exp - now_ts) if ref_exp else settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400
+        refresh_key = token_blacklist_key(req.refresh_token, ref_jti)
+
+    try:
+        redis_blacklist.setex(access_key, ttl, "revoked")
+        if refresh_key is not None and refresh_ttl is not None:
+            redis_blacklist.setex(refresh_key, refresh_ttl, "revoked")
     except Exception as e:
         log_error("Auth", f"Не удалось записать отзыв токена в Redis: {e!s}")
         raise HTTPException(

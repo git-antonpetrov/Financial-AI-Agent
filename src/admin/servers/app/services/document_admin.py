@@ -809,6 +809,8 @@ def cancel_revision(db, revision: str) -> str:
         rows = cur.fetchall()
         if not rows:
             raise LookupError
+        if any(row[1] == "running" for row in rows):
+            raise ReviewConflictError("Редакция уже обрабатывается и не может быть отменена.")
         cancellable = [row[0] for row in rows if row[1] in ("queued", "needs_review")]
         if not cancellable:
             raise ValueError

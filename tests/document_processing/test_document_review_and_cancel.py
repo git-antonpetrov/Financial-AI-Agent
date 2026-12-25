@@ -751,6 +751,13 @@ def test_cancel_revision_and_restart() -> None:
         with pytest.raises(ValueError):
             document_admin.cancel_revision(db, rev_id)
 
+    # При наличии активной строки running рядом с queued/needs_review отмена отклоняется с ReviewConflictError (409).
+    mixed_db = _CancelDb([(str(uuid4()), "running"), (str(uuid4()), "queued")])
+    with pytest.raises(document_admin.ReviewConflictError):
+        document_admin.cancel_revision(mixed_db, rev_id)
+    assert mixed_db.cancelled_ids == []
+    assert mixed_db.chunks_cleared is False
+
     # Отсутствие загрузок редакции даёт LookupError (404).
     with pytest.raises(LookupError):
         document_admin.cancel_revision(_CancelDb([]), rev_id)

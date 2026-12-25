@@ -205,3 +205,27 @@ def test_bootstrap_pki_full_flow(tmp_path: Path, monkeypatch):
             padding.PKCS1v15(),
             svc_cert.signature_hash_algorithm,
         )
+
+
+def test_parse_x509_certificate_rejects_local_file_path_by_default(tmp_path: Path):
+    """Запрещает чтение локальных файлов через HTTP-заголовки сертификатов без allow_file_path=True."""
+    from fastapi import HTTPException
+    from src.admin.servers.shared.security.x509 import parse_x509_certificate, validate_x509_certificate_chain
+
+    engine = RootCAEngine(data_dir=tmp_path, passphrase="test-passphrase-1234", key_size=2048)
+    ca_cert, _ = engine.ensure_initialized()
+    ca_path = tmp_path / "ca.crt"
+
+    # По умолчанию локальный путь отклоняется.
+    assert parse_x509_certificate(str(ca_path)) is None
+    assert parse_x509_certificate(ca_path) is None
+
+    # Явно доверенное чтение CA-файла с allow_file_path=True работает.
+    loaded = parse_x509_certificate(str(ca_path), allow_file_path=True)
+    assert loaded is not None
+    assert loaded.serial_number == ca_cert.serial_number
+
+    # Передача пути файла в validate_x509_certificate_chain отклоняется с HTTP 401.
+    with pytest.raises(HTTPException) as exc_info:
+        validate_x509_certificate_chain(str(ca_path), root_ca_input=ca_cert)
+    assert exc_info.value.status_code == 401

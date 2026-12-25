@@ -279,6 +279,10 @@ async def test_require_permission_dependency():
     assert exc_info2.value.status_code == status.HTTP_403_FORBIDDEN
     assert "audit:read" in exc_info2.value.detail
 
+    # Неизвестное разрешение должно вызывать ValueError (fail-fast).
+    with pytest.raises(ValueError):
+        require_permission("nonexistent:permission")
+
 
 # --- 4. ИНТЕГРАЦИОННЫЕ ТЕСТЫ API С РАЗЛИЧНЫМИ РОЛЯМИ ---
 

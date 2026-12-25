@@ -31,16 +31,39 @@ def published_collection(client: ClientAPI, store: DocumentStore, revision_id: s
     return client.get_collection(name=collection_name(generation), embedding_function=None)
 
 
+def _already_published(registry, revision_id: str, generation_id: str, result_id: str) -> bool:
+    """Проверяет, покрывает ли опубликованное поколение запрошенный или более новый результат."""
+    with registry.db, registry.db.cursor() as cur:
+        cur.execute(
+            """SELECT g.result_id, pr_pub.ordinal, pr_req.ordinal
+               FROM document_registry.index_generations g
+               JOIN document_registry.processing_results pr_pub
+                 ON pr_pub.revision_id = g.revision_id AND pr_pub.result_id = g.result_id
+               LEFT JOIN document_registry.processing_results pr_req
+                 ON pr_req.revision_id = g.revision_id AND pr_req.result_id = %s
+               WHERE g.revision_id = %s AND g.generation_id = %s""",
+            (result_id, revision_id, generation_id),
+        )
+        row = cur.fetchone()
+    if row is None:
+        return False
+    return str(row[0]) == result_id or (row[2] is not None and row[1] >= row[2])
+
+
 def reindex(
     client: ClientAPI,
     store: DocumentStore,
     revision_id: str,
     embed: Callable[[list[str]], list[list[float]]],
+    *,
+    result_id: str | None = None,
 ) -> str:
     """Проверяет запись партий в Chroma и публикует только полностью построенное поколение."""
     registry = store.registry
     revision = registry.original(revision_id)
     superseded = registry.published(revision_id)
+    if result_id is not None and superseded is not None and _already_published(registry, revision_id, superseded, result_id):
+        return superseded
     generation, result_id = registry.start_index(revision_id)
     name = collection_name(generation)
     created = False
@@ -143,23 +166,45 @@ def reindex(
         if not count or collection.count() != count:
             raise ValueError("Неполное или пустое поколение индекса.")
     except Exception:
-        registry.finish_index(generation, success=False)
+        logger = logging.getLogger(__name__)
+        try:
+            registry.finish_index(generation, success=False)
+        except Exception:
+            logger.warning("Не удалось отметить поколение %s как ошибочное.", generation, exc_info=True)
         if shared is not None:
-            shared.delete(where={"generation_id": generation})
+            try:
+                shared.delete(where={"generation_id": generation})
+            except Exception:
+                logger.warning("Не удалось удалить векторы поколения %s из общего индекса.", generation, exc_info=True)
         if created:
-            client.delete_collection(name=name)
+            try:
+                client.delete_collection(name=name)
+            except Exception:
+                logger.warning("Не удалось удалить коллекцию поколения %s.", name, exc_info=True)
         raise
     # Сохраняет коллекцию при потере ответа БД после возможного COMMIT.
     try:
         registry.finish_index(generation, success=True)
     except StaleGenerationError:
-        shared.delete(where={"generation_id": generation})
-        client.delete_collection(name=name)
+        logger = logging.getLogger(__name__)
+        try:
+            shared.delete(where={"generation_id": generation})
+        except Exception:
+            logger.warning("Не удалось удалить векторы устаревшего поколения %s.", generation, exc_info=True)
+        try:
+            client.delete_collection(name=name)
+        except Exception:
+            logger.warning("Не удалось удалить коллекцию устаревшего поколения %s.", name, exc_info=True)
         raise
     if superseded:
         # Публикация уже зафиксирована. Неудачная очистка не меняет её состояние.
+        logger = logging.getLogger(__name__)
         try:
             shared.delete(where={"generation_id": superseded})
         except Exception:
-            logging.getLogger(__name__).warning("Не очищено прежнее поколение общего векторного индекса.")
+            logger.warning("Не очищено прежнее поколение общего векторного индекса.")
+        try:
+            client.delete_collection(name=collection_name(superseded))
+        except Exception:
+            logger.warning("Не удалена прежняя коллекция векторного индекса %s.", collection_name(superseded))
     return generation

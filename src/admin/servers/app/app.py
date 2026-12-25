@@ -304,9 +304,10 @@ async def mtls_enforcement_middleware(request: Request, call_next):
     except HTTPException as exc:
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
     except Exception as exc:
+        log_warning("Security", f"Сбой проверки mTLS ({type(exc).__name__})")
         return JSONResponse(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            content={"detail": f"mTLS verification failed: {exc}"},
+            content={"detail": "mTLS verification failed"},
         )
 
     return await call_next(request)

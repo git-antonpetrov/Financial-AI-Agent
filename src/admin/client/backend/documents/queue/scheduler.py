@@ -30,12 +30,28 @@ class Scheduler:
     def wake(self) -> None:
         """Будит ожидающих после изменения параметров станции или отмены."""
         with self._changed:
+            for queue in (self._waiting, self._ready):
+                while queue and queue[0].cancelled.is_set():
+                    queue.popleft()
+            self._changed.notify_all()
+
+    def cancel(self, job: DocumentJob) -> None:
+        """Немедленно удаляет отменённое задание из очередей ожидания и будит остальных участников."""
+        with self._changed:
+            for queue in (self._waiting, self._ready):
+                if job in queue:
+                    queue.remove(job)
             self._changed.notify_all()
 
     def _acquire(self, job: DocumentJob, network: bool) -> None:
+        """Выдаёт слот в порядке очереди, пропуская отменённые задания в её голове."""
         queue = self._ready if network else self._waiting
         active = self._sending if network else self._processing
         while not job.cancelled.is_set():
+            while queue and queue[0].cancelled.is_set():
+                queue.popleft()
+            if not queue or job not in queue:
+                raise CancelledError
             if queue[0] is job:
                 profile = settings.load(settings.root_path())
                 if network:

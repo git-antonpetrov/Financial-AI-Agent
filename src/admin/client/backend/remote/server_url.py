@@ -11,13 +11,13 @@ def validate_server_url(server_url: str) -> None:
     """
     Проверяет URL сервера на корректность формата и блокирует потенциальные SSRF-атаки.
 
-    Разрешает стандартные схемы http/https, публичные домены и IP-адреса, а также
-    локальные адреса разработки (localhost, 127.0.0.1, ::1). Отклоняет обращения к
+    Разрешает только схему https, публичные домены и IP-адреса, а также
+    локальные адреса разработки (localhost, 127.0.0.1, ::1). Отклоняет http и обращения к
     приватным подсетям, link-local, loopback (не localhost) и мультикаст адресам.
     """
     parsed_server = urllib.parse.urlparse(server_url)
-    if parsed_server.scheme not in ["http", "https"] or not parsed_server.netloc:
-        raise ValueError("Invalid server_url format")
+    if parsed_server.scheme != "https" or not parsed_server.netloc:
+        raise ValueError("Invalid server_url format: only https is allowed")
 
     hostname = parsed_server.hostname
     if not hostname:

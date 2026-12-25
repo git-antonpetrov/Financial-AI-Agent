@@ -15,7 +15,6 @@ from minio.sse import SseCustomerKey, SseS3
 from src.admin.document_processing import Block, Document, Result, read_artifact, source_sha256
 from src.admin.document_processing.artifacts.presentation import present
 from src.admin.document_processing.cascade.runner import needs_cascade
-from src.admin.document_processing.correction.models import VISUAL_FORMATS
 
 from src.admin.servers.rag.workers.shared.pdf_publication import verify_pdf
 from src.admin.servers.shared.documents.registry import Artifact, Registry, Revision
@@ -69,10 +68,7 @@ def _verify_report(
     ):
         raise ValueError("Не подтверждена полнота OCR.")
     if _CORRECTION_STAGES.intersection(statuses):
-        cascade_required = needs_cascade(document, result) or (
-            document.actual_format in VISUAL_FORMATS
-            and document.actual_format != "pdf"
-        )
+        cascade_required = needs_cascade(document, result)
         if document.actual_format == "pdf" and any(
             page.method in {"ocr", "mixed"} for page in document.pages
         ):
@@ -334,7 +330,11 @@ class DocumentStore:
                     search=view.search,
                     related=view.related,
                 )
-                if block.page_number and document.pages[block.page_number - 1].method in ("ocr", "mixed"):
+                if (
+                    block.page_number is not None
+                    and 1 <= block.page_number <= len(document.pages)
+                    and document.pages[block.page_number - 1].method in ("ocr", "mixed")
+                ):
                     _line(
                         files["ocr"],
                         id=block.block_id,

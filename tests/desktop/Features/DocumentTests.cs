@@ -1748,6 +1748,34 @@ public sealed class DocumentTests
         }
     }
 
+    private sealed class ErrorCodeRequestsHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            string route = request.RequestUri!.AbsolutePath;
+            string body = route switch
+            {
+                "/api/local/agent-requests" => """[{"id":15,"status":"pending","agent_name":"bank","document_name_ru":"Документ"}]""",
+                "/api/local/agent-requests/reject" => """{"status":"error","results":[{"request_id":15,"status":"rejected","error_code":"already_processed"}]}""",
+                _ => """{}"""
+            };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        }
+    }
+
+    [Fact]
+    /// <summary>Отображает статус уже обработанной заявки при получении error_code=already_processed.</summary>
+    public async Task RequestsViewModelRecognizesErrorCodeAlreadyProcessed()
+    {
+        using var api = new LocalApi(12456, "test-secret", () => true, new ErrorCodeRequestsHandler());
+        using var requests = new RequestsViewModel(false, api);
+        await requests.RefreshAsync();
+        requests.Rows[0].Chosen = true;
+        await requests.DecideAsync(false);
+        Assert.Contains(requests.Text.AlreadyProcessed, requests.Outcome);
+        Assert.DoesNotContain(requests.Text.Failed, requests.Outcome);
+    }
+
     /// <summary>Имитирует локальный API каталога, заявок, загрузки и журнала аудита.</summary>
     private sealed class DocumentsHandler : HttpMessageHandler
     {

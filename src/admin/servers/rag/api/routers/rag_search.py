@@ -253,6 +253,18 @@ async def _registry(
         raise HTTPException(503, _UNAVAILABLE, headers=_NO_STORE) from None
 
 
+def _parse_version(version: str) -> tuple[str, int, int | None, date]:
+    """Разбирает 3- или 4-компонентную версию ссылки формата gen.pos[.offset].when."""
+    parts = version.split(".")
+    if len(parts) not in (3, 4):
+        raise ValueError("Некорректный формат версии")
+    generation, position_raw, *offset_parts, when = parts
+    position = int(position_raw)
+    offset = int(offset_parts[0]) if offset_parts else None
+    day = datetime.now(_MOSCOW).date() if when == "current" else date.fromisoformat(when)
+    return generation, position, offset, day
+
+
 @router.post(SEARCH_PATH, response_model=SearchResponse)
 async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> Response:
     """Возвращает наиболее релевантные выдержки из актуальных документов корпуса."""
@@ -266,12 +278,11 @@ async def search_rag_document(request: Request, db: Annotated[AsyncSession, Depe
             if not SOURCE_PATTERN.fullmatch(related.source):
                 raise ValueError
             revision, version = related.source.rsplit("/", 2)[1:]
-            generation, pos, when = version.split(".")
-            day = date.fromisoformat(when) if when != "current" else datetime.now(_MOSCOW).date()
+            generation, position, _, day = _parse_version(version)
         except ValueError:
             raise HTTPException(422, "Некорректные параметры поиска", headers=_NO_STORE) from None
         found = await _registry(
-            db, day, revision=revision, generation=generation, position=int(pos), operation=related.operation
+            db, day, revision=revision, generation=generation, position=position, operation=related.operation
         )
         if found is None:
             raise HTTPException(503, _UNAVAILABLE, headers=_NO_STORE)
@@ -324,11 +335,8 @@ async def read_rag_source(
     nonce, canonical = await _verified_request(request, body)
     if not SOURCE_PATTERN.fullmatch(request.url.path):
         raise HTTPException(422, "Некорректная ссылка", headers=_NO_STORE)
-    day = datetime.now(_MOSCOW).date()
-    generation, position, *offset, when = version.split(".")
     try:
-        if when != "current":
-            day = date.fromisoformat(when)
+        generation, position, offset, day = _parse_version(version)
     except ValueError:
         raise HTTPException(422, "Некорректная дата", headers=_NO_STORE) from None
     source = await _registry(
@@ -336,8 +344,8 @@ async def read_rag_source(
         day,
         revision=document_id,
         generation=generation,
-        position=int(position),
-        **({"offset": int(offset[0])} if offset else {}),
+        position=position,
+        **({"offset": offset} if offset is not None else {}),
     )
     if not source:
         raise HTTPException(404, "Источник недоступен", headers=_NO_STORE)
@@ -368,8 +376,11 @@ async def runtime_report(request: Request, db: Annotated[AsyncSession, Depends(g
     await db.execute(select(Document.id).where(Document.agent_name == _CORPUS).limit(1))
     response = _sign_response(JSONResponse({"ok": True}), nonce, canonical)
     core = Core(checked_at=now, **report.model_dump())
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is None:
+        raise HTTPException(status_code=503, detail="Запись отчёта недоступна", headers=_NO_STORE)
     try:
-        saved = await run_in_threadpool(request.app.state.redis.setex, REPORT_KEY, REPORT_TTL, core.model_dump_json())
+        saved = await run_in_threadpool(redis_client.setex, REPORT_KEY, REPORT_TTL, core.model_dump_json())
     except (OSError, RedisError):
         saved = False
     if not saved:

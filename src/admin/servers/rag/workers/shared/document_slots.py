@@ -181,7 +181,11 @@ def finish(db: connection, job: Job, outcome: str, result: str | None = None) ->
         elif outcome == "retry":
             cur.execute(
                 """UPDATE document_registry.uploads SET
-                   retry_at=now()+interval '15 seconds',lease_until=now()
+                   status=CASE WHEN index_result IS NULL THEN 'queued' ELSE status END,
+                   slot=CASE WHEN index_result IS NULL THEN NULL ELSE slot END,
+                   lease_token=CASE WHEN index_result IS NULL THEN NULL ELSE lease_token END,
+                   lease_until=CASE WHEN index_result IS NULL THEN NULL ELSE now() END,
+                   retry_at=now()+interval '15 seconds'
                    WHERE upload_id=%s AND lease_token=%s AND status='running'""",
                 (job.upload, job.token),
             )
