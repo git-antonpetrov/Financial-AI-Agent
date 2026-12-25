@@ -42,7 +42,6 @@ internal sealed class MonitoringText(bool english)
     ];
     public string Enrollment => english ? "Workstation certificate" : "Сертификат станции";
     public string Section => english ? "Report" : "Отчёт";
-    public string AllServices => english ? "All containers" : "Все контейнеры";
     public string AllLevels => english ? "All levels" : "Все уровни";
     public string LevelInfo => english ? "Info" : "Информация";
     public string LevelWarning => english ? "Warning" : "Предупреждение";
@@ -55,7 +54,6 @@ internal sealed class MonitoringText(bool english)
     public string AllChecksPassed => english ? "All checks passed" : "Всё в порядке";
     public string IssuesDetected => english ? "Issues detected" : "Есть проблемы";
     public string Stale => english ? "Stale data" : "Данные устарели";
-    public string Snapshot => english ? "Host snapshot" : "Снимок хоста";
     public string LogsHint => english
         ? "Levels and categories are estimates from keywords. Raw lines stay on the host."
         : "Уровни и категории определены приблизительно по ключевым словам. Исходные строки остаются на хосте.";

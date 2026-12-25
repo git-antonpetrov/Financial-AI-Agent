@@ -83,7 +83,7 @@ def test_verify_report_accepts_blank_raster_with_skipped_cascade() -> None:
             Stage(name="qwen", status="skipped"),
         )
     )
-    assert _verify_report(doc, report, missing_correction=False) is False
+    assert _verify_report(doc, report) is None
 
 
 def test_save_handles_block_page_number_beyond_pages_list(monkeypatch: pytest.MonkeyPatch) -> None:

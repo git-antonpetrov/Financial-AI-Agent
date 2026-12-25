@@ -602,8 +602,6 @@ def details(
         )
         item["revisions"] = [dict(row) for row in cur]
     if result:
-        allow_review = is_review or not bool(result["successful"])
-
         if is_review:
             item["review_result_id"] = str(result["result_id"])
             item["review_items"] = []
@@ -640,7 +638,6 @@ def details(
             revision,
             str(result["result_id"]),
             consume,
-            allow_review=allow_review,
             on_header=remember_format if is_review else None,
         )
         if regions:
@@ -731,7 +728,7 @@ def confirm_review(store: DocumentStore, revision: str, items: list[dict], revie
         if source_result_id != review_result_id:
             raise ReviewConflictError("Результат изменился. Обнови карточку редакции.")
 
-    header, blocks, report = store.read_bundle(revision, source_result_id, allow_review=True)
+    header, blocks, report = store.read_bundle(revision, source_result_id)
     expected = {
         (item["block_id"], item["span_start"], item["span_end"])
         for block in blocks

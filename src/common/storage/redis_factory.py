@@ -59,26 +59,3 @@ def redis_connection_kwargs(
         kwargs["ssl_ca_certs"] = ca_file
         kwargs["ssl_cert_reqs"] = "required"
     return kwargs
-
-
-def open_redis_or_none(**kwargs: Any) -> Any | None:
-    """Открывает Redis и возвращает None, если сервер не ответил за таймаут.
-
-    Аргументы:
-        kwargs: Аргументы redis.Redis, обычно результат redis_connection_kwargs.
-
-    Возвращает:
-        Клиент Redis либо None, если соединение не установлено.
-    """
-    import redis
-
-    client = redis.Redis(**kwargs)
-    try:
-        client.ping()
-    except Exception:
-        try:
-            client.close()
-        except Exception:
-            pass
-        return None
-    return client

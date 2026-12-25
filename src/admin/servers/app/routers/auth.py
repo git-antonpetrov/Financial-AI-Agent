@@ -123,9 +123,7 @@ def check_rate_limit(key: str, max_requests: int = 15, window_seconds: int = 60)
         try:
             client = _get_redis_client()
             current = client.incr(key)
-            if current == 1:
-                client.expire(key, window_seconds)
-            elif hasattr(client, "ttl") and callable(client.ttl) and client.ttl(key) == -1:
+            if current == 1 or (hasattr(client, "ttl") and callable(client.ttl) and client.ttl(key) == -1):
                 client.expire(key, window_seconds)
             return current <= max_requests
         except Exception as e:

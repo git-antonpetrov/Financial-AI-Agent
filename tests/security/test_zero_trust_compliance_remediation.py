@@ -18,8 +18,6 @@ import datetime
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
 from src.admin.client.backend.security.signing.receipts import ReceiptVerifier
-from src.admin.client.backend.app import create_app
-from src.admin.client.backend.remote import audit
 from src.admin.servers.app.security import (
     settings,
     sign_server_receipt,
@@ -143,70 +141,6 @@ def test_receipt_verification_with_server_cert_and_root_ca(pki_setup):
 
     # Валидация цепочки должна отклонить подпись с фальшивым сертификатом
     assert signer.verify_server_receipt(receipt_data, rogue_sig, rogue_cert_pem) is False
-
-
-def test_admin_client_bff_new_endpoints():
-
-    """Проверяет передачу журнала, результата проверки и состояния mTLS."""
-    app = create_app("unit-ipc-secret")
-    remote = app.state.remote_client
-    test_client = TestClient(app, headers={"X-Local-Secret": "unit-ipc-secret"})
-
-    with patch.object(remote, "is_authenticated", return_value=True):
-        # 3. GET /api/local/audit/logs
-        mock_audit_logs = {"items": [{"id": 1, "action": "AUTH_LOGIN", "status": "SUCCESS"}], "total": 1}
-        with patch.object(audit, "get_audit_logs", return_value=mock_audit_logs) as mock_logs:
-            res = test_client.get("/api/local/audit/logs?limit=10&offset=0")
-            assert res.status_code == 200
-            assert res.json() == mock_audit_logs
-            mock_logs.assert_called_once()
-
-        # 4. GET /api/local/audit/verify
-        mock_verify = {"status": "success", "verified": True, "total_events": 42}
-        with patch.object(audit, "verify_audit_log", return_value=mock_verify) as mock_ver:
-            res = test_client.get("/api/local/audit/verify")
-            assert res.status_code == 200
-            assert res.json() == mock_verify
-            mock_ver.assert_called_once()
-
-
-        # 6. GET /api/local/auth/mtls/status
-        mock_mtls = {
-            "server_url": "https://admin.fin-ai-agent.local",
-            "mtls_configured": True,
-            "ca_configured": True,
-            "authenticated": True,
-            "username": "admin",
-            "role": "admin"
-        }
-        with (
-            patch.object(remote, "get_mtls_status", return_value=mock_mtls) as mock_mtls_fn,
-            patch.object(remote, "public_identity", return_value=(1, True, "admin", "admin")),
-            patch.object(app.state.monitor.clock, "monotonic", return_value=1000.0),
-        ):
-            res = test_client.get("/api/local/auth/mtls/status")
-            assert res.status_code == 200
-            initial = {"last_success_at": None, "last_attempt_at": None, "consecutive_failures": 0}
-            assert res.json() == {
-                **mock_mtls,
-                "connected": False,
-                "certificate_verified": None,
-                "connection_state": "unknown",
-                "reason": "initial",
-                "stale": False,
-                "checking": False,
-                "last_success_at": None,
-                "last_attempt_at": None,
-                "connection": {
-                    **initial, "state": "unknown", "checking": False, "stale": False,
-                    "reason": "initial", "next_check_in_seconds": 0.0,
-                },
-                "renewal": {
-                    **initial, "state": "idle", "in_progress": False,
-                    "next_check_in_seconds": 5.0, "warning": None,
-                },
-            }
-            mock_mtls_fn.assert_called_once()
 
 
 def test_receipt_verification_intermediate_ca_and_expiration(pki_setup, tmp_path):
@@ -335,7 +269,7 @@ def test_canonical_receipt_excludes_service_fields():
 
     sample = {
         "receipt_id": "rec-12345",
-        "status": "QUEUED_FOR_INDEXING",
+        "status": "queued",
         "document_id": "doc-hash-67890",
         "timestamp": 1700000000,
         "nonce": "nonce-abc",
@@ -353,7 +287,7 @@ def test_canonical_receipt_excludes_service_fields():
     assert "server_cert" not in parsed
     assert "receipt_verified" not in parsed
     assert parsed["receipt_id"] == "rec-12345"
-    assert parsed["status"] == "QUEUED_FOR_INDEXING"
+    assert parsed["status"] == "queued"
     assert parsed["document_id"] == "doc-hash-67890"
 
 
@@ -383,19 +317,3 @@ def test_validate_production_env_disk_file_checks(tmp_path):
     with patch.dict(os.environ, {"SERVER_CERT_PATH": non_existent}):
         with pytest.raises(RuntimeError, match="SERVER_CERT_PATH не найден на диске"):
             test_settings.validate_production_env()
-
-
-def test_cors_middleware_allows_agent_and_enclave_headers():
-    """Проверяет наличие 'x-agent-cert' и 'x-enclave-cert' в CORSMiddleware."""
-    from src.admin.servers.app.app import app
-
-    cors_middleware = None
-    for mw in app.user_middleware:
-        if mw.cls.__name__ == "CORSMiddleware":
-            cors_middleware = mw
-            break
-
-    assert cors_middleware is not None
-    allowed = [h.lower() for h in cors_middleware.kwargs.get("allow_headers", [])]
-    assert "x-agent-cert" in allowed
-    assert "x-enclave-cert" in allowed

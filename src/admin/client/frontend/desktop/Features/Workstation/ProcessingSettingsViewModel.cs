@@ -51,7 +51,6 @@ internal sealed class ProcessingSettingsViewModel(
         : "Проверь ресурсы устройства и выбери, где обрабатывать документы.";
     public string Later => English ? "Set up later" : "Настроить позже";
     public string SaveChoice => English ? "Save selection" : "Сохранить выбор";
-    public string LocalLabel => English ? "On this computer" : "На этом компьютере";
     public string SwitchModeLabel => Local
         ? (English ? "Switch to server" : "Переключить на сервер")
         : (English ? "Switch to local" : "Переключить на локальный режим");
@@ -77,7 +76,6 @@ internal sealed class ProcessingSettingsViewModel(
         ? (English ? "Diagnostics passed" : "Диагностика пройдена")
         : (English ? "Diagnostics failed" : "Диагностика не пройдена");
     public int LastIndex => Math.Max(0, Names.Length - 1);
-    public string ModelName => Index >= 0 ? Names[Index] : Text.Unknown;
     public string ShortModelName => Index >= 0
         ? FormatShortModelName(models[Index].GetProperty("id").GetString(), Names[Index])
         : Text.Unknown;
@@ -88,7 +86,6 @@ internal sealed class ProcessingSettingsViewModel(
         && value.ValueKind == JsonValueKind.True;
     public string Summary { get; private set; } = "";
     public string[] Names { get; private set; } = [];
-    public string Location => Local ? Text.Local : Text.Remote;
 
     public bool Local
     {
@@ -141,12 +138,6 @@ internal sealed class ProcessingSettingsViewModel(
     private bool Allowed(string action) => Index >= 0 && models[Index]
         .GetProperty(Local ? "actions_local" : "actions_server").EnumerateArray().Any(item => item.GetString() == action);
 
-    public bool CanInstall => Allowed("install");
-    public bool CanRepair => Allowed("repair");
-    public bool CanVerify => Allowed("verify");
-    public bool CanBenchmark => Allowed("benchmark");
-    public bool CanRollback => Allowed("rollback");
-    public bool CanRemove => Allowed("remove");
     public bool CanCancel => installation != null || Index >= 0 && models[Index].GetProperty("cancellable").GetBoolean();
 
     public string Description

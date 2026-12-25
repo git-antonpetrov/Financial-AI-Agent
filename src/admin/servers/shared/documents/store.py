@@ -23,11 +23,7 @@ _BUFFER = 1024 * 1024
 _CORRECTION_STAGES = frozenset({"paddle", "deepseek", "qwen"})
 
 
-class ReviewRequiredError(ValueError):
-    """Сохраняет тип прежней ошибки чтения исторических результатов."""
-
-
-def _verify_readings(block: Block, *, allow_review: bool = False, trusted_review: bool = False) -> bool:
+def _verify_readings(block: Block, *, allow_review: bool = False, trusted_review: bool = False) -> None:
     """Принимает итоговый текст страницы без словарных ограничений и ручного разбора."""
     verified = "operator_verified" in block.quality_flags
     if not trusted_review and not allow_review and (
@@ -36,16 +32,9 @@ def _verify_readings(block: Block, *, allow_review: bool = False, trusted_review
         raise ValueError("Метки подтверждения доступны только при проверке редакции на сервере.")
     if block.corrected_text is not None and not block.corrected_text.strip() and block.raw_text.strip():
         raise ValueError("Пустой итоговый текст страницы.")
-    return False
 
 
-def _verify_report(
-    document: Document,
-    result: Result,
-    *,
-    missing_correction: bool,
-    allow_review: bool = False,
-) -> bool:
+def _verify_report(document: Document, result: Result) -> None:
     """Отклоняет жёсткие ошибки отчёта и незавершённые стадии каскада.
 
     Для скана и изображения стадии paddle, deepseek и qwen должны быть
@@ -78,7 +67,6 @@ def _verify_report(
             raise ValueError("Не завершена коррекция текста.")
     if statuses.get("ocr") not in {None, "completed", "skipped"}:
         raise ValueError("Не подтверждена полнота OCR.")
-    return False
 
 
 def _record_gap(block: Block, gap_pages: set[int]) -> None:
@@ -218,12 +206,10 @@ class DocumentStore:
         pages: set[int] = set()
         gap_pages: set[int] = set()
         has_content = False
-        missing = False
 
         def observe(block: Block) -> None:
             """Отмечает страницы с извлечённым содержимым."""
-            nonlocal has_content, missing
-            missing |= block.corrected_text is None
+            nonlocal has_content
             if not obsolete:
                 _verify_readings(block, allow_review=allow_review)
                 _record_gap(block, gap_pages)
@@ -233,7 +219,7 @@ class DocumentStore:
                     pages.add(block.page_number)
 
         header, result, _ = read_artifact(stream, original, observe)
-        _verify_report(header, result, missing_correction=missing, allow_review=allow_review)
+        _verify_report(header, result)
         if (
             header.document_id != document.document_id
             or header.filename != document.filename
@@ -252,7 +238,7 @@ class DocumentStore:
             ):
                 raise ValueError("Результат содержит необработанные страницы.")
         if not obsolete:
-            verify_pdf(original, header, result, pages, allow_review=allow_review, gap_pages=gap_pages)
+            verify_pdf(original, header, result, pages, gap_pages=gap_pages)
         return header
 
     def save(
@@ -279,16 +265,10 @@ class DocumentStore:
             blocks = stack.enter_context(TemporaryFile())
             populated: set[int] = set()
             gap_pages: set[int] = set()
-            missing = False
-            review_needed = False
 
             def collect(block: Block) -> None:
                 """Раскладывает проверенный блок по представлениям для последующей обработки."""
-                nonlocal missing, review_needed
-                missing |= block.corrected_text is None
-                review_needed |= _verify_readings(
-                    block, allow_review=allow_review, trusted_review=review_source is not None
-                )
+                _verify_readings(block, allow_review=allow_review, trusted_review=review_source is not None)
                 _record_gap(block, gap_pages)
                 if block.page_number and _contains_text(block):
                     populated.add(block.page_number)
@@ -305,10 +285,8 @@ class DocumentStore:
 
             with self._open(revision.original) as source:
                 document, result, _ = read_artifact(snapshot, source, collect)
-                review_needed |= _verify_report(
-                    document, result, missing_correction=missing, allow_review=allow_review
-                )
-                verify_pdf(source, document, result, populated, allow_review=allow_review, gap_pages=gap_pages)
+                _verify_report(document, result)
+                verify_pdf(source, document, result, populated, gap_pages=gap_pages)
             _check_header(document, revision)
             _line(files["quality"], warnings=document.warnings, result=result.model_dump())
             for view in present(blocks):
@@ -351,7 +329,7 @@ class DocumentStore:
                 artifacts,
                 (Block.model_validate_json(line) for line in blocks),
                 result,
-                successful=False if review_needed else None,
+                successful=None,
                 review_source=review_source,
             )
         return result_id
@@ -362,7 +340,6 @@ class DocumentStore:
         result_id: str,
         consume: Callable[[Block], None],
         *,
-        allow_review: bool = False,
         on_header: Callable[[Document], None] | None = None,
     ) -> Result:
         """Проверяет привязку заголовка перед выдачей блоков из указанного результата."""
@@ -378,20 +355,17 @@ class DocumentStore:
             snapshot.seek(0)
             populated: set[int] = set()
             gap_pages: set[int] = set()
-            missing = False
 
             def observe(block: Block) -> None:
                 """Сверяет чтения и учитывает страницы с содержимым."""
-                nonlocal missing
-                missing |= block.corrected_text is None
-                _verify_readings(block, allow_review=allow_review, trusted_review=True)
+                _verify_readings(block, trusted_review=True)
                 _record_gap(block, gap_pages)
                 if block.page_number and _contains_text(block):
                     populated.add(block.page_number)
 
             _, result, _ = read_artifact(snapshot, source, observe)
-            _verify_report(header, result, missing_correction=missing, allow_review=allow_review)
-            verify_pdf(source, header, result, populated, allow_review=allow_review, gap_pages=gap_pages)
+            _verify_report(header, result)
+            verify_pdf(source, header, result, populated, gap_pages=gap_pages)
             if on_header:
                 on_header(header)
             source.seek(0)
@@ -403,8 +377,6 @@ class DocumentStore:
         self,
         revision_id: str,
         result_id: str,
-        *,
-        allow_review: bool = False,
     ) -> tuple[Document, list[Block], Result]:
         """Возвращает проверенные заголовок, список блоков и отчёт указанного результата."""
         revision = self.registry.original(revision_id)
@@ -418,20 +390,17 @@ class DocumentStore:
             snapshot.seek(0)
             populated: set[int] = set()
             gap_pages: set[int] = set()
-            missing = False
             blocks: list[Block] = []
 
             def collect(block: Block) -> None:
                 """Проверяет блок и сохраняет его в список для последующего редактирования."""
-                nonlocal missing
-                missing |= block.corrected_text is None
-                _verify_readings(block, allow_review=allow_review, trusted_review=True)
+                _verify_readings(block, trusted_review=True)
                 _record_gap(block, gap_pages)
                 if block.page_number and _contains_text(block):
                     populated.add(block.page_number)
                 blocks.append(block)
 
             header, result, _ = read_artifact(snapshot, source, collect)
-            _verify_report(header, result, missing_correction=missing, allow_review=allow_review)
-            verify_pdf(source, header, result, populated, allow_review=allow_review, gap_pages=gap_pages)
+            _verify_report(header, result)
+            verify_pdf(source, header, result, populated, gap_pages=gap_pages)
         return header, blocks, result

@@ -1,7 +1,6 @@
 """Инициализирует общие модули криптографии, X.509, mTLS и подписей."""
 
 from src.admin.servers.shared.security.encryption import (
-    DEFAULT_KEY_ID,
     MAGIC_ENCRYPTION_V1,
     MAGIC_ENCRYPTION_V2_PREFIX,
     decrypt_data_at_rest,
@@ -14,7 +13,6 @@ from src.admin.servers.shared.security.encryption import (
 )
 
 __all__ = [
-    "DEFAULT_KEY_ID",
     "MAGIC_ENCRYPTION_V1",
     "MAGIC_ENCRYPTION_V2_PREFIX",
     "decrypt_data_at_rest",

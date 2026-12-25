@@ -286,7 +286,7 @@ def _digital(header: Document, blocks: list[Block], result: Result) -> tuple[Doc
                 update={"corrected_text": block.corrected_text if block.corrected_text is not None else text}
             )
         )
-    stages = [stage for stage in result.stages if stage.name not in {*CASCADE_STAGES, "rules", "sage", "verify"}]
+    stages = [stage for stage in result.stages if stage.name not in CASCADE_STAGES]
     stages.extend(Stage(name=name, status="skipped") for name in CASCADE_STAGES)
     return header, updated, Result(stages=tuple(stages), warnings=result.warnings)
 
@@ -693,7 +693,7 @@ def apply(
     stages = [
         stage
         for stage in result.stages
-        if stage.name not in {*CASCADE_STAGES, "rules", "sage", "verify", "ocr", "pdf_validation"}
+        if stage.name not in {*CASCADE_STAGES, "ocr", "pdf_validation"}
     ]
     if header.actual_format == "pdf":
         stages.append(Stage(name="pdf_validation", status="completed"))

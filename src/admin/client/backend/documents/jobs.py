@@ -165,7 +165,7 @@ class DocumentJobs:
         def publish(status: str, message: str) -> None:
             loop.call_soon_threadsafe(job.publish, {"status": status, "message": message, "filename": path.name})
 
-        def progress(filename: str, status: str, message: str) -> None:
+        def progress(_filename: str, status: str, message: str) -> None:
             publish(status, message)
 
         try:

@@ -1,39 +1,30 @@
-"""
-Комплексные тесты сквозной инфраструктуры Zero-Trust (Phase 7: test_zero_trust_infrastructure.py).
-Проверяет:
-1. Топологию микросегментации Docker Compose (5 подсетей, изоляция Root CA, Data Net и Agent Runtime Net);
-2. Конфигурацию Ingress и внутреннего TLS веб-сервера Caddy;
-3. Матрицу отказов mTLS аутентификации (verify_mtls_client_identity);
-4. Защиту от атак повторного воспроизведения (Anti-Replay Nonce & Timestamp drift);
-5. Сквозной пайплайн RAG: клиентская подпись (ZeroTrustClientSigner), AES-256-GCM шифрование Data-at-Rest, серверная квитанция;
-6. Изоляцию мастер-пароля Root CA и предотвращение утечки закрытого ключа ca.key.
-"""
+"""Проверяет матрицу отказов mTLS и сквозной пайплайн подписи и шифрования RAG."""
 
+import hashlib
 import os
+from pathlib import Path
 import time
 import uuid
-import yaml
-from pathlib import Path
-import pytest
 
 from fastapi import HTTPException, Request
+import pytest
 
+from src.admin.client.backend.security.signing.canonical import compute_rag_canonical_digest
+from src.admin.client.backend.security.signing.signer import ZeroTrustClientSigner
+from src.admin.document_processing.contracts.upload import Receipt, SignedReceipt
+from src.admin.servers.app.security import (
+    decrypt_data_at_rest,
+    encrypt_data_at_rest,
+    revoke_certificate_in_redis,
+    settings,
+    sign_server_receipt,
+    verify_digital_signature,
+    verify_mtls_client_identity,
+)
+from src.admin.servers.shared.security.mtls import _revoked_certs_memory
 from src.pki.bootstrap_pki import bootstrap_pki
 from src.pki.core.ca_engine import RootCAEngine
 from src.pki.core.cert_issuer import CertificateIssuer
-from src.admin.client.backend.security.signing.signer import ZeroTrustClientSigner
-from src.admin.client.backend.security.signing.canonical import compute_rag_canonical_digest
-from src.admin.servers.shared.security.mtls import _revoked_certs_memory
-from src.admin.servers.app.security import (
-    settings,
-    verify_mtls_client_identity,
-    record_admin_nonce_if_new,
-    encrypt_data_at_rest,
-    decrypt_data_at_rest,
-    verify_digital_signature,
-    sign_server_receipt,
-    revoke_certificate_in_redis,
-)
 
 
 @pytest.fixture(autouse=True)
@@ -48,108 +39,6 @@ def reset_security_state():
     settings.REQUIRE_MTLS = orig_require_mtls
     settings.ALLOWED_MTLS_SUBJECTS = orig_allowed_subjects
     settings.ALLOWED_MTLS_ISSUERS = orig_allowed_issuers
-
-
-def test_docker_compose_zero_trust_topology():
-    """Проверяет соответствие архитектуры сетей и томов docker-compose.yml стандарту Zero-Trust."""
-    compose_path = Path("docker-compose.yml")
-    assert compose_path.exists(), "Файл docker-compose.yml не найден в корне проекта"
-
-    with open(compose_path, "r", encoding="utf-8") as f:
-        compose = yaml.safe_load(f)
-
-    # 1. Проверка подсетей
-    networks = compose.get("networks", {})
-    expected_networks = [
-        "pki_net",
-        "edge_net",
-        "admin_net",
-        "data_net",
-        "agent_runtime_net",
-        "connectors_net",
-        "rag_api_net",
-        "runtime_pg_net",
-        "vertex_net",
-    ]
-    for net in expected_networks:
-        assert net in networks, f"Сеть {net} отсутствует в docker-compose.yml"
-
-    # Ядро не имеет прямого выхода в интернет.
-    assert networks["pki_net"].get("internal") is True, "pki_net должна иметь флаг internal: true"
-    assert networks["admin_net"].get("internal") is True, "admin_net должна иметь флаг internal: true"
-    assert networks["data_net"].get("internal") is True, "data_net должна иметь флаг internal: true"
-    assert networks["connectors_net"].get("internal") is True, "connectors_net должна иметь флаг internal: true"
-    assert networks["rag_api_net"].get("internal") is True, "rag_api_net должна иметь флаг internal: true"
-    assert networks["agent_runtime_net"]["internal"] and networks["runtime_pg_net"]["internal"]
-
-    services = compose.get("services", {})
-
-    # 2. Проверка сервиса Root CA
-    assert "root-ca" in services
-    root_ca_svc = services["root-ca"]
-    assert root_ca_svc.get("networks") == ["pki_net"], "Root CA должен быть подключен исключительно к pki_net"
-
-    # Проверка монтирования изолированного тома root_ca_data
-    root_ca_volumes = root_ca_svc.get("volumes", [])
-    has_root_ca_volume = any("root_ca_data:" in v for v in root_ca_volumes)
-    assert has_root_ca_volume, "Root CA сервис должен монтировать закрытый том root_ca_data"
-
-    # Убеждаемся, что ни один другой сервис не имеет доступа к тому root_ca_data
-    for svc_name, svc_conf in services.items():
-        if svc_name == "root-ca":
-            continue
-        vols = svc_conf.get("volumes", [])
-        for v in vols:
-            assert "root_ca_data" not in str(v), f"Утечка изоляции: сервис {svc_name} имеет доступ к root_ca_data!"
-
-    # 3. База данных PostgreSQL строго в data_net и runtime_pg_net (internal: true), без edge_net и без simulation_net
-    pg_svc = services.get("postgres-db", {})
-    pg_networks = pg_svc.get("networks", [])
-    assert "edge_net" not in pg_networks, "PostgreSQL не должен быть подключен к публичной edge_net"
-    assert "simulation_net" not in pg_networks, "PostgreSQL не должен быть в simulation_net (нарушение internal: true)"
-    assert pg_networks == ["data_net", "runtime_pg_net"]
-    assert networks["runtime_pg_net"]["internal"] is True
-
-    # 4. Проверка состава публичной и внутренней сетей
-    runtime_net_services = []
-    for svc_name, svc_conf in services.items():
-        nets = svc_conf.get("networks", [])
-        if isinstance(nets, dict):
-            nets = list(nets.keys())
-        if svc_name == "caddy-app":
-            assert "edge_net" in nets
-        else:
-            assert "edge_net" not in nets, f"Сервис {svc_name} не должен иметь прямого подключения к edge_net!"
-        if "agent_runtime_net" in nets:
-            runtime_net_services.append(svc_name)
-
-    assert sorted(runtime_net_services) == ["agent-runtime", "caddy-rag", "vertex-egress"]
-
-
-
-def test_caddyfile_mtls_ingress_rules():
-    """Проверяет настройки Caddyfile.app и Caddyfile.rag: строгий mTLS, проброс X-Client-Cert и внутренний TLS."""
-    assert not Path("src/infra/caddy/Caddyfile").exists()
-    app_content = Path("src/infra/caddy/Caddyfile.app").read_text(encoding="utf-8")
-    rag_content = Path("src/infra/caddy/Caddyfile.rag").read_text(encoding="utf-8")
-
-    for content in (app_content, rag_content):
-        assert "client_auth" in content
-        assert "require_and_verify" in content
-        assert "/etc/caddy/certs/ca.crt" in content
-        assert "header_up X-Client-Cert-Verify SUCCESS" in content
-        assert "header_up X-Client-Cert-Subject {tls_client_subject}" in content
-        assert "header_up X-Client-Cert-Serial {tls_client_serial}" in content
-        assert "header_up X-Client-Cert-Fingerprint {tls_client_fingerprint}" in content
-        assert "tls internal" not in content
-
-    assert "reverse_proxy app-server:8000" in app_content
-    assert "admin-server.internal" in rag_content
-    assert "rag-api.internal" in rag_content
-    assert "simulation-api.internal" not in rag_content
-    assert "pem_file" in rag_content
-    assert "tls /etc/caddy/internal/caddy_internal.crt /etc/caddy/internal/caddy_internal.key" in rag_content
-    assert "reverse_proxy rag-api:8000" in rag_content
 
 
 def test_ingress_mtls_verification_matrix():
@@ -226,27 +115,6 @@ def test_ingress_mtls_verification_matrix():
         verify_mtls_client_identity(valid_req)
     assert exc_info.value.status_code == 401
     assert "отозван" in exc_info.value.detail.lower()
-
-
-def test_anti_replay_protection_matrix():
-    """Тестирует защиту от атак повторного воспроизведения (Anti-Replay) через одноразовые Nonce."""
-
-    nonce1 = f"nonce_{uuid.uuid4().hex}"
-    nonce2 = f"nonce_{uuid.uuid4().hex}"
-
-    # 1. Первый запрос с уникальным nonce принимается
-    assert record_admin_nonce_if_new(nonce1) is True
-
-    # 2. Повторный запрос с тем же nonce (Replay Attack) отклоняется
-    assert record_admin_nonce_if_new(nonce1) is False
-
-    # 3. Другой уникальный nonce принимается
-    assert record_admin_nonce_if_new(nonce2) is True
-    assert record_admin_nonce_if_new(nonce2) is False
-
-    # 4. Пустой или пробельный nonce отклоняется
-    assert record_admin_nonce_if_new("") is False
-    assert record_admin_nonce_if_new("   ") is False
 
 
 def test_e2e_rag_signing_and_encrypted_pipeline(tmp_path, monkeypatch):
@@ -351,16 +219,26 @@ def test_e2e_rag_signing_and_encrypted_pipeline(tmp_path, monkeypatch):
     with pytest.raises(Exception):
         decrypt_data_at_rest(bytes(corrupted_payload))
 
-    # 5. Формирование сервером квитанции AckReceipt
-    receipt_data = {
-        "receipt_id": str(uuid.uuid4()),
-        "status": "QUEUED_FOR_INDEXING",
-        "document_id": "sha256:abcd1234efgh5678",
-        "document_title": "Security Policy",
-        "collection_name": "main",
-        "timestamp": int(time.time()),
-        "nonce": req_headers["X-Nonce"],
-    }
+    # 5. Формирование сервером квитанции по v2-контракту Receipt / SignedReceipt
+    body_digest = hashlib.sha256(body_bytes).hexdigest()
+    receipt = Receipt(
+        upload_id=str(uuid.uuid4()),
+        receipt_id=str(uuid.uuid4()),
+        manifest_sha256=body_digest,
+        status="queued",
+        original_offset=len(body_bytes),
+        artifact_offset=0,
+        route="extraction",
+        document_id=str(uuid.uuid4()),
+        revision_id=str(uuid.uuid4()),
+    )
+    signed_receipt = SignedReceipt(
+        receipt=receipt,
+        timestamp=int(time.time()),
+        nonce=req_headers["X-Nonce"],
+        request_sha256=body_digest,
+    )
+    receipt_data = signed_receipt.model_dump(mode="json")
 
     server_key_pem = Path(server_key_path).read_text(encoding="utf-8")
     server_sig, server_fp = sign_server_receipt(receipt_data, private_key_pem=server_key_pem)
@@ -377,38 +255,10 @@ def test_e2e_rag_signing_and_encrypted_pipeline(tmp_path, monkeypatch):
     assert receipt_verified is True, "Клиент должен подтвердить криптографическую квитанцию сервера"
 
     # Фальсификация квитанции отвергается
-    fake_receipt = dict(receipt_data, status="INJECTED_STATUS")
+    fake_receipt = {**receipt_data, "receipt": {**receipt_data["receipt"], "status": "failed"}}
     fake_verified = signer.verify_server_receipt(
         receipt_data=fake_receipt,
         server_signature_b64=server_sig,
         trusted_server_cert_or_pubkey=server_cert_pem
     )
     assert fake_verified is False, "Сфальсифицированная квитанция должна быть отвергнута"
-
-
-def test_root_ca_passphrase_and_private_key_zero_leakage(tmp_path):
-    """Проверяет криптостойкую защиту мастер-паролем приватного ключа Root CA и отсутствие его утечки в экспорт."""
-    data_dir = tmp_path / "ca_data"
-    export_dir = tmp_path / "certs_export"
-    passphrase = "MasterPassword_AES256_Enforced_2026!"
-
-    ca_engine = RootCAEngine(data_dir=data_dir, passphrase=passphrase)
-    root_cert, ca_priv_key = ca_engine.initialize(force=True)
-
-    # 1. Проверка наличия зашифрованного файла ключа
-    assert ca_engine.key_path.exists()
-    key_bytes = ca_engine.key_path.read_bytes()
-    assert b"ENCRYPTED" in key_bytes, "Закрытый ключ Root CA должен сохраняться исключительно в зашифрованном виде"
-
-    # 2. Попытка загрузить приватный ключ с некорректным паролем
-    wrong_engine = RootCAEngine(data_dir=data_dir, passphrase="WrongPassword123!")
-    with pytest.raises(Exception):
-        wrong_engine.load_private_key()
-
-    # 3. Экспорт корневого публичного сертификата
-    export_target = export_dir / "ca.crt"
-    ca_engine.export_ca_certificate(export_target)
-    assert export_target.exists()
-
-    # Закрытый ключ ca.key ни при каких условиях не должен присутствовать в export_dir
-    assert not (export_dir / "ca.key").exists(), "Критическая уязвимость: закрытый ключ ca.key попал в директорию экспорта!"

@@ -135,3 +135,104 @@ def test_reindex_skips_when_result_already_published() -> None:
     assert returned == old_gen
     registry.start_index.assert_not_called()
     embed.assert_not_called()
+
+
+def _setup_next_task(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    job,
+    pub_row: tuple | None = None,
+):
+    """Готовит моки БД, слотов и индексатора для проверки _next_task."""
+    from contextlib import nullcontext
+
+    from src.admin.servers.rag.workers.shared import document_slots, worker_store
+    from src.admin.servers.rag.workers.vectors import reindex as reindex_mod, worker
+
+    cursor = MagicMock()
+    cursor.__enter__.return_value = cursor
+    cursor.fetchone.return_value = pub_row
+
+    session = MagicMock()
+    db = MagicMock()
+    db.__enter__.return_value = db
+    db.cursor.return_value = cursor
+    conns = iter([session, db])
+
+    monkeypatch.setattr(worker_store, "connect", lambda: next(conns))
+    store = MagicMock()
+    monkeypatch.setattr(worker_store, "open_store", lambda _db, _minio: store)
+    monkeypatch.setattr(document_slots, "claim", MagicMock(return_value=job))
+    finish_mock = MagicMock()
+    monkeypatch.setattr(document_slots, "finish", finish_mock)
+    monkeypatch.setattr(document_slots, "supervise", lambda _s, _j, _cb: nullcontext())
+    reindex_mock = MagicMock()
+    monkeypatch.setattr(reindex_mod, "reindex", reindex_mock)
+    chroma = MagicMock()
+    monkeypatch.setattr(worker, "get_chroma_client", lambda: chroma)
+    return worker, session, store, chroma, reindex_mock, finish_mock
+
+
+def test_next_task_sleeps_when_no_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """При пустой очереди ждёт секунду и не вызывает публикацию."""
+    worker, _session, _store, _chroma, reindex_mock, finish_mock = _setup_next_task(monkeypatch, job=None)
+    sleep_mock = MagicMock()
+    monkeypatch.setattr(worker.time, "sleep", sleep_mock)
+
+    worker._next_task(MagicMock())
+    sleep_mock.assert_called_once_with(1)
+    reindex_mock.assert_not_called()
+    finish_mock.assert_not_called()
+
+
+def test_next_task_skips_already_published_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Пропускает повторную векторизацию, если результат уже опубликован, и завершает слот."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    job = SimpleNamespace(revision=str(uuid4()), result=str(uuid4()))
+    worker, session, _store, _chroma, reindex_mock, finish_mock = _setup_next_task(
+        monkeypatch,
+        job=job,
+        pub_row=(job.result, 2, 2),
+    )
+
+    worker._next_task(MagicMock())
+    reindex_mock.assert_not_called()
+    finish_mock.assert_called_once_with(session, job, "completed")
+
+
+def test_next_task_completes_after_successful_reindex(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Запускает reindex для неопубликованного результата и отмечает задачу завершённой."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    job = SimpleNamespace(revision=str(uuid4()), result=str(uuid4()))
+    worker, session, store, chroma, reindex_mock, finish_mock = _setup_next_task(
+        monkeypatch,
+        job=job,
+        pub_row=None,
+    )
+
+    worker._next_task(MagicMock())
+    reindex_mock.assert_called_once_with(
+        chroma, store, job.revision, worker.get_embeddings_google, result_id=job.result
+    )
+    finish_mock.assert_called_once_with(session, job, "completed")
+
+
+def test_next_task_marks_retry_on_reindex_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """При исключении в reindex переводит задачу в retry."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    job = SimpleNamespace(revision=str(uuid4()), result=str(uuid4()))
+    worker, session, _store, _chroma, reindex_mock, finish_mock = _setup_next_task(
+        monkeypatch,
+        job=job,
+        pub_row=None,
+    )
+    reindex_mock.side_effect = RuntimeError("chroma unavailable")
+
+    worker._next_task(MagicMock())
+    finish_mock.assert_called_once_with(session, job, "retry")

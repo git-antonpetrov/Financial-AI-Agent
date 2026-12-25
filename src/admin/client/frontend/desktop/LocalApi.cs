@@ -13,8 +13,6 @@ internal sealed class ApiException(int status, JsonElement data) : Exception(
     public new JsonElement Data { get; } = data;
     internal string? Code => Field("code") is { ValueKind: JsonValueKind.String } code ? code.GetString() : null;
     internal bool Retryable => Field("retryable").ValueKind == JsonValueKind.True;
-    internal string? OperationId => Field("operation_id") is { ValueKind: JsonValueKind.String } id ? id.GetString() : null;
-    internal JsonElement Parameters => Field("params");
 
     /// <summary>Допускает отказ без структурированных полей.</summary>
     private JsonElement Field(string key) =>

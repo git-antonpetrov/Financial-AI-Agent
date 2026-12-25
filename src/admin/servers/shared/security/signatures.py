@@ -73,21 +73,6 @@ def record_admin_nonce_if_new(
         return True
 
 
-def discard_admin_nonce(nonce: str, redis_conn=None) -> None:
-    """Сбрасывает зарезервированный Nonce при сбое валидации подписи (защита от DoS по сожжению Nonce)."""
-    if not nonce or not nonce.strip():
-        return
-    nonce = nonce.strip()
-    client = redis_conn or get_redis_blacklist()
-    if client:
-        try:
-            client.delete(f"admin:nonce:{nonce}")
-        except Exception:
-            pass
-    with _admin_nonces_lock:
-        _admin_nonces_memory.pop(nonce, None)
-
-
 # --- ЦИФРОВЫЕ ПОДПИСИ И ВЕРИФИКАЦИЯ (DIGITAL SIGNATURES & X.509) ---
 
 

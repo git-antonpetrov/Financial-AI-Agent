@@ -29,15 +29,6 @@ class LogoutRequest(BaseModel):
     refresh_token: str | None = Field(default=None, description="Опциональный refresh-токен для отзыва")
 
 
-class UploadResponse(BaseModel):
-    """Схема ответа при загрузке документа в очередь обработки."""
-
-    status: str = Field(..., description="Статус постановки задачи в очередь")
-    message: str = Field(..., description="Поясняющее сообщение")
-    agent: str | None = Field(default=None, description="Имя агента")
-    action: str | None = Field(default=None, description="Действие над документом")
-
-
 class LinkedRevisionResponse(BaseModel):
     """Описывает привязку заявки агента к загруженной редакции документа."""
 

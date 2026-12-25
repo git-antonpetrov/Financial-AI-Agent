@@ -199,12 +199,6 @@ def disable_live_redis(monkeypatch):
             monkeypatch.setattr(module, "redis_blacklist", client, raising=False)
         if hasattr(module, "redis_client"):
             monkeypatch.setattr(module, "redis_client", client, raising=False)
-    try:
-        import src.common.storage.redis_factory as redis_factory
-
-        monkeypatch.setattr(redis_factory, "open_redis_or_none", lambda **kwargs: None)
-    except Exception:
-        pass
 
 
 def pytest_configure(config):

@@ -18,7 +18,6 @@ from src.common.security.zeroize import secure_zero_memory
 
 MAGIC_ENCRYPTION_V1 = b"ENC1"
 MAGIC_ENCRYPTION_V2_PREFIX = b"ENC2:"
-DEFAULT_KEY_ID = "default"
 
 
 def derive_key(

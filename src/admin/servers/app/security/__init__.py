@@ -43,7 +43,6 @@ from src.admin.servers.app.security.totp import (
     verify_totp_code,
 )
 from src.admin.servers.shared.security.encryption import (
-    DEFAULT_KEY_ID,
     MAGIC_ENCRYPTION_V1,
     MAGIC_ENCRYPTION_V2_PREFIX,
     decrypt_data_at_rest,
@@ -68,7 +67,6 @@ from src.admin.servers.shared.security.mtls import (
 from src.admin.servers.shared.security.signatures import (
     ReplayStoreUnavailable,
     compute_rag_canonical_digest,
-    discard_admin_nonce,
     record_admin_nonce_if_new,
     sign_server_receipt,
     verify_digital_signature,
@@ -81,7 +79,6 @@ from src.admin.servers.shared.security.x509 import (
 )
 
 __all__ = [
-    "DEFAULT_KEY_ID",
     "MAGIC_ENCRYPTION_V1",
     "MAGIC_ENCRYPTION_V2_PREFIX",
     "REDIS_HOST",
@@ -105,7 +102,6 @@ __all__ = [
     "decrypt_data_at_rest",
     "decrypt_text_at_rest",
     "derive_key",
-    "discard_admin_nonce",
     "encrypt_data_at_rest",
     "encrypt_text_at_rest",
     "extract_cn_from_subject",

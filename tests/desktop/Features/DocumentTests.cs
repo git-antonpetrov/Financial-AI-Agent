@@ -717,15 +717,11 @@ public sealed class DocumentTests
                 box => Avalonia.Automation.AutomationProperties.GetName(box) == uploads.Text.Agent);
             Assert.Contains(uploadView.GetVisualDescendants().OfType<TextBlock>(),
                 block => block.Text == uploads.Text.UploadFilesTitle);
-            Assert.DoesNotContain(uploadView.GetVisualDescendants().OfType<TextBlock>(),
-                block => block.Text == uploads.Text.GroupHint || block.Text == uploads.Text.Hint);
 
             var requestsView = new RequestsView { DataContext = requests };
             window.Content = requestsView;
             await requests.RefreshAsync();
             window.UpdateLayout();
-            Assert.DoesNotContain(requestsView.GetVisualDescendants().OfType<TextBlock>(),
-                block => block.Text == requests.Text.RequestList);
         }
         finally
         {

@@ -108,13 +108,6 @@ class SearchResponse(BaseModel):
     hits: list[SearchHit] = Field(max_length=_MAX_HITS)
 
 
-def is_rag_read(method: str, path: str) -> bool:
-    """Определяет точные методы и пути выделенного клиента поиска."""
-    return (method == "POST" and path in (SEARCH_PATH, REPORT_PATH, REQUEST_PATH)) or (
-        method == "GET" and SOURCE_PATTERN.fullmatch(path) is not None
-    )
-
-
 def _signed_request(request: Request, body: bytes) -> tuple[str, bytes]:
     """Проверяет сертификат, привязку подписи к запросу и одноразовость nonce."""
     cert_info = verify_rag_client_certificate(request, redis_conn=request.app.state.redis)
@@ -352,7 +345,7 @@ async def read_rag_source(
     return _sign_response(PlainTextResponse(source), nonce, canonical)
 
 
-__all__ = ["Core", "RuntimeReport", "Subgraph", "Totals", "is_rag_read", "router"]
+__all__ = ["Core", "RuntimeReport", "Subgraph", "Totals", "router"]
 
 
 @router.post(REPORT_PATH)

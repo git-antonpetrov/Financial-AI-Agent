@@ -26,7 +26,7 @@ from src.admin.servers.app.services import document_admin
 from src.admin.servers.rag.workers.documents import processor
 from src.admin.servers.rag.workers.shared.pdf_publication import review_previews
 from src.admin.servers.shared.documents.registry import Artifact, Revision, _queue_review
-from src.admin.servers.shared.documents.store import DocumentStore, ReviewRequiredError
+from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.documents.uploads import materialize
 
 
@@ -192,15 +192,13 @@ def test_store_separates_hard_errors_from_review_and_saves_unsuccessful() -> Non
     # Жёсткие ошибки должны отклоняться обычным ValueError даже при allow_review=True.
     hard_report = Result(stages=(Stage(name="extraction", status="failed"),))
     hard_doc, hard_stream = _build_artifact(original_bytes, revision.document_id, [uncertain_block], hard_report)
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError):
         DocumentStore.validate(hard_doc, BytesIO(original_bytes), hard_stream, hard_report, allow_review=True)
-    assert not isinstance(exc_info.value, ReviewRequiredError)
 
     ocr_failed_report = _full_report(warnings=("ocr_failed",))
     ocr_doc, ocr_stream = _build_artifact(original_bytes, revision.document_id, [uncertain_block], ocr_failed_report)
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError):
         DocumentStore.validate(ocr_doc, BytesIO(original_bytes), ocr_stream, ocr_failed_report, allow_review=True)
-    assert not isinstance(exc_info.value, ReviewRequiredError)
 
 
 def test_pdf_review_preview_ignores_opaque_annotation() -> None:
@@ -661,7 +659,7 @@ def test_confirm_review_applies_multiple_spans_and_strictly_saves(monkeypatch) -
     assert db.queued_result_id == new_result_id
     assert registry.saved_results[new_result_id]["successful"] is None
 
-    _, new_blocks, new_report = store.read_bundle(revision.revision_id, new_result_id, allow_review=False)
+    _, new_blocks, new_report = store.read_bundle(revision.revision_id, new_result_id)
     assert len(new_blocks) == 1
     assert new_blocks[0].corrected_text == "Первое слово коммерческий банк в начале. Второе слово расчётный счёт в конце."
     assert "operator_verified" in new_blocks[0].quality_flags

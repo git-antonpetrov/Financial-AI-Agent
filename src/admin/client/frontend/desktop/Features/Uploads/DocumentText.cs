@@ -6,7 +6,6 @@ internal sealed class DocumentText(bool english)
     public string AuditTitle => english ? "Audit log" : "Журнал аудита";
     public string AuditHint => english ? "Recent actions and verification of the audit chain." : "Последние действия и проверка целостности журнала.";
     public string Events => english ? "Events" : "Событий";
-    public string RequestList => english ? "Pending among the 50 latest requests." : "На рассмотрении среди последних 50 заявок.";
     public string NoPending => english ? "No pending requests in this selection" : "В этой выборке нет ожидающих заявок";
     public string Processed => english ? "Processed requests" : "Обработанные заявки";
     public string Accept => english ? "Accept" : "Принять";
@@ -18,7 +17,6 @@ internal sealed class DocumentText(bool english)
     public string UploadTitle => english ? "Upload to RAG" : "Загрузка в RAG";
     public string UploadHint => english ? "Add files to the knowledge base." : "Добавь документы в базу знаний.";
     public string UploadFilesTitle => english ? "Documents to upload" : "Документы для загрузки";
-    public string GroupHint => english ? "The group only labels the local queue. The upload reason is saved with the revision on the server." : "Группа действует только в локальной очереди и не влияет на выбор коллекции RAG. Основание сохраняется на сервере вместе с редакцией.";
     public string Multiple => english ? "You can select several documents at once." : "Можно выбрать несколько документов одновременно.";
     public string AddReason => english ? "Add upload reason" : "Добавить основание для загрузки";
     public string RemoveReason => english ? "Remove reason" : "Убрать основание";
@@ -176,7 +174,6 @@ internal sealed class DocumentText(bool english)
     public string Rejected => english ? "Rejected" : "Отклонено";
     public string Pending => english ? "Pending" : "На рассмотрении";
     public string Language => english ? "Reason language" : "Язык основания";
-    public string Hint => english ? "Reason and comment are optional. Up to 500 characters each, no secrets." : "Основание и комментарий необязательны. До 500 символов в каждом поле, без секретов.";
     public string AlreadyProcessed => english ? "Request already processed" : "Заявка уже обработана";
     public string TransferCancelled => english ? "File transfer cancelled." : "Передача файлов отменена.";
     public string Server => english ? "Server" : "Сервер";

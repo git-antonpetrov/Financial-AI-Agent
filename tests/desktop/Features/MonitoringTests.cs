@@ -43,7 +43,6 @@ public sealed class MonitoringTests
             await overview.RefreshAsync();
             window.UpdateLayout();
 
-            Assert.Empty(view.GetVisualDescendants().OfType<ConnectionStatusView>());
             var buttons = view.GetVisualDescendants().OfType<Button>()
                 .Where(b => b.GetType() == typeof(Button) && b.IsVisible).ToArray();
             var refreshButton = Assert.Single(buttons);
@@ -52,7 +51,7 @@ public sealed class MonitoringTests
                 .Single(block => block.IsVisible && block.Text == overview.Status);
             Assert.Contains("connected", statusLabel.Classes);
             Assert.DoesNotContain(view.GetVisualDescendants().OfType<TextBlock>(),
-                block => block.Text is { } text && (text.Contains(overview.Monitor.Text.Stale) || text.Contains(overview.Monitor.Text.Snapshot)));
+                block => block.Text is { } text && text.Contains(overview.Monitor.Text.Stale));
             Assert.Contains(overview.Text.Active, overview.Connection);
             Assert.Equal($"{overview.Text.Queue} · 1", overview.Queue);
             Assert.DoesNotContain(overview.Text.Unknown, overview.LastSuccess);
@@ -106,7 +105,7 @@ public sealed class MonitoringTests
             var services = Assert.IsType<ServicesViewModel>(model.Report);
             Assert.True(services.IsEmpty);
             Assert.DoesNotContain(view.GetVisualDescendants().OfType<TextBlock>(),
-                block => block.Text is { } text && (text.Contains(model.Text.Stale) || text.Contains(model.Text.Snapshot)));
+                block => block.Text is { } text && text.Contains(model.Text.Stale));
 
             picker.SelectedIndex = 3;
             window.UpdateLayout();

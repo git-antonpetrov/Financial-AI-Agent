@@ -87,7 +87,7 @@ def init_resources(max_attempts: int = 30) -> None:
     reject_known_placeholder_secrets()
     log_info("Инициализация воркера", "Ожидание ChromaDB...")
     client = get_chroma_client()
-    for attempt in range(max_attempts):
+    for _ in range(max_attempts):
         try:
             client.heartbeat()
             log_success("Инициализация воркера", "ChromaDB доступна.")

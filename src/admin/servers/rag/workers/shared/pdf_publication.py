@@ -88,7 +88,6 @@ def verify_pdf(
     result: "Result",
     populated: set[int],
     *,
-    allow_review: bool = False,
     gap_pages: set[int] | None = None,
 ) -> None:
     """Блокирует неполные результаты независимо от заявленного успешного статуса.
