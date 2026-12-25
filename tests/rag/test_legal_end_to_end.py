@@ -76,12 +76,18 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
     monkeypatch.setattr(semantic, "nearest", offline)
     store = DocumentStore(Registry(sessions[1], key), queue.store.client, "uploads")
 
+    from src.admin.servers.app.security.auth import create_access_token
+    from src.admin.servers.app.security.rbac import Role
+
+    upload_token = create_access_token({"sub": "admin"}, role=Role.SUPERADMIN)
+
     def post(request):
         """Передаёт подписанное тело с заголовками проверенного клиента."""
         body = request.model_dump_json().encode()
         headers = signer.create_rag_request_headers(SIGNATURE_PREFIX + body)
         headers.update(
             {
+                "Authorization": f"Bearer {upload_token}",
                 "X-Proxy-Secret": os.environ["PROXY_APP_SECRET"],
                 "X-Client-Cert-Verify": "SUCCESS",
                 "X-Client-Cert-Subject": "CN=superadmin-workstation,O=FinancialAI",
