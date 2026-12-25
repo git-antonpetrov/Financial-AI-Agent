@@ -161,6 +161,7 @@ def test_truncated_original_stays_incomplete_after_qpdf_recovery(tmp_path: Path,
     assert "pdf_truncated" in notes
     dest = tmp_path / "result.jsonl"
     digest = sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr("src.admin.document_processing.pipeline.runner.offline", lambda: None)
     _worker(path, dest, path.name, digest, "truncated-doc", None)
     with path.open("rb") as original, dest.open("rb") as artifact:
         header, result, _ = read_artifact(artifact, original, lambda _: None)
@@ -184,6 +185,7 @@ def test_syntax_warnings_do_not_fail_readable_pdf(tmp_path: Path, monkeypatch) -
     assert "pdf_page_count_unverified" not in notes
     dest = tmp_path / "result.jsonl"
     digest = sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr("src.admin.document_processing.pipeline.runner.offline", lambda: None)
     _worker(path, dest, path.name, digest, "syntax-doc", None)
     with path.open("rb") as original, dest.open("rb") as artifact:
         header, result, _ = read_artifact(artifact, original, lambda _: None)

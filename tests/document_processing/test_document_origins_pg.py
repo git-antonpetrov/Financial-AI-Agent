@@ -531,6 +531,7 @@ def test_agent_request_approve_reject_race_and_idempotency(registry_sessions) ->
                     "changed": False,
                     "version": 2,
                     "error": None,
+                    "error_code": None,
                 }
             ]
         finally:

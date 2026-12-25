@@ -449,6 +449,7 @@ def _spawn_stage(stage: str, job: dict, directory: Path, *, timeout: float | Non
         child.join(timeout=join_timeout)
         if child.is_alive():
             _kill_tree(child.pid)
+            child.kill()
             child.join(timeout=5)
             raise TimeoutError(f"Превышено время ожидания стадии каскада ({stage})")
         if child.exitcode != 0 or not result_path.is_file():
@@ -461,8 +462,10 @@ def _spawn_stage(stage: str, job: dict, directory: Path, *, timeout: float | Non
     finally:
         if child.is_alive():
             _kill_tree(child.pid)
+            child.kill()
             child.join(timeout=5)
-        child.close()
+        if not child.is_alive():
+            child.close()
 
 
 def _load_page_checkpoint(
