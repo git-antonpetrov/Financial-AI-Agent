@@ -81,7 +81,10 @@
 | `REFRESH_TOKEN_EXPIRE_DAYS` | Срок обновления, в примере 7 дней |
 | `ADMIN_TOTP_SECRET` | Секрет TOTP в Base32 |
 | `REQUIRE_2FA` | Требовать второй фактор |
-| `ADMIN_PASSWORD_HASH` | Хэш bcrypt пароля администратора |
+| `ADMIN_SETUP_TOKEN` | Необязательный токен восстановления / повторной привязки 2FA администратора |
+| `ADMIN_PASSWORD_HASH` | Хэш bcrypt пароля администратора (`superadmin`) |
+| `OPERATOR_PASSWORD_HASH` | Необязательный хэш bcrypt пароля оператора |
+| `AUDITOR_PASSWORD_HASH` | Необязательный хэш bcrypt пароля аудитора |
 
 Пути `JWT_PRIVATE_KEY_PATH` и `JWT_PUBLIC_KEY_PATH` в примере закомментированы. В Compose административный сервер по умолчанию читает ключ сервиса из тома сертификатов.
 
@@ -111,9 +114,11 @@
 | Переменная | Назначение |
 | --- | --- |
 | `DATA_ENCRYPTION_KEY` | Мастер-ключ AES-256-GCM, 64 шестнадцатеричных символа |
+| `KEY_DERIVATION_METHOD` | Метод деривации ключа для произвольной кодовой фразы в `DATA_ENCRYPTION_KEY` (по умолчанию `sha256`, для обратной совместимости) |
 | `MINIO_IMAGE` | Необязательный образ MinIO с зафиксированным digest (`elestio/minio@sha256:...`); по умолчанию `elestio/minio:latest` |
 | `MINIO_ACCESS_KEY` | Имя корневого пользователя MinIO |
 | `MINIO_SECRET_KEY` | Пароль MinIO |
+| `VECTOR_MINIO_PASSWORD` | Отдельный пароль учётной записи `vector-worker` в MinIO (при отсутствии используется `DOCUMENT_MINIO_PASSWORD`) |
 | `MINIO_SECURE` | Ходить в MinIO по HTTPS |
 | `MINIO_SSE_ENABLED` | Включить шифрование объектов |
 | `MINIO_SSE_TYPE` | `s3` или `ssec` |
