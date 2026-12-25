@@ -12,6 +12,15 @@ import tempfile
 from ..correction.models import ModelSpec
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+_CGROUP_V2_CPU = Path("/sys/fs/cgroup/cpu.max")
+_CGROUP_V1_CPU_QUOTA = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
+_CGROUP_V1_CPU_PERIOD = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
+_CGROUP_V2_MEMORY = Path("/sys/fs/cgroup/memory.max")
+_CGROUP_V1_MEMORY = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+_CONSTRAINED_MEMORY_BYTES = 8 * 1024**3
+_UNLIMITED_CGROUP_V1_MEMORY = 1 << 60
+_MAX_AUTO_THREADS = 8
+_MAX_OVERRIDE_THREADS = 32
 _SYSTEM = (
     "Ты восстанавливаешь текст одной страницы документа. "
     "Верни только текст этой страницы, без пояснений, без markdown и без перевода. "
@@ -45,6 +54,105 @@ def cli_path(models: Path) -> Path:
     if found:
         return Path(found)
     raise FileNotFoundError("Не найден llama-mtmd-cli")
+
+
+def _read_cgroup_text(path: Path) -> str | None:
+    """Читает текстовый файл cgroup или возвращает None при отсутствии и ошибке чтения."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _cgroup_cpu_quota() -> float | None:
+    """Возвращает квоту CPU контейнера из cgroup v2 или cgroup v1 на Linux."""
+    if sys.platform != "linux":
+        return None
+    v2 = _read_cgroup_text(_CGROUP_V2_CPU)
+    if v2 is not None:
+        parts = v2.split()
+        if len(parts) >= 2 and parts[0] != "max":
+            try:
+                quota = int(parts[0])
+                period = int(parts[1])
+            except ValueError:
+                return None
+            if quota > 0 and period > 0:
+                return quota / period
+        return None
+    raw_quota = _read_cgroup_text(_CGROUP_V1_CPU_QUOTA)
+    raw_period = _read_cgroup_text(_CGROUP_V1_CPU_PERIOD)
+    if raw_quota is None or raw_period is None:
+        return None
+    try:
+        quota = int(raw_quota.strip())
+        period = int(raw_period.strip())
+    except ValueError:
+        return None
+    if quota > 0 and period > 0:
+        return quota / period
+    return None
+
+
+def _resolve_threads() -> int:
+    """Вычисляет число потоков llama-mtmd-cli с учётом переменной среды, affinity и квоты CPU."""
+    override = os.environ.get("FAA_LLAMA_THREADS")
+    if override is not None:
+        try:
+            parsed = int(override.strip())
+        except ValueError:
+            parsed = 0
+        if parsed > 0:
+            return min(_MAX_OVERRIDE_THREADS, parsed)
+    candidates: list[float] = [float(os.cpu_count() or 1)]
+    if hasattr(os, "sched_getaffinity"):
+        with suppress(OSError):
+            affinity = len(os.sched_getaffinity(0))
+            if affinity > 0:
+                candidates.append(float(affinity))
+    quota = _cgroup_cpu_quota()
+    if quota is not None and quota > 0:
+        candidates.append(quota)
+    return max(1, min(_MAX_AUTO_THREADS, int(min(candidates))))
+
+
+def _memory_limit_bytes() -> int | None:
+    """Возвращает жёсткий лимит памяти cgroup в байтах на Linux или None, если лимит не задан."""
+    if sys.platform != "linux":
+        return None
+    v2 = _read_cgroup_text(_CGROUP_V2_MEMORY)
+    if v2 is not None:
+        text = v2.strip()
+        if text == "max":
+            return None
+        try:
+            value = int(text)
+        except ValueError:
+            return None
+        return value if value > 0 else None
+    v1 = _read_cgroup_text(_CGROUP_V1_MEMORY)
+    if v1 is None:
+        return None
+    try:
+        value = int(v1.strip())
+    except ValueError:
+        return None
+    return value if 0 < value < _UNLIMITED_CGROUP_V1_MEMORY else None
+
+
+def _is_memory_constrained() -> bool:
+    """Определяет, работает ли процесс в контейнере с жёстким лимитом памяти не выше 8 GiB."""
+    limit = _memory_limit_bytes()
+    return limit is not None and limit <= _CONSTRAINED_MEMORY_BYTES
+
+
+def _context_size(*, constrained: bool, deepseek: bool, thinking: bool) -> str:
+    """Выбирает явный размер контекста для режима памяти, модели и рассуждения."""
+    if deepseek:
+        return "4096" if constrained else "8192"
+    if constrained:
+        return "8192" if thinking else "6144"
+    return "12288" if thinking else "8192"
 
 
 def _clean(text: str) -> str:
@@ -100,6 +208,7 @@ def complete(
             os.chmod(prompt_path, 0o600)
         prompt_file.write(prompt)
     try:
+        constrained = _is_memory_constrained()
         command = [
             str(cli_path(models)),
             "-m",
@@ -110,10 +219,16 @@ def complete(
             "0",
             "-n",
             "4096" if thinking else "2048",
+            "-c",
+            _context_size(constrained=constrained, deepseek=deepseek, thinking=thinking),
             "--no-warmup",
             "-t",
-            "8",
+            str(_resolve_threads()),
         ]
+        if constrained:
+            command.extend(["-b", "512", "-ub", "256"])
+            if not deepseek:
+                command.extend(["-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0"])
         if image is not None:
             command.extend(["--image", str(image)])
         if mmproj is not None:

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.admin.document_processing import Block, Document, Page, Result, Stage, detect_format, extract_file, read_artifact
-from src.admin.document_processing.cascade import runner
+from src.admin.document_processing.cascade import engine, runner
 from src.admin.document_processing.cascade.engine import complete, qwen_page
 from src.admin.document_processing.cascade.runner import apply, paddle_pages, render_pages
 from src.admin.document_processing.correction.models import QWEN_MODELS, identify, model_spec, write_identity
@@ -709,3 +709,178 @@ def test_render_pages_caps_large_pdf_resolution(tmp_path: Path) -> None:
     pages = render_pages(source, pages_dir, "pdf")
     with Image.open(pages[1]) as img:
         assert max(img.size) <= 4000
+
+
+def _patch_cgroup_paths(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Перенаправляет все пути cgroup движка в изолированный временный каталог."""
+    monkeypatch.setattr(engine.sys, "platform", "linux")
+    monkeypatch.setattr(engine, "_CGROUP_V2_CPU", root / "cpu.max")
+    monkeypatch.setattr(engine, "_CGROUP_V1_CPU_QUOTA", root / "cpu.cfs_quota_us")
+    monkeypatch.setattr(engine, "_CGROUP_V1_CPU_PERIOD", root / "cpu.cfs_period_us")
+    monkeypatch.setattr(engine, "_CGROUP_V2_MEMORY", root / "memory.max")
+    monkeypatch.setattr(engine, "_CGROUP_V1_MEMORY", root / "memory.limit_in_bytes")
+
+
+@pytest.mark.parametrize(
+    ("cpu_max", "cpu_count", "expected"),
+    [
+        ("250000 100000\n", 16, 2),
+        ("150000 100000\n", 16, 1),
+        ("max 100000\n", 4, 4),
+        ("max 100000\n", 16, 8),
+    ],
+)
+def test_resolve_threads_cgroup_v2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cpu_max: str, cpu_count: int, expected: int
+) -> None:
+    """Учитывает квоту cgroup v2 и возвращается к числу ядер при значении max."""
+    _patch_cgroup_paths(monkeypatch, tmp_path)
+    monkeypatch.delenv("FAA_LLAMA_THREADS", raising=False)
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: cpu_count)
+    if hasattr(engine.os, "sched_getaffinity"):
+        monkeypatch.setattr(engine.os, "sched_getaffinity", lambda _pid: set(range(cpu_count)))
+    (tmp_path / "cpu.max").write_text(cpu_max, encoding="utf-8")
+    assert engine._resolve_threads() == expected
+
+
+@pytest.mark.parametrize(
+    ("quota", "period", "cpu_count", "expected"),
+    [
+        ("250000\n", "100000\n", 16, 2),
+        ("-1\n", "100000\n", 6, 6),
+    ],
+)
+def test_resolve_threads_cgroup_v1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quota: str, period: str, cpu_count: int, expected: int
+) -> None:
+    """Использует cgroup v1 при отсутствии cgroup v2 и игнорирует отрицательную квоту."""
+    _patch_cgroup_paths(monkeypatch, tmp_path)
+    monkeypatch.delenv("FAA_LLAMA_THREADS", raising=False)
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: cpu_count)
+    if hasattr(engine.os, "sched_getaffinity"):
+        monkeypatch.setattr(engine.os, "sched_getaffinity", lambda _pid: set(range(cpu_count)))
+    (tmp_path / "cpu.cfs_quota_us").write_text(quota, encoding="utf-8")
+    (tmp_path / "cpu.cfs_period_us").write_text(period, encoding="utf-8")
+    assert engine._resolve_threads() == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        ("6", 6),
+        ("64", 32),
+        ("0", 4),
+        ("-2", 4),
+        ("abc", 4),
+    ],
+)
+def test_resolve_threads_env_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_value: str, expected: int
+) -> None:
+    """Принимает валидное FAA_LLAMA_THREADS в пределах 1..32 и игнорирует некорректные значения."""
+    _patch_cgroup_paths(monkeypatch, tmp_path)
+    monkeypatch.setenv("FAA_LLAMA_THREADS", raw_value)
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: 4)
+    if hasattr(engine.os, "sched_getaffinity"):
+        monkeypatch.setattr(engine.os, "sched_getaffinity", lambda _pid: set(range(4)))
+    assert engine._resolve_threads() == expected
+
+
+def test_memory_limit_bytes_parses_cgroup_v2_and_v1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Читает жёсткий лимит памяти из cgroup v2 или v1 и отсекает неограниченные значения."""
+    _patch_cgroup_paths(monkeypatch, tmp_path)
+    v2 = tmp_path / "memory.max"
+    v1 = tmp_path / "memory.limit_in_bytes"
+
+    v2.write_text("6979321856\n", encoding="utf-8")
+    assert engine._memory_limit_bytes() == 6979321856
+
+    v2.write_text("max\n", encoding="utf-8")
+    assert engine._memory_limit_bytes() is None
+
+    v2.unlink()
+    v1.write_text(str(4 * 1024**3) + "\n", encoding="utf-8")
+    assert engine._memory_limit_bytes() == 4 * 1024**3
+
+    v1.write_text(str(1 << 60) + "\n", encoding="utf-8")
+    assert engine._memory_limit_bytes() is None
+
+
+def _capture_complete_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, thinking: bool = False, deepseek: bool = False
+) -> list[str]:
+    """Запускает complete() с подменённым CLI и возвращает сформированный список аргументов."""
+    captured: list[str] = []
+
+    def fake_run(command, **_kwargs):
+        """Сохраняет аргументы вызова llama-mtmd-cli без запуска процесса."""
+        captured.extend(command)
+        return SimpleNamespace(returncode=0, stdout="Текст страницы")
+
+    monkeypatch.setattr(engine, "cli_path", lambda _: tmp_path / "llama-mtmd-cli")
+    monkeypatch.setattr(engine.subprocess, "run", fake_run)
+    complete(tmp_path, tmp_path / "model.gguf", "prompt", thinking=thinking, deepseek=deepseek)
+    return captured
+
+
+@pytest.mark.parametrize(
+    ("thinking", "deepseek", "expected_ctx"),
+    [
+        (False, False, "8192"),
+        (True, False, "12288"),
+        (False, True, "8192"),
+    ],
+)
+def test_complete_command_unconstrained_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, thinking: bool, deepseek: bool, expected_ctx: str
+) -> None:
+    """В обычном режиме задаёт явный -c и -t по ядрам без флагов сжатия памяти."""
+    _patch_cgroup_paths(monkeypatch, tmp_path)
+    monkeypatch.delenv("FAA_LLAMA_THREADS", raising=False)
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: 6)
+    if hasattr(engine.os, "sched_getaffinity"):
+        monkeypatch.setattr(engine.os, "sched_getaffinity", lambda _pid: set(range(6)))
+    (tmp_path / "memory.max").write_text("max\n", encoding="utf-8")
+
+    cmd = _capture_complete_command(tmp_path, monkeypatch, thinking=thinking, deepseek=deepseek)
+    assert cmd[cmd.index("-c") + 1] == expected_ctx
+    assert cmd[cmd.index("-t") + 1] == "6"
+    for flag in ("-b", "-ub", "-fa", "-ctk", "-ctv"):
+        assert flag not in cmd
+    if deepseek:
+        assert cmd[cmd.index("--flash-attn") + 1] == "off"
+
+
+@pytest.mark.parametrize(
+    ("thinking", "deepseek", "expected_ctx"),
+    [
+        (False, False, "6144"),
+        (True, False, "8192"),
+        (False, True, "4096"),
+    ],
+)
+def test_complete_command_constrained_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, thinking: bool, deepseek: bool, expected_ctx: str
+) -> None:
+    """В контейнере с памятью <= 8 GiB сжимает контекст, батчи и включает KV q8_0 только для Qwen."""
+    _patch_cgroup_paths(monkeypatch, tmp_path)
+    monkeypatch.delenv("FAA_LLAMA_THREADS", raising=False)
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: 16)
+    if hasattr(engine.os, "sched_getaffinity"):
+        monkeypatch.setattr(engine.os, "sched_getaffinity", lambda _pid: set(range(16)))
+    (tmp_path / "cpu.max").write_text("250000 100000\n", encoding="utf-8")
+    (tmp_path / "memory.max").write_text(str(6656 * 1024**2) + "\n", encoding="utf-8")
+
+    cmd = _capture_complete_command(tmp_path, monkeypatch, thinking=thinking, deepseek=deepseek)
+    assert cmd[cmd.index("-c") + 1] == expected_ctx
+    assert cmd[cmd.index("-t") + 1] == "2"
+    assert cmd[cmd.index("-b") + 1] == "512"
+    assert cmd[cmd.index("-ub") + 1] == "256"
+    if deepseek:
+        assert cmd[cmd.index("--flash-attn") + 1] == "off"
+        for flag in ("-fa", "-ctk", "-ctv"):
+            assert flag not in cmd
+    else:
+        assert cmd[cmd.index("-fa") + 1] == "on"
+        assert cmd[cmd.index("-ctk") + 1] == "q8_0"
+        assert cmd[cmd.index("-ctv") + 1] == "q8_0"
