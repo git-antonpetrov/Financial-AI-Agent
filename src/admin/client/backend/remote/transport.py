@@ -121,10 +121,15 @@ class RemoteTransport:
                 if self._session_generation != generation or not self.access_token:
                     response.close()
                     raise RemoteClientError("Сеанс изменился")
-            if response.status_code == 401 and not attempt:
+            if response.status_code == 401:
                 response.close()
-                token = self._refresh_bound_session(self.session, url, token, generation)
-                continue
+                if not attempt:
+                    token = self._refresh_bound_session(self.session, url, token, generation)
+                    continue
+                with self._lock:
+                    if self._session_generation == generation:
+                        self._clear_session()
+                raise SessionExpiredError("Сеанс истёк")
             if 200 <= response.status_code < 300:
                 return response
             try:

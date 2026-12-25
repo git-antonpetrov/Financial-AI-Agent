@@ -70,14 +70,8 @@
     <Compile Include="..\..\src\admin\servers\shared\legal\__init__.py">
       <Link>Shared\Legal\__init__.py</Link>
     </Compile>
-    <Compile Include="..\..\src\admin\servers\shared\legal\extract.py">
-      <Link>Shared\Legal\extract.py</Link>
-    </Compile>
     <Compile Include="..\..\src\admin\servers\shared\legal\predicates.py">
       <Link>Shared\Legal\predicates.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\shared\legal\validity.py">
-      <Link>Shared\Legal\validity.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\security\__init__.py">
       <Link>Shared\Security\__init__.py</Link>

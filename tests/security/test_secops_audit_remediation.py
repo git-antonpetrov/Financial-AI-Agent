@@ -156,11 +156,10 @@ def test_sec10_strict_security_rejects_example_placeholders(name, value):
         with patch.object(settings, "REQUIRE_MTLS", True), patch.object(settings, "REQUIRE_2FA", True):
             with patch.object(settings, "DATA_ENCRYPTION_KEY", env["DATA_ENCRYPTION_KEY"]):
                 with patch.object(settings, "ADMIN_TOTP_SECRET", env["ADMIN_TOTP_SECRET"]):
-                    with patch.object(settings, "MINIO_KMS_SECRET_KEY", env["MINIO_KMS_SECRET_KEY"]):
-                        with patch.object(settings, "MINIO_SSE_C_KEY", env["MINIO_SSE_C_KEY"]):
-                            with patch.object(settings, "ADMIN_PASSWORD_HASH", ""):
-                                with pytest.raises(RuntimeError, match=f"detected in {name}"):
-                                    settings.validate_production_env()
+                    with patch.object(settings, "MINIO_SSE_C_KEY", env["MINIO_SSE_C_KEY"]):
+                        with patch.object(settings, "ADMIN_PASSWORD_HASH", ""):
+                            with pytest.raises(RuntimeError, match=f"detected in {name}"):
+                                settings.validate_production_env()
 
 
 def test_placeholder_key_remains_allowed_when_strict_disabled(monkeypatch):

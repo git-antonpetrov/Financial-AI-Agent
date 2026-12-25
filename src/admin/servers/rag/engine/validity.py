@@ -1,11 +1,9 @@
 """Связывает правовое действие акта с проверенным поколением поисковых данных."""
 
-from collections.abc import Iterable
 from dataclasses import astuple, dataclass
 from datetime import date
 from hashlib import sha256
 import json
-from tempfile import TemporaryFile
 from typing import BinaryIO
 from uuid import uuid5, NAMESPACE_URL
 
@@ -16,9 +14,9 @@ from psycopg2.extras import execute_values
 from src.admin.document_processing import Block
 
 from src.admin.servers.rag.engine import categories, structure
+from src.admin.servers.rag.engine.extract import Key, Legal, extract
 from src.admin.servers.rag.engine.lexical import Index
 from src.admin.servers.shared.documents.registry import Registry, index_text
-from src.admin.servers.shared.legal.extract import Key, Legal, extract
 from src.admin.servers.shared.legal.predicates import APPLICABLE_SQL as _APPLICABLE, PUBLISHED_SQL as _PUBLISHED
 
 
@@ -41,14 +39,6 @@ class Hit:
 def _id(key: Key) -> str:
     """Получает один UUID независимо от порядка регистрации основания и адресата."""
     return str(uuid5(NAMESPACE_URL, "urn:faa:act:" + json.dumps(astuple(key), default=str)))
-
-
-def stage(registry: Registry, generation: str, blocks: Iterable[Block]) -> list[structure.Chunk]:
-    """Принимает поток блоков для построения обоих индексов."""
-    with TemporaryFile() as stream:
-        for block in blocks:
-            stream.write(block.model_dump_json().encode() + b"\n")
-        return stage_stream(registry, generation, stream)
 
 
 def stage_stream(registry: Registry, generation: str, stream: BinaryIO) -> list[structure.Chunk]:

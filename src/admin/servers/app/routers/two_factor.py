@@ -46,7 +46,18 @@ def _get_redis_client() -> Any | None:
 
 
 async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool:
-    """Проверяет, завершена ли первичная привязка 2FA хотя бы одним успешным входом."""
+    """Проверяет, завершена ли первичная привязка 2FA хотя бы одним успешным входом.
+
+    Аргументы:
+        db: Асинхронная сессия базы данных.
+        username: Имя учётной записи администратора.
+
+    Возвращает:
+        True, если первичная привязка 2FA завершена, иначе False.
+
+    Вызывает:
+        HTTPException: Ошибка 503 при сбое чтения статуса 2FA из базы данных.
+    """
     normalized_user = (username or "admin").strip().lower()
     if _get_redis_client():
         try:
@@ -58,15 +69,19 @@ async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool
     setting_key = totp_setting_key(normalized_user)
     try:
         db_secret = await crud.get_system_setting(db, setting_key)
-        if db_secret:
-            if _get_redis_client():
-                try:
-                    _get_redis_client().set(f"auth:totp_enrolled:{normalized_user}", "1")
-                except Exception:
-                    pass
-            return True
-    except Exception:
-        pass
+    except Exception as exc:
+        log_error("Auth", f"Ошибка чтения настройки 2FA из БД для {normalized_user}: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Не удалось проверить статус 2FA",
+        ) from exc
+    if db_secret:
+        if _get_redis_client():
+            try:
+                _get_redis_client().set(f"auth:totp_enrolled:{normalized_user}", "1")
+            except Exception:
+                pass
+        return True
     if normalized_user != "admin":
         if os.getenv(setting_key, "").strip():
             return True
@@ -84,15 +99,18 @@ async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool
             .limit(1)
         )
         has_login = res.scalar_one_or_none() is not None
-        if has_login and _get_redis_client():
-            try:
-                _get_redis_client().set("auth:totp_enrolled:admin", "1")
-            except Exception:
-                pass
-        return has_login
-    except Exception:
-        pass
-    return False
+    except Exception as exc:
+        log_error("Auth", f"Ошибка чтения журнала аудита 2FA из БД: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Не удалось проверить статус 2FA",
+        ) from exc
+    if has_login and _get_redis_client():
+        try:
+            _get_redis_client().set("auth:totp_enrolled:admin", "1")
+        except Exception:
+            pass
+    return has_login
 
 
 @router.get("/api/auth/2fa/status")

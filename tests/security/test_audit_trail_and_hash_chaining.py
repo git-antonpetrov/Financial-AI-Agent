@@ -13,17 +13,10 @@
 11. Фиксация событий входа и попыток подбора в эндпоинте /login.
 """
 
-import sys
 from unittest.mock import MagicMock
 import pytest
 
-# Предварительный импорт fastapi до модификаций sys.path
 from fastapi.testclient import TestClient
-
-# Моки внешних сервисов
-for mod in ["redis", "minio", "litellm", "asyncpg"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
 
 from src.admin.servers.app.security import config
 from src.admin.servers.app.app import app

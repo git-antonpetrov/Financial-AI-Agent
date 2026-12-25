@@ -2,25 +2,19 @@
 Тесты для ролевой модели доступа (RBAC / Role-Based Access Control).
 Проверяют принцип наименьших привилегий (Least Privilege), генерацию токенов
 с ролями и разрешениями, обратную совместимость CurrentUser,
-FastAPI-зависимости require_role и require_permission,
+FastAPI-зависимость require_permission,
 а также разграничение прав на эндпоинтах для superadmin, operator и auditor.
 """
 
 import os
-import sys
 import pytest
-from unittest.mock import MagicMock
 from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 
 os.environ["POSTGRES_PASSWORD"] = "test_postgres_secret"
 
-# Изоляция внешних сервисов
-for mod in ["litellm", "asyncpg", "psycopg2", "psycopg2.pool", "chromadb", "chromadb.config", "langchain_text_splitters"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
 from src.admin.servers.app import security
+from src.admin.servers.app.security import config
 from src.admin.servers.app.security.rbac import (
     CurrentUser,
     Permission,
@@ -32,8 +26,7 @@ from src.admin.servers.app.security import (
     create_refresh_token,
     decode_access_token,
     require_permission,
-    require_role,
-    verify_and_rotate_refresh_token,
+    rotate_refresh_token,
 )
 
 
@@ -132,9 +125,7 @@ def test_current_user_compatibility():
     assert f"User: {user}" == "User: admin"
 
     # Методы проверки прав
-    assert user.has_role(Role.SUPERADMIN)
-    assert user.has_role("superadmin")
-    assert not user.has_role(Role.OPERATOR)
+    assert user.role is Role.SUPERADMIN
     assert user.has_permission(Permission.DOCUMENTS_READ)
     assert user.has_permission("documents:read")
     assert not user.has_permission("nonexistent:perm")
@@ -220,7 +211,9 @@ def test_login_mapping_keeps_admin_as_superadmin():
 def test_refresh_token_rotation_preserves_role():
     """Проверяет сохранение роли пользователя при ротации refresh-токена (RTR)."""
     op_refresh = create_refresh_token({"sub": "operator"}, role=Role.OPERATOR)
-    new_acc, new_ref = verify_and_rotate_refresh_token(op_refresh)
+    new_acc, new_ref, username, role = rotate_refresh_token(op_refresh)
+    assert username == "operator"
+    assert role == "operator"
 
     acc_payload = decode_access_token(new_acc)
     ref_payload = decode_access_token(new_ref)
@@ -230,27 +223,7 @@ def test_refresh_token_rotation_preserves_role():
     assert "security:manage" not in acc_payload["permissions"]
 
 
-# --- 3. ТЕСТЫ FASTAPI-ЗАВИСИМОСТЕЙ require_role И require_permission ---
-
-@pytest.mark.anyio
-async def test_require_role_dependency():
-    """Проверяет логику проверки ролей зависимостью require_role."""
-    op_user = CurrentUser("operator", role=Role.OPERATOR)
-    admin_user = CurrentUser("admin", role=Role.SUPERADMIN)
-
-    # Проверка роли OPERATOR
-    op_checker = require_role(Role.OPERATOR)
-    assert await op_checker(op_user) == op_user
-
-    # OPERATOR не может пройти проверку на SUPERADMIN -> 403 Forbidden
-    super_checker = require_role(Role.SUPERADMIN)
-    with pytest.raises(HTTPException) as exc_info:
-        await super_checker(op_user)
-    assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
-    assert "insufficient role privileges" in exc_info.value.detail
-
-    # SUPERADMIN успешно проходит
-    assert await super_checker(admin_user) == admin_user
+# --- 3. ТЕСТЫ FASTAPI-ЗАВИСИМОСТИ require_permission ---
 
 
 @pytest.mark.anyio
@@ -363,14 +336,14 @@ def test_auditor_access_restrictions():
     assert "requests:manage" in resp_approve.json()["detail"]
 
 
-def test_login_always_issues_superadmin_role():
+def test_login_always_issues_superadmin_role(monkeypatch):
     """Проверяет выпуск токенов строго с ролью superadmin и невозможность подмены роли через заголовок X-Role."""
     from src.admin.servers.app.app import app, settings
     client = TestClient(app)
 
-    settings.ADMIN_PASSWORD_HASH = security.get_password_hash("SecretPassword123!")
-    settings.REQUIRE_2FA = False
-    settings.ADMIN_TOTP_SECRET = ""
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD_HASH", security.get_password_hash("SecretPassword123!"))
+    monkeypatch.setattr(settings, "REQUIRE_2FA", False)
+    monkeypatch.setattr(settings, "ADMIN_TOTP_SECRET", "")
 
     # Попытка передать X-Role: operator не должна влиять на роль
     resp = client.post(
@@ -385,3 +358,62 @@ def test_login_always_issues_superadmin_role():
     assert "documents:write" in payload["permissions"]
     assert "security:manage" in payload["permissions"]
     assert "monitoring:read" in payload["permissions"]
+
+
+def test_certificates_revoke_rbac_audit_and_redis_fail_closed(setup_mock_db, monkeypatch):
+    """Проверяет RBAC, аудит CERT_REVOKED и fail-closed 503 для POST /api/certificates/revoke."""
+    from src.admin.servers.app.app import app
+
+    client = TestClient(app)
+    payload = {"serial": "123456789", "fingerprint": "ab" * 32, "reason": "key_compromise"}
+
+    # 1. Оператор и аудитор не имеют права security:manage -> 403 Forbidden.
+    for role, username in ((Role.OPERATOR, "operator"), (Role.AUDITOR, "auditor")):
+        token = create_access_token({"sub": username}, role=role)
+        resp = client.post(
+            "/api/certificates/revoke",
+            json=payload,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 403
+        assert "security:manage" in resp.json()["detail"]
+
+    # 2. Суперадминистратор успешно отзывает сертификат, событие CERT_REVOKED фиксируется в аудите.
+    admin_token = create_access_token({"sub": "admin"}, role=Role.SUPERADMIN)
+    resp_ok = client.post(
+        "/api/certificates/revoke",
+        json=payload,
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp_ok.status_code == 200
+    assert resp_ok.json() == {"status": "success", "serial": "123456789"}
+    cert_events = [entry for entry in setup_mock_db.logs if entry.action == "CERT_REVOKED"]
+    assert len(cert_events) == 1
+    assert cert_events[0].resource == "certificate:123456789"
+    assert cert_events[0].status == "WARNING"
+
+    # 3. При сбое Redis в строгом режиме маршрут отказывает fail-closed с HTTP 503.
+    class _BrokenRedis:
+        def setex(self, *_args, **_kwargs):
+            raise ConnectionError("redis unavailable")
+
+        def publish(self, *_args, **_kwargs):
+            return 0
+
+    monkeypatch.setenv("STRICT_SECURITY", "true")
+    monkeypatch.setattr(config, "redis_client", _BrokenRedis())
+    resp_broken = client.post(
+        "/api/certificates/revoke",
+        json={"serial": "987654321", "reason": "superseded"},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp_broken.status_code == 503
+
+    monkeypatch.setattr(config, "redis_client", None)
+    monkeypatch.setattr(config, "redis_blacklist", None)
+    resp_missing = client.post(
+        "/api/certificates/revoke",
+        json={"serial": "987654322", "reason": "superseded"},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp_missing.status_code == 503

@@ -8,7 +8,6 @@ from src.admin.servers.shared.security.encryption import (
     derive_key,
     encrypt_data_at_rest,
     encrypt_text_at_rest,
-    get_minio_sse,
     resolve_encryption_key,
 )
 
@@ -20,6 +19,5 @@ __all__ = [
     "derive_key",
     "encrypt_data_at_rest",
     "encrypt_text_at_rest",
-    "get_minio_sse",
     "resolve_encryption_key",
 ]

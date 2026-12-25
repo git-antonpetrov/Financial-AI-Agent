@@ -14,8 +14,84 @@ from lxml.etree import XMLSyntaxError
 from ..contracts import Block, BlockType, Cell, Table
 
 
+MAX_ENTRY_BYTES = 256 << 20
+MAX_ARCHIVE_BYTES = 512 << 20
+
+
 class FormatLimit(ValueError):
     """Прерывает извлечение до раздувания повторяющихся структур."""
+
+
+class _ArchiveBudget:
+    """Учитывает суммарный объём фактически распакованных байт одного ZIP-архива."""
+
+    def __init__(self, limit: int | None = None) -> None:
+        self.limit = MAX_ARCHIVE_BYTES if limit is None else limit
+        self.used = 0
+
+    def consume(self, count: int) -> None:
+        """Увеличивает счётчик распакованных байт и прерывает чтение при превышении лимита."""
+        self.used += count
+        if self.used > self.limit:
+            raise FormatLimit("Превышен лимит распакованных данных ZIP-архива")
+
+
+class _BoundedStream:
+    """Ограничивает число фактически распакованных байт при потоковом чтении записи ZIP."""
+
+    def __init__(
+        self,
+        stream,
+        *,
+        entry_limit: int | None = None,
+        budget: _ArchiveBudget | None = None,
+    ) -> None:
+        self._stream = stream
+        self._entry_limit = MAX_ENTRY_BYTES if entry_limit is None else entry_limit
+        self._budget = budget
+        self._read_bytes = 0
+
+    def read(self, size: int | None = -1) -> bytes:
+        """Читает порцию байт из потока с проверкой фактического лимита записи и архива."""
+        if size == 0:
+            return b""
+        remaining = self._entry_limit - self._read_bytes
+        if self._budget is not None:
+            remaining = min(remaining, self._budget.limit - self._budget.used)
+        if remaining < 0:
+            raise FormatLimit("Превышен лимит распакованных данных ZIP-архива")
+        # Читает не более remaining + 1 байт, чтобы обнаружить переполнение без буферизации всего потока.
+        to_read = remaining + 1 if size is None or size < 0 or size > remaining else size
+        chunk = self._stream.read(to_read)
+        if not chunk:
+            return chunk
+        self._read_bytes += len(chunk)
+        if self._read_bytes > self._entry_limit:
+            raise FormatLimit("Превышен лимит распакованной записи ZIP")
+        if self._budget is not None:
+            self._budget.consume(len(chunk))
+        return chunk
+
+    def __enter__(self) -> "_BoundedStream":
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return self._stream.__exit__(exc_type, exc, tb)
+
+    def close(self) -> None:
+        """Закрывает нижележащий поток записи архива."""
+        self._stream.close()
+
+
+def _open_bounded(
+    archive: ZipFile,
+    name: str,
+    *,
+    entry_limit: int | None = None,
+    budget: _ArchiveBudget | None = None,
+) -> _BoundedStream:
+    """Открывает запись ZIP с контролем фактического числа распакованных байт."""
+    return _BoundedStream(archive.open(name), entry_limit=entry_limit, budget=budget)
 
 
 def _block(kind: BlockType, text: str, address: str, table: Table | None = None) -> Block:
@@ -50,11 +126,12 @@ def _grid(matrix: list[list[str]], address: str, start: int) -> Iterator[Block]:
 
 
 def _preflight(archive: ZipFile) -> None:
-    """Запрещает DTD и сущности до передачи XML библиотекам Office и резервному движку."""
+    """Запрещает DTD, сущности и превышение фактического объёма распаковки до передачи XML библиотекам."""
+    budget = _ArchiveBudget()
     for name in archive.namelist():
         if not name.lower().endswith((".xml", ".rels")):
             continue
-        with archive.open(name) as stream:
+        with _open_bounded(archive, name, budget=budget) as stream:
             for _, element in xml.iterparse(stream, forbid_dtd=True):
                 element.clear()
 
@@ -84,6 +161,7 @@ def _word(path: Path) -> Iterator[Block]:
             if label:
                 yield _block("caption", label, address)
     with ZipFile(path) as package:
+        budget = _ArchiveBudget()
         for name in package.namelist():
             if not name.startswith("word/") or not name.endswith(".xml"):
                 continue
@@ -94,7 +172,7 @@ def _word(path: Path) -> Iterator[Block]:
                 kind = "header" if part.startswith("header") else "footer"
             else:
                 continue
-            with package.open(name) as stream:
+            with _open_bounded(package, name, budget=budget) as stream:
                 for _, elem in xml.iterparse(stream, forbid_dtd=True):
                     if elem.tag.endswith("}p"):
                         text = "".join(child.text or "" for child in elem.iter() if child.tag.endswith("}t"))
@@ -152,13 +230,14 @@ def _slides(path: Path) -> Iterator[Block]:
 def _resources(path: Path) -> Iterator[Block]:
     """Сохраняет адреса вложений в оригинале и цели ссылок без сетевых запросов."""
     with ZipFile(path) as package:
+        budget = _ArchiveBudget()
         for name in package.namelist():
             if name.startswith(("word/media/", "xl/media/", "ppt/media/")) and name.lower().endswith(
                 (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".svg", ".emf", ".wmf")
             ):
                 yield _block("image", "[изображение]", name)
             if name.endswith(".rels"):
-                with package.open(name) as stream:
+                with _open_bounded(package, name, budget=budget) as stream:
                     for _, rel in xml.iterparse(stream, forbid_dtd=True):
                         target = rel.get("Target")
                         if rel.get("Type", "").endswith("/hyperlink") and target:

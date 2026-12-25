@@ -394,7 +394,7 @@ def test_lexical_api(legal_api, monkeypatch):
     (hit,) = result["hits"]
     assert hit["path"] == "Статья 7"
     assert fetch("ст. 7.7 115-ФЗ", day)[0]["path"] == "Статья 7.7"
-    legal = import_module("src.admin.servers.shared.legal.validity")
+    legal = import_module("src.admin.servers.rag.engine.validity")
     monkeypatch.setattr(legal, "search", Mock(side_effect=RuntimeError))
     fetch("депозит", day, status=503)
     monkeypatch.setattr(fetch.semantic, "nearest", lambda *args: [(hit["version"].split(".")[0], 1)])
@@ -473,7 +473,7 @@ def test_registry_dashboard(legal_api, registry_sessions, queue, monkeypatch):  
         assert client.get(path + "/status").json()["stage"] == "ocr"
 
     # Неудавшаяся индексация нового результата не должна подменять данные публикации.
-    from src.admin.servers.shared.legal.validity import stage
+    from src.admin.servers.rag.engine.validity import stage_stream
     from tests.document_processing.test_document_registry import _save
 
     admin, vector = Registry(sessions[0], key), Registry(sessions[1], key)
@@ -481,7 +481,8 @@ def test_registry_dashboard(legal_api, registry_sessions, queue, monkeypatch):  
     _save(admin, admin.original(rev).document_id, rev)
     generation, _ = vector.start_index(rev)
     other = "Федеральный закон от 01.04.2024 № 45-ФЗ. Вступает в силу с 01.01.2025."
-    stage(vector, generation, [Block(block_id="1", source_address="/1", reading_order=0, raw_text=other)])
+    block = Block(block_id="1", source_address="/1", reading_order=0, raw_text=other)
+    stage_stream(vector, generation, BytesIO(block.model_dump_json().encode() + b"\n"))
     vector.finish_index(generation, False)
     retry = client.get(path).json()
     assert retry["stage"] == "ocr" and retry["publication"] == "published"

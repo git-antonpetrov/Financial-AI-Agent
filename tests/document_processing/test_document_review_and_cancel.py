@@ -861,3 +861,108 @@ def test_document_registry_router_confirm_review_and_cancel_routes(monkeypatch) 
 
     monkeypatch.setattr(registry_router_module, "cancel_revision", Mock(side_effect=LookupError))
     assert client.post(f"/api/documents/registry/{revision_id}/cancel").status_code == 404
+
+
+def test_confirm_review_empty_ocr_gap_clears_marker_and_saves() -> None:
+    """Подтверждение пустой области ocr_gap очищает GAP_MARKER, снимает флаг и сохраняется без ошибки."""
+    from src.admin.document_processing.artifacts.presentation import value as presentation_value
+    from src.admin.document_processing.contracts.stages import GAP_MARKER
+    from src.admin.servers.shared.documents.registry import index_text
+
+    original_bytes = "Основной текст документа.".encode("utf-8")
+    upload_id = str(uuid4())
+
+    class _FakeDb:
+        """Имитирует таблицу uploads для сценария подтверждения пустой области ocr_gap."""
+
+        def __init__(self) -> None:
+            self.uploads = [{"upload_id": upload_id, "status": "needs_review", "result_id": None}]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self, *args, **kwargs):
+            db = self
+
+            class _Cur:
+                rowcount = 1
+                _rows: list = []
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def execute(self, sql_text: str, params=None):
+                    if "FROM document_registry.revisions" in sql_text:
+                        self._rows = [{"?column?": 1}]
+                    elif "SELECT upload_id, status, result_id FROM document_registry.uploads" in sql_text:
+                        self._rows = list(db.uploads)
+                    elif "UPDATE document_registry.uploads" in sql_text:
+                        db.uploads[0]["status"] = "queued"
+                        db.uploads[0]["result_id"] = params[0]
+                        self.rowcount = 1
+
+                def fetchone(self):
+                    return self._rows[0] if self._rows else None
+
+                def fetchall(self):
+                    return list(self._rows)
+
+            return _Cur()
+
+    db = _FakeDb()
+    store, registry, revision = _make_memory_store(original_bytes, db=db)
+    text_block = Block(
+        block_id="b1",
+        reading_order=0,
+        page_number=1,
+        source_address="page:1:block:0",
+        raw_text="Основной текст документа.",
+        corrected_text="Основной текст документа.",
+    )
+    gap_block = Block(
+        block_id="b2",
+        reading_order=1,
+        page_number=1,
+        source_address="page:1:gap:0",
+        raw_text=GAP_MARKER,
+        quality_flags=("ocr_gap",),
+    )
+    page = Page(number=1, width=200, height=200, content_type="scanned", method="ocr", coverage=1.0)
+    report = _full_report()
+    _, stream = _build_artifact(
+        original_bytes, revision.document_id, [text_block, gap_block], report, pages=(page,)
+    )
+    old_result_id = store.save(revision.revision_id, stream, allow_review=True)
+    db.uploads[0]["result_id"] = old_result_id
+
+    review_items = document_admin._extract_review_items(gap_block)
+    assert len(review_items) == 1
+    assert review_items[0]["reason"] == "ocr_gap"
+    edits = [
+        {
+            "block_id": review_items[0]["block_id"],
+            "span_start": review_items[0]["span_start"],
+            "span_end": review_items[0]["span_end"],
+            "text": "",
+        }
+    ]
+
+    new_result_id = document_admin.confirm_review(store, revision.revision_id, edits, old_result_id)
+    assert new_result_id != old_result_id
+    assert db.uploads[0]["status"] == "queued"
+
+    _, new_blocks, _ = store.read_bundle(revision.revision_id, new_result_id)
+    confirmed_gap = next(block for block in new_blocks if block.block_id == "b2")
+    assert confirmed_gap.raw_text == ""
+    assert confirmed_gap.corrected_text == ""
+    assert "ocr_gap" not in confirmed_gap.quality_flags
+    assert "operator_verified" in confirmed_gap.quality_flags
+    assert presentation_value(confirmed_gap) == ""
+    assert index_text(confirmed_gap) == ""
+    assert GAP_MARKER not in index_text(confirmed_gap)

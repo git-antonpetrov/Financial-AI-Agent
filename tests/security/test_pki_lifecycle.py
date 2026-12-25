@@ -7,7 +7,6 @@ import datetime
 import os
 import stat
 import sys
-from unittest.mock import MagicMock
 import pytest
 
 from cryptography import x509
@@ -15,14 +14,6 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from fastapi import HTTPException, Request
-
-# Моки внешних сервисов
-for mod in ["minio", "litellm", "asyncpg", "chromadb", "psycopg2"]:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-# Пути
-sys.path.insert(0, os.path.abspath("src/pki"))
 
 from src.pki.bootstrap_pki import (
     LOCAL_ADMIN_DNS_NAME,

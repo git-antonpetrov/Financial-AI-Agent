@@ -43,7 +43,7 @@ def test_documented_map_channels_match_compose() -> None:
             assert "bind 10.90.40.10 10.90.60.10" in (root / "src/infra/caddy/Caddyfile.rag").read_text(encoding="utf-8")
             continue
         if edge.get("boundary") == "egress":
-            assert edge["from"] in {"app-server", "rag-api", "vector-worker", "vertex-egress"}
+            assert edge["from"] in {"rag-api", "vector-worker", "vertex-egress"}
             assert edge["network"] == "vertex_net"
             assert edge["port"] == 443 and "vertex_net" in compose["services"][edge["from"]]["networks"]
             host = {"google-oauth": "oauth2.googleapis.com", "google-vertex": "aiplatform.googleapis.com"}[edge["to"]]

@@ -488,8 +488,3 @@ def parse_log(service: str, raw: bytes) -> ParsedLog:
     if not validate_detail(detail):
         detail = None
     return ParsedLog(line, detail, status, level)
-
-
-def log_detail(service: str, raw: bytes) -> str | None:
-    """Возвращает только безопасную техническую деталь без служебного текста."""
-    return parse_log(service, raw).detail

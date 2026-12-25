@@ -627,7 +627,7 @@ def test_vertex_services_use_adc_and_public_tls_roots():
 
     blocked_variables = {"SSL_CERT_FILE", "VERTEX_BASE_URL", "GATEWAY_SECRET"}
     assert blocked_variables.isdisjoint(template_variables)
-    for service_name in ("app-server", "vector-worker", "agent-runtime"):
+    for service_name in ("rag-api", "vector-worker", "agent-runtime"):
         service = services[service_name]
         environment = set(service["environment"])
         env_keys = {item.partition("=")[0] for item in environment}
@@ -637,10 +637,17 @@ def test_vertex_services_use_adc_and_public_tls_roots():
         external = {name for name in service["networks"] if not networks[name].get("internal")}
         assert external == (set() if service_name == "agent-runtime" else {"vertex_net"})
 
-    rag_api = services["rag-api"]
-    assert "GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json" in set(rag_api["environment"])
-    assert "./data:/app/data:ro" in rag_api["volumes"]
-    assert "vertex_net" in rag_api["networks"]
+    app_env_keys = {item.partition("=")[0] for item in services["app-server"]["environment"]}
+    assert {
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "VERTEX_PROJECT",
+        "VERTEX_LOCATION",
+        "EMBEDDING_MODEL_NAME",
+        "CHROMA_HOST",
+        "CHROMA_PORT",
+        "CHROMA_AUTH_TOKEN",
+    }.isdisjoint(app_env_keys)
+    assert "./data:/app/data:ro" not in services["app-server"]["volumes"]
     assert not networks["vertex_net"].get("internal", False)
 
     vector_env = services["vector-worker"]["environment"]

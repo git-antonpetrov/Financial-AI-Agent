@@ -18,7 +18,7 @@ from src.admin.servers.app.security import (
     create_access_token,
     create_refresh_token,
     decode_access_token,
-    verify_and_rotate_refresh_token,
+    rotate_refresh_token,
     get_current_admin,
 )
 
@@ -158,7 +158,7 @@ def test_refresh_token_rotation_and_invalidation(setup_mock_redis):
     old_payload = decode_access_token(old_refresh)
     old_jti = old_payload["jti"]
 
-    new_access, new_refresh = verify_and_rotate_refresh_token(old_refresh)
+    new_access, new_refresh, _username, _role = rotate_refresh_token(old_refresh)
 
     assert new_access != old_refresh
     assert new_refresh != old_refresh
@@ -175,11 +175,11 @@ def test_refresh_token_reuse_detection_blocked(setup_mock_redis):
     refresh_token = create_refresh_token({"sub": "admin"}, role="superadmin")
 
     # Первая ротация — успешна
-    verify_and_rotate_refresh_token(refresh_token)
+    rotate_refresh_token(refresh_token)
 
     # Вторая попытка с тем же refresh-токеном — должна быть заблокирована с 401
     with pytest.raises(HTTPException) as exc_info:
-        verify_and_rotate_refresh_token(refresh_token)
+        rotate_refresh_token(refresh_token)
     assert exc_info.value.status_code == 401
     assert "already used or revoked" in exc_info.value.detail
 

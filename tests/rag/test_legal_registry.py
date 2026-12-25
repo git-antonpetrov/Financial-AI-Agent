@@ -2,9 +2,10 @@
 
 from datetime import date
 from hashlib import sha256
+from io import BytesIO
 from uuid import uuid4
 
-from src.admin.servers.shared.legal.validity import read, search, stage
+from src.admin.servers.rag.engine.validity import read, search, stage_stream
 from src.admin.servers.shared.documents.registry import Registry
 from src.admin.document_processing import Block
 from tests.document_processing.test_document_registry import _save, registries, registry_sessions  # noqa: F401
@@ -21,7 +22,8 @@ def _index(pair: tuple[Registry, Registry], text: str, success: bool = True) -> 
     admin.create_revision(doc, revision, digest, "акт.txt", "txt", f"v2/{doc}/original/{digest}", len(text.encode()))
     _save(admin, doc, revision)
     generation, _ = vector.start_index(revision)
-    stage(vector, generation, [Block(block_id="1", source_address="/1", reading_order=0, raw_text=text)])
+    block = Block(block_id="1", source_address="/1", reading_order=0, raw_text=text)
+    stage_stream(vector, generation, BytesIO(block.model_dump_json().encode() + b"\n"))
     vector.finish_index(generation, success)
     return revision, generation
 
@@ -90,11 +92,8 @@ def test_failed_generation_preserves_facts(registries):  # noqa: F811
     admin, vector = registries
     first = _index(registries, f"{LAW}. {START}\nСтатья 7. Переводы.")
     generation, _ = vector.start_index(first[0])
-    stage(
-        vector,
-        generation,
-        [Block(block_id="x", source_address="/x", reading_order=0, raw_text=f"{LAW}. Вступает в силу с 01.01.2030.")],
-    )
+    block = Block(block_id="x", source_address="/x", reading_order=0, raw_text=f"{LAW}. Вступает в силу с 01.01.2030.")
+    stage_stream(vector, generation, BytesIO(block.model_dump_json().encode() + b"\n"))
     vector.finish_index(generation, False)
     assert "Переводы" in read(admin.db, admin.search_key, *first, date(2026, 1, 1), 0)
 

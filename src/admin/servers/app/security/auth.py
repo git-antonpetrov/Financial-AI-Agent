@@ -361,12 +361,6 @@ def rotate_refresh_token(refresh_token: str) -> tuple[str, str, str, str]:
     return new_access, new_refresh, str(username), canonical_role
 
 
-def verify_and_rotate_refresh_token(refresh_token: str) -> tuple[str, str]:
-    """Проверяет refresh-токен, атомарно отзывает его в Redis и возвращает новую пару токенов."""
-    new_access, new_refresh, _username, _role = rotate_refresh_token(refresh_token)
-    return new_access, new_refresh
-
-
 async def get_current_user(
     current_admin: Any = Depends(get_current_admin),
 ) -> CurrentUser:
@@ -403,25 +397,6 @@ async def get_current_user(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-
-
-def require_role(*required_roles: Role | str) -> Callable:
-    """
-    Фабрика зависимостей: проверяет, что роль текущего пользователя входит в список разрешенных.
-    """
-    valid_role_values = {r.value if isinstance(r, Role) else str(r).lower().strip() for r in required_roles}
-
-    async def role_checker(
-        user: CurrentUser = Depends(get_current_user),
-    ) -> CurrentUser:
-        if user.role.value not in valid_role_values:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Forbidden: insufficient role privileges. Required one of: {sorted(list(valid_role_values))}",
-            )
-        return user
-
-    return role_checker
 
 
 def require_permission(*required_permissions: Permission | str) -> Callable:

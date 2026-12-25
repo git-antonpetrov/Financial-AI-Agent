@@ -13,7 +13,6 @@ internal sealed class ReviewItem : INotifyPropertyChanged, IDisposable
 
     /// <summary>Подготавливает поля ручной проверки и миниатюру оригинала.</summary>
     public ReviewItem(
-        string itemId,
         string blockId,
         int? pageNumber,
         string reason,
@@ -28,12 +27,10 @@ internal sealed class ReviewItem : INotifyPropertyChanged, IDisposable
         string encodedPreview,
         string missingLabel)
     {
-        ItemId = itemId;
         BlockId = blockId;
         PageNumber = pageNumber;
         Reason = reason;
         RecognizedText = recognizedText;
-        SuggestedText = suggestedText;
         SpanStart = spanStart;
         SpanEnd = spanEnd;
         PageLabel = pageLabel;
@@ -46,12 +43,10 @@ internal sealed class ReviewItem : INotifyPropertyChanged, IDisposable
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
-    public string ItemId { get; }
     public string BlockId { get; }
     public int? PageNumber { get; }
     public string Reason { get; }
     public string RecognizedText { get; }
-    public string SuggestedText { get; }
     public int SpanStart { get; }
     public int SpanEnd { get; }
     public string PageLabel { get; }
@@ -206,7 +201,6 @@ internal sealed partial class CatalogViewModel
         int? pageNumber = NullableInt("page_number");
         string reason = Str("reason");
         return new ReviewItem(
-            Str("item_id"),
             Str("block_id"),
             pageNumber,
             reason,

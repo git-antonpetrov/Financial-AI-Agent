@@ -42,6 +42,8 @@ from src.admin.servers.app.security import (
     verify_mtls_client_certificate,
 )
 from src.admin.servers.shared.documents.minio_client import create_minio_client
+from src.admin.servers.app.services.registry_store import set_minio_client
+from src.admin.servers.shared.security._state import _strict_security_enabled
 from src.common.logging import log_info, log_warning
 from src.common.security.domain_validation import build_service_cors_origins
 from src.common.storage.redis_factory import redis_connection_kwargs
@@ -60,6 +62,7 @@ minio_client = create_minio_client(
     secure=settings.MINIO_SECURE,
     ca_certs=os.getenv("MINIO_SSL_CA_CERTS", "/certs/ca.crt"),
 )
+set_minio_client(minio_client)
 
 # --- НАСТРОЙКА REDIS ---
 REDIS_HOST = os.getenv("REDIS_HOST", "redis")
@@ -225,7 +228,12 @@ async def lifespan(app: FastAPI):
         await _close_redis_client(config.redis_blacklist, "redis_blacklist")
 
 
-app = FastAPI(title="Financial MAS - Admin Server", version="1.0.0", lifespan=lifespan)
+_OPENAPI_KWARGS: dict[str, None] = (
+    {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    if _strict_security_enabled()
+    else {}
+)
+app = FastAPI(title="Financial MAS - Admin Server", version="1.0.0", lifespan=lifespan, **_OPENAPI_KWARGS)
 
 
 def build_cors_allowed_origins() -> list[str]:

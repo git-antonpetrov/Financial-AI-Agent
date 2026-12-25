@@ -6,7 +6,7 @@ import re
 
 from pymorphy3 import MorphAnalyzer
 
-from src.admin.servers.shared.legal.extract import Key, _DATE, _date
+from src.admin.servers.rag.engine.extract import Key, _DATE, _date
 
 _WORD = re.compile(r"\d+(?:\.\d+)*|[^\W\d_]+")
 _DAY = re.compile(rf"(?<!\d){_DATE}")

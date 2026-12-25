@@ -13,9 +13,9 @@ from chromadb.api.models.Collection import Collection
 from src.admin.document_processing import Block
 
 from src.admin.servers.rag.engine.semantic import INDEX
+from src.admin.servers.rag.engine.validity import stage_stream
 from src.admin.servers.shared.documents.registry import StaleGenerationError
 from src.admin.servers.shared.documents.store import DocumentStore
-from src.admin.servers.shared.legal.validity import stage_stream
 
 
 def collection_name(generation: str) -> str:

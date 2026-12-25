@@ -152,12 +152,6 @@ class CurrentUser(str):
             perm_enum = permission
         return perm_enum in self.permissions
 
-    def has_role(self, role: Role | str) -> bool:
-        """Проверяет совпадение роли пользователя."""
-        if isinstance(role, Role):
-            return self.role == role
-        return self.role.value == str(role).lower().strip()
-
     def __repr__(self) -> str:
         return (
             f"CurrentUser(username='{self.username}', role='{self.role.value}', "

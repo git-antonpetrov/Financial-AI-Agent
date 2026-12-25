@@ -107,7 +107,12 @@ async def lifespan(_app: FastAPI):
         log_warning("RAG API", f"Сбой при закрытии redis_blacklist: {exc}")
 
 
-app = FastAPI(title="Financial MAS - RAG API", version="1.0.0", lifespan=lifespan)
+_OPENAPI_KWARGS: dict[str, None] = (
+    {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    if _strict_security_enabled()
+    else {}
+)
+app = FastAPI(title="Financial MAS - RAG API", version="1.0.0", lifespan=lifespan, **_OPENAPI_KWARGS)
 
 
 @app.middleware("http")

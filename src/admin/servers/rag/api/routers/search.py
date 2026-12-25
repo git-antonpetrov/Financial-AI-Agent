@@ -78,8 +78,7 @@ def _lookup(
     operation: str | None,
 ):
     """Читает реестр отдельным сеансом с проверкой имени сервера PostgreSQL."""
-    from src.admin.servers.rag.engine import hybrid
-    from src.admin.servers.shared.legal import validity as legal
+    from src.admin.servers.rag.engine import hybrid, validity as legal
 
     with closing(
         connect_sync(

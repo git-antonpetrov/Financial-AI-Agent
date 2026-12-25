@@ -28,7 +28,6 @@ internal sealed class ModelInstallViewModel(
     internal ModelInstallOutcome Outcome { get; private set; } = ModelInstallOutcome.None;
 
     public DesktopText Text => DesktopText.For(English);
-    public string ModelId => request.ModelId;
     public string ModelTitle => request.ModelTitle;
     public string Title => English ? "Installing local model" : "Установка локальной модели";
     public string Subtitle => English

@@ -188,6 +188,22 @@ def _is_source_module(filename: str) -> bool:
 
 
 @pytest.fixture(autouse=True)
+def reset_in_memory_rate_limit_state():
+    """Очищает локальные словари rate limiting и TOTP replay между тестами."""
+    rate_limit_mod = sys.modules.get("src.admin.servers.app.security.rate_limit")
+    if rate_limit_mod is not None:
+        rate_limit_mod._in_memory_rate_limits.clear()
+        rate_limit_mod._in_memory_login_failures.clear()
+        rate_limit_mod._in_memory_totp_replays.clear()
+    yield
+    rate_limit_mod = sys.modules.get("src.admin.servers.app.security.rate_limit")
+    if rate_limit_mod is not None:
+        rate_limit_mod._in_memory_rate_limits.clear()
+        rate_limit_mod._in_memory_login_failures.clear()
+        rate_limit_mod._in_memory_totp_replays.clear()
+
+
+@pytest.fixture(autouse=True)
 def disable_live_redis(monkeypatch):
     """Подменяет живые клиенты Redis, чтобы тесты не ждали молчащий порт."""
     client = MemoryRedis()
@@ -361,6 +377,9 @@ def setup_test_fastapi_db():
                     mock_minio = MagicMock()
                     mock_minio.bucket_exists.return_value = True
                     setattr(mod, "minio_client", mock_minio)
+                    registry_store_mod = sys.modules.get("src.admin.servers.app.services.registry_store")
+                    if registry_store_mod and hasattr(registry_store_mod, "set_minio_client"):
+                        registry_store_mod.set_minio_client(mock_minio)
 
         def _override_routes(target_app, routes):
             for route in routes:

@@ -60,14 +60,19 @@ class InMemoryRedisMock:
 
 
 class MockAuditSession:
-    """Имитатор AsyncSession для моделей AuditLog в памяти."""
+    """Имитатор AsyncSession для моделей AuditLog и SystemSetting в памяти."""
+
     def __init__(self):
         self.logs = []
+        self.settings: dict[str, object] = {}
 
     def get_bind(self):
         return None
 
     def add(self, entry):
+        if hasattr(entry, "key") and hasattr(entry, "value"):
+            self.settings[entry.key] = entry
+            return
         if not hasattr(entry, "id") or entry.id is None:
             entry.id = len(self.logs) + 1
         if entry not in self.logs:
@@ -87,16 +92,55 @@ class MockAuditSession:
             self.logs.remove(entry)
 
     async def execute(self, statement):
+        import re
+
+        try:
+            sql_text = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        except Exception:
+            sql_text = str(statement)
+        sql_lower = sql_text.lower()
+
+        if "system_settings" in sql_lower:
+            key_match = re.search(r"system_settings\.key\s*=\s*'([^']+)'", sql_text, re.IGNORECASE)
+            if key_match:
+                setting = self.settings.get(key_match.group(1))
+                items = [setting] if setting is not None else []
+            else:
+                items = list(self.settings.values())
+        elif "audit_logs" in sql_lower:
+            items = list(self.logs)
+            actor_match = re.search(r"audit_logs\.actor\s*=\s*'([^']+)'", sql_text, re.IGNORECASE)
+            if actor_match:
+                items = [entry for entry in items if getattr(entry, "actor", None) == actor_match.group(1)]
+            if "auth_login_success" in sql_lower or "auth_2fa_onboarded_persisted" in sql_lower:
+                items = [
+                    entry
+                    for entry in items
+                    if getattr(entry, "action", None) in {"AUTH_LOGIN_SUCCESS", "AUTH_2FA_ONBOARDED_PERSISTED"}
+                ]
+        else:
+            items = list(self.logs)
+
         class ScalarResult:
             def __init__(self, res_list):
                 self._list = res_list
+
             def scalars(self):
                 return self
+
             def all(self):
                 return list(self._list)
+
             def first(self):
                 return self._list[0] if self._list else None
-        return ScalarResult(list(self.logs))
+
+            def scalar_one_or_none(self):
+                if not self._list:
+                    return None
+                first_item = self._list[0]
+                return getattr(first_item, "id", first_item)
+
+        return ScalarResult(items)
 
 
 @pytest.fixture(autouse=True)
@@ -638,6 +682,159 @@ def test_admin_login_prefers_db_totp_secret_over_env(monkeypatch: pytest.MonkeyP
         data={"username": "admin", "password": test_password, "otp_code": pyotp.TOTP(db_secret).now()},
     )
     assert res_db.status_code == 200
+
+
+@pytest.mark.anyio
+async def test_check_totp_enrolled_fails_closed_on_db_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет fail-closed HTTP 503 при сбое чтения БД в check_totp_enrolled."""
+    from fastapi import HTTPException
+    from src.admin.servers.app.db import crud
+    from src.admin.servers.app.routers.two_factor import check_totp_enrolled
+
+    monkeypatch.setattr(config, "redis_client", None)
+
+    # 1. Ошибка в crud.get_system_setting -> HTTP 503.
+    async def _broken_get_setting(_db, _key: str):
+        raise RuntimeError("database read failure")
+
+    monkeypatch.setattr(crud, "get_system_setting", _broken_get_setting)
+    with pytest.raises(HTTPException) as exc_setting:
+        await check_totp_enrolled(MockAuditSession(), username="admin")
+    assert exc_setting.value.status_code == 503
+    assert exc_setting.value.detail == "Не удалось проверить статус 2FA"
+
+    # Проверка через HTTP-эндпоинт /api/auth/2fa/status.
+    client = TestClient(app)
+    resp_status = client.get("/api/auth/2fa/status")
+    assert resp_status.status_code == 503
+    assert resp_status.json()["detail"] == "Не удалось проверить статус 2FA"
+
+    # 2. Ошибка при чтении AuditLog для admin -> HTTP 503.
+    async def _empty_get_setting(_db, _key: str):
+        return None
+
+    class _BrokenAuditDb:
+        async def execute(self, _statement):
+            raise RuntimeError("audit table unavailable")
+
+    monkeypatch.setattr(crud, "get_system_setting", _empty_get_setting)
+    with pytest.raises(HTTPException) as exc_audit:
+        await check_totp_enrolled(_BrokenAuditDb(), username="admin")
+    assert exc_audit.value.status_code == 503
+    assert exc_audit.value.detail == "Не удалось проверить статус 2FA"
+
+
+def test_totp_replay_store_unavailable_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет fail-closed HTTP 503 в /login при STRICT_SECURITY=true и недоступном Redis."""
+    from src.admin.servers.app.security.rate_limit import check_and_record_totp_replay
+    from src.admin.servers.shared.security.signatures import ReplayStoreUnavailable
+
+    client = TestClient(app)
+    test_password = "StrictReplayPassword123!"
+    test_secret = pyotp.random_base32()
+    code = pyotp.TOTP(test_secret).now()
+
+    monkeypatch.setenv("STRICT_SECURITY", "true")
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD_HASH", get_password_hash(test_password))
+    monkeypatch.setattr(settings, "ADMIN_TOTP_SECRET", test_secret)
+    monkeypatch.setattr(settings, "REQUIRE_2FA", True)
+
+    # 1. Redis отсутствует -> ReplayStoreUnavailable и HTTP 503.
+    monkeypatch.setattr(config, "redis_client", None)
+    with pytest.raises(ReplayStoreUnavailable):
+        check_and_record_totp_replay("admin", code)
+    resp_none = client.post(
+        "/login",
+        data={"username": "admin", "password": test_password, "otp_code": code},
+    )
+    assert resp_none.status_code == 503
+
+    # 2. Redis падает на set(nx=True) -> ReplayStoreUnavailable и HTTP 503.
+    class _FailingSetRedis(InMemoryRedisMock):
+        def set(self, key: str, value: str, nx: bool = False, ex: int | None = None):
+            raise ConnectionError("redis write timeout")
+
+    monkeypatch.setattr(config, "redis_client", _FailingSetRedis())
+    with pytest.raises(ReplayStoreUnavailable):
+        check_and_record_totp_replay("admin", code)
+    resp_err = client.post(
+        "/login",
+        data={"username": "admin", "password": test_password, "otp_code": code},
+    )
+    assert resp_err.status_code == 503
+
+
+def test_login_brute_force_lockout_reset_and_ttl_repair(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет блокировку /login после 5 ошибок, сброс при успешном входе и ремонт ttl == -1."""
+    from src.admin.servers.app.security.rate_limit import (
+        _LOGIN_FAILURE_WINDOW_SECONDS,
+        record_login_failure,
+    )
+
+    client = TestClient(app)
+    test_password = "BruteForcePassword123!"
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD_HASH", get_password_hash(test_password))
+    monkeypatch.setattr(settings, "REQUIRE_2FA", False)
+    monkeypatch.setattr(settings, "ADMIN_TOTP_SECRET", "")
+
+    # 1. 4 неудачные попытки и последующий успешный вход сбрасывают счётчик.
+    for _ in range(4):
+        resp = client.post("/login", data={"username": "admin", "password": "wrong"})
+        assert resp.status_code == 400
+    resp_ok = client.post("/login", data={"username": "admin", "password": test_password})
+    assert resp_ok.status_code == 200
+
+    # После сброса ещё 4 ошибки не вызывают 429, а 5 ошибок блокируют 6-ю попытку.
+    for _ in range(5):
+        resp = client.post("/login", data={"username": "admin", "password": "wrong"})
+        assert resp.status_code == 400
+    resp_locked = client.post("/login", data={"username": "admin", "password": test_password})
+    assert resp_locked.status_code == 429
+
+    # 2. Если ключ в Redis остался без TTL (ttl == -1) при curr > 1, record_login_failure восстанавливает expire.
+    expire_calls: list[tuple[str, int]] = []
+
+    class _NoTtlRedis:
+        def __init__(self) -> None:
+            self.counter = 1
+
+        def incr(self, _key: str) -> int:
+            self.counter += 1
+            return self.counter
+
+        def ttl(self, _key: str) -> int:
+            return -1
+
+        def expire(self, key: str, seconds: int) -> None:
+            expire_calls.append((key, seconds))
+
+    monkeypatch.setattr(config, "redis_client", _NoTtlRedis())
+    record_login_failure("ratelimit:login_failed:10.0.0.5")
+    assert expire_calls == [("ratelimit:login_failed:10.0.0.5", _LOGIN_FAILURE_WINDOW_SECONDS)]
+
+
+def test_logout_fails_closed_when_redis_blacklist_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет fail-closed HTTP 503 в POST /api/auth/logout при недоступном redis_blacklist."""
+    client = TestClient(app)
+    token = create_access_token({"sub": "admin"}, role="superadmin")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. redis_blacklist is None -> 503.
+    monkeypatch.setattr(config, "redis_blacklist", None)
+    resp_none = client.post("/api/auth/logout", headers=headers)
+    assert resp_none.status_code == 503
+
+    # 2. redis_blacklist.setex падает с ошибкой -> 503.
+    class _BrokenBlacklistRedis:
+        def exists(self, _key: str) -> bool:
+            return False
+
+        def setex(self, _key: str, _ttl: int, _value: str) -> None:
+            raise ConnectionError("redis blacklist write failed")
+
+    monkeypatch.setattr(config, "redis_blacklist", _BrokenBlacklistRedis())
+    resp_err = client.post("/api/auth/logout", headers=headers)
+    assert resp_err.status_code == 503
 
 
 

@@ -48,8 +48,8 @@ def requirement_specs(path: Path) -> dict[str, str]:
 
 
 def test_search_apis_include_embedding_dependencies() -> None:
-    """Проверяет зависимости семантического поиска обоих серверов."""
-    for service in ("app", "rag/api"):
+    """Проверяет зависимости семантического поиска и индексации в RAG-контуре."""
+    for service in ("rag/api", "rag/workers/vectors"):
         specs = requirement_specs(ROOT / "src/admin/servers" / service / "requirements.txt")
         assert {"litellm", "google-auth", "google-cloud-aiplatform"} <= specs.keys()
 
@@ -83,8 +83,10 @@ def test_service_requirements_cover_direct_imports() -> None:
     )
 
     assert {"fastapi", "httpx", "cryptography", "pydantic", "uvicorn"} <= connector.keys()
+    assert {"fastapi", "sqlalchemy", "asyncpg", "psycopg2-binary", "redis", "minio", "pymorphy3", "uvicorn"} <= admin_api.keys()
+    assert {"google-auth", "google-cloud-aiplatform", "litellm", "httpx"}.isdisjoint(admin_api.keys())
     assert {"fastapi", "sqlalchemy", "asyncpg", "psycopg2-binary", "redis", "cryptography", "uvicorn"} <= rag_api.keys()
-    assert "google-auth" in admin_api
+    assert "google-auth" in rag_api
     assert "google-auth" in vectors
 
 

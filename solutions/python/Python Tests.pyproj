@@ -25,6 +25,9 @@
     <Compile Include="..\..\tests\admin_client\api\__init__.py">
       <Link>Admin Client\API\__init__.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_client\api\test_audit.py">
+      <Link>Admin Client\API\test_audit.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_client\api\test_auth.py">
       <Link>Admin Client\API\test_auth.py</Link>
     </Compile>

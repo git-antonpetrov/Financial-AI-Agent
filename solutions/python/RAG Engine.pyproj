@@ -25,6 +25,9 @@
     <Compile Include="..\..\src\admin\servers\rag\engine\categories.py">
       <Link>categories.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\engine\extract.py">
+      <Link>extract.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\servers\rag\engine\hybrid.py">
       <Link>hybrid.py</Link>
     </Compile>
@@ -39,6 +42,9 @@
     </Compile>
     <Compile Include="..\..\src\admin\servers\rag\engine\structure.py">
       <Link>structure.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\engine\validity.py">
+      <Link>validity.py</Link>
     </Compile>
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />

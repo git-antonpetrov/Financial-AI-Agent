@@ -7,7 +7,7 @@ import re
 from psycopg2.extensions import cursor
 
 from src.admin.servers.shared.documents.registry import Registry
-from src.admin.servers.shared.legal.extract import Legal
+from src.admin.servers.rag.engine.extract import Legal
 
 _TOPICS = {
     "cbr": r"банк(?:а|ом|у)? россии|цб рф|центральн\w+ банк\w* российской федерации",

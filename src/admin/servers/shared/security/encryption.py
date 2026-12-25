@@ -1,4 +1,4 @@
-"""Выполняет деривацию ключей, шифрование данных при хранении и настройку MinIO SSE."""
+"""Выполняет деривацию ключей и шифрование данных при хранении."""
 
 import base64
 import hashlib
@@ -6,13 +6,7 @@ import os
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-try:
-    from minio import sse as minio_sse  # type: ignore
-except ImportError:
-    minio_sse = None
-
 from src.admin.servers.shared.security._state import get_settings
-from src.common.logging import log_warning
 from src.common.security.zeroize import secure_zero_memory
 
 
@@ -225,55 +219,4 @@ def decrypt_text_at_rest(
         raise ValueError("Некорректная Base64 строка зашифрованных данных.") from e
     decrypted_bytes = decrypt_data_at_rest(raw_cipher, key=key, associated_data=associated_data)
     return decrypted_bytes.decode("utf-8")
-
-
-def get_minio_sse(sse_type: str | None = None, customer_key: bytes | str | None = None):
-    """
-    Возвращает объект ServerSideEncryption (SSE-S3 или SSE-C) для MinIO client.
-    Обеспечивает шифрование объектов в объектном хранилище MinIO при хранении (Data at Rest).
-    """
-    _cfg = get_settings()
-    _sse_enabled = (
-        _cfg.is_minio_sse_enabled()
-        if _cfg is not None
-        else os.getenv("MINIO_SSE_ENABLED", "true").lower() in ("true", "1", "yes")
-    )
-    if sse_type is None and not _sse_enabled:
-        return None
-
-    _cfg_sse_type = _cfg.MINIO_SSE_TYPE if _cfg is not None else os.getenv("MINIO_SSE_TYPE", "s3")
-    target_type = (sse_type or _cfg_sse_type or "s3").lower().strip()
-    if target_type in ("none", "disabled", "false"):
-        return None
-
-    sse_mod = None
-    try:
-        import minio.sse as actual_sse
-
-        sse_mod = actual_sse
-    except Exception:
-        sse_mod = minio_sse
-
-    if sse_mod is None or not hasattr(sse_mod, "SseS3"):
-        log_warning(
-            "MinIO SSE",
-            "Модуль minio.sse недоступен, Server-Side Encryption отключено.",
-        )
-        return None
-
-    if target_type == "ssec":
-        _cfg_ssec = _cfg.MINIO_SSE_C_KEY if _cfg is not None else os.getenv("MINIO_SSE_C_KEY", "")
-        _cfg_dek = _cfg.DATA_ENCRYPTION_KEY if _cfg is not None else os.getenv("DATA_ENCRYPTION_KEY", "")
-        key_source = customer_key or _cfg_ssec or _cfg_dek
-        if not key_source:
-            log_warning(
-                "MinIO SSE",
-                "Ключ SSE-C не настроен, переключение на стандартный SSE-S3.",
-            )
-            return sse_mod.SseS3()
-        key_32 = resolve_encryption_key(key_source)
-        return sse_mod.SseCustomerKey(key_32)
-
-    # По умолчанию SSE-S3 (AES-256)
-    return sse_mod.SseS3()
 

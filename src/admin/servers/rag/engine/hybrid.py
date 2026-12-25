@@ -11,8 +11,7 @@ from time import monotonic
 
 from psycopg2.extensions import connection
 
-from src.admin.servers.rag.engine import semantic
-from src.admin.servers.shared.legal import validity as legal
+from src.admin.servers.rag.engine import semantic, validity as legal
 
 _CACHE_LIMIT = 128
 _TTL_SECONDS = 30

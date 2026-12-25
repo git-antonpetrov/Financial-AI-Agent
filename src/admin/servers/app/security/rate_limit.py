@@ -147,7 +147,7 @@ def record_login_failure(failed_key: str) -> None:
     if client:
         try:
             curr = client.incr(failed_key)
-            if curr == 1:
+            if curr == 1 or (hasattr(client, "ttl") and callable(client.ttl) and client.ttl(failed_key) == -1):
                 client.expire(failed_key, _LOGIN_FAILURE_WINDOW_SECONDS)
             return
         except Exception as exc:

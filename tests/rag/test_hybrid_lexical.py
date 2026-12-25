@@ -3,8 +3,8 @@
 from datetime import date
 import os
 
-from src.admin.servers.shared.legal.validity import candidates, read, search
-from src.admin.servers.shared.legal.extract import Key
+from src.admin.servers.rag.engine.validity import candidates, read, search
+from src.admin.servers.rag.engine.extract import Key
 from src.admin.servers.rag.engine.lexical import Index
 from tests.document_processing.test_document_registry import registries, registry_sessions  # noqa: F401
 from tests.rag.test_legal_registry import LAW, START, _index

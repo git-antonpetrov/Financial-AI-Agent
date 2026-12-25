@@ -2,7 +2,8 @@
 
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
+import struct
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from defusedxml.common import DTDForbidden
 from docx import Document
@@ -149,3 +150,80 @@ def test_rtf(tmp_path: Path) -> None:
     file = tmp_path / "test.rtf"
     file.write_bytes(r"{\rtf1\ansi\ansicpg1251 Первый\par Второй\par}".encode("cp1251"))
     assert [b.raw_text for b in extract(file, "rtf")] == ["Первый", "Второй"]
+
+
+def _spoof_zip_uncompressed_size(path: Path, entry_name: str, fake_size: int) -> None:
+    """Подменяет заявленный размер распакованной записи в заголовках ZIP."""
+    raw = bytearray(path.read_bytes())
+    target = entry_name.encode("utf-8")
+
+    # Local file header: signature PK\x03\x04, uncompressed size at offset +22 (4 bytes LE), name length at +26.
+    pos = 0
+    while True:
+        idx = raw.find(b"PK\x03\x04", pos)
+        if idx == -1:
+            break
+        name_len = struct.unpack_from("<H", raw, idx + 26)[0]
+        if raw[idx + 30 : idx + 30 + name_len] == target:
+            struct.pack_into("<I", raw, idx + 22, fake_size)
+        pos = idx + 4
+
+    # Central directory header: signature PK\x01\x02, uncompressed size at offset +24 (4 bytes LE), name length at +28.
+    pos = 0
+    while True:
+        idx = raw.find(b"PK\x01\x02", pos)
+        if idx == -1:
+            break
+        name_len = struct.unpack_from("<H", raw, idx + 28)[0]
+        if raw[idx + 46 : idx + 46 + name_len] == target:
+            struct.pack_into("<I", raw, idx + 24, fake_size)
+        pos = idx + 4
+
+    path.write_bytes(bytes(raw))
+
+
+def test_zip_bounded_stream_rejects_spoofed_file_size_and_archive_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Отклоняет ZIP при превышении фактических байт записи, бюджета архива и заниженном file_size."""
+    from src.admin.document_processing.extractors import office
+
+    # 1. Прямой тест _BoundedStream: фактический поток > entry_limit отклоняется с ValueError до конца чтения.
+    bounded = office._BoundedStream(BytesIO(b"A" * 4096), entry_limit=512)
+    with pytest.raises(ValueError, match="Превышен лимит распакованной записи ZIP"):
+        bounded.read(16384)
+
+    # 2. Реальный ODT с фактическим размером content.xml > MAX_ENTRY_BYTES отклоняется с ValueError.
+    oversized = tmp_path / "oversized.odt"
+    payload = "<text><p>" + ("A" * 4096) + "</p></text>"
+    with ZipFile(oversized, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        archive.writestr("content.xml", payload)
+
+    monkeypatch.setattr(office, "MAX_ENTRY_BYTES", 512)
+    monkeypatch.setattr(office, "MAX_ARCHIVE_BYTES", 2048)
+    with pytest.raises(ValueError, match="Превышен лимит распакованной записи ZIP"):
+        list(extract(oversized, "odt"))
+
+    # 3. Заниженный ZipInfo.file_size (16 байт) при сжатом теле > 512 байт:
+    # в Python 3.11 отклоняется ValueError в _BoundedStream, в Python 3.14 — BadZipFile в zipfile.
+    spoofed = tmp_path / "spoofed.odt"
+    spoofed.write_bytes(oversized.read_bytes())
+    _spoof_zip_uncompressed_size(spoofed, "content.xml", 16)
+    with ZipFile(spoofed) as archive:
+        assert archive.getinfo("content.xml").file_size == 16
+    with pytest.raises((ValueError, BadZipFile)):
+        list(extract(spoofed, "odt"))
+
+    # 4. Каждая запись меньше лимита записи, но суммарный объём архива превышает MAX_ARCHIVE_BYTES.
+    combined = tmp_path / "combined.odt"
+    part = "<text><p>" + ("B" * 350) + "</p></text>"
+    with ZipFile(combined, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        archive.writestr("styles.xml", part)
+        archive.writestr("content.xml", part)
+
+    monkeypatch.setattr(office, "MAX_ENTRY_BYTES", 512)
+    monkeypatch.setattr(office, "MAX_ARCHIVE_BYTES", 600)
+    with pytest.raises(ValueError, match="Превышен лимит распакованных данных ZIP-архива"):
+        list(extract(combined, "odt"))

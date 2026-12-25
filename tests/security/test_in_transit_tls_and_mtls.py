@@ -339,13 +339,6 @@ def test_in_transit_ssl_settings():
     """
     assert hasattr(settings, "MINIO_SECURE")
     assert hasattr(settings, "REDIS_SSL")
-    assert hasattr(settings, "POSTGRES_SSLMODE")
-    security_source = (
-        Path(__file__).resolve().parents[2] / "src" / "admin" / "servers" / "app" / "security" / "config.py"
-    ).read_text(
-        encoding="utf-8"
-    )
-    assert 'os.getenv("POSTGRES_SSLMODE", "verify-full")' in security_source
 
     from src.admin.servers.app.db import database
     assert hasattr(database, "POSTGRES_SSLMODE")

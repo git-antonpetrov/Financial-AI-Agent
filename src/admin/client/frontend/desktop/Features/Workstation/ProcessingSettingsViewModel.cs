@@ -65,10 +65,6 @@ internal sealed class ProcessingSettingsViewModel(
     public string Retry => English ? "Repeat" : "Повторить";
     public string Station => English ? "Processing station" : "Станция обработки";
     public string Hardware => English ? "Resources" : "Ресурсы";
-    public string Platform { get; private set; } = "";
-    public string Processor { get; private set; } = "";
-    public string Graphics { get; private set; } = "";
-    public string Performance { get; private set; } = "";
     public ResourceGauge[] Gauges { get; private set; } = [];
     public bool Measured { get; private set; }
     public bool Passed { get; private set; }
@@ -84,7 +80,6 @@ internal sealed class ProcessingSettingsViewModel(
     public bool SelectedInstalled => Index >= 0
         && models[Index].TryGetProperty("installed", out var value)
         && value.ValueKind == JsonValueKind.True;
-    public string Summary { get; private set; } = "";
     public string[] Names { get; private set; } = [];
 
     public bool Local
@@ -239,17 +234,6 @@ internal sealed class ProcessingSettingsViewModel(
         Measured = true;
         Passed = Number("sample_seconds") > 0 && Number("cores") > 0 && Number("threads") > 0 &&
             Number("ram_total") > 0 && Label("cpu").Length > 0;
-        Platform = $"{Label("system")} {Label("architecture")}".Trim();
-        Processor = Label("cpu");
-        Graphics = Label("gpu") is { Length: > 0 } gpu ? $"GPU  ·  {gpu}" : "";
-        var details = new List<string>();
-        if (Number("sample_seconds") > 0)
-            details.Add($"{(English ? "Test" : "Тест")}  {Number("sample_seconds") * 1000:N0} {(English ? "ms" : "мс")}");
-        if (data.TryGetProperty("flags", out var flags) && flags.ValueKind == JsonValueKind.Array)
-            details.AddRange(flags.EnumerateArray().Select(item => item.ToString().ToUpperInvariant())
-                .Where(flag => flag is "SSE2" or "AVX" or "AVX2" or "NEON" or "ASIMD"));
-        Performance = string.Join("  ·  ", details);
-        Summary = Passed ? Label("benchmark") : English ? "Incomplete hardware data" : "Характеристики определены частично";
         var gauges = new List<ResourceGauge>();
         if (Number("cores") > 0)
             gauges.Add(ResourceGauge.Count(English ? "CPU cores" : "Ядра процессора", (int)Number("cores")));

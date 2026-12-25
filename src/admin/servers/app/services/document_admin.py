@@ -688,18 +688,23 @@ def _apply_block_review(block: Block, edits: list[dict]) -> Block:
             )
             updated_text = updated_text[:start] + replacement + updated_text[end:]
 
+    is_empty_ocr_gap = "ocr_gap" in block.quality_flags and not updated_text.strip()
     flags = [flag for flag in block.quality_flags if flag not in _REVIEW_WARNING_FLAGS]
+    if is_empty_ocr_gap:
+        flags = [flag for flag in flags if flag != "ocr_gap"]
     if "operator_verified" not in flags:
         flags.append("operator_verified")
     readings = tuple(reading.model_copy(update={"uncertain": False}) for reading in block.readings)
-    return block.model_copy(
-        update={
-            "corrected_text": updated_text,
-            "corrections": tuple(new_corrections),
-            "quality_flags": tuple(flags),
-            "readings": readings,
-        }
-    )
+    updates: dict[str, object] = {
+        "corrected_text": "" if is_empty_ocr_gap else updated_text,
+        "corrections": () if is_empty_ocr_gap else tuple(new_corrections),
+        "quality_flags": tuple(flags),
+        "readings": readings,
+    }
+    if is_empty_ocr_gap:
+        updates["raw_text"] = ""
+        updates["normalized_text"] = None
+    return block.model_copy(update=updates)
 
 
 def confirm_review(store: DocumentStore, revision: str, items: list[dict], review_result_id: str) -> str:

@@ -84,6 +84,9 @@ def _check_dependency(
     workers_prefix = f"{base_package}.rag.workers"
     shared_prefix = f"{base_package}.shared"
     app_prefix = f"{base_package}.app"
+    app_services_prefix = f"{base_package}.app.services"
+    app_entrypoint = f"{base_package}.app.app"
+    rag_prefix = f"{base_package}.rag"
     rag_api_prefix = f"{base_package}.rag.api"
     app_routers_prefix = f"{base_package}.app.routers"
     rag_routers_prefix = f"{base_package}.rag.api.routers"
@@ -104,10 +107,34 @@ def _check_dependency(
         )
 
     # 1a. app-server не зависит от контура rag (api, engine, workers).
-    if _is_under_prefix(source_module, app_prefix) and _is_under_prefix(imported, f"{base_package}.rag"):
+    if _is_under_prefix(source_module, app_prefix) and _is_under_prefix(imported, rag_prefix):
         violations.append(
             ArchitectureViolation(
                 boundary="no-app-to-rag-imports",
+                source=source_module,
+                dependency=imported,
+                symbol=symbol,
+            )
+        )
+
+    # 1b. shared не зависит от контуров rag и app.
+    if _is_under_prefix(source_module, shared_prefix) and (
+        _is_under_prefix(imported, rag_prefix) or _is_under_prefix(imported, app_prefix)
+    ):
+        violations.append(
+            ArchitectureViolation(
+                boundary="no-shared-to-rag-or-app-imports",
+                source=source_module,
+                dependency=imported,
+                symbol=symbol,
+            )
+        )
+
+    # 1c. app.services не зависит от точки входа app.app (исключает цикл инициализации).
+    if _is_under_prefix(source_module, app_services_prefix) and _is_under_prefix(imported, app_entrypoint):
+        violations.append(
+            ArchitectureViolation(
+                boundary="no-app-services-to-app-imports",
                 source=source_module,
                 dependency=imported,
                 symbol=symbol,
@@ -239,3 +266,36 @@ def test_architecture_detects_rag_cross_router_import(tmp_path: Path) -> None:
     report = _format_violations(violations)
     assert any(item.boundary == "no-rag-cross-router-imports" for item in violations), report
     assert "sample_servers.rag.api.routers.search" in report
+
+
+def test_architecture_detects_shared_to_rag_or_app_and_services_to_app(tmp_path: Path) -> None:
+    """Обнаруживает импорты `rag`/`app` из `shared/` и импорт `app.app` из `app/services/`."""
+    (tmp_path / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "shared" / "bad_rag.py").write_text(
+        "from sample_servers.rag.engine import validity\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "shared" / "bad_app.py").write_text(
+        "from sample_servers.app.security import settings\n",
+        encoding="utf-8",
+    )
+    services_dir = tmp_path / "app" / "services"
+    services_dir.mkdir(parents=True)
+    (tmp_path / "app" / "__init__.py").write_text("", encoding="utf-8")
+    (services_dir / "__init__.py").write_text("", encoding="utf-8")
+    (services_dir / "store.py").write_text(
+        "from sample_servers.app.app import minio_client\n",
+        encoding="utf-8",
+    )
+
+    violations = analyze_servers_architecture(tmp_path, base_package="sample_servers")
+    report = _format_violations(violations)
+    shared_violations = [item for item in violations if item.boundary == "no-shared-to-rag-or-app-imports"]
+    services_violations = [item for item in violations if item.boundary == "no-app-services-to-app-imports"]
+    assert len(shared_violations) >= 2, report
+    assert len(services_violations) >= 1, report
+    assert "sample_servers.shared.bad_rag" in report
+    assert "sample_servers.shared.bad_app" in report
+    assert "sample_servers.app.services.store" in report

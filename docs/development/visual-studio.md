@@ -41,6 +41,7 @@ Visual Studio показывает имя файла без расширения
 | Admin Package | `Admin.Package` |
 | Agent Runtime Services | `Runtime` |
 | Certificate Services | `Pki` |
+| Client Build Scripts | `Client.Scripts` |
 | Document Processing Pipeline | `Documents` |
 | Document Worker | `Rag.Documents` |
 | Local Backend | `Admin.Backend` |

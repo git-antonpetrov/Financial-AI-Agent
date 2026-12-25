@@ -44,7 +44,6 @@ services:
       - RAG_DRIVER_CERTS_DIR=/export/rag_driver_certs
       - AGENT_RUNTIME_CERTS_DIR=/export/agent_runtime_certs
       - LEGACY_RUNTIME_CERTS_DIR=/legacy-runtime
-      - ISOLATE_ADMIN_CLIENT_KEY=true
       - ISOLATE_PRIVATE_KEYS=true
       - FORCE_REGENERATE=${FORCE_REGENERATE:-false}
       - STRICT_SECURITY=true
@@ -346,7 +345,6 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - DB_HOST=postgres-db
-      - GOOGLE_APPLICATION_CREDENTIALS=/app/data/gcp-service-account.json
       - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY}
       - JWT_PRIVATE_KEY_PATH=${JWT_PRIVATE_KEY_PATH:-/certs/admin_server.key}
       - JWT_PUBLIC_KEY_PATH=${JWT_PUBLIC_KEY_PATH:-/certs/admin_server.crt}
@@ -369,10 +367,6 @@ services:
       - REFRESH_TOKEN_EXPIRE_DAYS=${REFRESH_TOKEN_EXPIRE_DAYS:-7}
       - REQUIRE_2FA=${REQUIRE_2FA:-true}
       - MINIO_SSE_TYPE=${MINIO_SSE_TYPE:-s3}
-      - CHROMA_HOST=chromadb
-      - CHROMA_PORT=8000
-      - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
-      - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}
       - KEY_DERIVATION_METHOD=${KEY_DERIVATION_METHOD:-sha256}
       - ADMIN_TOTP_SECRET=${ADMIN_TOTP_SECRET:-}
       - ADMIN_SETUP_TOKEN=${ADMIN_SETUP_TOKEN:-}
@@ -383,12 +377,9 @@ services:
       - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY:-}
       - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-}
       - MINIO_SSE_C_KEY=${MINIO_SSE_C_KEY:-}
-      - CHROMA_AUTH_TOKEN=${CHROMA_AUTH_TOKEN:-}
       - RAG_CLIENT_CERT_SHA256=${RAG_CLIENT_CERT_SHA256:-}
-      - VERTEX_PROJECT=${VERTEX_PROJECT:-}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
     volumes:
-      - ./data:/app/data:ro
       - ./.monitoring:/monitoring:ro
       - admin_certs:/certs:ro
       - admin_device_renewal_socket:/run/admin-device-renewal:ro
