@@ -152,7 +152,6 @@ internal sealed class DocumentText(bool english)
     public string ChooseOne => english ? "Choose file" : "Выбрать файл";
     public string Queue => english ? "Queue" : "Очередь";
     public string Sending => english ? "Interrupt transfer" : "Прервать передачу";
-    public string Decision => english ? "Decision" : "Решение";
     public string Reset => english ? "Reset" : "Сбросить";
     public string Text => english ? "Text" : "Текст";
     public string Categories => english ? "Categories" : "Категории";

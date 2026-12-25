@@ -64,25 +64,33 @@ def test_server_keys_and_cert_loading_from_file_and_endpoint(pki_setup, tmp_path
     key_file.write_text(pki_setup["server_key_pem"], encoding="utf-8")
     cert_file.write_text(pki_setup["server_cert_pem"], encoding="utf-8")
 
-    with patch.dict(os.environ, {
-        "JWT_PRIVATE_KEY_PATH": str(key_file),
-        "JWT_PUBLIC_KEY_PATH": str(cert_file)
-    }):
-        settings.load_keys()
-        assert settings.PRIVATE_KEY == pki_setup["server_key_pem"].strip()
-        assert settings.SERVER_CERT == pki_setup["server_cert_pem"].strip()
-        assert "BEGIN PUBLIC KEY" in settings.PUBLIC_KEY
+    orig_private_key = settings.PRIVATE_KEY
+    orig_public_key = settings.PUBLIC_KEY
+    orig_server_cert = settings.SERVER_CERT
+    try:
+        with patch.dict(os.environ, {
+            "JWT_PRIVATE_KEY_PATH": str(key_file),
+            "JWT_PUBLIC_KEY_PATH": str(cert_file)
+        }):
+            settings.load_keys()
+            assert settings.PRIVATE_KEY == pki_setup["server_key_pem"].strip()
+            assert settings.SERVER_CERT == pki_setup["server_cert_pem"].strip()
+            assert "BEGIN PUBLIC KEY" in settings.PUBLIC_KEY
 
-    # Тестируем эндпоинт /api/auth/public-key
-    from src.admin.servers.app.app import app
-    client = TestClient(app)
-    resp = client.get("/api/auth/public-key")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["algorithm"] == "RS256"
-    assert "BEGIN PUBLIC KEY" in data["public_key"]
-    assert data["certificate"] == settings.SERVER_CERT
-    assert data["fingerprint"].startswith("sha256:")
+        # Тестируем эндпоинт /api/auth/public-key
+        from src.admin.servers.app.app import app
+        client = TestClient(app)
+        resp = client.get("/api/auth/public-key")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["algorithm"] == "RS256"
+        assert "BEGIN PUBLIC KEY" in data["public_key"]
+        assert data["certificate"] == settings.SERVER_CERT
+        assert data["fingerprint"].startswith("sha256:")
+    finally:
+        settings.PRIVATE_KEY = orig_private_key
+        settings.PUBLIC_KEY = orig_public_key
+        settings.SERVER_CERT = orig_server_cert
 
 
 def test_receipt_verification_with_server_cert_and_root_ca(pki_setup):
@@ -317,3 +325,23 @@ def test_validate_production_env_disk_file_checks(tmp_path):
     with patch.dict(os.environ, {"SERVER_CERT_PATH": non_existent}):
         with pytest.raises(RuntimeError, match="SERVER_CERT_PATH не найден на диске"):
             test_settings.validate_production_env()
+
+
+def test_placeholder_secret_prefix_and_rag_api_strict_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет отклонение префикса change_this_ и проверку плейсхолдеров при старте rag-api."""
+    from src.admin.servers.rag.api import app as rag_module
+    from src.common.security.production_secrets import is_known_placeholder_secret
+
+    assert is_known_placeholder_secret("PROXY_RAG_SECRET", "change_this_proxy_rag_secret") is True
+    assert is_known_placeholder_secret("ANY_SECRET", "CHANGE_THIS_custom_placeholder") is True
+    assert is_known_placeholder_secret("PROXY_RAG_SECRET", "real-random-prod-secret-value") is False
+
+    monkeypatch.setenv("STRICT_SECURITY", "true")
+    monkeypatch.setenv("PROXY_RAG_SECRET", "change_this_proxy_rag_secret")
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", "a" * 64)
+    monkeypatch.setenv("ADMIN_TOTP_SECRET", "MZXW6YTBOI======")
+    monkeypatch.setattr(rag_module, "validate_database_env", lambda: None)
+
+    with pytest.raises(RuntimeError, match="STRICT_SECURITY: insecure default password or secret"):
+        with TestClient(rag_module.app):
+            pytest.fail("rag-api запустился с плейсхолдером PROXY_RAG_SECRET в строгом режиме")

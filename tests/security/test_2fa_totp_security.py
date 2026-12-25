@@ -607,3 +607,37 @@ async def test_check_totp_enrolled_admin_filters_by_actor(monkeypatch: pytest.Mo
     assert any("audit_logs.actor = 'admin'" in sql for sql in captured_sql)
 
 
+def test_admin_login_prefers_db_totp_secret_over_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет, что сохранённый в БД секрет ADMIN_TOTP_SECRET имеет приоритет над значением из .env."""
+    from src.admin.servers.app.db import crud
+
+    client = TestClient(app)
+    test_password = "AdminPriorityPassword123!"
+    env_secret = generate_totp_secret()
+    db_secret = generate_totp_secret()
+
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD_HASH", get_password_hash(test_password))
+    monkeypatch.setattr(settings, "ADMIN_TOTP_SECRET", env_secret)
+    monkeypatch.setattr(settings, "REQUIRE_2FA", True)
+
+    async def _fake_get_setting(_db, key: str):
+        return db_secret if key == "ADMIN_TOTP_SECRET" else None
+
+    monkeypatch.setattr(crud, "get_system_setting", _fake_get_setting)
+
+    # Старый код из .env должен отклоняться, если в БД сохранён новый секрет.
+    res_old = client.post(
+        "/login",
+        data={"username": "admin", "password": test_password, "otp_code": pyotp.TOTP(env_secret).now()},
+    )
+    assert res_old.status_code == 401
+
+    # Код от секрета из БД должен проходить успешно.
+    res_db = client.post(
+        "/login",
+        data={"username": "admin", "password": test_password, "otp_code": pyotp.TOTP(db_secret).now()},
+    )
+    assert res_db.status_code == 200
+
+
+

@@ -339,7 +339,7 @@ services:
     security_opt:
       - no-new-privileges:true
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=256m
+      - /tmp:rw,noexec,nosuid,nodev,size=1024m
     environment:
       - STRICT_SECURITY=true
       - MINIO_URL=minio:9000
@@ -408,9 +408,9 @@ services:
       resources:
         limits:
           cpus: '1.5'
-          memory: 1024M
+          memory: 2048M
           pids: 150
-    mem_limit: 1024m
+    mem_limit: 2048m
     cpus: 1.5
     pids_limit: 150
 
@@ -527,7 +527,7 @@ services:
       - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
       - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
       - DOCUMENT_MINIO_PASSWORD=${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}
-      - VECTOR_MINIO_PASSWORD=${VECTOR_MINIO_PASSWORD:-${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}}
+      - VECTOR_MINIO_PASSWORD=${VECTOR_MINIO_PASSWORD:?VECTOR_MINIO_PASSWORD is required}
     volumes:
       - ca_public:/certs:ro
       - ./src/infra/storage/minio/document-policy.json:/policy.json:ro
@@ -650,14 +650,14 @@ services:
       - MINIO_SECURE=true
       - POSTGRES_SSLMODE=verify-full
       - MINIO_ACCESS_KEY=vector-worker
-      - MINIO_SECRET_KEY=${VECTOR_MINIO_PASSWORD:-${DOCUMENT_MINIO_PASSWORD:?DOCUMENT_MINIO_PASSWORD is required}}
+      - MINIO_SECRET_KEY=${VECTOR_MINIO_PASSWORD:?VECTOR_MINIO_PASSWORD is required}
       - MINIO_SSE_TYPE=${MINIO_SSE_TYPE:-s3}
       - MINIO_SSL_CA_CERTS=/certs/ca.crt
       - VERTEX_PROJECT=${VERTEX_PROJECT:-}
       - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
       - EMBEDDING_MODEL_NAME=${EMBEDDING_MODEL_NAME:-vertex_ai/gemini-embedding-2}
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=128m
+      - /tmp:rw,noexec,nosuid,nodev,size=768m
       - /run/vector-health:size=64k,mode=1777,noexec,nosuid,nodev
     healthcheck:
       test: ["CMD", "python", "-I", "-B", "-c", "import os,time;raise SystemExit(not 0 <= time.time()-os.stat('/run/vector-health/progress').st_mtime < 180)"]
@@ -676,9 +676,9 @@ services:
       resources:
         limits:
           cpus: '1.0'
-          memory: 512M
+          memory: 2048M
           pids: 100
-    mem_limit: 512m
+    mem_limit: 2048m
     cpus: 1.0
     pids_limit: 100
 

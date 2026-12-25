@@ -55,7 +55,9 @@ def test_upload_uses_session_and_sanitizes_filename(filename: str, saved_name: s
         )
         assert res.status_code == 200
         job_id = res.json()["job_id"]
-        create.assert_called_once_with("https://localhost:8000", "session-token", identity)
+        create.assert_called_once()
+        assert create.call_args.args[:3] == ("https://localhost:8000", "session-token", identity)
+        assert callable(create.call_args.args[3])
         result = client.get(f"/api/local/progress/{job_id}")
         events = [json.loads(line[5:]) for line in result.text.splitlines() if line.startswith("data:")]
         assert [e["status"] for e in events] == ["receiving", "waiting", "done"]

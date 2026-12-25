@@ -1,4 +1,4 @@
-"""Соединяет воркеры с тем же реестром и SSE-C, что и загрузка v2."""
+"""Соединяет воркеры с тем же реестром и шифрованием MinIO, что и загрузка v2."""
 
 import os
 
@@ -22,9 +22,9 @@ def connect() -> connection:
 
 
 def open_store(db: connection, client: Minio) -> DocumentStore:
-    """Открывает хранилище документов с ключом реестра и шифрованием SSE-C."""
+    """Открывает хранилище документов с ключом реестра и режимом SSE из окружения."""
     key = resolve_encryption_key(os.environ["DATA_ENCRYPTION_KEY"])
     sse = None
-    if os.getenv("MINIO_SSE_TYPE", "ssec") == "ssec":
+    if os.getenv("MINIO_SSE_TYPE", "s3") == "ssec":
         sse = resolve_encryption_key(os.getenv("MINIO_SSE_C_KEY") or os.environ["DATA_ENCRYPTION_KEY"])
     return DocumentStore(Registry(db, key), client, "document-registry", sse)

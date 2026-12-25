@@ -15,7 +15,7 @@ from src.admin.document_processing.correction import guard
 from src.admin.servers.shared.documents.pdf_publication import review_previews
 from src.admin.servers.shared.documents.registry import Registry, ReviewConflictError, index_text
 from src.admin.servers.shared.documents.store import DocumentStore
-from src.admin.servers.shared.legal import validity as legal
+from src.admin.servers.shared.legal.predicates import APPLICABLE_SQL
 
 
 _MOSCOW = timezone(timedelta(hours=3))
@@ -188,7 +188,7 @@ def overview(
         ids = [row["generation_id"] for row in rows if row["act_id"]]
         if ids:
             cur.execute(
-                "SELECT DISTINCT ready_id FROM (" + legal._APPLICABLE + " AND p.ready_id=ANY(%(ids)s::uuid[])) a",
+                "SELECT DISTINCT ready_id FROM (" + APPLICABLE_SQL + " AND p.ready_id=ANY(%(ids)s::uuid[])) a",
                 {"day": datetime.now(_MOSCOW).date(), "ids": ids},
             )
             active = {row["ready_id"] for row in cur}
@@ -814,7 +814,8 @@ def cancel_revision(db, revision: str) -> str:
         cur.execute(
             """UPDATE document_registry.uploads
                SET status='cancelled', slot=NULL, lease_token=NULL, lease_until=NULL,
-                   index_result=NULL, pending_result=NULL, retry_at=NULL, progress=NULL
+                   index_result=NULL, pending_result=NULL, retry_at=NULL, progress=NULL,
+                   force_reindex=FALSE
                WHERE upload_id = ANY(%s::uuid[])""",
             (cancellable,),
         )
@@ -854,8 +855,9 @@ def restart(db, revision: str, reindex: bool) -> str:
             result = saved[0]
         cur.execute(
             """UPDATE document_registry.uploads SET status='queued',queued_at=clock_timestamp(),
-                      index_result=NULL,result_id=%s,pending_result=NULL,attempts=0,retry_at=NULL,progress=NULL
+                      index_result=NULL,result_id=%s,pending_result=NULL,attempts=0,retry_at=NULL,progress=NULL,
+                      force_reindex=%s
                WHERE upload_id=%s""",
-            (result, target_upload),
+            (result, bool(reindex), target_upload),
         )
         return "queued"

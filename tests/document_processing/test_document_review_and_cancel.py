@@ -717,8 +717,11 @@ def test_cancel_revision_and_restart() -> None:
                         ]
                     elif "UPDATE document_registry.upload_chunks" in sql_text:
                         db.chunks_cleared = True
+                    elif "SELECT result_id FROM document_registry.processing_results" in sql_text:
+                        self._rows = [("res-1",)]
                     elif "SET status='queued'" in sql_text:
-                        db.restarted_upload = params[1]
+                        db.restarted_force_reindex = params[1]
+                        db.restarted_upload = params[2]
                         db.rows = [
                             (uid, "queued" if uid == db.restarted_upload else status)
                             for uid, status in db.rows
@@ -742,6 +745,14 @@ def test_cancel_revision_and_restart() -> None:
         # Отменённую редакцию можно снова поставить в очередь через restart.
         assert document_admin.restart(db, rev_id, reindex=False) == "queued"
         assert db.restarted_upload == uid
+        assert db.restarted_force_reindex is False
+
+    # Переиндексация выставляет force_reindex=True.
+    reindex_uid = str(uuid4())
+    reindex_db = _CancelDb([(reindex_uid, "completed")])
+    assert document_admin.restart(reindex_db, rev_id, reindex=True) == "queued"
+    assert reindex_db.restarted_upload == reindex_uid
+    assert reindex_db.restarted_force_reindex is True
 
     # Неактивные статусы отклоняются с ValueError (409).
     for inactive_status in ("completed", "failed", "cancelled", "running"):

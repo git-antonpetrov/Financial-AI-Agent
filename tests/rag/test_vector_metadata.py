@@ -216,7 +216,111 @@ def test_next_task_completes_after_successful_reindex(monkeypatch: pytest.Monkey
 
     worker._next_task(MagicMock())
     reindex_mock.assert_called_once_with(
-        chroma, store, job.revision, worker.get_embeddings_google, result_id=job.result
+        chroma, store, job.revision, worker.get_embeddings_google, result_id=job.result, force_reindex=False
+    )
+    finish_mock.assert_called_once_with(session, job, "completed")
+
+
+def test_reindex_force_reindex_creates_new_generation_for_published_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """При force_reindex=True строит новое поколение даже для уже опубликованного result_id."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from src.admin.document_processing import Block
+    from src.admin.servers.rag.workers.vectors import reindex as mod
+
+    rev_id = str(uuid4())
+    doc_id = str(uuid4())
+    old_gen = str(uuid4())
+    new_gen = str(uuid4())
+    res_id = str(uuid4())
+
+    cursor = MagicMock()
+    cursor.__enter__.return_value = cursor
+    cursor.fetchone.side_effect = [(res_id, 2, 2), (False,)]
+    cursor.__iter__.return_value = iter([])
+
+    db = MagicMock()
+    db.__enter__.return_value = db
+    db.cursor.return_value = cursor
+
+    registry = MagicMock()
+    registry.db = db
+    registry.original.return_value = SimpleNamespace(document_id=doc_id, revision_id=rev_id)
+    registry.published.return_value = old_gen
+    registry.start_index.return_value = (new_gen, res_id)
+
+    store = MagicMock()
+    store.registry = registry
+    store.read.side_effect = lambda _r, _res, spool: spool(
+        Block(block_id="b1", reading_order=0, page_number=1, raw_text="текст", corrected_text="текст")
+    )
+
+    shared = MagicMock()
+    shared.get.side_effect = lambda ids, include: {"ids": ids, "metadatas": [{"generation_id": new_gen, "position": 0}]}
+    collection = MagicMock()
+    collection.count.return_value = 1
+    collection.get.side_effect = lambda ids, include: {
+        "ids": ids,
+        "metadatas": [
+            {
+                "document_id": doc_id,
+                "revision_id": rev_id,
+                "result_id": res_id,
+                "generation_id": new_gen,
+                "section_id": mod.sha256(b"b1").hexdigest(),
+                "chunk_id": ids[0],
+                "page_start": 1,
+                "page_end": 1,
+            }
+        ],
+    }
+
+    client = MagicMock()
+    client.get_or_create_collection.return_value = shared
+    client.create_collection.return_value = collection
+
+    chunk = SimpleNamespace(
+        block=Block(block_id="b1", reading_order=0, page_number=1, raw_text="текст", corrected_text="текст"),
+        search="текст",
+        path="",
+    )
+    monkeypatch.setattr(mod, "stage_stream", lambda _reg, _gen, _blocks: [chunk])
+
+    # Без force_reindex уже опубликованный result_id пропускается.
+    skipped = mod.reindex(client, store, rev_id, lambda texts: [[0.1, 0.2] for _ in texts], result_id=res_id)
+    assert skipped == old_gen
+    registry.start_index.assert_not_called()
+
+    # С force_reindex=True создаётся и публикуется новое поколение.
+    rebuilt = mod.reindex(
+        client,
+        store,
+        rev_id,
+        lambda texts: [[0.1, 0.2] for _ in texts],
+        result_id=res_id,
+        force_reindex=True,
+    )
+    assert rebuilt == new_gen
+    registry.start_index.assert_called_once_with(rev_id)
+    registry.finish_index.assert_called_once_with(new_gen, success=True)
+
+
+def test_next_task_runs_reindex_when_force_reindex_true(monkeypatch: pytest.MonkeyPatch) -> None:
+    """При force_reindex=True не пропускает reindex даже для уже опубликованного результата."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    job = SimpleNamespace(revision=str(uuid4()), result=str(uuid4()), force_reindex=True)
+    worker, session, store, chroma, reindex_mock, finish_mock = _setup_next_task(
+        monkeypatch,
+        job=job,
+        pub_row=(job.result, 2, 2),
+    )
+
+    worker._next_task(MagicMock())
+    reindex_mock.assert_called_once_with(
+        chroma, store, job.revision, worker.get_embeddings_google, result_id=job.result, force_reindex=True
     )
     finish_mock.assert_called_once_with(session, job, "completed")
 

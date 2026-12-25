@@ -638,8 +638,18 @@ class UploadQueue(_Parts):
                     (target_rev,),
                 )
                 done_row = cur.fetchone()
-                active_status: str | None = None
+                published_row = None
                 if done_row is not None:
+                    cur.execute(
+                        """SELECT 1 FROM document_registry.publications p
+                           JOIN document_registry.index_generations g USING (generation_id, revision_id)
+                           WHERE p.revision_id=%s AND g.status='ready'
+                           LIMIT 1""",
+                        (target_rev,),
+                    )
+                    published_row = cur.fetchone()
+                active_status: str | None = None
+                if done_row is not None and published_row is not None:
                     cur.execute(
                         """UPDATE document_registry.uploads
                            SET document_id=%s, revision_id=%s, status='completed',
@@ -656,9 +666,20 @@ class UploadQueue(_Parts):
                         cur.execute(
                             """UPDATE document_registry.uploads
                                SET document_id=%s, revision_id=%s, status='cancelled',
-                                   queued_at=clock_timestamp(), pending_result=NULL
+                                   queued_at=clock_timestamp(), result_id=NULL, pending_result=NULL
                                WHERE upload_id=%s""",
                             (target_doc, target_rev, identifier),
+                        )
+                        clear_all = True
+                    elif done_row is not None:
+                        # Успешный результат уже сохранён, но публикация отсутствует и активной
+                        # задачи нет — доводит индексацию до публикации без повторного извлечения.
+                        cur.execute(
+                            """UPDATE document_registry.uploads
+                               SET document_id=%s, revision_id=%s, status='queued',
+                                   queued_at=clock_timestamp(), result_id=%s, pending_result=NULL
+                               WHERE upload_id=%s""",
+                            (target_doc, target_rev, str(done_row["result_id"]), identifier),
                         )
                         clear_all = True
                     else:

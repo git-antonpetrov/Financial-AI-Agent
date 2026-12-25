@@ -742,16 +742,22 @@ def test_app_server_and_vector_worker_hardening_and_minio_least_privilege() -> N
     root = Path(__file__).resolve().parents[2]
     services = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
 
-    for service_name in ("app-server", "vector-worker"):
+    expected_limits = {
+        "app-server": ("size=1024m", "2048m", "2048M"),
+        "vector-worker": ("size=768m", "2048m", "2048M"),
+    }
+    for service_name, (tmp_size, mem_limit, deploy_mem) in expected_limits.items():
         service = services[service_name]
         assert service["user"] == "10001:10001"
         assert service["read_only"] is True
         assert service["cap_drop"] == ["ALL"]
         assert "no-new-privileges:true" in service["security_opt"]
+        assert service["mem_limit"] == mem_limit
+        assert service["deploy"]["resources"]["limits"]["memory"] == deploy_mem
         tmpfs_entries = service["tmpfs"]
         tmp_mount = next((entry for entry in tmpfs_entries if entry.startswith("/tmp:")), None)
         assert tmp_mount is not None, f"{service_name} должен монтировать ограниченный tmpfs /tmp"
-        assert all(flag in tmp_mount for flag in ("noexec", "nosuid", "nodev", "size="))
+        assert all(flag in tmp_mount for flag in ("noexec", "nosuid", "nodev", tmp_size))
 
     vector = services["vector-worker"]
     assert any(entry.startswith("/run/vector-health:") for entry in vector["tmpfs"])
@@ -759,13 +765,13 @@ def test_app_server_and_vector_worker_hardening_and_minio_least_privilege() -> N
     vector_env = dict(item.split("=", 1) for item in vector["environment"])
     assert vector_env["PYTHONUNBUFFERED"] == "1"
     assert vector_env["MINIO_ACCESS_KEY"] == "vector-worker"
-    assert "VECTOR_MINIO_PASSWORD" in vector_env["MINIO_SECRET_KEY"]
+    assert vector_env["MINIO_SECRET_KEY"] == "${VECTOR_MINIO_PASSWORD:?VECTOR_MINIO_PASSWORD is required}"
     assert "${MINIO_SECRET_KEY}" not in vector_env["MINIO_SECRET_KEY"]
 
     storage_init = services["document-storage-init"]
     assert "./src/infra/storage/minio/vector-policy.json:/vector-policy.json:ro" in storage_init["volumes"]
     init_env = dict(item.split("=", 1) for item in storage_init["environment"])
-    assert "VECTOR_MINIO_PASSWORD" in init_env
+    assert init_env["VECTOR_MINIO_PASSWORD"] == "${VECTOR_MINIO_PASSWORD:?VECTOR_MINIO_PASSWORD is required}"
 
     policy = json.loads((root / "src/infra/storage/minio/vector-policy.json").read_text(encoding="utf-8"))
     statements = policy["Statement"]
@@ -777,6 +783,7 @@ def test_app_server_and_vector_worker_hardening_and_minio_least_privilege() -> N
     setup_bytes = (root / "src/infra/storage/minio/document-user.sh").read_bytes()
     assert b"\r\n" not in setup_bytes, "Shell-скрипт document-user.sh должен использовать окончания строк LF"
     setup_text = setup_bytes.decode("utf-8")
+    assert 'test "$DOCUMENT_MINIO_PASSWORD" != "$VECTOR_MINIO_PASSWORD"' in setup_text
     assert "mc admin policy create storage vector-worker /vector-policy.json" in setup_text
     assert "mc admin user add storage vector-worker" in setup_text
     assert "mc admin policy attach storage vector-worker --user vector-worker" in setup_text

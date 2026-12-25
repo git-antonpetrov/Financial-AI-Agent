@@ -158,6 +158,30 @@ class DocumentStore:
         """Закрепляет оригинал за редакцией независимо от последующей обработки."""
         prefix = f"v2/{UUID(document.document_id)}"
         revision_id = str(UUID(revision_id))
+        seekable = getattr(source, "seekable", None)
+        if callable(seekable) and seekable() and source.tell() == 0:
+            if source_sha256(source) != document.original_sha256:
+                raise ValueError("Хеш загруженного оригинала не совпадает с заголовком.")
+            size = source.tell()
+            source.seek(0)
+
+            def ensure_seekable_original() -> None:
+                """Записывает проверенный поток напрямую без дублирования временного файла."""
+                self._put(prefix, "original", source)
+
+            self.registry.create_revision(
+                document.document_id,
+                revision_id,
+                document.original_sha256,
+                document.filename,
+                document.actual_format,
+                f"{prefix}/original/{document.original_sha256}",
+                size,
+                ensure_original=ensure_seekable_original,
+                new_document=new_document,
+            )
+            return
+
         with TemporaryFile() as snapshot:
             if _copy(source, snapshot) != document.original_sha256:
                 raise ValueError("Хеш загруженного оригинала не совпадает с заголовком.")

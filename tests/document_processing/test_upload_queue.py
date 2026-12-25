@@ -311,6 +311,10 @@ def test_processed_repeat_keeps_successful_text(queue: UploadQueue, registry_ses
     first = _finish_processed(queue, data, first_id, first_artifact, first_result)
     assert first.route == "metadata" and first.result_id
     _materialize_pending(queue, registry_sessions, first)
+    sessions, key, _, _ = registry_sessions
+    vector_registry = Registry(sessions[1], key)
+    generation, _ = vector_registry.start_index(first.revision_id)
+    vector_registry.finish_index(generation, True)
     second_id = str(uuid4())
     second_result, second_artifact = _processed_artifact(data, second_id, "второй текст")
     second = _finish_processed(queue, data, second_id, second_artifact, second_result, owner="b")
@@ -327,6 +331,35 @@ def test_processed_repeat_keeps_successful_text(queue: UploadQueue, registry_ses
             (first.revision_id,),
         )
         assert cur.fetchone()[0] == 1
+
+
+def test_dedup_with_result_without_publication_queues_indexing(queue: UploadQueue, registry_sessions) -> None:  # noqa: F811
+    """При сохранённом результате без публикации не завершает дубль, а ставит его в очередь."""
+    data = b"unpublished-result-bytes"
+    first_id = str(uuid4())
+    first_result, first_artifact = _processed_artifact(data, first_id, "текст без публикации")
+    first = _finish_processed(queue, data, first_id, first_artifact, first_result)
+    _materialize_pending(queue, registry_sessions, first)
+
+    # Пока первая загрузка ещё running и не опубликована, дубль отражает running, а не completed.
+    active_dup_id = str(uuid4())
+    active_res, active_art = _processed_artifact(data, active_dup_id, "другой текст")
+    active_dup = _finish_processed(queue, data, active_dup_id, active_art, active_res, owner="b")
+    assert active_dup.revision_id == first.revision_id
+    assert active_dup.status == "running"
+
+    # После падения первой загрузки без публикации дубль встаёт в queued с уже сохранённым result_id.
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute(
+            "UPDATE document_registry.uploads SET status='failed', slot=NULL, lease_token=NULL, lease_until=NULL WHERE upload_id=%s",
+            (first.upload_id,),
+        )
+    queued_dup_id = str(uuid4())
+    queued_res, queued_art = _processed_artifact(data, queued_dup_id, "третий текст")
+    queued_dup = _finish_processed(queue, data, queued_dup_id, queued_art, queued_res, owner="c")
+    assert queued_dup.revision_id == first.revision_id
+    assert queued_dup.status == "queued"
+    assert queued_dup.result_id == first.result_id
 
 
 def test_integrity_error(queue: UploadQueue) -> None:

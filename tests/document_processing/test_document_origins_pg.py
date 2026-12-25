@@ -274,6 +274,12 @@ def test_manual_agent_dedup_conflicts_and_filters(
     )
     artifact_stream.seek(0)
     rid = queue.store.save(agent_receipt.revision_id, artifact_stream)
+    sessions, key, _, _ = registry_sessions
+    from src.admin.servers.shared.documents.registry import Registry
+
+    vector_registry = Registry(sessions[1], key)
+    generation, _ = vector_registry.start_index(agent_receipt.revision_id)
+    vector_registry.finish_index(generation, True)
 
     # 5. Дедупликация содержимого: другой upload_id с теми же байтами привязывается к той же revision_id
     # и добавляет ручное основание, не сбрасывая существующий результат.

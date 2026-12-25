@@ -65,8 +65,8 @@ def test_documented_map_channels_match_compose() -> None:
         ("document-worker", "postgres-db", 5432),
         ("document-worker", "redis", 6379),
         ("document-worker", "minio", 9000),
-        ("vector-worker", "redis", 6379),
     }.issubset(observed_reference)
+    assert ("vector-worker", "redis", 6379) not in observed_reference
     assert observed_reference == collector._EXPECTED_TCP
 
 

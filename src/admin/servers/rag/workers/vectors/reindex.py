@@ -57,12 +57,18 @@ def reindex(
     embed: Callable[[list[str]], list[list[float]]],
     *,
     result_id: str | None = None,
+    force_reindex: bool = False,
 ) -> str:
     """Проверяет запись партий в Chroma и публикует только полностью построенное поколение."""
     registry = store.registry
     revision = registry.original(revision_id)
     superseded = registry.published(revision_id)
-    if result_id is not None and superseded is not None and _already_published(registry, revision_id, superseded, result_id):
+    if (
+        not force_reindex
+        and result_id is not None
+        and superseded is not None
+        and _already_published(registry, revision_id, superseded, result_id)
+    ):
         return superseded
     generation, result_id = registry.start_index(revision_id)
     name = collection_name(generation)

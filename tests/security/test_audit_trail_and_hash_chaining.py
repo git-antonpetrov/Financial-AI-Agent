@@ -133,6 +133,11 @@ class MockAuditSession:
         if status_match:
             items = [x for x in items if x.status == status_match.group(1)]
 
+        id_gt_match = re.search(r"audit_logs\.id\s*>\s*(\d+)", sql_text, re.IGNORECASE)
+        if id_gt_match:
+            min_id = int(id_gt_match.group(1))
+            items = [x for x in items if x.id > min_id]
+
         # 1. Запросы COUNT
         if "count" in sql_lower:
             count_val = len(items)
@@ -157,6 +162,14 @@ class MockAuditSession:
         # 3. Пагинация limit / offset
         offset_val = getattr(statement, "_offset", None)
         limit_val = getattr(statement, "_limit", None)
+        if limit_val is None:
+            limit_match = re.search(r"\blimit\s+(\d+)", sql_lower)
+            if limit_match:
+                limit_val = int(limit_match.group(1))
+        if offset_val is None:
+            offset_match = re.search(r"\boffset\s+(\d+)", sql_lower)
+            if offset_match:
+                offset_val = int(offset_match.group(1))
         if offset_val is not None:
             items = items[offset_val:]
         if limit_val is not None:
@@ -365,6 +378,31 @@ async def test_tamper_detection_deleted_middle_record():
     # Запись 3 теперь не совпадает с record_hash записи 1
     assert res["broken_record_id"] == session.logs[1].id
     assert "разрыв" in res["details"].lower()
+
+
+@pytest.mark.anyio
+async def test_verify_audit_chain_batched_keyset_pagination():
+    """Проверяет потоковую проверку цепочки аудита несколькими батчами по id."""
+    session = MockAuditSession()
+    for i in range(12):
+        await log_audit_event(
+            db=session,
+            actor="admin",
+            action=f"BATCH_ACTION_{i}",
+            status="SUCCESS",
+        )
+
+    res = await verify_audit_chain(session, batch_size=5)
+    assert res["is_valid"] is True
+    assert res["total_records"] == 12
+    assert res["broken_record_id"] is None
+
+    # Подделка во втором батче должна обнаруживаться с точным id и индексом.
+    session.logs[7].action = "TAMPERED_IN_SECOND_BATCH"
+    res_tampered = await verify_audit_chain(session, batch_size=5)
+    assert res_tampered["is_valid"] is False
+    assert res_tampered["broken_record_id"] == session.logs[7].id
+    assert res_tampered["broken_record_index"] == 7
 
 
 # ------------------------------------------------------------------------------

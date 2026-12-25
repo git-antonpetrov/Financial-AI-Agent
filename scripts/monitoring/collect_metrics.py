@@ -44,7 +44,6 @@ _EXPECTED_TCP = {
     ("app-server", "redis", 6379),
     ("rag-api", "redis", 6379),
     ("document-worker", "redis", 6379),
-    ("vector-worker", "redis", 6379),
     ("app-server", "minio", 9000),
     ("vector-worker", "minio", 9000),
     ("document-worker", "minio", 9000),

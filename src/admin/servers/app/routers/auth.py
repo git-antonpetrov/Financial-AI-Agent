@@ -194,7 +194,7 @@ async def login(
         except Exception:
             stored_secret = None
         if normalized_user == "admin":
-            existing_secret = settings.ADMIN_TOTP_SECRET or stored_secret
+            existing_secret = stored_secret or settings.ADMIN_TOTP_SECRET
         else:
             env_secret = os.getenv(setting_key, "").strip()
             existing_secret = stored_secret or env_secret

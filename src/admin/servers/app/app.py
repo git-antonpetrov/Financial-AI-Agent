@@ -124,12 +124,34 @@ async def _ensure_document_upload_statuses(conn) -> None:
         )
 
 
+async def _close_redis_client(client, label: str) -> None:
+    """Корректно закрывает синхронный или асинхронный клиент Redis при завершении работы."""
+    if client is None:
+        return
+    try:
+        if hasattr(client, "aclose"):
+            await client.aclose()
+        elif hasattr(client, "close"):
+            res = client.close()
+            if asyncio.iscoroutine(res):
+                await res
+        log_info("Redis", f"Соединение с Redis ({label}) успешно закрыто")
+    except Exception as e:
+        log_warning("Redis", f"Сбой при закрытии {label}: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Проверяет конфигурацию и готовит таблицы с правами индексатора до начала обработки запросов."""
     # Валидация обязательных настроек перед стартом сервера
     settings.validate_production_env()
     validate_database_env()
+
+    previous_blacklist = config.redis_blacklist
+    if previous_blacklist is not None and previous_blacklist is not redis_client:
+        await _close_redis_client(previous_blacklist, "previous redis_blacklist")
+    config.redis_client = redis_client
+    config.redis_blacklist = redis_client
 
     # Инициализация бакетов MinIO
     if MINIO_ACCESS_KEY and MINIO_SECRET_KEY:
@@ -161,11 +183,11 @@ async def lifespan(app: FastAPI):
         await grant_rag_api_access(conn)
         log_info("Database", "Database tables created/verified")
 
-    # Загрузка персистентных настроек безопасности из БД (если не заданы через .env)
+    # Загрузка персистентных настроек безопасности из БД с приоритетом над .env
     try:
         async with async_session() as db:
             persisted_totp = await crud.get_system_setting(db, "ADMIN_TOTP_SECRET")
-            if persisted_totp and not settings.ADMIN_TOTP_SECRET:
+            if persisted_totp:
                 settings.ADMIN_TOTP_SECRET = persisted_totp
                 log_info(
                     "Security",
@@ -198,17 +220,9 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log_warning("Database", f"Сбой при вызове engine.dispose: {e}")
 
-    try:
-        if redis_client:
-            if hasattr(redis_client, "aclose"):
-                await redis_client.aclose()
-            elif hasattr(redis_client, "close"):
-                res = redis_client.close()
-                if asyncio.iscoroutine(res):
-                    await res
-            log_info("Redis", "Соединение с Redis успешно закрыто")
-    except Exception as e:
-        log_warning("Redis", f"Сбой при закрытии redis_client: {e}")
+    await _close_redis_client(redis_client, "redis_client")
+    if config.redis_blacklist is not None and config.redis_blacklist is not redis_client:
+        await _close_redis_client(config.redis_blacklist, "redis_blacklist")
 
 
 app = FastAPI(title="Financial MAS - Admin Server", version="1.0.0", lifespan=lifespan)

@@ -665,6 +665,21 @@ public sealed class DocumentTests
             Assert.Equal("", audit.Verification);
             Assert.Single(audit.Entries);
             Assert.NotEmpty(audit.Message);
+
+            handler.RefuseVerification = false;
+            handler.RefuseAuditLogs = true;
+            await audit.RefreshAsync();
+            Assert.Contains(audit.Text.Verified, audit.Verification);
+            Assert.Empty(audit.Entries);
+            Assert.NotEmpty(audit.Message);
+
+            bool expired = false;
+            audit.Expired += () => expired = true;
+            handler.RefuseVerification = true;
+            handler.UnauthorizedAuditLogs = true;
+            await audit.RefreshAsync();
+            Assert.True(expired);
+            Assert.Equal(DesktopText.For(true).SessionDenied, audit.Message);
             window.UpdateLayout();
         }
         finally
@@ -1780,6 +1795,8 @@ public sealed class DocumentTests
         internal readonly Guid Revision = Guid.Parse("12345678-1234-1234-1234-123456789abc");
         internal readonly List<Dictionary<string, string>> Uploads = [];
         internal bool RefuseVerification;
+        internal bool RefuseAuditLogs;
+        internal bool UnauthorizedAuditLogs;
         internal bool RefuseApproval;
         internal bool RefuseDownload;
         internal TaskCompletionSource? UploadStarted;
@@ -1805,6 +1822,8 @@ public sealed class DocumentTests
             }
             if (route.EndsWith("/original") && RefuseDownload) return new(HttpStatusCode.Forbidden);
             if (route.EndsWith("/verify") && RefuseVerification) return new(HttpStatusCode.Forbidden);
+            if (route.EndsWith("/audit/logs") && UnauthorizedAuditLogs) return new(HttpStatusCode.Unauthorized);
+            if (route.EndsWith("/audit/logs") && RefuseAuditLogs) return new(HttpStatusCode.InternalServerError);
             string body = route switch
             {
                 "/api/local/agent-requests" => """

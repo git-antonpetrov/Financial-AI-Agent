@@ -8,6 +8,7 @@ test "$DOCUMENT_MINIO_PASSWORD" != "$MINIO_SECRET_KEY"
 case "$VECTOR_MINIO_PASSWORD" in ''|change_this_*) exit 1 ;; esac
 test "$MINIO_ACCESS_KEY" != vector-worker
 test "$VECTOR_MINIO_PASSWORD" != "$MINIO_SECRET_KEY"
+test "$DOCUMENT_MINIO_PASSWORD" != "$VECTOR_MINIO_PASSWORD"
 mkdir -p "$HOME/.mc/certs/CAs"
 cp /certs/ca.crt "$HOME/.mc/certs/CAs/platform.crt"
 mc alias set storage https://minio:9000 "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY" >/dev/null

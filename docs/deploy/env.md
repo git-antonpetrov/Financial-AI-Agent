@@ -21,7 +21,6 @@
 | `VERTEX_PROJECT` | Проект Google Cloud |
 | `VERTEX_LOCATION` | Регион моделей. В примере `global` |
 | `MAIN_MODEL_NAME` | Модель Supervisor в Vertex AI. По умолчанию `vertex_ai/gemini-4-neon` |
-| `MAIN_REASONING_EFFORT` | Усилие рассуждения основной модели |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Путь к JSON-ключу сервисного аккаунта GCP. Compose задаёт его как `/app/data/gcp-service-account.json` для `agent-runtime`, `app-server`, `rag-api` и `vector-worker` |
 
 Клиенты используют LiteLLM и Google Application Default Credentials (ADC). Для ядра Compose направляет TLS к Google через [vertex-egress](../architecture/gramine.md). При изменении VERTEX_LOCATION пересоздай шлюз и agent-runtime вместе.
@@ -118,7 +117,7 @@
 | `MINIO_IMAGE` | Необязательный образ MinIO с зафиксированным digest (`elestio/minio@sha256:...`); по умолчанию `elestio/minio:latest` |
 | `MINIO_ACCESS_KEY` | Имя корневого пользователя MinIO |
 | `MINIO_SECRET_KEY` | Пароль MinIO |
-| `VECTOR_MINIO_PASSWORD` | Отдельный пароль учётной записи `vector-worker` в MinIO (при отсутствии используется `DOCUMENT_MINIO_PASSWORD`) |
+| `VECTOR_MINIO_PASSWORD` | Отдельный обязательный пароль учётной записи `vector-worker` в MinIO |
 | `MINIO_SECURE` | Ходить в MinIO по HTTPS |
 | `MINIO_SSE_ENABLED` | Включить шифрование объектов |
 | `MINIO_SSE_TYPE` | `s3` или `ssec` |

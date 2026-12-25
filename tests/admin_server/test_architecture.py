@@ -103,6 +103,17 @@ def _check_dependency(
             )
         )
 
+    # 1a. app-server не зависит от контура rag (api, engine, workers).
+    if _is_under_prefix(source_module, app_prefix) and _is_under_prefix(imported, f"{base_package}.rag"):
+        violations.append(
+            ArchitectureViolation(
+                boundary="no-app-to-rag-imports",
+                source=source_module,
+                dependency=imported,
+                symbol=symbol,
+            )
+        )
+
     # 2. Роутеры app не импортируют друг друга.
     if _is_under_prefix(source_module, app_routers_prefix) and source_module != app_routers_prefix:
         if _is_under_prefix(imported, app_routers_prefix) and not _is_under_prefix(imported, source_module):

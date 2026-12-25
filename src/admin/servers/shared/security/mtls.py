@@ -123,6 +123,17 @@ def parse_mtls_client_certificate(request: Request, *, proxy_secret_env: str = "
 # Локальное хранилище отозванных сертификатов для тестов и отказоустойчивости при сбое Redis
 
 
+def _fingerprint_variants(fingerprint: str) -> tuple[str, ...]:
+    """Возвращает нормализованные варианты отпечатка: канонический без префикса sha256: и с ним."""
+    cleaned = str(fingerprint).strip().lower()
+    if not cleaned:
+        return ()
+    bare = cleaned.removeprefix("sha256:")
+    if not bare:
+        return (cleaned,)
+    return (bare, f"sha256:{bare}")
+
+
 def revoke_certificate_in_redis(
     serial: str | None = None,
     fingerprint: str | None = None,
@@ -164,10 +175,12 @@ def revoke_certificate_in_redis(
             _revoked_certs_memory.add(f"serial:{hex_val}")
             publications.append((f"revoked:cert:serial:{hex_val}", f"serial:{hex_val}"))
     if fingerprint:
-        fp_clean = str(fingerprint).strip().lower()
-        _revoked_certs_memory.add(f"fp:{fp_clean}")
-        publications.append((f"revoked:cert:fp:{fp_clean}", f"fp:{fp_clean}"))
-        publications.append((f"revoked:cert:{fp_clean}", f"fp:{fp_clean}"))
+        variants = _fingerprint_variants(fingerprint)
+        if variants:
+            fp_canonical = variants[0]
+            _revoked_certs_memory.add(f"fp:{fp_canonical}")
+            publications.append((f"revoked:cert:fp:{fp_canonical}", f"fp:{fp_canonical}"))
+            publications.append((f"revoked:cert:{fp_canonical}", f"fp:{fp_canonical}"))
     if agent_id:
         a_clean = str(agent_id).strip().lower()
         _revoked_certs_memory.add(f"agent:{a_clean}")
@@ -250,24 +263,24 @@ def is_certificate_revoked_in_redis(
             pass
 
     if fingerprint:
-        fp_clean = str(fingerprint).strip().lower()
-        if f"fp:{fp_clean}" in _revoked_certs_memory:
-            return True
-        if client:
-            try:
-                if _certificate_revocation_key_exists(
-                    client, f"revoked:cert:fp:{fp_clean}", require_redis=require_redis
-                ) or _certificate_revocation_key_exists(
-                    client, f"revoked:cert:{fp_clean}", require_redis=require_redis
-                ):
-                    return True
-            except Exception as e:
-                log_warning("PKI", f"Ошибка проверки отзыва отпечатка в Redis: {e}")
-                if require_redis or _strict_security_enabled():
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="Проверка отзыва сертификата недоступна",
-                    ) from e
+        for fp_variant in _fingerprint_variants(fingerprint):
+            if f"fp:{fp_variant}" in _revoked_certs_memory:
+                return True
+            if client:
+                try:
+                    if _certificate_revocation_key_exists(
+                        client, f"revoked:cert:fp:{fp_variant}", require_redis=require_redis
+                    ) or _certificate_revocation_key_exists(
+                        client, f"revoked:cert:{fp_variant}", require_redis=require_redis
+                    ):
+                        return True
+                except Exception as e:
+                    log_warning("PKI", f"Ошибка проверки отзыва отпечатка в Redis: {e}")
+                    if require_redis or _strict_security_enabled():
+                        raise HTTPException(
+                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="Проверка отзыва сертификата недоступна",
+                        ) from e
 
     if agent_id:
         a_clean = str(agent_id).strip().lower()
@@ -342,14 +355,6 @@ def verify_client_certificate_revocation(
     if not serial and not fingerprint:
         return
     revoked = is_certificate_revoked_in_redis(serial, fingerprint, redis_conn=redis_conn, require_redis=strict)
-    if not revoked and fingerprint:
-        normalized = fingerprint.strip().lower()
-        if re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", normalized):
-            bare = normalized.removeprefix("sha256:")
-            alternate = bare if normalized != bare else f"sha256:{bare}"
-            revoked = is_certificate_revoked_in_redis(
-                fingerprint=alternate, redis_conn=redis_conn, require_redis=strict
-            )
     if revoked:
         log_warning("mTLS", f"Отказ в доступе: клиентский сертификат (serial: {serial}) отозван")
         raise HTTPException(

@@ -123,25 +123,35 @@ def _next_task(minio_client: Minio) -> None:
         try:
             with supervise(session, job, _record_progress), closing(connect()) as db:
                 store = open_store(db, minio_client)
-                with db, db.cursor() as cur:
-                    cur.execute(
-                        """SELECT g.result_id, pr_pub.ordinal, pr_job.ordinal
-                           FROM document_registry.publications p
-                           JOIN document_registry.index_generations g USING (generation_id, revision_id)
-                           JOIN document_registry.processing_results pr_pub
-                             ON pr_pub.revision_id = g.revision_id AND pr_pub.result_id = g.result_id
-                           LEFT JOIN document_registry.processing_results pr_job
-                             ON pr_job.revision_id = p.revision_id AND pr_job.result_id = %s
-                           WHERE p.revision_id = %s AND g.status = 'ready'
-                           ORDER BY g.ordinal DESC LIMIT 1""",
-                        (job.result, job.revision),
+                force_reindex = bool(getattr(job, "force_reindex", False))
+                published = False
+                if not force_reindex:
+                    with db, db.cursor() as cur:
+                        cur.execute(
+                            """SELECT g.result_id, pr_pub.ordinal, pr_job.ordinal
+                               FROM document_registry.publications p
+                               JOIN document_registry.index_generations g USING (generation_id, revision_id)
+                               JOIN document_registry.processing_results pr_pub
+                                 ON pr_pub.revision_id = g.revision_id AND pr_pub.result_id = g.result_id
+                               LEFT JOIN document_registry.processing_results pr_job
+                                 ON pr_job.revision_id = p.revision_id AND pr_job.result_id = %s
+                               WHERE p.revision_id = %s AND g.status = 'ready'
+                               ORDER BY g.ordinal DESC LIMIT 1""",
+                            (job.result, job.revision),
+                        )
+                        row = cur.fetchone()
+                    published = row is not None and (
+                        str(row[0]) == job.result or (row[2] is not None and row[1] >= row[2])
                     )
-                    row = cur.fetchone()
-                published = row is not None and (
-                    str(row[0]) == job.result or (row[2] is not None and row[1] >= row[2])
-                )
                 if not published:
-                    reindex(get_chroma_client(), store, job.revision, get_embeddings_google, result_id=job.result)
+                    reindex(
+                        get_chroma_client(),
+                        store,
+                        job.revision,
+                        get_embeddings_google,
+                        result_id=job.result,
+                        force_reindex=force_reindex,
+                    )
         except Exception as error:
             log_error("Индексация редакции", type(error).__name__)
             finish(session, job, "retry")

@@ -22,8 +22,6 @@ COPY --chown=appuser:appuser src/admin/document_processing /app/src/admin/docume
 COPY --chown=appuser:appuser src/admin/servers/__init__.py /app/src/admin/servers/__init__.py
 COPY --chown=appuser:appuser src/admin/servers/shared /app/src/admin/servers/shared
 COPY --chown=appuser:appuser src/admin/servers/app /app/src/admin/servers/app
-COPY --chown=appuser:appuser src/admin/servers/rag/__init__.py /app/src/admin/servers/rag/__init__.py
-COPY --chown=appuser:appuser src/admin/servers/rag/engine /app/src/admin/servers/rag/engine
 COPY docs/security/docker-links.json /app/share/docker-links.json
 
 ENV PYTHONPATH=/app

@@ -15,11 +15,14 @@ _NAMESPACE = 127040763
 
 @dataclass(frozen=True)
 class Job:
+    """Хранит параметры взятого в работу задания и его аренды."""
+
     upload: str
     revision: str
     result: str | None
     token: str
     generation: str
+    force_reindex: bool = False
 
 
 @contextmanager
@@ -82,13 +85,21 @@ def _take(cur, slot: int) -> bool:
 
 
 def candidate(db: connection) -> str | None:
-    """Возвращает подсказку для очереди Redis, включая прерванное задание."""
+    """Возвращает подсказку для очереди Redis, исключая задания с занятой сеансовой блокировкой."""
     with db, db.cursor() as cur:
         cur.execute(
-            """SELECT upload_id FROM document_registry.uploads WHERE index_result IS NULL
-               AND (status='queued' OR (status='running' AND lease_until<=now()))
-               AND (retry_at IS NULL OR retry_at<=now())
-               ORDER BY slot NULLS LAST,queued_at,upload_id LIMIT 1"""
+            """SELECT u.upload_id FROM document_registry.uploads u
+               WHERE u.index_result IS NULL
+                 AND (u.status='queued' OR (u.status='running' AND u.lease_until<=now()))
+                 AND (u.retry_at IS NULL OR u.retry_at<=now())
+                 AND (u.slot IS NULL OR NOT EXISTS (
+                     SELECT 1 FROM pg_locks l
+                     WHERE l.locktype='advisory' AND l.granted
+                       AND l.classid=%s AND l.objid=u.slot::oid AND l.objsubid=2
+                       AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                 ))
+               ORDER BY u.slot NULLS LAST, u.queued_at, u.upload_id LIMIT 1""",
+            (_NAMESPACE,),
         )
         row = cur.fetchone()
         return str(row[0]) if row else None
@@ -101,7 +112,8 @@ def claim(db: connection, upload: str | None = None) -> Job | None:
     with db, db.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s,0)", (_NAMESPACE,))
         cur.execute(
-            """SELECT upload_id,revision_id,COALESCE(index_result,result_id,pending_result),queued_at,slot,attempts
+            """SELECT upload_id,revision_id,COALESCE(index_result,result_id,pending_result),
+                      queued_at,slot,attempts,force_reindex
                FROM document_registry.uploads WHERE (retry_at IS NULL OR retry_at<=now()) AND
                ((%s AND index_result IS NOT NULL AND status='running' AND lease_until<=now())
                 OR (upload_id=%s AND index_result IS NULL
@@ -112,13 +124,13 @@ def claim(db: connection, upload: str | None = None) -> Job | None:
         row = cur.fetchone()
         if not row:
             return None
-        identifier, revision, result, queued, slot, attempts = row
+        identifier, revision, result, queued, slot, attempts, force_reindex = row
         slot = slot or _admit(cur)
         if not slot or not _take(cur, slot):
             return None
         if attempts >= maximum:
             status = "failed"
-            if indexing:
+            if indexing and not force_reindex:
                 cur.execute(
                     """SELECT 1 FROM document_registry.publications p
                                JOIN document_registry.index_generations g USING (generation_id, revision_id)
@@ -127,13 +139,13 @@ def claim(db: connection, upload: str | None = None) -> Job | None:
                 )
                 if cur.fetchone():
                     status = "completed"
-            else:
+            elif not indexing:
                 cur.execute(
                     "UPDATE document_registry.upload_chunks SET encrypted_data=NULL WHERE upload_id=%s", (identifier,)
                 )
             cur.execute(
                 """UPDATE document_registry.uploads SET status=%s,slot=NULL,lease_token=NULL,
-                        lease_until=NULL WHERE upload_id=%s""",
+                        lease_until=NULL,force_reindex=false WHERE upload_id=%s""",
                 (status, identifier),
             )
             return None
@@ -144,7 +156,14 @@ def claim(db: connection, upload: str | None = None) -> Job | None:
                WHERE upload_id=%s""",
             (slot, token, identifier),
         )
-        return Job(str(identifier), str(revision), str(result) if result else None, token, str(queued.timestamp()))
+        return Job(
+            str(identifier),
+            str(revision),
+            str(result) if result else None,
+            token,
+            str(queued.timestamp()),
+            bool(force_reindex),
+        )
 
 
 def finish(db: connection, job: Job, outcome: str, result: str | None = None) -> None:
@@ -159,7 +178,8 @@ def finish(db: connection, job: Job, outcome: str, result: str | None = None) ->
         elif outcome == "completed":
             cur.execute(
                 """UPDATE document_registry.uploads SET status='completed',slot=NULL,lease_until=NULL,
-                   lease_token=NULL,retry_at=NULL WHERE upload_id=%s AND lease_token=%s AND status='running'""",
+                   lease_token=NULL,retry_at=NULL,force_reindex=false
+                   WHERE upload_id=%s AND lease_token=%s AND status='running'""",
                 (job.upload, job.token),
             )
         elif outcome == "needs_review":

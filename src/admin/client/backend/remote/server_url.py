@@ -15,10 +15,20 @@ def validate_server_url(server_url: str) -> None:
     локальные адреса разработки (localhost, 127.0.0.1, ::1). Отклоняет http и обращения к
     приватным подсетям, link-local, loopback (не localhost) и мультикаст адресам.
     """
-    parsed_server = urllib.parse.urlparse(server_url)
+    parsed_server = urllib.parse.urlsplit(server_url)
     if parsed_server.scheme != "https" or not parsed_server.netloc:
         raise ValueError("Invalid server_url format: only https is allowed")
 
+    if (
+        parsed_server.username is not None
+        or parsed_server.password is not None
+        or parsed_server.query
+        or parsed_server.fragment
+        or parsed_server.path not in ("", "/")
+    ):
+        raise ValueError("Invalid server_url format: credentials, path, query, and fragment are not allowed")
+
+    _ = parsed_server.port
     hostname = parsed_server.hostname
     if not hostname:
         raise ValueError("Invalid server hostname")

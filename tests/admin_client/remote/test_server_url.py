@@ -53,7 +53,7 @@ def test_validate_server_url_blocks_private_and_metadata_ips():
 
     # 169.254.169.254 (Cloud metadata)
     with pytest.raises(ValueError) as exc_info:
-        validate_server_url("https://169.254.169.254/latest/meta-data/")
+        validate_server_url("https://169.254.169.254")
     assert "SSRF protection" in str(exc_info.value)
 
 
@@ -72,3 +72,27 @@ def test_validate_server_url_handles_unresolvable_hosts():
         with pytest.raises(ValueError) as exc_info:
             validate_server_url("https://non-existent-hostname-xyz.org")
         assert "unable to resolve hostname" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://user@localhost:8001",
+        "https://user:pass@localhost:8001",
+        "https://:pass@localhost:8001",
+        "https://localhost:8001/api",
+        "https://localhost:8001//",
+        "https://localhost:8001?foo=1",
+        "https://localhost:8001#section",
+        "https://localhost:8001;params",
+    ],
+)
+def test_validate_server_url_rejects_credentials_path_query_and_fragment(bad_url: str) -> None:
+    """Отклоняет URL с учётными данными, путём, query, fragment или некорректным портом."""
+    with pytest.raises(ValueError):
+        validate_server_url(bad_url)
+
+
+def test_validate_server_url_allows_trailing_slash() -> None:
+    """Разрешает корневой путь с завершающим слешем."""
+    validate_server_url("https://localhost:8001/")

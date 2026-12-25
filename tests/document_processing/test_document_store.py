@@ -138,3 +138,80 @@ def test_save_handles_block_page_number_beyond_pages_list(monkeypatch: pytest.Mo
     saved_id = store.save(rev_id, BytesIO(b"artifact"))
     assert saved_id
     registry.save_result.assert_called_once()
+
+
+def test_register_seekable_avoids_temp_file_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Не создаёт лишнюю копию в TemporaryFile для seekable-потока и сохраняет fallback."""
+    from minio.error import S3Error
+    from src.admin.servers.shared.documents import store as store_module
+
+    payload = b"seekable-original-payload"
+    doc_id = str(uuid4())
+    rev_id = str(uuid4())
+    doc = Document(
+        document_id=doc_id,
+        filename="large.bin",
+        actual_format="txt",
+        original_sha256=sha256(payload).hexdigest(),
+    )
+    objects: dict[str, bytes] = {}
+
+    def get_object(_bucket, key, **_kwargs):
+        if key not in objects:
+            raise S3Error(None, "NoSuchKey", "absent", key, "id", "host")
+        resp = Mock()
+        resp.read.side_effect = BytesIO(objects[key]).read
+        return resp
+
+    def put_object(_bucket, key, data, size, **_kwargs):
+        objects[key] = data.read(size)
+
+    registry = Mock(spec=Registry)
+    registry.create_revision.side_effect = lambda *args, **kwargs: kwargs["ensure_original"]()
+    client = Minio("localhost")
+    client.get_object = Mock(side_effect=get_object)
+    client.put_object = Mock(side_effect=put_object)
+    store = DocumentStore(registry, client, "example")
+
+    real_temp = store_module.TemporaryFile
+    temp_calls = 0
+
+    def counting_temp(*args, **kwargs):
+        nonlocal temp_calls
+        temp_calls += 1
+        return real_temp(*args, **kwargs)
+
+    monkeypatch.setattr(store_module, "TemporaryFile", counting_temp)
+    store.register(doc, rev_id, BytesIO(payload))
+    # Оба вызова TemporaryFile принадлежат _open() внутри _put(), без копирования в register().
+    assert temp_calls == 2
+    assert objects[f"v2/{doc_id}/original/{doc.original_sha256}"] == payload
+
+    class _NonSeekable:
+        """Имитирует непозиционируемый бинарный поток."""
+
+        def __init__(self, raw: bytes) -> None:
+            self._buf = BytesIO(raw)
+
+        def read(self, size: int = -1) -> bytes:
+            return self._buf.read(size)
+
+        def seekable(self) -> bool:
+            return False
+
+    objects.clear()
+    temp_calls = 0
+    store.register(doc, rev_id, _NonSeekable(payload))
+    # Для непозиционируемого потока register() создаёт дополнительный TemporaryFile.
+    assert temp_calls == 3
+    assert objects[f"v2/{doc_id}/original/{doc.original_sha256}"] == payload
+
+
+def test_open_store_defaults_to_sse_s3(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Без MINIO_SSE_TYPE использует SSE-S3 по умолчанию, совпадая с app-server."""
+    from src.admin.servers.rag.workers.shared.worker_store import open_store
+
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", "ab" * 32)
+    monkeypatch.delenv("MINIO_SSE_TYPE", raising=False)
+    store = open_store(Mock(), Minio("localhost"))
+    assert store.ssec is None

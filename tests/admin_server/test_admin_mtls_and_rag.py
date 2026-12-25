@@ -137,10 +137,18 @@ def test_certificate_revocation_lifecycle():
     assert is_certificate_revoked_in_redis(serial=serial) is True
     assert is_certificate_revoked_in_redis(serial="11111111") is False
 
-    # Отзываем по отпечатку
+    # Отзываем по отпечатку с префиксом и проверяем в обоих форматах (sha256: и голый hex)
     revoke_certificate_in_redis(fingerprint=fingerprint)
     assert is_certificate_revoked_in_redis(fingerprint=fingerprint) is True
+    assert is_certificate_revoked_in_redis(fingerprint="aabbccddeeff") is True
+    assert is_certificate_revoked_in_redis(fingerprint="AABBCCDDEEFF") is True
     assert is_certificate_revoked_in_redis(fingerprint="sha256:00000000") is False
+
+    # Отзываем по голому hex-отпечатку и проверяем по формату sha256:<hex> из x509.py
+    bare_fp = "112233445566"
+    revoke_certificate_in_redis(fingerprint=bare_fp)
+    assert is_certificate_revoked_in_redis(fingerprint=f"sha256:{bare_fp}") is True
+    assert is_certificate_revoked_in_redis(fingerprint=bare_fp) is True
 
 
 def test_mtls_blocks_revoked_certificate():

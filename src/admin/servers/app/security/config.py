@@ -393,11 +393,8 @@ try:
             use_ssl=settings.REDIS_SSL,
             ca_file=REDIS_SSL_CA,
         )
+        # Не обнуляет клиент при разовом сбое сети на импорте, чтобы он восстановился вместе с Redis.
         redis_blacklist = redis.Redis(**redis_kwargs)
-        try:
-            redis_blacklist.ping()
-        except Exception:
-            redis_blacklist = None
     else:
         redis_blacklist = None
 except Exception as e:
