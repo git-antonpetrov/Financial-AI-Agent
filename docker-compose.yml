@@ -591,8 +591,8 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
-    mem_limit: 6656m
-    memswap_limit: 6656m
+    mem_limit: 8704m
+    memswap_limit: 8704m
     cpus: 2.5
     pids_limit: 96
     restart: unless-stopped

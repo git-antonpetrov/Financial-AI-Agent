@@ -834,13 +834,13 @@ def _capture_complete_command(
 def test_complete_command_unconstrained_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, thinking: bool, deepseek: bool, expected_ctx: str
 ) -> None:
-    """В обычном режиме задаёт явный -c и -t по ядрам без флагов сжатия памяти."""
+    """При лимите выше 10 GiB задаёт явный -c и -t по ядрам без флагов сжатия памяти."""
     _patch_cgroup_paths(monkeypatch, tmp_path)
     monkeypatch.delenv("FAA_LLAMA_THREADS", raising=False)
     monkeypatch.setattr(engine.os, "cpu_count", lambda: 6)
     if hasattr(engine.os, "sched_getaffinity"):
         monkeypatch.setattr(engine.os, "sched_getaffinity", lambda _pid: set(range(6)))
-    (tmp_path / "memory.max").write_text("max\n", encoding="utf-8")
+    (tmp_path / "memory.max").write_text(str(12 * 1024**3) + "\n", encoding="utf-8")
 
     cmd = _capture_complete_command(tmp_path, monkeypatch, thinking=thinking, deepseek=deepseek)
     assert cmd[cmd.index("-c") + 1] == expected_ctx
@@ -862,14 +862,14 @@ def test_complete_command_unconstrained_memory(
 def test_complete_command_constrained_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, thinking: bool, deepseek: bool, expected_ctx: str
 ) -> None:
-    """В контейнере с памятью <= 8 GiB сжимает контекст, батчи и включает KV q8_0 только для Qwen."""
+    """В контейнере с памятью <= 10 GiB (включая 8.5 GiB) сжимает контекст, батчи и включает KV q8_0 только для Qwen."""
     _patch_cgroup_paths(monkeypatch, tmp_path)
     monkeypatch.delenv("FAA_LLAMA_THREADS", raising=False)
     monkeypatch.setattr(engine.os, "cpu_count", lambda: 16)
     if hasattr(engine.os, "sched_getaffinity"):
         monkeypatch.setattr(engine.os, "sched_getaffinity", lambda _pid: set(range(16)))
     (tmp_path / "cpu.max").write_text("250000 100000\n", encoding="utf-8")
-    (tmp_path / "memory.max").write_text(str(6656 * 1024**2) + "\n", encoding="utf-8")
+    (tmp_path / "memory.max").write_text(str(8704 * 1024**2) + "\n", encoding="utf-8")
 
     cmd = _capture_complete_command(tmp_path, monkeypatch, thinking=thinking, deepseek=deepseek)
     assert cmd[cmd.index("-c") + 1] == expected_ctx

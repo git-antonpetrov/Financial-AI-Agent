@@ -17,7 +17,7 @@ _CGROUP_V1_CPU_QUOTA = Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
 _CGROUP_V1_CPU_PERIOD = Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us")
 _CGROUP_V2_MEMORY = Path("/sys/fs/cgroup/memory.max")
 _CGROUP_V1_MEMORY = Path("/sys/fs/cgroup/memory/memory.limit_in_bytes")
-_CONSTRAINED_MEMORY_BYTES = 8 * 1024**3
+_CONSTRAINED_MEMORY_BYTES = 10 * 1024**3
 _UNLIMITED_CGROUP_V1_MEMORY = 1 << 60
 _MAX_AUTO_THREADS = 8
 _MAX_OVERRIDE_THREADS = 32
@@ -141,7 +141,7 @@ def _memory_limit_bytes() -> int | None:
 
 
 def _is_memory_constrained() -> bool:
-    """Определяет, работает ли процесс в контейнере с жёстким лимитом памяти не выше 8 GiB."""
+    """Определяет, работает ли процесс в контейнере с жёстким лимитом памяти не выше 10 GiB."""
     limit = _memory_limit_bytes()
     return limit is not None and limit <= _CONSTRAINED_MEMORY_BYTES
 

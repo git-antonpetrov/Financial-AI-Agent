@@ -41,7 +41,7 @@ def test_document_worker_isolation() -> None:
     assert "size=1g" in tmpfs
     assert all(flag in tmpfs for flag in ("noexec", "nosuid", "nodev"))
     assert "healthcheck" in worker and "/tmp/registry" in " ".join(worker["healthcheck"]["test"])
-    assert worker["mem_limit"] == worker["memswap_limit"] == "6656m"
+    assert worker["mem_limit"] == worker["memswap_limit"] == "8704m"
     assert worker["cpus"] == 2.5
     env = dict(item.split("=", 1) for item in worker["environment"])
     assert env["PYTHONUNBUFFERED"] == "1"
