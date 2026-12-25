@@ -278,15 +278,15 @@ async def get_2fa_setup(
     """Возвращает данные подключения 2FA (секрет, URI, SVG QR-код) для текущего или нового ключа."""
     normalized_user = current_admin.username.lower()
     setting_key = totp_setting_key(normalized_user)
-    configured_secret = (
+    try:
+        stored_secret = await crud.get_system_setting(db, setting_key)
+    except Exception as exc:
+        log_error("Auth", f"Ошибка чтения секрета 2FA из БД для {normalized_user}: {type(exc).__name__}")
+        stored_secret = None
+    env_secret = (
         settings.ADMIN_TOTP_SECRET if normalized_user == "admin" else os.getenv(setting_key, "").strip()
     )
-    if not configured_secret:
-        try:
-            configured_secret = await crud.get_system_setting(db, setting_key)
-        except Exception as exc:
-            log_error("Auth", f"Ошибка чтения секрета 2FA из БД для {normalized_user}: {type(exc).__name__}")
-            configured_secret = None
+    configured_secret = stored_secret or env_secret
     if configured_secret:
         secret = configured_secret
         is_configured = True
@@ -343,9 +343,22 @@ async def verify_2fa_test(
     code: str = Form(...),
     secret: str | None = Form(default=None),
     current_admin: CurrentUser = Depends(require_permission(Permission.SECURITY_MANAGE)),
+    db: AsyncSession = Depends(get_db),
 ):
     """Проверяет одноразовый 6-значный код при привязке аутентификатора."""
-    check_secret = (secret or "").strip() or settings.ADMIN_TOTP_SECRET
+    check_secret = (secret or "").strip()
+    if not check_secret:
+        normalized_user = current_admin.username.lower()
+        setting_key = totp_setting_key(normalized_user)
+        try:
+            stored_secret = await crud.get_system_setting(db, setting_key)
+        except Exception as exc:
+            log_error("Auth", f"Ошибка чтения секрета 2FA из БД для {normalized_user}: {type(exc).__name__}")
+            stored_secret = None
+        env_secret = (
+            settings.ADMIN_TOTP_SECRET if normalized_user == "admin" else os.getenv(setting_key, "").strip()
+        )
+        check_secret = stored_secret or env_secret
     if not check_secret:
         raise HTTPException(status_code=400, detail="No TOTP secret configured to verify")
     if not verify_totp_code(check_secret, code):
