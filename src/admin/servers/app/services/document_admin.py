@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from tempfile import TemporaryFile
 
+from psycopg2.errors import LockNotAvailable
 from psycopg2.extras import RealDictCursor
 
 from src.admin.document_processing import Block, Document, Result, write_artifact
@@ -13,7 +14,13 @@ from src.admin.document_processing.contracts.stages import GAP_MARKER
 from src.admin.document_processing.correction import guard
 
 from src.admin.servers.shared.documents.pdf_publication import review_previews
-from src.admin.servers.shared.documents.registry import Registry, ReviewConflictError, index_text
+from src.admin.servers.shared.documents.registry import (
+    Registry,
+    ReviewConflictError,
+    index_text,
+    lock_revision,
+    try_lock_revision,
+)
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.legal.predicates import APPLICABLE_SQL
 
@@ -832,20 +839,29 @@ def cancel_revision(db, revision: str) -> str:
         return "cancelled"
 
 
-def restart(db, revision: str, reindex: bool) -> str:
-    """Сериализует повтор с обработчиком и дедупликацией, сохраняя связи оснований и не сбрасывая аренду."""
-    with db, db.cursor() as cur:
-        cur.execute(
-            "SELECT 1 FROM document_registry.revisions WHERE revision_id=%s FOR UPDATE",
-            (revision,),
-        )
-        cur.execute(
-            """SELECT upload_id, status FROM document_registry.uploads
+_REVISION_UPLOADS_SQL = """SELECT upload_id, status FROM document_registry.uploads
                WHERE revision_id=%s
                ORDER BY queued_at DESC NULLS LAST, upload_id DESC
-               FOR UPDATE""",
-            (revision,),
-        )
+               FOR UPDATE"""
+
+
+def _wait_revision_uploads(db, revision: str) -> None:
+    """Ждёт освобождения строк загрузок редакции в том же порядке, что restart и cancel."""
+    with db, db.cursor() as cur:
+        cur.execute(_REVISION_UPLOADS_SQL, (revision,))
+        cur.fetchall()
+
+
+def _restart_locked(db, revision: str, reindex: bool) -> str:
+    """Выполняет повтор после сериализации с реестром и строками загрузок редакции."""
+    with db, db.cursor() as cur:
+        # Если advisory lock уже занят первой регистрацией, ждёт его без строк uploads.
+        # Иначе берёт строки через NOWAIT: finish может держать upload до store.register().
+        if try_lock_revision(cur, revision):
+            cur.execute(_REVISION_UPLOADS_SQL + " NOWAIT", (revision,))
+        else:
+            lock_revision(cur, revision)
+            cur.execute(_REVISION_UPLOADS_SQL, (revision,))
         rows = cur.fetchall()
         if not rows:
             raise LookupError
@@ -870,3 +886,13 @@ def restart(db, revision: str, reindex: bool) -> str:
             (result, bool(reindex), target_upload),
         )
         return "queued"
+
+
+def restart(db, revision: str, reindex: bool) -> str:
+    """Сериализует повтор с обработчиком и дедупликацией, сохраняя связи оснований и не сбрасывая аренду."""
+    while True:
+        try:
+            return _restart_locked(db, revision, reindex)
+        except LockNotAvailable:
+            # Снимает advisory lock вместе с транзакцией и ждёт строку, которую держит finish.
+            _wait_revision_uploads(db, revision)

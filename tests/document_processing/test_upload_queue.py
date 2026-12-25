@@ -8,7 +8,8 @@ from copy import copy
 from hashlib import sha256
 from io import BytesIO
 import os
-from threading import Barrier
+import time
+from threading import Barrier, Event
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -16,8 +17,10 @@ from minio import Minio
 from minio.error import S3Error
 import psycopg2
 from psycopg2 import sql
+from psycopg2.errors import DeadlockDetected
 import pytest
 
+from src.admin.servers.app.services.document_admin import cancel_revision, restart
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.documents.registry import Registry
 from src.admin.servers.shared.documents.uploads import (
@@ -460,6 +463,206 @@ def test_concurrent_finish(queue: UploadQueue) -> None:
         assert left == right
         assert queue.claim() is not None and other.claim() is None
         queue.store.client.put_object.assert_called_once()
+
+
+def _lock_waiter_present(monitor) -> bool:
+    """Проверяет, что в тестовой БД есть сеанс, ожидающий блокировку PostgreSQL."""
+    with monitor.cursor() as cur:
+        cur.execute(
+            """SELECT EXISTS (
+                   SELECT 1 FROM pg_stat_activity
+                   WHERE datname = current_database()
+                     AND pid <> pg_backend_pid()
+                     AND wait_event_type = 'Lock'
+               )"""
+        )
+        return bool(cur.fetchone()[0])
+
+
+def test_finish_and_restart_during_first_registration(queue: UploadQueue) -> None:
+    """Не даёт restart зависнуть, пока первый finish держит загрузку до регистрации редакции."""
+    data = b"first-finish"
+    manifest = _manifest(data)
+    uid = manifest.upload_id
+    receipt = queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest), actor=_actor())
+    queue.handle("a", _chunk(uid, data), actor=_actor())
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute("SELECT current_database(), current_user")
+        database, role = cur.fetchone()
+
+    entered = Event()
+    release = Event()
+    original_register = queue.store.register
+
+    def paused_register(*args, **kwargs):
+        """Оставляет finish на строке загрузки до параллельного restart."""
+        entered.set()
+        if not release.wait(timeout=5):
+            raise TimeoutError("Регистрация не дождалась параллельного restart")
+        return original_register(*args, **kwargs)
+
+    queue.store.register = paused_register
+    finish_request = Request(operation="finish", upload_id=uid)
+    finished = None
+    try:
+        with closing(psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)) as restart_db, closing(
+            psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)
+        ) as monitor:
+            with restart_db, restart_db.cursor() as cur:
+                cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+            monitor.autocommit = True
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                finish_future = pool.submit(queue.handle, "a", finish_request, actor=_actor())
+                assert entered.wait(timeout=5)
+                restart_future = pool.submit(restart, restart_db, receipt.revision_id, False)
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if restart_future.done() or _lock_waiter_present(monitor):
+                        break
+                    time.sleep(0.01)
+                else:
+                    pytest.fail("restart не начал ожидание и не завершился до регистрации")
+                release.set()
+                finished = finish_future.result(timeout=5)
+                with pytest.raises(ValueError):
+                    restart_future.result(timeout=5)
+            except BaseException:
+                release.set()
+                with monitor.cursor() as cur:
+                    cur.execute(
+                        """SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                           WHERE datname = current_database() AND pid <> pg_backend_pid()"""
+                    )
+                raise
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
+    finally:
+        release.set()
+        queue.store.register = original_register
+
+    assert finished is not None and finished.status == "queued"
+    assert queue.store.registry.original(receipt.revision_id).sha256 == manifest.original_sha256
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute(
+            "SELECT status FROM document_registry.uploads WHERE upload_id=%s",
+            (uid,),
+        )
+        assert cur.fetchone()[0] == "queued"
+
+
+def _finish_raw_upload(queue: UploadQueue, data: bytes):
+    """Передаёт RAW-оригинал через штатные begin, chunk и finish."""
+    manifest = _manifest(data)
+    uid = manifest.upload_id
+    queue.handle("a", Request(operation="begin", upload_id=uid, manifest=manifest), actor=_actor())
+    queue.handle("a", _chunk(uid, data), actor=_actor())
+    return queue.handle("a", Request(operation="finish", upload_id=uid), actor=_actor())
+
+
+def _admin_connection(database: str, role: str):
+    """Открывает соединение тестовой БД под ролью административного API."""
+    db = psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)
+    with db, db.cursor() as cur:
+        cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+    return db
+
+
+def test_restart_wait_and_cancel_share_upload_lock_order(queue: UploadQueue) -> None:
+    """Не даёт restart и cancel взаимно заблокировать несколько загрузок одной редакции."""
+    data = b"lock-order-bytes"
+    first = _finish_raw_upload(queue, data)
+    revision = first.revision_id
+    for _ in range(31):
+        duplicate = _finish_raw_upload(queue, data)
+        assert duplicate.revision_id == revision
+    with queue.db, queue.db.cursor() as cur:
+        cur.execute("SELECT current_database(), current_user")
+        database, role = cur.fetchone()
+        cur.execute(
+            "SELECT count(*) FROM document_registry.uploads WHERE revision_id=%s",
+            (revision,),
+        )
+        assert cur.fetchone()[0] == 32
+
+    def invoke(db, operation):
+        """Вызывает штатную операцию и пропускает ожидаемые прикладные отказы."""
+        try:
+            return operation(db)
+        except (LookupError, ValueError):
+            return None
+
+    with closing(_admin_connection(database, role)) as restart_db, closing(
+        _admin_connection(database, role)
+    ) as cancel_db, closing(_admin_connection(database, role)) as holder, closing(
+        psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)
+    ) as monitor:
+        monitor.autocommit = True
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            for _ in range(120):
+                with queue.db, queue.db.cursor() as cur:
+                    cur.execute(
+                        """UPDATE document_registry.uploads
+                           SET status='queued', slot=NULL, lease_token=NULL, lease_until=NULL
+                           WHERE upload_id=%s""",
+                        (first.upload_id,),
+                    )
+                holder_cur = holder.cursor()
+                try:
+                    holder_cur.execute(
+                        """SELECT upload_id FROM document_registry.uploads
+                           WHERE revision_id=%s
+                           ORDER BY queued_at DESC NULLS LAST, upload_id DESC
+                           LIMIT 1""",
+                        (revision,),
+                    )
+                    held_id = holder_cur.fetchone()[0]
+                    holder_cur.execute(
+                        "SELECT 1 FROM document_registry.uploads WHERE upload_id=%s FOR UPDATE",
+                        (held_id,),
+                    )
+                    barrier = Barrier(2, timeout=10)
+
+                    def run_restart():
+                        """Синхронизирует restart с отменой той же редакции."""
+                        barrier.wait()
+                        return invoke(restart_db, lambda db: restart(db, revision, False))
+
+                    def run_cancel():
+                        """Синхронизирует cancel_revision с повтором той же редакции."""
+                        barrier.wait()
+                        return invoke(cancel_db, lambda db: cancel_revision(db, revision))
+
+                    restart_future = pool.submit(run_restart)
+                    cancel_future = pool.submit(run_cancel)
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        if (restart_future.done() and cancel_future.done()) or _lock_waiter_present(monitor):
+                            break
+                        time.sleep(0.01)
+                    else:
+                        pytest.fail("restart и cancel не начали ожидание блокировки загрузок")
+                    holder.commit()
+                    try:
+                        restart_future.result(timeout=10)
+                        cancel_future.result(timeout=10)
+                    except DeadlockDetected as exc:
+                        pytest.fail(f"Конкурентные restart и cancel получили DeadlockDetected: {exc}")
+                except BaseException:
+                    holder.rollback()
+                    with monitor.cursor() as cur:
+                        cur.execute(
+                            """SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                               WHERE datname = current_database() AND pid <> pg_backend_pid()"""
+                        )
+                    raise
+                finally:
+                    holder_cur.close()
+                    if not holder.closed:
+                        holder.rollback()
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
 
 @pytest.mark.parametrize("limit", [1, 2])

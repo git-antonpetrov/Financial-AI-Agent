@@ -16,7 +16,7 @@ from psycopg2.extras import DictCursor, DictRow
 from src.admin.document_processing import Block, Document, read_artifact, write_artifact
 from src.admin.document_processing.contracts.upload import CHUNK_SIZE, Manifest, Receipt, Request
 
-from src.admin.servers.shared.documents.registry import DocumentConflict
+from src.admin.servers.shared.documents.registry import DocumentConflict, lock_revision
 from src.admin.servers.shared.documents.store import DocumentStore
 
 
@@ -632,10 +632,7 @@ class UploadQueue(_Parts):
             if existing is not None:
                 target_doc = str(existing["document_id"])
                 target_rev = str(existing["revision_id"])
-                cur.execute(
-                    "SELECT 1 FROM document_registry.revisions WHERE revision_id=%s FOR UPDATE",
-                    (target_rev,),
-                )
+                lock_revision(cur, target_rev)
                 cur.execute(
                     """SELECT result_id FROM document_registry.processing_results
                        WHERE revision_id=%s AND successful ORDER BY ordinal DESC LIMIT 1""",

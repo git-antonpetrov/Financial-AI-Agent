@@ -175,12 +175,13 @@ def test_registry_lifecycle(registries: tuple[Registry, Registry]) -> None:
 
 
 def test_registry_privileges(registries: tuple[Registry, Registry]) -> None:
-    """Не даёт индексатору менять источник, а административной роли публиковать в обход индексации."""
+    """Не даёт индексатору и администратору менять редакции, а административной роли публиковать в обход индексации."""
     admin, worker = registries
     for registry, statement in (
         (worker, "SELECT encrypted_report FROM document_registry.processing_results"),
         (worker, "DELETE FROM document_registry.artifacts"),
         (worker, "UPDATE document_registry.revisions SET actual_format='pdf'"),
+        (admin, "UPDATE document_registry.revisions SET actual_format='pdf'"),
         (admin, "DELETE FROM document_registry.documents"),
         (admin, "UPDATE document_registry.index_generations SET status='ready'"),
     ):
