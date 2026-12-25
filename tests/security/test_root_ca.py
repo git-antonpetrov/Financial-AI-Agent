@@ -32,6 +32,17 @@ def test_passphrase_vault_short_rejection(monkeypatch):
         resolve_root_ca_passphrase()
 
 
+def test_passphrase_vault_placeholder_rejection_in_strict_mode(monkeypatch):
+    """Проверяет отклонение шаблонной парольной фразы в строгом режиме и допуск при STRICT_SECURITY=false."""
+    monkeypatch.setenv("ROOT_CA_PASSPHRASE", "change_this_strong_root_ca_passphrase")
+    monkeypatch.setenv("STRICT_SECURITY", "true")
+    with pytest.raises(RuntimeError, match="STRICT_SECURITY"):
+        resolve_root_ca_passphrase()
+
+    monkeypatch.setenv("STRICT_SECURITY", "false")
+    assert resolve_root_ca_passphrase() == "change_this_strong_root_ca_passphrase"
+
+
 def test_root_ca_engine_initialization_and_encryption(tmp_path: Path):
     """
     Проверяет генерацию 4096-битной пары ключей Root CA,

@@ -151,6 +151,43 @@ def test_certificate_revocation_lifecycle():
     assert is_certificate_revoked_in_redis(fingerprint=bare_fp) is True
 
 
+def test_certificate_revocation_normalizes_hex_and_decimal_serials():
+    """Проверяет нормализацию серийных номеров в hex и десятичной форме при отзыве и проверке."""
+
+    class _MemoryRedis:
+        def __init__(self) -> None:
+            self.keys: set[str] = set()
+
+        def setex(self, key: str, _ttl: int, _value: str) -> None:
+            self.keys.add(key)
+
+        def publish(self, _channel: str, _message: str) -> None:
+            pass
+
+        def exists(self, key: str) -> int:
+            return 1 if key in self.keys else 0
+
+    fake_redis = _MemoryRedis()
+    revoke_certificate_in_redis(serial="0a1b2c", redis_conn=fake_redis)
+
+    # Проверяем через in-memory кэш и через Redis после очистки локального кэша.
+    assert is_certificate_revoked_in_redis(serial="662316", redis_conn=fake_redis) is True
+    assert is_certificate_revoked_in_redis(serial="a1b2c", redis_conn=fake_redis) is True
+    assert is_certificate_revoked_in_redis(serial="0x0a1b2c", redis_conn=fake_redis) is True
+
+    _revoked_certs_memory.clear()
+    assert is_certificate_revoked_in_redis(serial="662316", redis_conn=fake_redis, require_redis=True) is True
+    assert is_certificate_revoked_in_redis(serial="a1b2c", redis_conn=fake_redis, require_redis=True) is True
+    assert is_certificate_revoked_in_redis(serial="0a1b2c", redis_conn=fake_redis, require_redis=True) is True
+    assert is_certificate_revoked_in_redis(serial="deadbeef", redis_conn=fake_redis, require_redis=True) is False
+
+    # Серийный номер с ведущим нулём не падает и находится по каноническим формам.
+    revoke_certificate_in_redis(serial="012345", redis_conn=fake_redis)
+    _revoked_certs_memory.clear()
+    assert is_certificate_revoked_in_redis(serial="12345", redis_conn=fake_redis, require_redis=True) is True
+    assert is_certificate_revoked_in_redis(serial="3039", redis_conn=fake_redis, require_redis=True) is True
+
+
 def test_mtls_blocks_revoked_certificate():
     """Проверяет, что отозванный сертификат блокируется валидатором идентичности mTLS."""
     revoked_serial = "88884444"

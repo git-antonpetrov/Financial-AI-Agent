@@ -215,3 +215,14 @@ def test_run_once_retries_on_processing_error_and_cleans_work(
     assert worker.run_once(queue, Mock(), tmp_path) is True
     finish_mock.assert_called_once_with(db, job, "retry")
     assert not (tmp_path / upload_id).exists()
+
+
+def test_main_rejects_placeholder_secrets_in_strict_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отклоняет запуск обработчика документов с шаблонным секретом в строгом режиме."""
+    monkeypatch.setenv("STRICT_SECURITY", "true")
+    monkeypatch.setenv("REDIS_PASSWORD", "change_this_redis_document_password")
+    redis_ctor = Mock(side_effect=AssertionError("Redis не должен создаваться при шаблонном секрете"))
+    monkeypatch.setattr(worker, "Redis", redis_ctor)
+    with pytest.raises(RuntimeError, match="STRICT_SECURITY"):
+        worker.main()
+    redis_ctor.assert_not_called()

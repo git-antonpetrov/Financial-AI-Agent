@@ -20,6 +20,7 @@ from src.admin.servers.app.security import (
     generate_qr_svg,
     generate_totp_secret,
     get_client_ip,
+    get_pending_totp_secret,
     get_totp_uri,
     is_login_failure_blocked,
     record_login_failure,
@@ -272,9 +273,37 @@ async def pair_2fa(
 @router.get("/api/auth/2fa/setup")
 async def get_2fa_setup(
     current_admin: CurrentUser = Depends(require_permission(Permission.SECURITY_MANAGE)),
+    db: AsyncSession = Depends(get_db),
 ):
     """Возвращает данные подключения 2FA (секрет, URI, SVG QR-код) для текущего или нового ключа."""
-    secret = settings.ADMIN_TOTP_SECRET or generate_totp_secret()
+    normalized_user = current_admin.username.lower()
+    setting_key = totp_setting_key(normalized_user)
+    configured_secret = (
+        settings.ADMIN_TOTP_SECRET if normalized_user == "admin" else os.getenv(setting_key, "").strip()
+    )
+    if not configured_secret:
+        try:
+            configured_secret = await crud.get_system_setting(db, setting_key)
+        except Exception as exc:
+            log_error("Auth", f"Ошибка чтения секрета 2FA из БД для {normalized_user}: {type(exc).__name__}")
+            configured_secret = None
+    if configured_secret:
+        secret = configured_secret
+        is_configured = True
+    else:
+        redis_conn = _get_redis_client()
+        pending_secret = get_pending_totp_secret(normalized_user, redis_conn=redis_conn)
+        if pending_secret:
+            secret = pending_secret
+        else:
+            secret = generate_totp_secret()
+            set_pending_totp_secret(
+                normalized_user,
+                secret,
+                ttl_seconds=300,
+                redis_conn=redis_conn,
+            )
+        is_configured = False
     uri = get_totp_uri(secret, username=current_admin.username)
     qr_svg = generate_qr_svg(uri)
     return {
@@ -282,7 +311,7 @@ async def get_2fa_setup(
         "provisioning_uri": uri,
         "issuer": "Financial-AI-Agent",
         "qr_svg": qr_svg,
-        "is_configured": bool(settings.ADMIN_TOTP_SECRET),
+        "is_configured": is_configured,
     }
 
 

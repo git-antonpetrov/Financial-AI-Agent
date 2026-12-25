@@ -833,8 +833,12 @@ def cancel_revision(db, revision: str) -> str:
 
 
 def restart(db, revision: str, reindex: bool) -> str:
-    """Сериализует повтор с обработчиком, сохраняя связи оснований и не сбрасывая активную аренду."""
+    """Сериализует повтор с обработчиком и дедупликацией, сохраняя связи оснований и не сбрасывая аренду."""
     with db, db.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM document_registry.revisions WHERE revision_id=%s FOR UPDATE",
+            (revision,),
+        )
         cur.execute(
             """SELECT upload_id, status FROM document_registry.uploads
                WHERE revision_id=%s

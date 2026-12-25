@@ -515,7 +515,7 @@ class UploadQueue(_Parts):
             final_row = cur.fetchone()
             if (
                 status_override is None
-                and request.operation == "finish"
+                and request.operation in ("finish", "status")
                 and final_row["status"] == "cancelled"
                 and final_row["result_id"] is None
             ):
@@ -632,6 +632,10 @@ class UploadQueue(_Parts):
             if existing is not None:
                 target_doc = str(existing["document_id"])
                 target_rev = str(existing["revision_id"])
+                cur.execute(
+                    "SELECT 1 FROM document_registry.revisions WHERE revision_id=%s FOR UPDATE",
+                    (target_rev,),
+                )
                 cur.execute(
                     """SELECT result_id FROM document_registry.processing_results
                        WHERE revision_id=%s AND successful ORDER BY ordinal DESC LIMIT 1""",

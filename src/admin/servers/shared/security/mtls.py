@@ -15,6 +15,7 @@ from src.admin.servers.shared.security._state import (
     get_settings,
 )
 from src.common.logging import log_warning
+from src.common.security.crl import parse_serial_number
 
 # Локальное хранилище отозванных сертификатов и ключей для тестов и отказоустойчивости при сбое Redis.
 _revoked_certs_memory: set[str] = set()
@@ -123,6 +124,21 @@ def parse_mtls_client_certificate(request: Request, *, proxy_secret_env: str = "
 # Локальное хранилище отозванных сертификатов для тестов и отказоустойчивости при сбое Redis
 
 
+def _serial_variants(serial: str) -> tuple[str, ...]:
+    """Возвращает канонические формы серийного номера без ведущих нулей (hex и десятичную)."""
+    cleaned = str(serial).strip().lower()
+    if not cleaned:
+        return ()
+    variants: list[str] = []
+    for number in sorted(parse_serial_number(cleaned)):
+        for candidate in (format(number, "x"), str(number)):
+            if candidate not in variants:
+                variants.append(candidate)
+    if not variants:
+        variants.append(cleaned)
+    return tuple(variants)
+
+
 def _fingerprint_variants(fingerprint: str) -> tuple[str, ...]:
     """Возвращает нормализованные варианты отпечатка: канонический без префикса sha256: и с ним."""
     cleaned = str(fingerprint).strip().lower()
@@ -163,17 +179,10 @@ def revoke_certificate_in_redis(
         log_warning("PKI", f"Причина отзыва сертификата: {reason}")
     publications: list[tuple[str, str]] = []
     if serial:
-        s_clean = str(serial).strip().lower()
-        _revoked_certs_memory.add(f"serial:{s_clean}")
-        publications.append((f"revoked:cert:serial:{s_clean}", f"serial:{s_clean}"))
-        publications.append((f"revoked:cert:{s_clean}", f"serial:{s_clean}"))
-        try:
-            hex_val = format(int(s_clean, 0), "x")
-        except ValueError:
-            hex_val = ""
-        if hex_val:
-            _revoked_certs_memory.add(f"serial:{hex_val}")
-            publications.append((f"revoked:cert:serial:{hex_val}", f"serial:{hex_val}"))
+        for serial_variant in _serial_variants(serial):
+            _revoked_certs_memory.add(f"serial:{serial_variant}")
+            publications.append((f"revoked:cert:serial:{serial_variant}", f"serial:{serial_variant}"))
+            publications.append((f"revoked:cert:{serial_variant}", f"serial:{serial_variant}"))
     if fingerprint:
         variants = _fingerprint_variants(fingerprint)
         if variants:
@@ -223,44 +232,24 @@ def is_certificate_revoked_in_redis(
     """
     client = redis_conn or get_redis_blacklist()
     if serial:
-        s_clean = str(serial).strip().lower()
-        if f"serial:{s_clean}" in _revoked_certs_memory:
-            return True
-        if client:
-            try:
-                if _certificate_revocation_key_exists(
-                    client, f"revoked:cert:serial:{s_clean}", require_redis=require_redis
-                ) or _certificate_revocation_key_exists(
-                    client, f"revoked:cert:{s_clean}", require_redis=require_redis
-                ):
-                    return True
-            except Exception as e:
-                log_warning("PKI", f"Ошибка проверки отзыва сертификата в Redis: {e}")
-                if require_redis or _strict_security_enabled():
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail="Проверка отзыва сертификата недоступна",
-                    ) from e
-        try:
-            val = int(s_clean, 0)
-            hex_val = format(val, "x")
-            if f"serial:{hex_val}" in _revoked_certs_memory:
+        for serial_variant in _serial_variants(serial):
+            if f"serial:{serial_variant}" in _revoked_certs_memory:
                 return True
             if client:
                 try:
                     if _certificate_revocation_key_exists(
-                        client, f"revoked:cert:serial:{hex_val}", require_redis=require_redis
+                        client, f"revoked:cert:serial:{serial_variant}", require_redis=require_redis
+                    ) or _certificate_revocation_key_exists(
+                        client, f"revoked:cert:{serial_variant}", require_redis=require_redis
                     ):
                         return True
-                except Exception as exc:
-                    log_warning("PKI", f"Ошибка проверки отзыва сертификата в Redis: {exc}")
+                except Exception as e:
+                    log_warning("PKI", f"Ошибка проверки отзыва сертификата в Redis: {e}")
                     if require_redis or _strict_security_enabled():
                         raise HTTPException(
                             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail="Проверка отзыва сертификата недоступна",
-                        ) from exc
-        except ValueError:
-            pass
+                        ) from e
 
     if fingerprint:
         for fp_variant in _fingerprint_variants(fingerprint):

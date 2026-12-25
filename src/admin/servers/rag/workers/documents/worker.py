@@ -13,6 +13,7 @@ import psutil
 from redis import Redis
 import urllib3
 
+from src.common.security.production_secrets import reject_known_placeholder_secrets
 from src.common.storage.redis_factory import redis_connection_kwargs
 
 from src.admin.document_processing.correction.models import QWEN_MODELS, ModelSpec, identify
@@ -127,6 +128,7 @@ def run_once(queue: Redis, client: Minio, root: Path) -> bool:
 
 def main() -> None:
     """Запускает последовательный обработчик с общим ограничением числа процессов."""
+    reject_known_placeholder_secrets()
     ca = os.getenv("SSL_CERT_FILE", "/certs/ca.crt")
     queue = Redis(
         username="document_app",

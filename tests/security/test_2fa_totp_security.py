@@ -837,4 +837,44 @@ def test_logout_fails_closed_when_redis_blacklist_unavailable(monkeypatch: pytes
     assert resp_err.status_code == 503
 
 
+def test_2fa_get_setup_persists_generated_secret_and_reads_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Проверяет сохранение сгенерированного секрета в pending и чтение секрета из БД в GET /api/auth/2fa/setup."""
+    from src.admin.servers.app.db import crud
+    from src.admin.servers.app.security import get_pending_totp_secret
+
+    client = TestClient(app)
+    admin_token = create_access_token({"sub": "admin"}, role="superadmin")
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    monkeypatch.setattr(settings, "ADMIN_TOTP_SECRET", "")
+
+    # 1. Без секрета в env/БД/pending GET генерирует новый секрет и сохраняет его в pending.
+    resp_first = client.get("/api/auth/2fa/setup", headers=headers)
+    assert resp_first.status_code == 200
+    first_data = resp_first.json()
+    assert first_data["is_configured"] is False
+    assert first_data["secret"]
+    assert get_pending_totp_secret("admin", redis_conn=config.redis_client) == first_data["secret"]
+
+    # 2. Повторный GET возвращает уже сохранённый pending-секрет, а не перезаписывает его.
+    resp_second = client.get("/api/auth/2fa/setup", headers=headers)
+    assert resp_second.status_code == 200
+    assert resp_second.json()["secret"] == first_data["secret"]
+    assert resp_second.json()["is_configured"] is False
+
+    # 3. Если секрет сохранён в БД, GET возвращает его с is_configured=True.
+    db_secret = pyotp.random_base32()
+
+    async def _fake_get_setting(_db, key: str) -> str | None:
+        return db_secret if key == "ADMIN_TOTP_SECRET" else None
+
+    monkeypatch.setattr(crud, "get_system_setting", _fake_get_setting)
+    resp_db = client.get("/api/auth/2fa/setup", headers=headers)
+    assert resp_db.status_code == 200
+    db_data = resp_db.json()
+    assert db_data["secret"] == db_secret
+    assert db_data["is_configured"] is True
+
+
+
 

@@ -85,6 +85,9 @@
     <Compile Include="..\..\src\admin\document_processing\extractors\office.py">
       <Link>Extractors\office.py</Link>
     </Compile>
+    <Compile Include="..\..\src\admin\document_processing\extractors\office_common.py">
+      <Link>Extractors\office_common.py</Link>
+    </Compile>
     <Compile Include="..\..\src\admin\document_processing\extractors\office_text.py">
       <Link>Extractors\office_text.py</Link>
     </Compile>
