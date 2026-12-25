@@ -24,7 +24,7 @@ from src.admin.servers.app.security import CurrentUser, Permission
 from src.admin.servers.app.security.rbac import Role
 from src.admin.servers.app.services import document_admin
 from src.admin.servers.rag.workers.documents import processor
-from src.admin.servers.rag.workers.shared.pdf_publication import review_previews
+from src.admin.servers.shared.documents.pdf_publication import review_previews
 from src.admin.servers.shared.documents.registry import Artifact, Revision, _queue_review
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.documents.uploads import materialize

@@ -19,6 +19,7 @@ from src.admin.document_processing.correction.models import QWEN_MODELS, ModelSp
 from src.admin.servers.rag.workers.documents.processor import ResourcesUnavailable, process
 from src.admin.servers.rag.workers.shared.document_slots import candidate, claim, finish, supervise
 from src.admin.servers.rag.workers.shared.worker_store import connect, open_store
+from src.admin.servers.shared.documents.minio_client import create_minio_client
 
 _QUEUE = "document_jobs"
 _LOG = logging.getLogger(__name__)
@@ -137,14 +138,13 @@ def main() -> None:
             ca_file=os.getenv("REDIS_SSL_CA_CERTS", ca),
         ),
     )
-    client = Minio(
-        os.environ["MINIO_ENDPOINT"],
+    client = create_minio_client(
+        endpoint=os.getenv("MINIO_URL") or os.environ["MINIO_ENDPOINT"],
         access_key=os.environ["MINIO_ACCESS_KEY"],
         secret_key=os.environ["MINIO_SECRET_KEY"],
         secure=True,
-        http_client=urllib3.PoolManager(
-            cert_reqs="CERT_REQUIRED", ca_certs=ca, timeout=urllib3.Timeout(connect=5, read=60)
-        ),
+        ca_certs=ca,
+        timeout=urllib3.Timeout(connect=5, read=60),
     )
     root = Path(os.getenv("DOCUMENT_WORK_DIR", "/tmp")) / "registry"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)

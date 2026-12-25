@@ -12,7 +12,7 @@ from src.admin.document_processing.contracts import MIN_CONFIDENCE, Correction
 from src.admin.document_processing.contracts.stages import GAP_MARKER
 from src.admin.document_processing.correction import guard
 
-from src.admin.servers.rag.workers.shared.pdf_publication import review_previews
+from src.admin.servers.shared.documents.pdf_publication import review_previews
 from src.admin.servers.shared.documents.registry import Registry, ReviewConflictError, index_text
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.legal import validity as legal

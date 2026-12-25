@@ -16,6 +16,12 @@ from src.admin.servers.shared.security._state import get_redis_blacklist
 from src.common.logging import log_warning
 
 
+def totp_setting_key(username: str) -> str:
+    """Возвращает единый ключ хранения TOTP-секрета пользователя в настройках."""
+    normalized = (username or "admin").strip()
+    return "ADMIN_TOTP_SECRET" if normalized.lower() == "admin" else f"{normalized.upper()}_TOTP_SECRET"
+
+
 def generate_totp_secret() -> str:
     """Генерирует криптографически стойкий 160-битный base32-секрет для TOTP (RFC 6238)."""
     try:

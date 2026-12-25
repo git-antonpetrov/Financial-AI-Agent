@@ -488,8 +488,8 @@ def test_operator_and_auditor_2fa_recovery_with_setup_token_and_rate_limit(
     monkeypatch.setattr(settings, f"{username.upper()}_PASSWORD_HASH", get_password_hash(test_password))
     monkeypatch.setattr(settings, "REQUIRE_2FA", True)
     monkeypatch.setenv("ADMIN_SETUP_TOKEN", "recovery-setup-token-777")
-    monkeypatch.setattr("src.admin.servers.app.routers.auth._in_memory_login_failures", {})
-    monkeypatch.setattr("src.admin.servers.app.routers.auth._in_memory_rate_limits", {})
+    monkeypatch.setattr("src.admin.servers.app.security.rate_limit._in_memory_login_failures", {})
+    monkeypatch.setattr("src.admin.servers.app.security.rate_limit._in_memory_rate_limits", {})
 
     stored_settings: dict[str, str] = {}
     old_secret = generate_totp_secret()

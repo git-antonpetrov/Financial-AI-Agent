@@ -160,6 +160,9 @@
     <Compile Include="..\..\tests\admin_server\test_admin_vps_contracts.py">
       <Link>Admin Server\test_admin_vps_contracts.py</Link>
     </Compile>
+    <Compile Include="..\..\tests\admin_server\test_architecture.py">
+      <Link>Admin Server\test_architecture.py</Link>
+    </Compile>
     <Compile Include="..\..\tests\admin_server\test_rag_api_isolation.py">
       <Link>Admin Server\test_rag_api_isolation.py</Link>
     </Compile>

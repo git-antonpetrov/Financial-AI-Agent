@@ -25,41 +25,8 @@
     <Compile Include="..\..\src\admin\servers\rag\__init__.py">
       <Link>RAG\__init__.py</Link>
     </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\engine\__init__.py">
-      <Link>RAG\Engine\__init__.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\engine\categories.py">
-      <Link>RAG\Engine\categories.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\engine\hybrid.py">
-      <Link>RAG\Engine\hybrid.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\engine\lexical.py">
-      <Link>RAG\Engine\lexical.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\engine\rerank.py">
-      <Link>RAG\Engine\rerank.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\engine\semantic.py">
-      <Link>RAG\Engine\semantic.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\engine\structure.py">
-      <Link>RAG\Engine\structure.py</Link>
-    </Compile>
     <Compile Include="..\..\src\admin\servers\rag\workers\__init__.py">
       <Link>RAG\Workers\__init__.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\workers\shared\__init__.py">
-      <Link>RAG\Workers\Shared\__init__.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\workers\shared\document_slots.py">
-      <Link>RAG\Workers\Shared\document_slots.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\workers\shared\pdf_publication.py">
-      <Link>RAG\Workers\Shared\pdf_publication.py</Link>
-    </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\workers\shared\worker_store.py">
-      <Link>RAG\Workers\Shared\worker_store.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\__init__.py">
       <Link>Shared\__init__.py</Link>
@@ -84,6 +51,12 @@
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\documents\__init__.py">
       <Link>Shared\Documents\__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\shared\documents\minio_client.py">
+      <Link>Shared\Documents\minio_client.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\shared\documents\pdf_publication.py">
+      <Link>Shared\Documents\pdf_publication.py</Link>
     </Compile>
     <Compile Include="..\..\src\admin\servers\shared\documents\registry.py">
       <Link>Shared\Documents\registry.py</Link>
@@ -124,9 +97,7 @@
   </ItemGroup>
   <ItemGroup>
     <Folder Include="RAG\" />
-    <Folder Include="RAG\Engine\" />
     <Folder Include="RAG\Workers\" />
-    <Folder Include="RAG\Workers\Shared\" />
     <Folder Include="Shared\" />
     <Folder Include="Shared\Database\" />
     <Folder Include="Shared\Documents\" />

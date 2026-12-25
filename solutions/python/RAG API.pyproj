@@ -28,8 +28,14 @@
     <Compile Include="..\..\src\admin\servers\rag\api\routers\__init__.py">
       <Link>Routers\__init__.py</Link>
     </Compile>
-    <Compile Include="..\..\src\admin\servers\rag\api\routers\rag_search.py">
-      <Link>Routers\rag_search.py</Link>
+    <Compile Include="..\..\src\admin\servers\rag\api\routers\runtime.py">
+      <Link>Routers\runtime.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\api\routers\search.py">
+      <Link>Routers\search.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\api\signed.py">
+      <Link>signed.py</Link>
     </Compile>
   </ItemGroup>
   <ItemGroup>

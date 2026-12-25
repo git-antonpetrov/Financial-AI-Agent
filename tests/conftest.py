@@ -280,7 +280,8 @@ def setup_test_fastapi_db():
             "src.admin.servers.shared.db.database",
             "src.admin.servers.app.db.database",
             "src.admin.servers.app.app",
-            "src.admin.servers.rag.api.routers.rag_search",
+            "src.admin.servers.rag.api.routers.search",
+            "src.admin.servers.rag.api.routers.runtime",
         ]:
             try:
                 mod = sys.modules.get(mod_name)

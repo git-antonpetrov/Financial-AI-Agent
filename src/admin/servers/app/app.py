@@ -6,13 +6,11 @@ from contextlib import asynccontextmanager
 
 # pyrefly: ignore [missing-import]
 import redis
-import urllib3
 from fastapi import FastAPI, HTTPException, Request, status
 
 # pyrefly: ignore [missing-import]
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from minio import Minio
 from sqlalchemy import text
 
 from src.admin.document_processing.contracts.upload import ORIGIN_CAPABILITY_HEADER
@@ -32,8 +30,9 @@ from src.admin.servers.app.routers.audit import router as audit_router
 from src.admin.servers.app.routers.auth import router as auth_router
 from src.admin.servers.app.routers.dashboard import router as dashboard_router
 from src.admin.servers.app.routers.document_registry import router as registry_router
-from src.admin.servers.app.routers.document_upload import UPLOAD_BUCKET, router as upload_router
+from src.admin.servers.app.routers.document_upload import router as upload_router
 from src.admin.servers.app.routers.two_factor import router as two_factor_router
+from src.admin.servers.app.services.registry_store import UPLOAD_BUCKET
 from src.admin.servers.app.security import config
 from src.admin.servers.app.security import (
     parse_mtls_client_certificate,
@@ -42,6 +41,7 @@ from src.admin.servers.app.security import (
     settings,
     verify_mtls_client_certificate,
 )
+from src.admin.servers.shared.documents.minio_client import create_minio_client
 from src.common.logging import log_info, log_warning
 from src.common.security.domain_validation import build_service_cors_origins
 from src.common.storage.redis_factory import redis_connection_kwargs
@@ -49,26 +49,16 @@ from src.common.storage.redis_factory import redis_connection_kwargs
 VALID_AGENTS = {"main", "bank", "invest", "digital"}
 
 # --- НАСТРОЙКА MINIO ---
-MINIO_URL = os.getenv("MINIO_URL", "minio:9000")
+MINIO_URL = os.getenv("MINIO_URL") or os.getenv("MINIO_ENDPOINT") or "minio:9000"
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "")
 MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "")
 
-minio_http_client = None
-minio_ca = os.getenv("MINIO_SSL_CA_CERTS", "/certs/ca.crt")
-if settings.MINIO_SECURE:
-    if not minio_ca or not os.path.isfile(minio_ca):
-        raise RuntimeError(f"TLS MinIO включён, но файл CA не найден: {minio_ca}")
-    minio_http_client = urllib3.PoolManager(
-        ca_certs=minio_ca,
-        cert_reqs="CERT_REQUIRED",
-    )
-
-minio_client = Minio(
-    MINIO_URL,
+minio_client = create_minio_client(
+    endpoint=MINIO_URL,
     access_key=MINIO_ACCESS_KEY,
     secret_key=MINIO_SECRET_KEY,
     secure=settings.MINIO_SECURE,
-    http_client=minio_http_client,
+    ca_certs=os.getenv("MINIO_SSL_CA_CERTS", "/certs/ca.crt"),
 )
 
 # --- НАСТРОЙКА REDIS ---

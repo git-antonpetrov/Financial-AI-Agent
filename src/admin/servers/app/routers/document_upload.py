@@ -1,16 +1,13 @@
 """Принимает подписанные части оригиналов и результатов обработки через API v2."""
 
-from contextlib import closing, contextmanager
 from hashlib import sha256
 import hmac
-import os
 import time
 from typing import Any
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import NameOID
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
-import psycopg2
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -27,7 +24,12 @@ from src.admin.document_processing.contracts.upload import (
 )
 
 from src.admin.servers.app.db import database
-from src.admin.servers.app.routers.device_renewal import get_rag_workstation_issuer
+from src.admin.servers.app.services.device_renewal import get_rag_workstation_issuer
+from src.admin.servers.app.services.registry_store import (
+    UPLOAD_BUCKET,
+    open_registry_store,
+    registry_connection,
+)
 from src.admin.servers.app.security import (
     CurrentUser,
     Permission,
@@ -47,8 +49,6 @@ from src.admin.servers.app.security import (
 from src.admin.servers.shared.db import audit
 from src.common.logging import log_error, log_warning
 from src.common.security.crl import parse_serial_number
-from src.admin.servers.shared.documents.registry import Registry
-from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.documents.uploads import (
     UploadActor,
     UploadConflict,
@@ -58,7 +58,6 @@ from src.admin.servers.shared.documents.uploads import (
     UploadUnauthorized,
 )
 
-UPLOAD_BUCKET = "document-registry"
 router = APIRouter(tags=["Загрузка документов"])
 
 
@@ -198,34 +197,6 @@ def _authorize_rag_write_certificate(
     return leaf_cert, client_pub_key
 
 
-@contextmanager
-def registry_connection():
-    """Открывает сеанс реестра с проверкой имени сервера."""
-    params = dict(
-        host=database.DB_HOST,
-        dbname=database.POSTGRES_DB,
-        user=database.POSTGRES_USER,
-        password=database.POSTGRES_PASSWORD,
-        sslmode="verify-full",
-        sslrootcert=os.getenv("SSL_CERT_FILE", "/certs/ca.crt"),
-        connect_timeout=5,
-    )
-    with closing(psycopg2.connect(**params)) as db:
-        yield db
-
-
-def open_registry_store(db) -> DocumentStore:
-    """Использует один ключ шифрования для загрузки и чтения оригинала."""
-    from src.admin.servers.app.app import minio_client as client
-
-    if client is None:
-        raise RuntimeError("Хранилище недоступно")
-    sse = None
-    if settings.MINIO_SSE_TYPE == "ssec":
-        sse = resolve_encryption_key(settings.MINIO_SSE_C_KEY or settings.DATA_ENCRYPTION_KEY)
-    return DocumentStore(Registry(db, resolve_encryption_key()), client, UPLOAD_BUCKET, sse)
-
-
 def dispatch(
     owner: str,
     request: UploadRequest,
@@ -236,7 +207,9 @@ def dispatch(
 ) -> Receipt:
     """Изолирует транзакции загрузки и постоянного реестра на время одной операции."""
     with registry_connection() as db, registry_connection() as registry_db:
-        queue = UploadQueue(db, resolve_encryption_key(), open_registry_store(registry_db))
+        queue = UploadQueue(
+            db, resolve_encryption_key(), open_registry_store(registry_db, bucket=UPLOAD_BUCKET)
+        )
         receipt = queue.handle(owner, request, uploaded_by=uploaded_by, actor=actor)
         if meta is not None:
             meta["origins_created"] = queue.last_origins_created

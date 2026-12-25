@@ -16,7 +16,7 @@ from src.admin.document_processing import Block, Document, Result, read_artifact
 from src.admin.document_processing.artifacts.presentation import present
 from src.admin.document_processing.cascade.runner import needs_cascade
 
-from src.admin.servers.rag.workers.shared.pdf_publication import verify_pdf
+from src.admin.servers.shared.documents.pdf_publication import verify_pdf
 from src.admin.servers.shared.documents.registry import Artifact, Registry, Revision
 
 _BUFFER = 1024 * 1024

@@ -17,7 +17,7 @@ def test_signed_edition(rag_system, monkeypatch):  # noqa: F811
     revision, generation = str(uuid4()), str(uuid4())
     item = SimpleNamespace(revision_id=revision, generation_id=generation, position=17, alias="law", text="deposit")
     registry = AsyncMock(side_effect=[[item], "deposit", None])
-    monkeypatch.setattr(import_module("src.admin.servers.rag.api.routers.rag_search"), "_registry", registry)
+    monkeypatch.setattr(import_module("src.admin.servers.rag.api.routers.search"), "_registry", registry)
     day = date(2026, 1, 1)
     body = json.dumps({"query": "deposit", "as_of": day.isoformat()}).encode()
     headers, canonical = _authorized_headers(cert, key, "POST", _SEARCH, body)
@@ -45,7 +45,7 @@ def test_related_request_accepts_four_part_version(rag_system, monkeypatch):  # 
     revision, generation = str(uuid4()), str(uuid4())
     item = SimpleNamespace(revision_id=revision, generation_id=generation, position=5, alias="law", text="history")
     registry = AsyncMock(return_value=[(item, "2026-01-01")])
-    monkeypatch.setattr(import_module("src.admin.servers.rag.api.routers.rag_search"), "_registry", registry)
+    monkeypatch.setattr(import_module("src.admin.servers.rag.api.routers.search"), "_registry", registry)
     source = f"/api/v1/rag/sources/{revision}/{generation}.5.100.2026-01-01"
     body = json.dumps({"operation": "rag_history", "source": source}).encode()
     headers, canonical = _authorized_headers(cert, key, "POST", _SEARCH, body)
@@ -63,8 +63,8 @@ def test_runtime_report_returns_503_when_redis_missing(rag_system, monkeypatch):
     from src.common.wire.rag import REPORT_PATH
 
     client, _, _, cert, key, _, _ = rag_system
-    api = import_module("src.admin.servers.rag.api.routers.rag_search")
-    monkeypatch.setattr(api, "_verified_request", AsyncMock(return_value=("n" * 43, b"canonical")))
+    api = import_module("src.admin.servers.rag.api.routers.runtime")
+    monkeypatch.setattr(api, "verified_request", AsyncMock(return_value=("n" * 43, b"canonical")))
     previous_redis = client.app.state.redis
     client.app.state.redis = None
     try:

@@ -132,7 +132,7 @@ def _verify_receipt(public_key: rsa.RSAPublicKey, response, headers: dict, canon
 @pytest.fixture(autouse=True)
 def _stub_rag_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """Подменяет обращение к реестру в модульных тестах маршрутов безопасности rag-api."""
-    rag_search = import_module("src.admin.servers.rag.api.routers.rag_search")
+    rag_search = import_module("src.admin.servers.rag.api.routers.search")
     monkeypatch.setattr(rag_search, "_registry", AsyncMock(return_value=[]))
 
 

@@ -7,9 +7,9 @@ from contextlib import closing
 from pathlib import Path
 
 import chromadb
-import urllib3
 from minio import Minio
 
+from src.admin.servers.shared.documents.minio_client import create_minio_client
 from src.common.llm import default_llm_client
 from src.common.llm.client import sanitize_llm_error_text
 from src.common.logging import log_error, log_info, log_success
@@ -17,7 +17,7 @@ from src.common.security.production_secrets import reject_known_placeholder_secr
 
 _strict_sec = os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes")
 # MinIO
-MINIO_URL = os.getenv("MINIO_URL", "minio:9000")
+MINIO_URL = os.getenv("MINIO_URL") or os.getenv("MINIO_ENDPOINT") or "minio:9000"
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "")
 MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "")
 MINIO_SECURE = os.getenv("MINIO_SECURE", "true" if _strict_sec else "false").lower() in ("true", "1", "yes")
@@ -33,22 +33,12 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL_NAME", "vertex_ai/gemini-embedding-
 
 def _open_minio() -> Minio:
     """Открывает хранилище результатов с проверкой доверенного центра TLS."""
-    minio_http_client = None
-    MINIO_SSL_CA = os.getenv("MINIO_SSL_CA_CERTS", "/certs/ca.crt")
-    if MINIO_SECURE:
-        if not MINIO_SSL_CA or not os.path.isfile(MINIO_SSL_CA):
-            raise RuntimeError(f"TLS MinIO включён, но файл CA не найден: {MINIO_SSL_CA}")
-        minio_http_client = urllib3.PoolManager(
-            ca_certs=MINIO_SSL_CA,
-            cert_reqs="CERT_REQUIRED",
-        )
-
-    return Minio(
-        MINIO_URL,
+    return create_minio_client(
+        endpoint=MINIO_URL,
         access_key=MINIO_ACCESS_KEY,
         secret_key=MINIO_SECRET_KEY,
         secure=MINIO_SECURE,
-        http_client=minio_http_client,
+        ca_certs=os.getenv("MINIO_SSL_CA_CERTS", "/certs/ca.crt"),
     )
 
 

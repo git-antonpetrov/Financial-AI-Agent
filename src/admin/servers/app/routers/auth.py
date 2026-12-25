@@ -1,10 +1,7 @@
 """Предоставляет маршруты аутентификации, управления сессиями и отзыва сертификатов."""
 
-import ipaddress
 import os
 import secrets
-import threading
-import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,7 +15,6 @@ from src.admin.document_processing.contracts.upload import ORIGIN_CAPABILITY_HEA
 from src.admin.servers.app.db import crud, schemas
 from src.admin.servers.shared.db import audit
 from src.admin.servers.app.db.database import get_db
-from src.admin.servers.app.routers.two_factor import _totp_setting_key
 from src.admin.servers.app.security import config
 from src.admin.servers.app.security import (
     ROLE_DESCRIPTIONS,
@@ -29,17 +25,24 @@ from src.admin.servers.app.security import (
     ReplayStoreUnavailable,
     Role,
     calculate_key_fingerprint,
+    check_and_record_totp_replay,
+    check_rate_limit,
+    clear_login_failures,
     clear_pending_totp_secret,
     create_access_token,
     create_refresh_token,
     decode_access_token,
+    get_client_ip,
     get_current_admin,
     get_current_user,
     get_pending_totp_secret,
+    is_login_failure_blocked,
     oauth2_scheme,
+    record_login_failure,
     require_permission,
     revoke_certificate_in_redis,
     settings,
+    totp_setting_key,
     verify_mtls_client_certificate,
     verify_password,
     verify_totp_code,
@@ -79,186 +82,6 @@ async def get_server_public_key(response: Response):
     }
 
 
-def get_client_ip(request: Request) -> str:
-    """
-    Извлекает реальный IP-адрес клиента с защитой от спуфинга X-Forwarded-For.
-    За обратным прокси Caddy доверенный IP клиента добавляется в конец списка X-Forwarded-For.
-    """
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        ips = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
-        if ips:
-            candidate = ips[-1]
-            try:
-                ipaddress.ip_address(candidate)
-                return candidate
-            except ValueError:
-                pass
-    if request.client and request.client.host:
-        try:
-            ipaddress.ip_address(request.client.host)
-            return request.client.host
-        except ValueError:
-            pass
-    return "127.0.0.1"
-
-
-_in_memory_rate_limits: dict[str, list[float]] = {}
-_rate_limit_lock = threading.Lock()
-_in_memory_login_failures: dict[str, list[float]] = {}
-_login_failure_lock = threading.Lock()
-_LOGIN_FAILURE_WINDOW_SECONDS = 300
-_LOGIN_FAILURE_LIMIT = 5
-_in_memory_totp_replays: dict[str, float] = {}
-_totp_replay_lock = threading.Lock()
-
-
-def check_rate_limit(key: str, max_requests: int = 15, window_seconds: int = 60) -> bool:
-    """
-    Проверяет лимит запросов через Redis с отказоустойчивым in-memory fallback (SEC-24).
-    Возвращает True если лимит не превышен, False если превышен (защита от brute-force).
-    """
-    now = time.time()
-    if _get_redis_client():
-        try:
-            client = _get_redis_client()
-            current = client.incr(key)
-            if current == 1 or (hasattr(client, "ttl") and callable(client.ttl) and client.ttl(key) == -1):
-                client.expire(key, window_seconds)
-            return current <= max_requests
-        except Exception as e:
-            log_warning(
-                "RateLimit",
-                f"Redis недоступен для rate limiting ({e}), переключение на in-memory fallback",
-            )
-
-    # In-memory fallback: скользящее окно (Fail-Secure вместо Fail-Open)
-    with _rate_limit_lock:
-        timestamps = _in_memory_rate_limits.get(key, [])
-        valid_ts = [t for t in timestamps if now - t < window_seconds]
-        if len(valid_ts) >= max_requests:
-            _in_memory_rate_limits[key] = valid_ts
-            return False
-        valid_ts.append(now)
-        _in_memory_rate_limits[key] = valid_ts
-        return True
-
-
-def _memory_login_failure_count(key: str, now: float) -> int:
-    """Считает недавние неудачные входы в памяти процесса.
-
-    Аргументы:
-        key: Ключ адреса клиента.
-        now: Текущее время в секундах.
-
-    Возвращает:
-        Число попыток внутри окна блокировки.
-    """
-    with _login_failure_lock:
-        stamps = [
-            stamp
-            for stamp in _in_memory_login_failures.get(key, [])
-            if now - stamp < _LOGIN_FAILURE_WINDOW_SECONDS
-        ]
-        _in_memory_login_failures[key] = stamps
-        return len(stamps)
-
-
-def _memory_record_login_failure(key: str, now: float) -> int:
-    """Запоминает неудачный вход, когда Redis не ответил.
-
-    Аргументы:
-        key: Ключ адреса клиента.
-        now: Текущее время в секундах.
-
-    Возвращает:
-        Число попыток после записи.
-    """
-    with _login_failure_lock:
-        stamps = [
-            stamp
-            for stamp in _in_memory_login_failures.get(key, [])
-            if now - stamp < _LOGIN_FAILURE_WINDOW_SECONDS
-        ]
-        stamps.append(now)
-        _in_memory_login_failures[key] = stamps
-        return len(stamps)
-
-
-def _memory_clear_login_failures(key: str) -> None:
-    """Синхронно очищает счётчик неудачных входов в памяти процесса."""
-    with _login_failure_lock:
-        _in_memory_login_failures.pop(key, None)
-
-
-def _is_login_failure_blocked(failed_key: str) -> bool:
-    """Проверяет превышение лимита неудачных попыток входа через Redis с in-memory fallback."""
-    if _get_redis_client():
-        try:
-            failed_count = int(_get_redis_client().get(failed_key) or 0)
-            return failed_count >= _LOGIN_FAILURE_LIMIT
-        except Exception as e:
-            log_warning("RateLimit", f"Failed to check failed attempts in Redis: {e}")
-    return _memory_login_failure_count(failed_key, time.time()) >= _LOGIN_FAILURE_LIMIT
-
-
-def _record_login_failure(failed_key: str) -> None:
-    """Фиксирует неудачную попытку входа в Redis или потокобезопасном in-memory хранилище."""
-    if _get_redis_client():
-        try:
-            curr = _get_redis_client().incr(failed_key)
-            if curr == 1:
-                _get_redis_client().expire(failed_key, _LOGIN_FAILURE_WINDOW_SECONDS)
-            return
-        except Exception as e:
-            log_warning("RateLimit", f"Failed to increment failed attempts in Redis: {e}")
-    _memory_record_login_failure(failed_key, time.time())
-
-
-def _clear_login_failures(failed_key: str) -> None:
-    """Сбрасывает счётчик неудачных попыток входа в Redis и локальном кэше процесса."""
-    _memory_clear_login_failures(failed_key)
-    if _get_redis_client():
-        try:
-            _get_redis_client().delete(failed_key)
-        except Exception:
-            pass
-
-
-def check_and_record_totp_replay(username: str, totp_code: str, window_seconds: int = 90) -> bool:
-    """
-    Атомарно проверяет и регистрирует одноразовый TOTP код (защита от Replay Attack и TOCTOU гонок).
-    Возвращает True если код уникален и успешно зафиксирован, False если код уже был использован.
-    """
-    normalized_user = (username or "admin").strip().lower()
-    replay_key = f"totp_used:{normalized_user}:{totp_code}"
-    now = time.time()
-    if _get_redis_client():
-        try:
-            # Атомарный SET c NX=True и EX=window_seconds исключает состояние гонки (TOCTOU)
-            acquired = _get_redis_client().set(replay_key, "used", nx=True, ex=window_seconds)
-            return bool(acquired)
-        except Exception as e:
-            log_warning("Auth", f"Redis недоступен для TOTP replay check ({e})")
-            if os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
-                raise ReplayStoreUnavailable("Проверка TOTP недоступна") from e
-
-    if not _get_redis_client() and os.getenv("STRICT_SECURITY", "true").lower() in ("true", "1", "yes"):
-        raise ReplayStoreUnavailable("Проверка TOTP недоступна")
-
-    # In-memory fallback с потокобезопасной блокировкой
-    with _totp_replay_lock:
-        # Очистка устаревших записей
-        expired_keys = [k for k, exp in _in_memory_totp_replays.items() if exp < now]
-        for k in expired_keys:
-            _in_memory_totp_replays.pop(k, None)
-
-        if replay_key in _in_memory_totp_replays:
-            return False
-        _in_memory_totp_replays[replay_key] = now + window_seconds
-        return True
-
-
 # --- МАРШРУТЫ: АВТОРИЗАЦИЯ ---
 @router.post("/login", response_model=schemas.TokenResponse)
 async def login(
@@ -290,7 +113,7 @@ async def login(
 
     # Защита от подбора пароля: не более 5 неудачных попыток в течение 5 минут
     failed_key = f"ratelimit:login_failed:{client_ip}"
-    if _is_login_failure_blocked(failed_key):
+    if is_login_failure_blocked(failed_key):
         log_warning("Auth", f"Account lockout: IP {client_ip} has 5+ failed login attempts")
         await audit.log_audit_event(
             db,
@@ -310,7 +133,7 @@ async def login(
         None,
     )
     if not matched_user:
-        _record_login_failure(failed_key)
+        record_login_failure(failed_key)
         log_warning(
             "Auth",
             f"Failed login attempt for user: {form_data.username} from IP: {client_ip}",
@@ -332,7 +155,7 @@ async def login(
         raise HTTPException(status_code=500, detail="Server not configured: password hash missing")
 
     if not verify_password(form_data.password, expected_hash):
-        _record_login_failure(failed_key)
+        record_login_failure(failed_key)
         log_warning("Auth", f"Failed login attempt (bad password) from IP: {client_ip}")
         await audit.log_audit_event(
             db,
@@ -365,15 +188,15 @@ async def login(
                 headers={"WWW-Authenticate": "Bearer", "X-2FA-Required": "true"},
             )
 
-        totp_setting_key = _totp_setting_key(normalized_user)
+        setting_key = totp_setting_key(normalized_user)
         try:
-            stored_secret = await crud.get_system_setting(db, totp_setting_key)
+            stored_secret = await crud.get_system_setting(db, setting_key)
         except Exception:
             stored_secret = None
         if normalized_user == "admin":
             existing_secret = settings.ADMIN_TOTP_SECRET or stored_secret
         else:
-            env_secret = os.getenv(totp_setting_key, "").strip()
+            env_secret = os.getenv(setting_key, "").strip()
             existing_secret = stored_secret or env_secret
 
         # При активной привязке/восстановлении новый pending_secret имеет приоритет над старым секретом.
@@ -381,7 +204,7 @@ async def login(
         if pending_secret and verify_totp_code(pending_secret, totp_code):
             used_pending_secret = True
         elif not (existing_secret and verify_totp_code(existing_secret, totp_code)):
-            _record_login_failure(failed_key)
+            record_login_failure(failed_key)
             log_warning("Auth", f"Failed login attempt (bad 2FA TOTP code) from IP: {client_ip}")
             await audit.log_audit_event(
                 db,
@@ -432,7 +255,7 @@ async def login(
             try:
                 await crud.set_system_setting(
                     db,
-                    key=totp_setting_key,
+                    key=setting_key,
                     value=pending_secret,
                     description="Admin TOTP 2FA secret (AES-256-GCM encrypted)",
                 )
@@ -462,7 +285,7 @@ async def login(
                 pass
 
     # Сбрасывает счетчик неудачных попыток при успешной авторизации
-    _clear_login_failures(failed_key)
+    clear_login_failures(failed_key)
 
     # Определение роли пользователя согласно ролевой матрице RBAC
     user_role = USER_ROLE_MAPPING.get(matched_user, Role.OPERATOR)

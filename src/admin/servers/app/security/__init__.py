@@ -33,6 +33,14 @@ from src.admin.servers.app.security.config import (
     redis_blacklist,
     settings,
 )
+from src.admin.servers.app.security.rate_limit import (
+    check_and_record_totp_replay,
+    check_rate_limit,
+    clear_login_failures,
+    get_client_ip,
+    is_login_failure_blocked,
+    record_login_failure,
+)
 from src.admin.servers.app.security.totp import (
     clear_pending_totp_secret,
     generate_qr_svg,
@@ -40,6 +48,7 @@ from src.admin.servers.app.security.totp import (
     get_pending_totp_secret,
     get_totp_uri,
     set_pending_totp_secret,
+    totp_setting_key,
     verify_totp_code,
 )
 from src.admin.servers.shared.security.encryption import (
@@ -94,6 +103,9 @@ __all__ = [
     "Role",
     "Settings",
     "calculate_key_fingerprint",
+    "check_and_record_totp_replay",
+    "check_rate_limit",
+    "clear_login_failures",
     "clear_pending_totp_secret",
     "compute_rag_canonical_digest",
     "create_access_token",
@@ -107,6 +119,7 @@ __all__ = [
     "extract_cn_from_subject",
     "generate_qr_svg",
     "generate_totp_secret",
+    "get_client_ip",
     "get_current_admin",
     "get_current_user",
     "get_minio_sse",
@@ -116,11 +129,13 @@ __all__ = [
     "get_totp_uri",
     "get_trusted_root_ca",
     "is_certificate_revoked_in_redis",
+    "is_login_failure_blocked",
     "oauth2_scheme",
     "parse_mtls_client_certificate",
     "parse_x509_certificate",
     "rag_client_fingerprint",
     "record_admin_nonce_if_new",
+    "record_login_failure",
     "redis_blacklist",
     "require_permission",
     "require_role",
@@ -131,6 +146,7 @@ __all__ = [
     "set_pending_totp_secret",
     "settings",
     "sign_server_receipt",
+    "totp_setting_key",
     "validate_x509_certificate_chain",
     "verify_and_rotate_refresh_token",
     "verify_certificate_signature",

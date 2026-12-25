@@ -358,11 +358,21 @@
       <Build Project="false" />
     </Project>
   </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/Engine/">
+    <Project Path="solutions/python/RAG Engine.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="12784c5a-deaa-54d7-a0fe-e36558d2c836">
+      <Build Project="false" />
+    </Project>
+  </Folder>
   <Folder Name="/Source Code/Admin/Servers/RAG/Workers/" />
   <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Documents/">
     <File Path="src/admin/servers/rag/workers/documents/Dockerfile" />
     <File Path="src/admin/servers/rag/workers/documents/requirements.txt" />
     <Project Path="solutions/python/Document Worker.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="991fbc3a-9bba-538e-8277-6427adbd4199">
+      <Build Project="false" />
+    </Project>
+  </Folder>
+  <Folder Name="/Source Code/Admin/Servers/RAG/Workers/Shared/">
+    <Project Path="solutions/python/RAG Worker Shared.pyproj" Type="888888a0-9f3d-457c-b088-3a5042f75d52" Id="efe6f509-cd71-5de2-a7b3-0ee25466998f">
       <Build Project="false" />
     </Project>
   </Folder>

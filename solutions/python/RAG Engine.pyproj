@@ -1,0 +1,47 @@
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <SchemaVersion>2.0</SchemaVersion>
+    <ProjectGuid>{12784C5A-DEAA-54D7-A0FE-E36558D2C836}</ProjectGuid>
+    <Name>RAG Engine</Name>
+    <ProjectHome>.</ProjectHome>
+    <WorkingDirectory>..\..</WorkingDirectory>
+    <SearchPath>..\..\</SearchPath>
+    <OutputPath>.</OutputPath>
+    <LaunchProvider>Standard Python launcher</LaunchProvider>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugSymbols>true</DebugSymbols>
+    <EnableUnmanagedDebugging>false</EnableUnmanagedDebugging>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\admin\servers\rag\engine\__init__.py">
+      <Link>__init__.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\engine\categories.py">
+      <Link>categories.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\engine\hybrid.py">
+      <Link>hybrid.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\engine\lexical.py">
+      <Link>lexical.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\engine\rerank.py">
+      <Link>rerank.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\engine\semantic.py">
+      <Link>semantic.py</Link>
+    </Compile>
+    <Compile Include="..\..\src\admin\servers\rag\engine\structure.py">
+      <Link>structure.py</Link>
+    </Compile>
+  </ItemGroup>
+  <Import Project="$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)\Python Tools\Microsoft.PythonTools.targets" />
+  <Target Name="BeforeBuild" />
+  <Target Name="AfterBuild" />
+</Project>

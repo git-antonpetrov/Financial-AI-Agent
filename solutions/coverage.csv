@@ -8,7 +8,9 @@ ClientPackaging,src/admin/client,CT,items
 Admin.Api,src/admin/servers/app,ST,pyproj
 Admin.Shared,src/admin/servers,ST,pyproj
 Rag.Api,src/admin/servers/rag/api,ST,pyproj
+Rag.Engine,src/admin/servers/rag/engine,ST,pyproj
 Rag.Documents,src/admin/servers/rag/workers/documents,ST,pyproj
+Rag.Workers.Shared,src/admin/servers/rag/workers/shared,ST,pyproj
 Rag.Vectors,src/admin/servers/rag/workers/vectors,ST,pyproj
 Documents,src/admin/document_processing,CSDUT,pyproj
 Runtime,src/agent_runtime,RT,pyproj

@@ -15,12 +15,18 @@ from src.admin.servers.app.security import (
     VALID_ADMIN_USERS,
     CurrentUser,
     Permission,
+    check_rate_limit,
+    clear_login_failures,
     generate_qr_svg,
     generate_totp_secret,
+    get_client_ip,
     get_totp_uri,
+    is_login_failure_blocked,
+    record_login_failure,
     require_permission,
     set_pending_totp_secret,
     settings,
+    totp_setting_key,
     verify_password,
     verify_totp_code,
 )
@@ -39,19 +45,6 @@ def _get_redis_client() -> Any | None:
     return config.redis_client
 
 
-def _get_auth_helpers():
-    """Возвращает вспомогательные функции из роутера аутентификации."""
-    from src.admin.servers.app.routers import auth as auth_router
-
-    return auth_router
-
-
-def _totp_setting_key(username: str) -> str:
-    """Возвращает единый ключ хранения TOTP-секрета пользователя в настройках."""
-    normalized = (username or "admin").strip()
-    return "ADMIN_TOTP_SECRET" if normalized.lower() == "admin" else f"{normalized.upper()}_TOTP_SECRET"
-
-
 async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool:
     """Проверяет, завершена ли первичная привязка 2FA хотя бы одним успешным входом."""
     normalized_user = (username or "admin").strip().lower()
@@ -62,7 +55,7 @@ async def check_totp_enrolled(db: AsyncSession, username: str = "admin") -> bool
                 return str(val) == "1"
         except Exception:
             pass
-    setting_key = _totp_setting_key(normalized_user)
+    setting_key = totp_setting_key(normalized_user)
     try:
         db_secret = await crud.get_system_setting(db, setting_key)
         if db_secret:
@@ -127,10 +120,9 @@ async def pair_2fa(
     ЛИБО если передан валидный токен восстановления / bootstrap-токен.
     Защищен ограничением частоты запросов (rate limiting) и аудитом.
     """
-    auth_helpers = _get_auth_helpers()
-    client_ip = auth_helpers.get_client_ip(request)
+    client_ip = get_client_ip(request)
     failed_key = f"ratelimit:login_failed:{client_ip}"
-    if not auth_helpers.check_rate_limit(f"2fa_pair:{client_ip}", max_requests=10, window_seconds=60):
+    if not check_rate_limit(f"2fa_pair:{client_ip}", max_requests=10, window_seconds=60):
         log_warning("Auth", f"Too many 2FA pair attempts from IP: {client_ip} (In-Memory)")
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -138,7 +130,7 @@ async def pair_2fa(
         )
 
     # Единая защита от брутфорса через Redis с потокобезопасным in-memory fallback
-    if auth_helpers._is_login_failure_blocked(failed_key):
+    if is_login_failure_blocked(failed_key):
         log_warning(
             "Auth",
             f"Too many failed login/2fa-pair attempts from IP: {client_ip}",
@@ -160,7 +152,7 @@ async def pair_2fa(
         None,
     )
     if not matched_user:
-        auth_helpers._record_login_failure(failed_key)
+        record_login_failure(failed_key)
         log_warning(
             "Auth",
             f"Failed 2FA pair attempt for user: {payload.username} from IP: {client_ip}",
@@ -182,7 +174,7 @@ async def pair_2fa(
         raise HTTPException(status_code=400, detail="Incorrect username or password")
 
     if not verify_password(payload.password, expected_hash):
-        auth_helpers._record_login_failure(failed_key)
+        record_login_failure(failed_key)
         log_warning("Auth", f"Failed 2FA pair attempt (bad password) from IP: {client_ip}")
         await audit.log_audit_event(
             db,
@@ -207,7 +199,7 @@ async def pair_2fa(
 
     if is_enrolled and not has_valid_setup_token:
         if supplied_setup_token:
-            auth_helpers._record_login_failure(failed_key)
+            record_login_failure(failed_key)
         log_warning("Auth", f"2FA pair request rejected: already enrolled for IP: {client_ip}")
         await audit.log_audit_event(
             db,
@@ -225,7 +217,7 @@ async def pair_2fa(
         )
 
     # Сбрасывает счетчик неудачных попыток только после прохождения пароля и проверки допуска.
-    auth_helpers._clear_login_failures(failed_key)
+    clear_login_failures(failed_key)
 
     # 1. При первичной привязке супер-администратора с преднастроенным ADMIN_TOTP_SECRET
     #    отдаёт постоянный секрет.

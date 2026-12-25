@@ -38,14 +38,14 @@ def legal_api(rag_system, queue, registry_sessions, client_keypair, client_x509_
     client, _, _, cert, reader, public, _ = rag_system
     admin_client = TestClient(import_module("src.admin.servers.app.app").app)
     sessions, key, roles, database = registry_sessions
-    api = import_module("src.admin.servers.rag.api.routers.rag_search")
+    api = import_module("src.admin.servers.rag.api.routers.search")
     upload = import_module("src.admin.servers.app.routers.document_upload")
     rag_server = import_module("src.admin.servers.rag.api.app")
     shared_db = import_module("src.admin.servers.shared.db.database")
     session = Mock()
     session.get_bind.return_value.dialect.name = "postgresql"
     monkeypatch.setitem(rag_server.app.dependency_overrides, shared_db.get_db, lambda: session)
-    monkeypatch.setattr(api, "psycopg2", SimpleNamespace(connect=lambda **kwargs: _db(database, roles["rag_api_app"])))
+    monkeypatch.setattr(api, "connect_sync", lambda **kwargs: _db(database, roles["rag_api_app"]))
     monkeypatch.setattr(api, "resolve_encryption_key", lambda: key)
 
     def dispatch(owner, request, *, uploaded_by=None, actor=None, meta=None):

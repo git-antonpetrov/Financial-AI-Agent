@@ -13,7 +13,8 @@ try:
 except ImportError:
     redis = None
 
-from src.admin.servers.rag.api.routers.rag_search import router as rag_search_router
+from src.admin.servers.rag.api.routers.runtime import router as rag_runtime_router
+from src.admin.servers.rag.api.routers.search import router as rag_search_router
 from src.admin.servers.shared.db.database import engine, validate_database_env
 from src.admin.servers.shared.security._state import _strict_security_enabled
 from src.admin.servers.shared.security.mtls import resolve_proxy_secret, run_revocation_listener
@@ -112,6 +113,7 @@ async def rag_proxy_secret_middleware(request: Request, call_next):
 
 app.state.redis = redis_blacklist
 app.include_router(rag_search_router)
+app.include_router(rag_runtime_router)
 
 
 @app.get("/health")
