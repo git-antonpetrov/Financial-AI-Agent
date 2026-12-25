@@ -22,13 +22,15 @@ ROOT = Path(__file__).resolve().parents[2]
 DB = "admin_db"
 LEGACY_DB = "financial_agent"
 OWNER = "bootstrap_test"
-DOCUMENTS = """
+LEGACY_DOCUMENTS = """
 CREATE TABLE documents (
     id serial PRIMARY KEY, filename text, file_hash text, system_name text, short_name text,
     agent_name text, status text, message text, raw_content text, created_at timestamptz
 );
 INSERT INTO documents(filename, file_hash, system_name, short_name, agent_name, status, message, raw_content)
 VALUES ('doc.md', 'sample', 'doc_01012026', 'doc', 'main', 'new', 'ok', 'private');
+"""
+APP_TABLES = """
 CREATE TABLE agent_requests(id serial PRIMARY KEY, status text);
 CREATE TABLE audit_logs(
     id serial PRIMARY KEY, timestamp timestamptz, actor text, action text, status text, details text
@@ -209,16 +211,19 @@ class Cluster:
         assert self.sql("SELECT value FROM system_settings WHERE id=1") == "retained"
         assert self.sql("INSERT INTO system_settings(value) VALUES ('next') RETURNING id").isdigit()
         assert self.sql("SELECT count(*) FROM pg_database WHERE datname='financial_agent'") == "0"
+        assert self.sql("SELECT to_regclass('public.documents') IS NULL") == "t"
+        assert self.sql("SELECT to_regclass('public.agent_requests') IS NOT NULL") == "t"
+        assert self.sql("SELECT to_regclass('public.audit_logs') IS NOT NULL") == "t"
+        assert self.sql("SELECT to_regclass('public.system_settings') IS NOT NULL") == "t"
         self.sql("SELECT 1", "runtime_app", failure="rejects connection")
         self.sql("SELECT file_limit FROM document_registry.worker_settings", "document_app")
-        self.sql("SELECT * FROM public.documents", "document_app", failure="permission denied")
         self.sql("UPDATE document_registry.worker_settings SET file_limit=2", "document_app", failure="permission denied")
-        assert self.sql("SELECT id,agent_name FROM documents", "rag_api_app") == "1|main"
+        self.sql("SELECT 1 FROM document_registry.revisions LIMIT 1", "rag_api_app")
+        assert self.sql("SELECT count(*) FROM document_registry.revisions", "rag_api_app").isdigit()
+        self.sql("SELECT count(*) FROM document_registry.publications", "rag_api_app")
         self.sql("SELECT * FROM document_registry.search_epoch", "rag_api_app")
         self.sql("INSERT INTO agent_requests(status) VALUES ('pending') RETURNING id", "rag_api_app")
         for statement in (
-            "SELECT raw_content FROM documents",
-            "SELECT message FROM documents",
             "SELECT * FROM system_settings",
             "SELECT * FROM audit_logs",
             "INSERT INTO audit_logs(action) VALUES ('search')",
@@ -251,13 +256,9 @@ class Cluster:
         self.sql("SELECT 1", OWNER, failure="rejects connection")
         self.sql("SELECT 1", mode="disable", failure="rejects connection")
         self.sql("SELECT 1", database="postgres", failure="rejects connection")
-        self.sql("UPDATE documents SET status='done', message='ok' WHERE file_hash='sample'", "vector_app")
-        assert self.sql("SELECT agent_name,status,short_name FROM documents", "vector_app") == "main|done|doc"
+        self.sql("SELECT file_limit FROM document_registry.worker_settings", "vector_app")
         for statement in (
-            "SELECT raw_content FROM documents",
             "SELECT * FROM system_settings",
-            "UPDATE documents SET agent_name='other'",
-            "DELETE FROM documents",
             "CREATE TABLE unwanted(id int)",
         ):
             self.sql(statement, "vector_app", failure="permission denied")
@@ -285,7 +286,7 @@ def main() -> None:
             cluster = Cluster(stack, certs)
             if legacy:
                 cluster.start(legacy=True)
-                cluster.sql(DOCUMENTS, OWNER, database=LEGACY_DB, mode="socket")
+                cluster.sql(LEGACY_DOCUMENTS + APP_TABLES, OWNER, database=LEGACY_DB, mode="socket")
                 cluster.sql("CREATE ROLE bank_app LOGIN", OWNER, database=LEGACY_DB, mode="socket")
                 cluster.sql("CREATE DATABASE bank_db", OWNER, database=LEGACY_DB, mode="socket")
                 cluster.sql(
@@ -298,7 +299,7 @@ def main() -> None:
             cluster.start()
             if not legacy:
                 assert cluster.sql("SELECT count(*) FROM pg_database WHERE datname LIKE '%_db'") == "2"
-                cluster.sql(DOCUMENTS)
+                cluster.sql(APP_TABLES)
             asyncio.run(database["grant_vector_access"](cluster))
             asyncio.run(database["grant_rag_api_access"](cluster))
             cluster.verify()

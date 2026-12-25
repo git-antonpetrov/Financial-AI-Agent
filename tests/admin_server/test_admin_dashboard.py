@@ -2,16 +2,23 @@
 
 import asyncio
 import json
+import os
 import ssl
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
+import psycopg2
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+
+from tests.document_processing.test_document_registry import _register, _save, registry_sessions  # noqa: F401
 
 
 def _headers(role: str) -> dict[str, str]:
@@ -289,12 +296,115 @@ async def test_probe_failure_and_cache(monkeypatch, tmp_path: Path) -> None:
     database.assert_awaited_once()
 
 
+def _connect_role(database: str, role: str):
+    """Открывает соединение тестовой БД от имени прикладной роли."""
+    db = psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)
+    with db, db.cursor() as cur:
+        cur.execute(f"SET ROLE {role}")
+    return db
+
+
+def _publish(admin, worker, filename: str, payload: bytes = b"test") -> tuple[str, str, str]:
+    """Регистрирует редакцию, сохраняет успешный результат и публикует поколение."""
+    doc, rev = str(uuid4()), str(uuid4())
+    digest = sha256(payload).hexdigest()
+    admin.create_revision(
+        doc, rev, digest, filename, "txt", f"v2/{doc}/original/{digest}", len(payload),
+    )
+    _save(admin, doc, rev)
+    generation, _ = worker.start_index(rev)
+    worker.finish_index(generation, True)
+    return doc, rev, generation
+
+
+def _legal_record(worker, generation: str, *, act: bool, applicable: bool, informational: bool) -> None:
+    """Записывает правовую карточку или информационный профиль опубликованного поколения."""
+    with worker.db, worker.db.cursor() as cur:
+        if act:
+            act_id = str(uuid4())
+            cur.execute(
+                """INSERT INTO document_registry.acts(act_id,jurisdiction,kind,issuer,number,act_date)
+                   VALUES (%s,'RU','fz','GD',%s,'2020-01-01')""",
+                (act_id, act_id[:8]),
+            )
+            cur.execute(
+                """INSERT INTO document_registry.legal_records
+                   (generation_id,act_id,alias,valid_from,consolidated,issues)
+                   VALUES (%s,%s,'sample',%s,false,'{}')""",
+                (generation, act_id, "2020-01-01" if applicable else "2099-01-01"),
+            )
+            if applicable:
+                cur.execute(
+                    """INSERT INTO document_registry.legal_fragments
+                       (generation_id,position,block_id,provision,encrypted_text,terms,encrypted_context)
+                       VALUES (%s,0,'b','1',%s,''::tsvector,%s)""",
+                    (generation, b"x", b"x"),
+                )
+        elif informational:
+            cur.execute(
+                """INSERT INTO document_registry.legal_records
+                   (generation_id,act_id,alias,consolidated,issues)
+                   VALUES (%s,NULL,'sample',false,'{}')""",
+                (generation,),
+            )
+        if informational:
+            cur.execute(
+                """INSERT INTO document_registry.source_profiles(generation_id,informational,encrypted_profile)
+                   VALUES (%s,true,%s)""",
+                (generation, b"profile"),
+            )
+            cur.execute(
+                """INSERT INTO document_registry.source_categories(generation_id,category_id)
+                   SELECT %s, category_id FROM document_registry.categories WHERE code='laws'""",
+                (generation,),
+            )
+
+
+def _upload(admin, document_id: str, revision_id: str, status: str) -> str:
+    """Создаёт задание редакции с указанным статусом очереди."""
+    upload_id = str(uuid4())
+    with admin.db, admin.db.cursor() as cur:
+        cur.execute(
+            """INSERT INTO document_registry.uploads
+               (upload_id,receipt_id,owner_hash,encrypted_manifest,document_id,revision_id,status,queued_at)
+               VALUES (%s,%s,'owner','test',%s,%s,%s,now())""",
+            (upload_id, str(uuid4()), document_id, revision_id, status),
+        )
+    return upload_id
+
+
+def _origin(
+    admin,
+    revision_id: str,
+    upload_id: str,
+    *,
+    source_type: str,
+    uploaded_by: str,
+    uploaded_at: datetime,
+    agent_name: str | None = None,
+    request_id: int | None = None,
+    has_justification: bool = False,
+) -> None:
+    """Добавляет основание загрузки для фильтров истории."""
+    with admin.db, admin.db.cursor() as cur:
+        cur.execute(
+            """INSERT INTO document_registry.document_origins
+               (origin_id,revision_id,upload_id,source_type,request_id,agent_name,
+                has_justification,encrypted_payload,uploaded_by,uploaded_at)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                str(uuid4()), revision_id, upload_id, source_type, request_id, agent_name,
+                has_justification, b"payload", uploaded_by, uploaded_at,
+            ),
+        )
+
+
 @pytest.fixture
-def catalog(monkeypatch):
-    """Выполняет запросы каталога в общей для теста SQLite без обращения к PostgreSQL."""
+def history_client(monkeypatch):
+    """Выполняет чтение истории аудита в SQLite без обращения к PostgreSQL."""
     from src.admin.servers.app.app import app
     from src.admin.servers.app.db.database import Base, get_db
-    from src.admin.servers.shared.db.models import AuditLog, Document
+    from src.admin.servers.shared.db.models import AuditLog
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
 
@@ -313,11 +423,6 @@ def catalog(monkeypatch):
     try:
         Base.metadata.create_all(engine)
         with Session(engine) as session:
-            for index, filename in enumerate(("law_a.md", "lawBa.md", "law_b.md")):
-                session.add(Document(
-                    filename=filename, status="completed" if index else "repealed", agent_name="main",
-                    file_hash=str(index) * 64, raw_content="private-content", message="private-message",
-                ))
             for index, (action, details) in enumerate((
                 ("USER_LOGIN", {}),
                 ("RAG_DOCUMENT_SUBMITTED", {"document_title": "law_a", "nonce": "private-nonce"}),
@@ -334,24 +439,78 @@ def catalog(monkeypatch):
         engine.dispose()
 
 
-def test_catalog_and_history(catalog) -> None:
-    """Проверяет фильтры, пагинацию, разделение ролей и исключение внутренних данных."""
-    operator = _headers("operator")
-    assert catalog.get("/api/documents?limit=101", headers=operator).status_code == 422
-    assert catalog.get("/api/documents/legal-issues?limit=101", headers=operator).status_code == 422
-    page = catalog.get("/api/documents?limit=1&offset=1", headers=operator)
-    assert page.json()["total"] == 3 and page.json()["items"][0]["filename"] == "lawBa.md"
-    assert "private-" not in page.text and "raw_content" not in page.text
-    search = "/api/documents/search?status=completed"
-    assert catalog.post(search, json={"q": "law_"}).status_code == 401
-    assert catalog.post(search, headers=operator, json={"q": "a" * 129}).status_code == 422
-    assert catalog.post(search + "&q=law_", headers=operator).status_code == 422
-    assert catalog.get("/api/documents?status=completed", headers=operator).json()["total"] == 2
-    result = catalog.post(search, headers=operator, json={"q": "law_"}).json()
-    assert result["total"] == 1 and result["items"][0]["filename"] == "law_b.md"
+@pytest.fixture
+def catalog(registry_sessions, monkeypatch):  # noqa: F811
+    """Подключает каталог и реестр к изолированной PostgreSQL с опубликованными редакциями."""
+    from src.admin.servers.app.app import app
+    from src.admin.servers.app.routers import dashboard, document_registry
+    from src.admin.servers.shared.documents.registry import Registry
+
+    sessions, key, roles, database = registry_sessions
+    admin, worker = Registry(sessions[0], key), Registry(sessions[1], key)
+    published = {
+        "applicable": _publish(admin, worker, "Law_Applicable.txt", b"applicable-bytes"),
+        "informational": _publish(admin, worker, "Law_Informational.txt", b"informational-bytes"),
+        "not_applicable": _publish(admin, worker, "Law_NotApplicable.txt", b"not-applicable-bytes"),
+        "unknown": _publish(admin, worker, "Law_Unknown.txt", b"unknown-bytes"),
+    }
+    _legal_record(worker, published["applicable"][2], act=True, applicable=True, informational=False)
+    _legal_record(worker, published["informational"][2], act=False, applicable=False, informational=True)
+    _legal_record(worker, published["not_applicable"][2], act=True, applicable=False, informational=False)
+    hidden_doc, hidden_rev = str(uuid4()), str(uuid4())
+    _register(admin, hidden_doc, hidden_rev, "Hidden.txt")
+    uploads = {
+        "applicable": _upload(admin, published["applicable"][0], published["applicable"][1], "completed"),
+        "informational": _upload(admin, published["informational"][0], published["informational"][1], "needs_review"),
+        "not_applicable": _upload(admin, published["not_applicable"][0], published["not_applicable"][1], "queued"),
+        "unknown": _upload(admin, published["unknown"][0], published["unknown"][1], "failed"),
+        "hidden": _upload(admin, hidden_doc, hidden_rev, "queued"),
+    }
+    stamp = datetime(2026, 4, 1, 10, 0, tzinfo=UTC)
+    _origin(
+        admin, published["applicable"][1], uploads["applicable"],
+        source_type="agent_request", uploaded_by="operator", uploaded_at=stamp,
+        agent_name="bank", request_id=17, has_justification=True,
+    )
+    _origin(
+        admin, published["informational"][1], uploads["informational"],
+        source_type="manual", uploaded_by="auditor", uploaded_at=stamp + timedelta(hours=2),
+        has_justification=False,
+    )
+    with closing(psycopg2.connect(os.environ["TEST_POSTGRES_DSN"], dbname=database)) as owner, owner, owner.cursor() as cur:
+        cur.execute("SELECT to_regclass('public.documents')")
+        assert cur.fetchone()[0] is None
+        for index, revision in enumerate((
+            published["applicable"][1],
+            published["informational"][1],
+            published["not_applicable"][1],
+            published["unknown"][1],
+        )):
+            cur.execute(
+                "UPDATE document_registry.publications SET published_at = timestamptz '2026-01-0%s 00:00:00+00' "
+                "WHERE revision_id=%s",
+                (index + 1, revision),
+            )
+
+    def _open():
+        """Открывает новое соединение admin_app для запроса каталога."""
+        return _connect_role(database, roles["admin_app"])
+
+    monkeypatch.setattr(dashboard, "registry_connection", lambda: closing(_open()))
+    monkeypatch.setattr(document_registry, "registry_connection", lambda: closing(_open()))
+    monkeypatch.setattr(dashboard, "resolve_encryption_key", lambda: key)
+    monkeypatch.setattr(document_registry, "resolve_encryption_key", lambda: key)
+    client = TestClient(app)
+    client.published = published
+    client.hidden_revision = hidden_rev
+    yield client
+
+
+def test_history_page(history_client) -> None:
+    """Проверяет разделение ролей и состав страницы аудита загрузок."""
     url = "/api/documents/history"
-    assert catalog.get(url, headers=operator).status_code == 403
-    history = catalog.get(url, headers=_headers("auditor"))
+    assert history_client.get(url, headers=_headers("operator")).status_code == 403
+    history = history_client.get(url, headers=_headers("auditor"))
     assert history.json()["total"] == 2
     delete, upload = history.json()["items"]
     assert delete["action"] == "delete" and delete["reason"] == "Отмена"
@@ -359,17 +518,121 @@ def test_catalog_and_history(catalog) -> None:
     assert "private-" not in history.text
 
 
+def test_catalog_and_history(catalog) -> None:
+    """Проверяет каталог по legal_status, поиск по имени, категории и хешу, и фильтры реестра."""
+    operator = _headers("operator")
+    assert catalog.get("/api/documents?limit=101", headers=operator).status_code == 422
+    assert catalog.get("/api/documents/legal-issues?limit=101", headers=operator).status_code == 422
+    page = catalog.get("/api/documents?limit=1&offset=1", headers=operator)
+    assert page.headers["cache-control"] == "no-store"
+    body = page.json()
+    assert body["total"] == 4
+    item = body["items"][0]
+    assert item["filename"] == "Law_NotApplicable.txt"
+    assert item["publication"] == "published"
+    assert item["legal_status"] == "not_applicable"
+    assert "id" not in item and "raw_content" not in page.text and "text" not in item
+    assert "agent_name" not in item and "status" not in item
+    assert {
+        "revision_id", "document_id", "filename", "file_hash",
+        "created_at", "published_at", "publication", "legal_status",
+    } == set(item)
+    search = "/api/documents/search?status=applicable"
+    assert catalog.post(search, json={"q": "law_"}).status_code == 401
+    assert catalog.post(search, headers=operator, json={"q": "a" * 129}).status_code == 422
+    assert catalog.post(search + "&q=law_", headers=operator).status_code == 422
+    for rejected in ("checking", "processing", "completed", "error", "repealed", "old_version"):
+        assert catalog.get(f"/api/documents?status={rejected}", headers=operator).status_code == 422
+        assert catalog.post(
+            f"/api/documents/search?status={rejected}", headers=operator, json={"q": "law_"},
+        ).status_code == 422
+    all_page = catalog.get("/api/documents?limit=100", headers=operator).json()
+    statuses = {
+        "applicable": "Law_Applicable.txt",
+        "informational": "Law_Informational.txt",
+        "not_applicable": "Law_NotApplicable.txt",
+        "unknown": "Law_Unknown.txt",
+    }
+    for status, filename in statuses.items():
+        filtered = catalog.get(f"/api/documents?status={status}&limit=100", headers=operator).json()
+        assert filtered["total"] < all_page["total"]
+        assert filename in {row["filename"] for row in filtered["items"]}
+        assert all(
+            row["legal_status"] == status and row["publication"] == "published"
+            for row in filtered["items"]
+        )
+    named = catalog.post("/api/documents/search", headers=operator, json={"q": "LAW_APPLICABLE"}).json()
+    assert named["total"] == 1 and named["items"][0]["filename"] == "Law_Applicable.txt"
+    for wildcard in ("%", "Law_%"):
+        literal_miss = catalog.post("/api/documents/search", headers=operator, json={"q": wildcard}).json()
+        assert literal_miss["total"] == 0
+    literal_underscore = catalog.post("/api/documents/search", headers=operator, json={"q": "_Applicable"}).json()
+    assert literal_underscore["total"] == 1 and literal_underscore["items"][0]["filename"] == "Law_Applicable.txt"
+    by_category_code = catalog.post("/api/documents/search", headers=operator, json={"q": "LAWS"}).json()
+    assert by_category_code["total"] == 1 and by_category_code["items"][0]["filename"] == "Law_Informational.txt"
+    by_category_name = catalog.post(
+        "/api/documents/search", headers=operator, json={"q": "федеральные законы"},
+    ).json()
+    assert by_category_name["total"] == 1 and by_category_name["items"][0]["filename"] == "Law_Informational.txt"
+    hashed = catalog.post(
+        "/api/documents/search", headers=operator, json={"q": sha256(b"applicable-bytes").hexdigest()[:12]},
+    ).json()
+    assert hashed["total"] == 1 and hashed["items"][0]["filename"] == "Law_Applicable.txt"
+    hidden_text = catalog.post(
+        "/api/documents/search", headers=operator, json={"q": "секретный-текст-документа"},
+    ).json()
+    assert hidden_text["total"] == 0
+    assert "секретный-текст-документа" not in catalog.get("/api/documents", headers=operator).text
+    combined = catalog.post(
+        "/api/documents/search?status=applicable", headers=operator, json={"q": "law_applicable"},
+    ).json()
+    assert combined["total"] == 1 and combined["items"][0]["legal_status"] == "applicable"
+    missed = catalog.post(
+        "/api/documents/search?status=applicable", headers=operator, json={"q": "law_informational"},
+    ).json()
+    assert missed["total"] == 0
+    registry = catalog.get("/api/documents/registry?limit=100", headers=operator).json()
+    registry_ids = {row["revision_id"] for row in registry["items"]}
+    catalog_ids = {row["revision_id"] for row in all_page["items"]}
+    assert catalog.hidden_revision in registry_ids and catalog.hidden_revision not in catalog_ids
+    assert {entry[1] for entry in catalog.published.values()} <= catalog_ids
+    unfiltered = registry["total"]
+    filters = (
+        "source_type=manual",
+        "source_type=agent_request",
+        "agent_name=bank",
+        "request_id=17",
+        "has_justification=true",
+        "uploaded_by=operator",
+        "uploaded_from=2026-04-01T10:00:00Z&uploaded_to=2026-04-01T11:00:00Z",
+    )
+    for query in filters:
+        filtered = catalog.get(f"/api/documents/registry?{query}&limit=100", headers=operator).json()
+        assert filtered["total"] < unfiltered
+        assert filtered["total"] >= 1
+    combined_history = catalog.get(
+        "/api/documents/registry?source_type=agent_request&agent_name=bank&request_id=17"
+        "&has_justification=true&uploaded_by=operator"
+        "&uploaded_from=2026-04-01T10:00:00Z&uploaded_to=2026-04-01T11:00:00Z&limit=100",
+        headers=operator,
+    ).json()
+    assert combined_history["total"] == 1
+    assert combined_history["items"][0]["revision_id"] == catalog.published["applicable"][1]
+
+
 @pytest.mark.parametrize("failed", ["scalar", "execute"])
 def test_database_errors_hide_dashboard_parameters(monkeypatch, failed: str) -> None:
     """Проверяет нейтральный ответ при отказе подсчёта или чтения страницы."""
     from src.admin.servers.app.app import app
     from src.admin.servers.app.db.database import engine, get_db
+    from src.admin.servers.app.routers import dashboard
     from sqlalchemy.exc import SQLAlchemyError
 
     assert engine.sync_engine.hide_parameters
     db = AsyncMock()
     getattr(db, failed).side_effect = SQLAlchemyError("private-query")
     monkeypatch.setitem(app.dependency_overrides, get_db, lambda: db)
+    monkeypatch.setattr(dashboard, "registry_connection", MagicMock(side_effect=OSError("private-query")))
     client = TestClient(app, headers=_headers("auditor"))
     for response in (
         client.get("/api/documents"),
@@ -378,6 +641,7 @@ def test_database_errors_hide_dashboard_parameters(monkeypatch, failed: str) -> 
     ):
         assert response.status_code == 503
         assert response.json() == {"detail": "Данные каталога временно недоступны"}
+        assert "private-query" not in response.text
     if failed == "execute":
         response = client.get("/api/documents/legal-issues")
         assert response.status_code == 503

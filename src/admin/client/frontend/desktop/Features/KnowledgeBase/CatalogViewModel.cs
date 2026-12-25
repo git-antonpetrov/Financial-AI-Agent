@@ -57,7 +57,7 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
     public string[] AgentOptions => [Text.Agent, "main", "bank", "invest", "digital"];
     public string[] JustifiedOptions => [Text.Justified, Text.Yes, Text.No];
     public StatusFilter[] StatusFilters => StatusOptions.Select((label, index) => new StatusFilter(index, label, Status == index)).ToArray();
-    private string[] StatusOptions => [Text.All, Text.Checking, Text.Processing, Text.Completed, Text.Error, Text.Repealed, Text.Old];
+    private string[] StatusOptions => [Text.All, Text.DocumentStatus("applicable"), Text.DocumentStatus("informational"), Text.DocumentStatus("not_applicable")];
     public DocumentEntry[] Rows { get; private set; } = [];
     public DocumentEntry? Selected { get; set; }
     public bool CanBack => offset > 0;
@@ -115,9 +115,10 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
     internal Task MoveAsync(int direction) =>
         RunAsync(() => ReadAsync(Mode, offset + Limit * direction, filters, search));
 
+    /// <summary>Загружает первую страницу каталога или истории с текущими фильтрами вкладки.</summary>
     internal Task LoadAsync(CatalogMode mode) => RunAsync(async () =>
     {
-        string[] states = ["", "checking", "processing", "completed", "error", "repealed", "old_version"];
+        string[] states = ["", "applicable", "informational", "not_applicable"];
         string filter = "";
         if (mode == CatalogMode.Registry)
         {
@@ -156,26 +157,45 @@ internal sealed partial class CatalogViewModel(bool english, LocalApi api) : Pag
         await ReadAsync(Mode, offset, filters, search);
     });
 
+    /// <summary>Собирает строку каталога или истории из ответа локального API.</summary>
     private DocumentEntry Entry(CatalogMode mode, JsonElement item)
     {
         string Field(string key) => item.TryGetProperty(key, out var value) ? value.ToString() : "";
-        string rawStatus = Field("status");
         return mode switch
         {
-            CatalogMode.Registry => new(Field("revision_id"), Field("filename"), "", item.GetProperty("revision_id").GetGuid(),
-                Status: Text.DocumentStatus(rawStatus), Completed: rawStatus is "completed" or "done")
-            {
-                DetailsLabel = Text.HistoryDetails,
-                CancelLabel = Text.CancelRevision,
-                CanCancel = rawStatus is "queued" or "needs_review",
-                HasCancelledStatus = rawStatus == "cancelled",
-                Details = BuildStatusRows(item)
-            },
-            _ => new(Field("id"), new[] { Field("system_name"), Field("short_name"), Field("filename") }
-                    .FirstOrDefault(value => value.Length > 0) ?? "—",
-                string.Join("   ·   ", new[] { "#" + Field("id"), Text.Group(Field("agent_name")), Field("created_at"), Field("short_name") }
-                    .Where(value => value.Length > 0)),
-                Status: Text.DocumentStatus(rawStatus), Filename: Field("filename"), Hash: Field("file_hash"), Completed: rawStatus == "completed")
+            CatalogMode.Registry => RegistryEntry(item, Field),
+            _ => CatalogEntry(item, Field)
+        };
+    }
+
+    /// <summary>Строит строку истории по статусу обработки и отдельным полям публикации.</summary>
+    private DocumentEntry RegistryEntry(JsonElement item, Func<string, string> field)
+    {
+        string rawStatus = field("status");
+        return new(field("revision_id"), field("filename"), "", item.GetProperty("revision_id").GetGuid(),
+            Status: Text.DocumentStatus(rawStatus), Completed: rawStatus is "completed" or "done")
+        {
+            DetailsLabel = Text.HistoryDetails,
+            CancelLabel = Text.CancelRevision,
+            CanCancel = rawStatus is "queued" or "needs_review",
+            HasCancelledStatus = rawStatus == "cancelled",
+            Details = BuildStatusRows(item)
+        };
+    }
+
+    /// <summary>Строит строку опубликованного каталога по revision_id и legal_status.</summary>
+    private DocumentEntry CatalogEntry(JsonElement item, Func<string, string> field)
+    {
+        Guid revision = item.GetProperty("revision_id").GetGuid();
+        string filename = field("filename");
+        string legalStatus = field("legal_status");
+        string description = string.Join("   ·   ", new[] { field("published_at"), field("created_at") }
+            .Where(value => value.Length > 0));
+        return new(revision.ToString("D"), filename.Length > 0 ? filename : "—", description, revision,
+            Status: Text.DocumentStatus(legalStatus), Hash: field("file_hash"),
+            Completed: legalStatus is "applicable" or "informational")
+        {
+            DetailsLabel = Text.Details
         };
     }
 }

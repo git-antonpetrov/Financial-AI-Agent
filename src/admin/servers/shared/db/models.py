@@ -1,5 +1,5 @@
 """
-Модели SQLAlchemy для хранения документов, заявок RAG.
+Модели SQLAlchemy для заявок RAG, журнала аудита и системных настроек.
 """
 
 from sqlalchemy import Column, DateTime, Integer, String, Text, UniqueConstraint
@@ -9,23 +9,6 @@ from src.admin.servers.shared.db.custom_types import EncryptedText
 from src.admin.servers.shared.db.database import Base
 
 MAX_RAG_EVENT_CHARS = 128 * 1024
-
-
-class Document(Base):
-    """Представляет документ в хранилище, отслеживает его статус обработки и метаданные."""
-
-    __tablename__ = "documents"
-
-    id = Column(Integer, primary_key=True, index=True)
-    filename = Column(String, nullable=False)
-    file_hash = Column(String, index=True, nullable=False)
-    system_name = Column(String, index=True, nullable=True)
-    short_name = Column(String, index=True, nullable=True)
-    agent_name = Column(String, index=True, nullable=False)
-    status = Column(String, nullable=False)
-    message = Column(Text, nullable=True)
-    raw_content = Column(EncryptedText, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class AgentRequest(Base):

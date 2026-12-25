@@ -19,7 +19,7 @@ def test_empty_postgres_sslmode_is_verify_full():
 
 @pytest.mark.anyio
 async def test_vector_access_granted_only_by_managed_owner(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверяет ограниченный набор полей и отказ транзакции при ошибке выдачи прав."""
+    """Не выдаёт права на public.documents и не обращается к таблице после её удаления."""
     from src.admin.servers.app.db import database
 
     connection = AsyncMock()
@@ -28,10 +28,9 @@ async def test_vector_access_granted_only_by_managed_owner(monkeypatch: pytest.M
     connection.exec_driver_sql.assert_not_awaited()
     monkeypatch.setattr(database, "POSTGRES_USER", "admin_app")
     await database.grant_vector_access(connection)
-    connection.exec_driver_sql.assert_awaited_once_with(
-        "GRANT SELECT (file_hash, agent_name, status, short_name), UPDATE (status, message) "
-        "ON TABLE public.documents TO vector_app"
-    )
-    connection.exec_driver_sql.side_effect = PermissionError
-    with pytest.raises(PermissionError):
-        await database.grant_vector_access(connection)
+    await database.grant_vector_access(connection)
+    connection.exec_driver_sql.assert_not_awaited()
+    await database.grant_rag_api_access(connection)
+    granted = connection.exec_driver_sql.await_args.args[0]
+    assert "public.documents" not in granted
+    assert "public.agent_requests" in granted

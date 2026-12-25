@@ -67,19 +67,16 @@ GRANT CONNECT ON DATABASE :"DBNAME" TO document_app;
 REVOKE ALL ON SCHEMA public FROM document_app;
 REVOKE ALL ON SCHEMA public FROM PUBLIC, admin_app, vector_app, runtime_app, rag_api_app;
 GRANT USAGE, CREATE ON SCHEMA public TO admin_app;
-GRANT USAGE ON SCHEMA public TO vector_app, rag_api_app;
+GRANT USAGE ON SCHEMA public TO rag_api_app;
 -- ALTER TABLE переносит и привязанные к столбцам последовательности SERIAL.
 SELECT format('ALTER TABLE public.%I OWNER TO admin_app', relname)
 FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p')
-    AND relname IN ('documents','agent_requests','audit_logs','system_settings')
+    AND relname IN ('agent_requests','audit_logs','system_settings')
     AND relowner <> 'admin_app'::regrole \gexec
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, vector_app, rag_api_app;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, vector_app, rag_api_app;
--- При первом старте admin-server применяет эти же права сразу после создания таблицы.
-SELECT 'GRANT SELECT (file_hash, agent_name, status, short_name), UPDATE (status, message)
-        ON public.documents TO vector_app' WHERE to_regclass('public.documents') IS NOT NULL \gexec
-SELECT 'GRANT SELECT (id, agent_name) ON public.documents TO rag_api_app'
-WHERE to_regclass('public.documents') IS NOT NULL \gexec
+-- Старый каталог не переносится в реестр. agent_requests, audit_logs и system_settings сохраняются.
+DROP TABLE IF EXISTS public.documents;
 SELECT 'GRANT SELECT, INSERT ON public.agent_requests TO rag_api_app'
 WHERE to_regclass('public.agent_requests') IS NOT NULL \gexec
 SELECT format('GRANT USAGE, SELECT ON SEQUENCE %s TO rag_api_app', seq)

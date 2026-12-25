@@ -35,12 +35,16 @@ def test_migration_privileges_and_password_handling() -> None:
         assert f"PASSWORD :'{service}_password'" in sql
         assert f"ALTER ROLE {role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT" in sql
         assert f"WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{role}')" in sql
-    assert "GRANT SELECT (id, agent_name) ON public.documents TO rag_api_app" in sql
+    assert "GRANT USAGE ON SCHEMA public TO rag_api_app;" in sql
+    assert "GRANT USAGE ON SCHEMA public TO vector_app" not in sql
+    assert "ON public.documents TO rag_api_app" not in sql
+    assert "ON public.documents TO vector_app" not in sql
     assert "GRANT SELECT, INSERT ON public.agent_requests TO rag_api_app" in sql
     assert "public.audit_logs TO rag_api_app" not in sql
     assert "pg_get_serial_sequence('public.audit_logs'" not in sql
     app_db_py = (ROOT / "src" / "admin" / "servers" / "app" / "db" / "database.py").read_text(encoding="utf-8")
-    assert "GRANT SELECT (id, agent_name) ON TABLE public.documents TO rag_api_app;" in app_db_py
+    assert "ON TABLE public.documents TO rag_api_app" not in app_db_py
+    assert "ON TABLE public.documents TO vector_app" not in app_db_py
     assert "GRANT SELECT, INSERT ON TABLE public.agent_requests TO rag_api_app;" in app_db_py
     assert "GRANT USAGE, SELECT ON SEQUENCE public.agent_requests_id_seq TO rag_api_app;" in app_db_py
     assert "audit_logs" not in app_db_py
@@ -48,6 +52,8 @@ def test_migration_privileges_and_password_handling() -> None:
     assert "GRANT USAGE ON SCHEMA document_registry TO admin_app, vector_app, document_app, rag_api_app;" in registry_sql
     assert "GRANT SELECT ON ALL TABLES IN SCHEMA document_registry TO rag_api_app;" not in registry_sql
     assert "document_registry.source_categories TO rag_api_app;" in registry_sql
+    assert "GRANT SELECT ON document_registry.search_epoch, document_registry.revisions," in registry_sql
+    assert "document_registry.publications" in registry_sql
     assert "ALTER DATABASE %I RENAME TO admin_db" in sql
     assert "GRANT CONNECT ON DATABASE runtime_db TO runtime_app" in sql
     assert "REVOKE INSERT, UPDATE, DELETE ON security.schema_migrations FROM runtime_app" in sql
@@ -55,11 +61,14 @@ def test_migration_privileges_and_password_handling() -> None:
     assert sql.index("001_initial.sql") < sql.index("002_domains.sql") < sql.rindex("COMMIT;")
     assert "ALTER ROLE %I NOLOGIN" in sql
     assert "ALTER TABLE public.%I OWNER TO admin_app" in sql
+    assert "relname IN ('agent_requests','audit_logs','system_settings')" in sql
     assert "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, vector_app" in sql
-    assert "GRANT SELECT (file_hash, agent_name, status, short_name), UPDATE (status, message)" in sql
-    assert "ON public.documents TO vector_app" in sql
-    assert sql.index("BEGIN;") < sql.index("ALTER TABLE") < sql.index("COMMIT;") < sql.index(".app_roles_ready")
-    assert not any(stmt in sql.upper() for stmt in ("DROP DATABASE", "DROP SCHEMA", "DROP TABLE", "TRUNCATE"))
+    drop_documents = "DROP TABLE IF EXISTS public.documents"
+    assert sql.count(drop_documents) == 1
+    assert sql.index("\\connect admin_db") < sql.index("BEGIN;") < sql.index(drop_documents) < sql.index("COMMIT;")
+    assert sql.index("COMMIT;") < sql.index(".app_roles_ready")
+    remainder = sql.replace(drop_documents, "")
+    assert not any(stmt in remainder.upper() for stmt in ("DROP DATABASE", "DROP SCHEMA", "DROP TABLE", "TRUNCATE"))
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Исполняет POSIX-оболочку контейнера")

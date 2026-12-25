@@ -170,6 +170,7 @@ async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         if conn.dialect.name == "postgresql":
+            await conn.execute(text("DROP TABLE IF EXISTS public.documents"))
             await conn.execute(
                 text(
                     """ALTER TABLE public.agent_requests

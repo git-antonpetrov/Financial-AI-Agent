@@ -94,7 +94,7 @@ def test_mtls_probe_without_certificate_reports_enrollment_required() -> None:
     ("route", "expected"),
     [
         ("monitoring", "monitoring"),
-        ("documents?status=completed", "documents?limit=50&offset=0&status=completed"),
+        ("documents?status=applicable", "documents?limit=50&offset=0&status=applicable"),
         ("documents/history?offset=10", "documents/history?limit=50&offset=10"),
     ],
 )
@@ -231,9 +231,9 @@ def test_dashboard_discards_result_after_signout() -> None:
         assert client.get("/api/local/documents?limit=200").status_code == 422
 
 
-@pytest.mark.parametrize("status", ["checking", "old_version"])
+@pytest.mark.parametrize("status", ["applicable", "informational", "not_applicable", "unknown"])
 def test_catalog_search_excludes_query_from_url(status: str) -> None:
-    """Проверяет отправку поискового текста только внутри JSON."""
+    """Проверяет отправку поискового текста только внутри JSON и фильтр legal_status."""
     app = create_app(IPC_SECRET)
     client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
     remote = app.state.remote_client
@@ -251,8 +251,58 @@ def test_catalog_search_excludes_query_from_url(status: str) -> None:
         request = send.call_args.args[0]
         assert request.method == "POST" and json.loads(request.body) == body
         assert request.url == f"https://login.example/api/documents/search?limit=50&offset=0&status={status}"
+        assert "q=" not in request.url
         assert client.get(f"/api/local/documents?status={status}").status_code == 200
         assert send.call_args.args[0].url == f"https://login.example/api/documents?limit=50&offset=0&status={status}"
+
+
+@pytest.mark.parametrize("status", ["checking", "processing", "completed", "error", "repealed", "old_version"])
+def test_catalog_rejects_legacy_processing_status(status: str) -> None:
+    """Отклоняет устаревший статус обработки каталога до обращения к серверу."""
+    app = create_app(IPC_SECRET)
+    client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
+    remote = app.state.remote_client
+    with (
+        patch.object(remote, "access_token", "sample"),
+        patch.object(remote, "_authenticated_server_url", "https://login.example"),
+        patch.object(remote.session, "send") as send,
+    ):
+        assert client.get(f"/api/local/documents?status={status}").status_code == 422
+        assert client.post(f"/api/local/documents/search?status={status}", json={"q": "Тарифы"}).status_code == 422
+        send.assert_not_called()
+
+
+def test_catalog_proxies_published_revision_fields() -> None:
+    """Проксирует опубликованную редакцию каталога без подмены полей ответа."""
+    app = create_app(IPC_SECRET)
+    client = TestClient(app, headers={"X-Local-Secret": IPC_SECRET})
+    remote = app.state.remote_client
+    payload = {
+        "total": 1,
+        "items": [
+            {
+                "revision_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                "document_id": "11111111-2222-3333-4444-555555555555",
+                "filename": "policy.pdf",
+                "file_hash": "abc123",
+                "created_at": "2026-12-01T00:00:00Z",
+                "published_at": "2026-12-02T00:00:00Z",
+                "publication": "published",
+                "legal_status": "applicable",
+            }
+        ],
+    }
+    response = requests.Response()
+    response.status_code = 200
+    response._content = json.dumps(payload).encode()
+    response._content_consumed = True
+    with (
+        patch.object(remote, "access_token", "sample"),
+        patch.object(remote, "_authenticated_server_url", "https://login.example"),
+        patch.object(remote.session, "send", return_value=response),
+    ):
+        assert client.get("/api/local/documents?limit=20&offset=0").json() == payload
+        assert client.post("/api/local/documents/search?limit=20&offset=0", json={"q": "policy"}).json() == payload
 
 
 def test_mtls_probe_requires_authenticated_https() -> None:

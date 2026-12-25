@@ -43,11 +43,11 @@
 
 ## Каталог, реестр и серверная очередь
 
-Везде действуют стандартный запрос и стандартные ошибки. [Каталог](../../../src/admin/servers/app/routers/dashboard.py) и [реестр](../../../src/admin/servers/app/routers/document_registry.py) различаются. Параметры страницы в IPC — limit 1–50 (по умолчанию 50, для реестра 20) и offset ≥ 0 (по умолчанию 0, на сервере максимум 2147483647). Для каталога status по умолчанию пустой, допустимы checking, processing, completed, error, repealed и old_version. Параметр revision всегда UUID.
+Везде действуют стандартный запрос и стандартные ошибки. [Каталог](../../../src/admin/servers/app/routers/dashboard.py) и [реестр](../../../src/admin/servers/app/routers/document_registry.py) различаются. Параметры страницы в IPC — limit 1–50 (по умолчанию 50, для реестра 20) и offset ≥ 0 (по умолчанию 0, на сервере максимум 2147483647). Для каталога status по умолчанию пустой, допустимы applicable, not_applicable, informational и unknown. Параметр revision всегда UUID.
 
 | Метод и путь | Обмен | Право | Время | Повтор и дополнительные ошибки | WPF |
 |---|---|---|---|---|---|
-| `GET /api/local/documents` | Страница, status → DocumentPage (total, items) | DOCUMENTS_READ | 180 / 12 | Чтение, 503 каталог недоступен | KnowledgeBase |
+| `GET /api/local/documents` | Страница, status → DocumentPage (total, items с revision_id, document_id, filename, file_hash, created_at, published_at, publication=published, legal_status) | DOCUMENTS_READ | 180 / 12 | Чтение, 503 каталог недоступен | KnowledgeBase |
 | `POST /api/local/documents/search` | Страница и status в URL, CatalogSearch (q 1–100) в теле → DocumentPage | DOCUMENTS_READ | 180 / 12 | Чтение, 503 каталог недоступен | KnowledgeBase |
 | `GET /api/local/documents/history` | Страница → HistoryPage (total, items) | AUDIT_READ | 180 / 12 | Чтение, 503 история недоступна | KnowledgeBase |
 | `GET /api/local/documents/processing-limit` | — → limit | DOCUMENTS_READ | 180 / 12 | Чтение | Workstation |

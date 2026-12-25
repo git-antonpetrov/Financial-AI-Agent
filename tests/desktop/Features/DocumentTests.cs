@@ -335,6 +335,7 @@ public sealed class DocumentTests
             catalog.Query = "a & b";
             await catalog.LoadAsync(CatalogMode.Catalog);
             Assert.Equal("/api/local/documents/search?limit=20&offset=0", handler.Path);
+            Assert.DoesNotContain("q=", handler.Path);
             Assert.Equal(catalog.Query, handler.Query);
 
             catalog.Request = "-1";
@@ -347,6 +348,8 @@ public sealed class DocumentTests
             catalog.Agent = 2;
             catalog.Source = 2;
             catalog.Justified = 1;
+            catalog.From = "2026-12-01T00:00:00Z";
+            catalog.Until = "2026-12-31T23:59:59Z";
             await catalog.LoadAsync(CatalogMode.Registry);
             Assert.True(catalog.IsRegistry);
             Assert.Contains("uploaded_by=a%26b", handler.Path);
@@ -354,18 +357,236 @@ public sealed class DocumentTests
             Assert.Contains("agent_name=bank", handler.Path);
             Assert.Contains("has_justification=true", handler.Path);
             Assert.Contains("source_type=agent_request", handler.Path);
+            Assert.Contains("uploaded_from=", handler.Path);
+            Assert.Contains("uploaded_to=", handler.Path);
             await catalog.ResetAsync();
             Assert.Equal("/api/local/documents/registry?limit=20&offset=0", handler.Path);
+            Assert.Equal(0, catalog.Source);
+            Assert.Equal(0, catalog.Agent);
+            Assert.Equal(0, catalog.Justified);
+            Assert.Empty(catalog.Request);
+            Assert.Empty(catalog.Uploader);
+            Assert.Empty(catalog.From);
+            Assert.Empty(catalog.Until);
             Assert.Equal("a & b", catalog.Query);
             await catalog.LoadAsync(CatalogMode.Catalog);
             await catalog.ResetAsync();
             Assert.Equal("/api/local/documents?limit=20&offset=0", handler.Path);
             Assert.Empty(catalog.Query);
+            Assert.Equal(0, catalog.Status);
         }
         finally
         {
             window.Close();
         }
+    });
+
+    [Fact]
+    /// <summary>Передаёт фильтр legal_status каталога, ищет без q в URL и открывает карточку по revision_id.</summary>
+    public Task CatalogStatusFiltersSearchResetAndRevisionCard() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        var revisionId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        string? lastPath = null;
+        string? lastBody = null;
+        using var handler = new RequestCaptureHandler((method, path, body) =>
+        {
+            lastPath = path;
+            lastBody = body;
+            if (path.StartsWith($"/api/local/documents/registry/{revisionId:D}"))
+                return JsonSerializer.Serialize(new
+                {
+                    revision_id = revisionId,
+                    filename = "policy.pdf",
+                    publication = "published",
+                    legal_status = "applicable",
+                    origins_total = 0,
+                    origins = Array.Empty<object>(),
+                    text = "sample"
+                });
+            string legalStatus = path.Contains("status=informational") ? "informational"
+                : path.Contains("status=not_applicable") ? "not_applicable"
+                : "applicable";
+            bool nextPage = path.Contains("offset=20");
+            string filename = body != null && body.Contains("policy") ? "found.pdf"
+                : nextPage ? $"{legalStatus}-page2.pdf" : $"{legalStatus}.pdf";
+            return JsonSerializer.Serialize(new
+            {
+                total = 21,
+                items = new[]
+                {
+                    new
+                    {
+                        revision_id = revisionId,
+                        document_id = "11111111-2222-3333-4444-555555555555",
+                        filename,
+                        file_hash = "abc123",
+                        created_at = "2026-12-01T00:00:00Z",
+                        published_at = "2026-12-02T00:00:00Z",
+                        publication = "published",
+                        legal_status = legalStatus
+                    }
+                }
+            });
+        });
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = 900, Height = 720, Content = catalogView };
+        try
+        {
+            window.Show();
+            await catalog.LoadAsync(CatalogMode.Catalog);
+            window.UpdateLayout();
+            Assert.Equal("/api/local/documents?limit=20&offset=0", lastPath);
+            Assert.Equal("Имя, категория или хеш", catalog.Text.Query);
+            Assert.Equal(new[] { "Все", "Применяется", "Справочный материал", "Не применяется" },
+                catalog.StatusFilters.Select(filter => filter.Label).ToArray());
+            Assert.Contains(catalogView.GetVisualDescendants().OfType<TextBlock>(),
+                block => block.IsEffectivelyVisible && block.Text == catalog.Text.Query);
+            Assert.Contains(catalogView.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Find);
+            Assert.Contains(catalogView.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Reset);
+            Assert.Contains(catalogView.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Back);
+            Assert.Contains(catalogView.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Next);
+
+            var row = Assert.Single(catalog.Rows);
+            Assert.Equal("applicable.pdf", row.Title);
+            Assert.Equal("abc123", row.Hash);
+            Assert.Equal(revisionId, row.Revision);
+            Assert.True(row.IsRevision);
+            Assert.Contains("2026-12-02T00:00:00Z", row.Description);
+            Assert.Contains("2026-12-01T00:00:00Z", row.Description);
+            Assert.Equal(catalog.Text.DocumentStatus("applicable"), row.Status);
+            Assert.True(row.Completed);
+            Assert.False(row.CanCancel);
+            var details = catalogView.GetVisualDescendants().OfType<Button>()
+                .Single(button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Details);
+            details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntil(() => catalog.ShowingDetails, "Карточка каталога не открыла редакцию.");
+            Assert.StartsWith($"/api/local/documents/registry/{revisionId:D}", lastPath);
+            await catalog.CloseDetailsAsync();
+            await catalog.LoadAsync(CatalogMode.Catalog);
+            window.UpdateLayout();
+            await WaitUntil(() => catalogView.GetVisualDescendants().OfType<Button>()
+                    .Any(button => button.IsEffectivelyVisible && button.Content?.ToString() == "Применяется"),
+                "Чипы каталога не вернулись после карточки.");
+
+            foreach (var (index, status) in new[]
+            {
+                (1, "applicable"), (2, "informational"), (3, "not_applicable")
+            })
+            {
+                catalog.Status = index;
+                await catalog.LoadAsync(CatalogMode.Catalog);
+                Assert.Equal($"/api/local/documents?limit=20&offset=0&status={status}", lastPath);
+                var filtered = Assert.Single(catalog.Rows);
+                Assert.Equal($"{status}.pdf", filtered.Title);
+                Assert.Equal(catalog.Text.DocumentStatus(status), filtered.Status);
+                Assert.Equal(status is "applicable" or "informational", filtered.Completed);
+            }
+
+            catalog.Query = "policy";
+            catalog.Status = 2;
+            ClickVisible(catalogView, catalog.Text.Find);
+            await WaitUntil(() => lastPath == "/api/local/documents/search?limit=20&offset=0&status=informational",
+                "Поиск каталога не отправил POST без q в URL.");
+            Assert.DoesNotContain("q=", lastPath);
+            Assert.Equal("policy", JsonSerializer.Deserialize<JsonElement>(lastBody!).GetProperty("q").GetString());
+            Assert.Equal("found.pdf", Assert.Single(catalog.Rows).Title);
+
+            ClickVisible(catalogView, catalog.Text.Next);
+            await WaitUntil(() => lastPath == "/api/local/documents/search?limit=20&offset=20&status=informational",
+                "Каталог не сохранил поиск и статус на следующей странице.");
+            Assert.Equal("found.pdf", Assert.Single(catalog.Rows).Title);
+            ClickVisible(catalogView, catalog.Text.Back);
+            await WaitUntil(() => lastPath == "/api/local/documents/search?limit=20&offset=0&status=informational",
+                "Каталог не вернул предыдущую страницу поиска.");
+
+            ClickVisible(catalogView, catalog.Text.Reset);
+            await WaitUntil(() => lastPath == "/api/local/documents?limit=20&offset=0",
+                "Сброс каталога не очистил фильтры.");
+            Assert.Empty(catalog.Query);
+            Assert.Equal(0, catalog.Status);
+            Assert.Equal("applicable.pdf", Assert.Single(catalog.Rows).Title);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    /// <summary>Передаёт каждый фильтр истории и меняет выборку мока по этому параметру.</summary>
+    public Task RegistryEachFilterChangesRequestAndSelection() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        string? lastPath = null;
+        using var handler = new RequestCaptureHandler((_, path, _) =>
+        {
+            lastPath = path;
+            string filename = path.Contains("source_type=manual") ? "manual.pdf"
+                : path.Contains("agent_name=bank") ? "bank.pdf"
+                : path.Contains("request_id=17") ? "request.pdf"
+                : path.Contains("has_justification=true") ? "justified.pdf"
+                : path.Contains("uploaded_by=admin") ? "uploader.pdf"
+                : path.Contains("uploaded_from=") && path.Contains("uploaded_to=") ? "range.pdf"
+                : path.Contains("uploaded_from=") ? "from.pdf"
+                : path.Contains("uploaded_to=") ? "until.pdf"
+                : "all.pdf";
+            return JsonSerializer.Serialize(new
+            {
+                total = 1,
+                items = new[]
+                {
+                    new
+                    {
+                        revision_id = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+                        filename,
+                        status = "completed",
+                        publication = "published"
+                    }
+                }
+            });
+        });
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var catalog = new CatalogViewModel(false, api);
+        var catalogView = new CatalogView { DataContext = catalog };
+        var window = new Window { Width = 900, Height = 720, Content = catalogView };
+        try
+        {
+            window.Show();
+            await catalog.LoadAsync(CatalogMode.Registry);
+            Assert.Equal("/api/local/documents/registry?limit=20&offset=0", lastPath);
+            Assert.Equal("all.pdf", Assert.Single(catalog.Rows).Title);
+            Assert.Equal(7, catalogView.FindControl<WrapPanel>("RegistryFiltersPanel")!.Children.Count);
+            Assert.Contains(catalogView.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Find);
+            Assert.Contains(catalogView.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Reset);
+            Assert.Contains(catalogView.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Back);
+            Assert.Contains(catalogView.GetVisualDescendants().OfType<Button>(),
+                button => button.IsEffectivelyVisible && button.Content?.ToString() == catalog.Text.Next);
+
+            async Task Check(Action apply, string marker, string filename)
+            {
+                catalog.Source = catalog.Agent = catalog.Justified = 0;
+                catalog.Request = catalog.Uploader = catalog.From = catalog.Until = "";
+                apply();
+                ClickVisible(catalogView, catalog.Text.Find);
+                await WaitUntil(() => lastPath != null && lastPath.Contains(marker),
+                    $"Фильтр истории не передал {marker}.");
+                Assert.Equal(filename, Assert.Single(catalog.Rows).Title);
+            }
+
+            await Check(() => catalog.Source = 1, "source_type=manual", "manual.pdf");
+            await Check(() => catalog.Agent = 2, "agent_name=bank", "bank.pdf");
+            await Check(() => catalog.Request = "17", "request_id=17", "request.pdf");
+            await Check(() => catalog.Justified = 1, "has_justification=true", "justified.pdf");
+            await Check(() => catalog.Uploader = "admin", "uploaded_by=admin", "uploader.pdf");
+            await Check(() => catalog.From = "2026-12-01T00:00:00Z", "uploaded_from=", "from.pdf");
+            await Check(() => catalog.Until = "2026-12-31T23:59:59Z", "uploaded_to=", "until.pdf");
+        }
+        finally { window.Close(); }
     });
 
     [Fact]
@@ -589,7 +810,7 @@ public sealed class DocumentTests
             Assert.Equal(2, uploads.Jobs.Count);
             window.UpdateLayout();
 
-            uploads.Selected = uploads.Jobs.Last();
+            uploads.Selected = uploads.Jobs.First();
             string previousId = uploads.Selected.Id;
             await uploads.CancelAsync();
             Assert.EndsWith("/" + previousId + "/cancel", handler.Path);
@@ -620,7 +841,7 @@ public sealed class DocumentTests
                 Assert.Equal(before + 1, handler.Uploads.Count);
                 Assert.Equal(previousId, handler.Uploads.Last()["retry_id"]);
                 Assert.Equal(uploads.Reason, handler.Uploads.Last()["reason"]);
-                Assert.Equal(replacement, uploads.Jobs.Last().Source?.Path);
+                Assert.Equal(replacement, uploads.Jobs.First().Source?.Path);
 
                 uploads.Selected.Update("completed");
                 await uploads.RepeatAsync(true, () => Task.FromResult<string?>(replacement));
@@ -642,6 +863,48 @@ public sealed class DocumentTests
         {
             window.Close();
             if (File.Exists(file)) File.Delete(file);
+        }
+    });
+
+    [Fact]
+    /// <summary>Показывает новые задания сеанса сверху и не переворачивает очередь при повторном снимке.</summary>
+    public Task SessionQueueShowsNewestJobsFirst() => AvaloniaHeadlessFixture.RunAsync(async () =>
+    {
+        using var handler = new DocumentsHandler();
+        using var api = new LocalApi(12456, "test-secret", () => true, handler);
+        using var uploads = new UploadFormViewModel(false, api);
+        string older = Guid.NewGuid().ToString();
+        string newer = Guid.NewGuid().ToString();
+        string file = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(file, "newest-first payload");
+            var snapshot = new ApplicationState("instance", "session", 1, DateTimeOffset.UtcNow, true,
+                null, null, null, null, null, [new(older, "done"), new(newer, "processing")]);
+            uploads.UpdateState(snapshot);
+            Assert.Equal(new[] { newer, older }, uploads.Jobs.Select(job => job.Id));
+
+            uploads.UpdateState(snapshot);
+            Assert.Equal(new[] { newer, older }, uploads.Jobs.Select(job => job.Id));
+
+            uploads.Select([file]);
+            uploads.Reason = "обоснование";
+            await uploads.SendAsync();
+            Assert.Equal(3, uploads.Jobs.Count);
+            Assert.Equal(Path.GetFileName(file), uploads.Jobs[0].Title);
+            Assert.Equal(newer, uploads.Jobs[1].Id);
+            Assert.Equal(older, uploads.Jobs[2].Id);
+
+            uploads.UpdateState(new ApplicationState("instance", "session", 2, DateTimeOffset.UtcNow, true,
+                null, null, null, null, null,
+                [new(older, "done"), new(newer, "processing"), new(uploads.Jobs[0].Id, "queued")]));
+            Assert.Equal(Path.GetFileName(file), uploads.Jobs[0].Title);
+            Assert.Equal(newer, uploads.Jobs[1].Id);
+            Assert.Equal(older, uploads.Jobs[2].Id);
+        }
+        finally
+        {
+            File.Delete(file);
         }
     });
 
@@ -1037,10 +1300,14 @@ public sealed class DocumentTests
                 total = 8,
                 items = Enumerable.Range(1, 8).Select(index => new
                 {
-                    id = $"c{index}",
+                    revision_id = Guid.Parse($"bbbbbbbb-cccc-dddd-eeee-{index:D12}"),
+                    document_id = $"doc-{index}",
                     filename = $"cat-{index}.pdf",
-                    status = "completed",
-                    agent_name = "bank"
+                    file_hash = $"hash-{index}",
+                    created_at = "2026-12-01T00:00:00Z",
+                    published_at = "2026-12-02T00:00:00Z",
+                    publication = "published",
+                    legal_status = "applicable"
                 })
             });
         });
@@ -1306,7 +1573,7 @@ public sealed class DocumentTests
                 });
             if (path.StartsWith("/api/local/documents/history"))
                 return """{"total":1,"items":[{"id":"h1","created_at":"2026-12-12T10:00:00Z","actor":"admin","action":"upload","agent_name":"bank"}]}""";
-            return """{"total":1,"items":[{"id":"c1","filename":"cat.pdf","status":"completed","agent_name":"bank"}]}""";
+            return """{"total":1,"items":[{"revision_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","document_id":"doc-1","filename":"cat.pdf","file_hash":"abc123","created_at":"2026-12-01T00:00:00Z","published_at":"2026-12-02T00:00:00Z","publication":"published","legal_status":"applicable"}]}""";
         });
         using var api = new LocalApi(12456, "test-secret", () => true, handler);
         using var catalog = new CatalogViewModel(false, api);
@@ -1706,6 +1973,23 @@ public sealed class DocumentTests
             File.Delete(file);
         }
     });
+
+    /// <summary>Нажимает видимую кнопку с заданной подписью.</summary>
+    private static void ClickVisible(Control owner, string label) =>
+        owner.GetVisualDescendants().OfType<Button>()
+            .Single(button => button.IsEffectivelyVisible && button.Content?.ToString() == label)
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    /// <summary>Ждёт условие интерфейса с ограничением времени.</summary>
+    private static async Task WaitUntil(Func<bool> ready, string timeoutMessage)
+    {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        while (!ready())
+        {
+            if (stopwatch.ElapsedMilliseconds > 10_000) throw new TimeoutException(timeoutMessage);
+            await Task.Delay(5);
+        }
+    }
 
     /// <summary>Возвращает фиксированный JSON по пути локального API.</summary>
     private sealed class DelegateHandler(Func<string, string> responder) : HttpMessageHandler

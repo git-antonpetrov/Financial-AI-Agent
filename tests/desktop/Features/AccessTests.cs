@@ -773,6 +773,7 @@ public sealed class AccessTests
         internal bool CertificateInstalled { get; private set; }
         internal string? Warning { get; init; }
         internal bool Deny { get; set; }
+        internal string? Role { get; init; }
         internal int Uploads { get; private set; }
         internal int MonitoringCalls { get; private set; }
         private int login;
@@ -842,6 +843,8 @@ public sealed class AccessTests
                     session_id = Authenticated ? "test" : "anon",
                     sequence = 1,
                     updated_at = "2026-12-01T00:00:00Z",
+                    username = "admin",
+                    role = Role,
                     jobs = new[] { "completed", "error", "cancelled", "running", "skipped", "unknown" }
                         .Select(value => new { job_id = value, status = value })
                 },
@@ -1530,6 +1533,47 @@ public sealed class AccessTests
             finally
             {
                 handler.ReleaseInstall();
+                shell.Close();
+            }
+        }));
+
+    /// <summary>Показывает известные роли с заглавной подписью и сохраняет внутренний код без изменений.</summary>
+    [Theory]
+    [InlineData("superadmin", "Суперадмин", "Superadmin")]
+    [InlineData("operator", "Оператор", "Operator")]
+    [InlineData("auditor", "Аудитор", "Auditor")]
+    [InlineData("admin", "Администратор", "Administrator")]
+    [InlineData("administrator", "Администратор", "Administrator")]
+    [InlineData(null, "Администратор", "Administrator")]
+    [InlineData("", "Администратор", "Administrator")]
+    [InlineData("custom", "Custom", "Custom")]
+    public void KnownRolesUseCapitalizedCaptions(string? role, string russian, string english)
+    {
+        Assert.Equal(russian, Shell.RoleCaption(role, false));
+        Assert.Equal(english, Shell.RoleCaption(role, true));
+    }
+
+    /// <summary>Показывает superadmin в шапке как Суперадмин и Superadmin после смены языка.</summary>
+    [Fact]
+    public Task ShellAccountShowsSuperadminCaption() => AvaloniaHeadlessFixture.WithIsolatedProfileAsync(() =>
+        AvaloniaHeadlessFixture.RunAsync(async () =>
+        {
+            Assert.True(LanguagePreference.Save(false));
+            using var handler = new ShellHandler { Role = "superadmin" };
+            var shell = new Shell(new LocalApi(12456, "test-secret", () => true, handler));
+            try
+            {
+                shell.Show();
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                var account = shell.FindControl<TextBlock>("Account")!;
+                Assert.Equal("Суперадмин", account.Text);
+
+                AvaloniaHeadlessFixture.Click(shell, "Language");
+                await AvaloniaHeadlessFixture.WaitIdleAsync(shell);
+                Assert.Equal("Superadmin", account.Text);
+            }
+            finally
+            {
                 shell.Close();
             }
         }));

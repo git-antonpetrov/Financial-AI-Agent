@@ -273,6 +273,16 @@ internal sealed partial class Shell : Window
         else if (state?.Renewal?.Warning == "renewal_failed") Navigate(Route.Enrollment);
     }
 
+    /// <summary>Возвращает подпись роли для шапки оболочки, не меняя внутренний код сеанса.</summary>
+    internal static string RoleCaption(string? role, bool english) => role switch
+    {
+        "admin" or "administrator" or null or "" => english ? "Administrator" : "Администратор",
+        "superadmin" => english ? "Superadmin" : "Суперадмин",
+        "operator" => english ? "Operator" : "Оператор",
+        "auditor" => english ? "Auditor" : "Аудитор",
+        _ => char.ToUpperInvariant(role[0]) + role[1..]
+    };
+
     /// <summary>Синхронизирует индикаторы и предупреждения с текущим сеансом.</summary>
     private void UpdateHealth()
     {
@@ -284,8 +294,7 @@ internal sealed partial class Shell : Window
         } : null;
         RenewalWarning.IsVisible = RenewalNotice.Text != null;
         if (!SignedIn || state == null) return;
-        Account.Text = state.Role is "admin" or "administrator" or null or ""
-            ? english ? "Administrator" : "Администратор" : state.Role;
+        Account.Text = RoleCaption(state.Role, english);
         bool active = state.Renewal?.InProgress == true || state.Jobs?.Any(job => !LocalApi.IsUploadTerminal(job.Status)) == true;
         string? connection = state.Connection?.State;
         string connectionBrush = connection switch

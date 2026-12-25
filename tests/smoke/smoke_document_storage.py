@@ -33,8 +33,6 @@ def run(
     admin = DocumentStore(Registry(admin_connection, key), minio_client, bucket, sse)
     vector = DocumentStore(Registry(vector_connection, key), minio_client, bucket, sse)
     with admin_connection, admin_connection.cursor() as cursor:
-        cursor.execute("CREATE TABLE public.documents (short_name text, status text)")
-        cursor.execute("INSERT INTO public.documents VALUES ('example', 'repealed')")
         cursor.execute("CREATE TABLE public.audit_logs (action text, status text, details text)")
         cursor.execute(
             """INSERT INTO public.audit_logs VALUES ('RAG_DOCUMENTS_DELETE_SUBMITTED','SUCCESS',

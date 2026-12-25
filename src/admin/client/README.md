@@ -70,7 +70,7 @@ python tests/smoke/parent_exit.py --windows-sidecar artifacts/client/win-x64/Rel
 
 ## База знаний
 
-Каталог показывает метаданные и статус версий по 20 записей. Для него требуется `documents:read`, для истории RAG — `audit:read`. Локальные маршруты `GET /api/local/documents` и `GET /api/local/documents/history` соответствуют `GET /api/documents` и `GET /api/documents/history`. Для поиска по имени, разделу или хешу клиент отправляет `POST /api/local/documents/search`, а локальный сервис — `POST /api/documents/search`. Текст запроса передаётся в JSON, без включения в URL.
+Каталог показывает опубликованные редакции по 20 записей: имя файла, хеш, `legal_status` и `revision_id`. Карточка открывается по `revision_id` из каталога и из истории. Для каталога требуется `documents:read`, для истории RAG — `audit:read`. Локальные маршруты `GET /api/local/documents` и `POST /api/local/documents/search` соответствуют `GET /api/documents` и `POST /api/documents/search`. Параметр `status` принимает пустое значение либо `applicable`, `not_applicable`, `informational` или `unknown` и сравнивает `legal_status`. Для одной опубликованной редакции `legal_status` каталога совпадает с `legal_status` той же редакции в истории реестра. Локальный `limit` лежит в диапазоне 1..50. Для поиска по имени, категории или хешу клиент отправляет `POST /api/local/documents/search`, а локальный сервис — `POST /api/documents/search`. Текст запроса передаётся в JSON, без включения в URL. Фильтры экрана: «Все» без `status`, «Применяется» (`applicable`), «Справочный материал» (`informational`) и «Не применяется» (`not_applicable`). `GET /api/local/documents/history` соответствует `GET /api/documents/history`.
 
 ### Реестр редакций и фильтры
 

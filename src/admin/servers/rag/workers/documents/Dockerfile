@@ -8,16 +8,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libgli
     && rm -rf /var/lib/apt/lists/*
 
 # Ставит закреплённый llama-mtmd-cli для DeepSeek-OCR-2 и зрительных моделей Qwen.
+# Копирует обычные файлы и SONAME-ссылки библиотек, без которых динамический загрузчик не находит *.so.1.
 ARG LLAMA_ARCHIVE=llama-b13669-bin-ubuntu-x64.tar.gz
 ARG LLAMA_SHA256=87287bb056f515fed0b15a4613ba8339b918941804a544fdce7323ea39c11192
 RUN curl -fsSL -o /tmp/llama.tar.gz "https://github.com/ggml-org/llama.cpp/releases/download/b13669/${LLAMA_ARCHIVE}" \
     && echo "${LLAMA_SHA256}  /tmp/llama.tar.gz" | sha256sum -c - \
     && mkdir -p /opt/llama /tmp/llama \
     && tar -xzf /tmp/llama.tar.gz -C /tmp/llama \
-    && find /tmp/llama -type f \( -name 'llama-mtmd-cli' -o -name '*.so*' -o -name 'lib*' \) -exec cp {} /opt/llama/ \; \
+    && find /tmp/llama \( -type f -o -type l \) \( -name 'llama-mtmd-cli' -o -name '*.so*' -o -name 'lib*' \) -exec cp -a {} /opt/llama/ \; \
     && test -f /opt/llama/llama-mtmd-cli \
     && chmod 755 /opt/llama /opt/llama/llama-mtmd-cli \
     && chmod -R a+rX /opt/llama \
+    && LD_LIBRARY_PATH=/opt/llama ldd /opt/llama/llama-mtmd-cli > /tmp/llama-mtmd-cli.ldd \
+    && ! grep -F 'not found' /tmp/llama-mtmd-cli.ldd \
+    && rm -f /tmp/llama-mtmd-cli.ldd \
     && rm -rf /tmp/llama /tmp/llama.tar.gz
 
 # Устанавливает зависимости обработки документов и воркера.

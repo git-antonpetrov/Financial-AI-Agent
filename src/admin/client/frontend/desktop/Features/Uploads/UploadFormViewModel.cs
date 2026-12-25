@@ -365,6 +365,7 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
         }
     }
 
+    /// <summary>Добавляет новое задание в начало очереди сеанса и обновляет уже известное без смены порядка.</summary>
     private void Track(string id, string status, UploadSource? source = null)
     {
         if (Token.IsCancellationRequested) return;
@@ -373,7 +374,8 @@ internal sealed class UploadFormViewModel(bool english, LocalApi api) : PageView
         if (job == null)
         {
             job = new UploadJob(id, status, English) { Source = Sources.GetValueOrDefault(id) };
-            Jobs.Add(job);
+            // Снимок Python идёт в порядке регистрации, поэтому вставка в начало даёт newest-first.
+            Jobs.Insert(0, job);
             Changed(nameof(Empty));
             Changed(nameof(QueueTitle));
             _ = ObserveAsync(job);

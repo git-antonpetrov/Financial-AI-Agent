@@ -7,13 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from redis.exceptions import RedisError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from src.admin.servers.rag.api.signed import NO_STORE_HEADERS, read_request_body, sign_response, verified_request
 from src.admin.servers.shared.db.database import get_db
-from src.admin.servers.shared.db.models import AgentRequest, Document
+from src.admin.servers.shared.db.models import AgentRequest
 from src.admin.servers.shared.db.rag_schemas import REPORT_KEY, REPORT_TTL, Core, RuntimeReport, Subgraph, Totals
 from src.common.wire.rag import REPORT_PATH, REQUEST_PATH, SUBGRAPHS, TOPICS
 
@@ -33,7 +33,7 @@ class TopicRequest(BaseModel):
 
 @router.post(REPORT_PATH)
 async def runtime_report(request: Request, db: Annotated[AsyncSession, Depends(get_db)]) -> Response:
-    """Подтверждает доступ к таблице документов без извлечения текстов и сохраняет отчёт в Redis."""
+    """Подтверждает доступность реестра документов без извлечения текстов и сохраняет отчёт в Redis."""
     body = await read_request_body(request, 4096)
     nonce, canonical = await verified_request(request, body)
     now = datetime.now(UTC)
@@ -49,7 +49,7 @@ async def runtime_report(request: Request, db: Annotated[AsyncSession, Depends(g
                 raise ValueError
     except ValueError:
         raise HTTPException(status_code=422, detail="Некорректный отчёт", headers=NO_STORE_HEADERS) from None
-    await db.execute(select(Document.id).where(Document.agent_name == _CORPUS).limit(1))
+    await db.execute(text("SELECT 1 FROM document_registry.revisions LIMIT 1"))
     response = sign_response(JSONResponse({"ok": True}), nonce, canonical)
     core = Core(checked_at=now, **report.model_dump())
     redis_client = getattr(request.app.state, "redis", None)

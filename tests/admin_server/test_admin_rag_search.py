@@ -109,7 +109,9 @@ def rag_system(monkeypatch, tmp_path):
     monkeypatch.setenv("RAG_CLIENT_CERT_SHA256", "1" * 64)
     monkeypatch.setattr("src.common.security.crl.client_serial_is_revoked", lambda serial: False)
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    models.Document.__table__.create(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("ATTACH DATABASE ':memory:' AS document_registry")
+        connection.exec_driver_sql("CREATE TABLE document_registry.revisions (revision_id TEXT PRIMARY KEY)")
     models.AgentRequest.__table__.create(engine)
     models.AuditLog.__table__.create(engine)
     monkeypatch.setitem(rag_server.app.dependency_overrides, shared_db.get_db, lambda: _Database(engine))

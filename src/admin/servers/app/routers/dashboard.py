@@ -9,18 +9,24 @@ from asyncpg import PostgresError
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from redis.exceptions import RedisError
-from sqlalchemy import Result, Select, case, func, or_, select, text
+from sqlalchemy import Result, Select, case, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from src.admin.servers.app.db.database import get_db
-from src.admin.servers.shared.db.models import MAX_RAG_EVENT_CHARS, AuditLog, Document
-from src.admin.servers.app.security import CurrentUser, Permission, Role, require_permission
+from src.admin.servers.shared.db.models import MAX_RAG_EVENT_CHARS, AuditLog
+from src.admin.servers.app.security import CurrentUser, Permission, Role, require_permission, resolve_encryption_key
+from src.admin.servers.app.services.document_admin import catalog as published_catalog
 from src.admin.servers.app.services.monitoring.diagnostics import Certificate, Check, diagnostics
 from src.admin.servers.app.services.monitoring.network_catalog import NetworkReference, read_network_catalog
 from src.admin.servers.app.services.monitoring.snapshot import Snapshot, read_snapshot
+from src.admin.servers.app.services.registry_store import registry_connection
 from src.admin.servers.shared.db.rag_schemas import REPORT_KEY, REPORT_TTL, Core
+from src.admin.servers.shared.documents.registry import Registry
 from src.admin.servers.shared.security._state import get_redis_blacklist
+
+_CATALOG_STATUSES = frozenset({"applicable", "not_applicable", "informational", "unknown"})
 
 _UPLOAD = "RAG_DOCUMENT_SUBMITTED"
 _DELETE = "RAG_DOCUMENTS_DELETE_SUBMITTED"
@@ -46,16 +52,16 @@ class Monitoring(BaseModel):
 
 
 class DocumentItem(BaseModel):
-    """Возвращает только метаданные записи, включая статус воркера."""
+    """Возвращает метаданные опубликованной редакции без текста документа."""
 
-    id: int
+    revision_id: str
+    document_id: str
     filename: str
     file_hash: str
-    system_name: str | None
-    short_name: str | None
-    agent_name: str
-    status: str
     created_at: datetime | None
+    published_at: datetime | None
+    publication: Literal["published"]
+    legal_status: Literal["applicable", "not_applicable", "informational", "unknown"]
 
 
 class DocumentPage(BaseModel):
@@ -130,10 +136,9 @@ async def documents(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0, le=2**31 - 1),
     status: str = Query("", max_length=40),
-    db: AsyncSession = Depends(get_db),
 ) -> DocumentPage:
-    """Возвращает страницу каталога с фильтром по статусу."""
-    return await _document_page(db, limit, offset, status, "")
+    """Возвращает страницу опубликованных редакций с фильтром по legal_status."""
+    return await _document_page(limit, offset, status, "")
 
 
 @router.get("/documents/legal-issues", dependencies=[Depends(require_permission(Permission.DOCUMENTS_READ))])
@@ -165,10 +170,9 @@ async def search_documents(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0, le=2**31 - 1),
     status: str = Query("", max_length=40),
-    db: AsyncSession = Depends(get_db),
 ) -> DocumentPage:
     """Принимает поисковый текст в теле запроса, чтобы он не попадал в журнал URL."""
-    return await _document_page(db, limit, offset, status, q)
+    return await _document_page(limit, offset, status, q)
 
 
 async def _read_page(db: AsyncSession, count: Select, query: Select) -> tuple[int, Result]:
@@ -179,27 +183,28 @@ async def _read_page(db: AsyncSession, count: Select, query: Select) -> tuple[in
         raise HTTPException(status_code=503, detail="Данные каталога временно недоступны") from None
 
 
-async def _document_page(db: AsyncSession, limit: int, offset: int, status: str, q: str) -> DocumentPage:
-    """Ищет версии документов по имени, агенту и хэшу без расшифровки содержимого."""
-    fields = (Document.filename, Document.file_hash, Document.system_name, Document.short_name, Document.agent_name)
-    conditions = []
-    if status:
-        conditions.append(Document.status == status)
-    if q.strip():
-        conditions.append(or_(*(field.icontains(q.strip(), autoescape=True) for field in fields)))
-    count = select(func.count(Document.id)).where(*conditions)
-    query = (
-        select(
-            Document.id, Document.created_at, Document.status,
-            *(func.substr(field, 1, 512).label(field.key) for field in fields),
-        )
-        .where(*conditions)
-        .order_by(Document.id.desc())
-        .offset(offset)
-        .limit(limit)
-    )
-    total, rows = await _read_page(db, count, query)
-    return DocumentPage(total=total, items=[DocumentItem.model_validate(row) for row in rows.mappings()])
+def _catalog_status(status: str) -> str:
+    """Принимает пустой фильтр каталога или одно из значений legal_status."""
+    if status and status not in _CATALOG_STATUSES:
+        raise HTTPException(status_code=422, detail="Недопустимый статус каталога")
+    return status
+
+
+def _read_catalog(limit: int, offset: int, status: str, query: str) -> DocumentPage:
+    """Читает опубликованные редакции реестра и скрывает отказ хранилища."""
+    try:
+        with registry_connection() as db:
+            page = published_catalog(Registry(db, resolve_encryption_key()), limit, offset, status, query)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Данные каталога временно недоступны") from None
+    return DocumentPage(total=page["total"], items=[DocumentItem.model_validate(item) for item in page["items"]])
+
+
+async def _document_page(limit: int, offset: int, status: str, q: str) -> DocumentPage:
+    """Отдаёт страницу каталога опубликованных редакций реестра."""
+    return await run_in_threadpool(_read_catalog, limit, offset, _catalog_status(status), q)
 
 
 def _text(value: object) -> str | None:

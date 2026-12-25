@@ -136,7 +136,7 @@ internal sealed class DocumentText(bool english)
     public string Catalog => english ? "Catalog" : "Каталог";
     public string Versions => english ? "Revisions" : "Редакции";
     public string History => english ? "History" : "История";
-    public string Query => english ? "Name, collection or hash" : "Имя, коллекция или хеш";
+    public string Query => english ? "Name, category or hash" : "Имя, категория или хеш";
     public string Origins => english ? "Origins" : "Основания";
     public string Verify => english ? "Verify and refresh" : "Проверить и обновить";
     public string Verified => english ? "Hash chain verified" : "Цепочка хешей подтверждена";

@@ -90,6 +90,8 @@ internal static class Program
 
         var documents = new DocumentTests();
         await documents.CatalogSearchAndRegistryFilters();
+        await documents.CatalogStatusFiltersSearchResetAndRevisionCard();
+        await documents.RegistryEachFilterChangesRequestAndSelection();
         await documents.RevisionCardDetailsOriginsPaginationAndDownload();
         await documents.AgentRequestsTranslationPartialApprovalAndSelection();
         await documents.RequestsCountVisibilityAndAlignment(960);

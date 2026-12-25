@@ -214,7 +214,7 @@ def registry_action(client: Client, revision: uuid.UUID, action: str) -> dict:
     return _registry_request(client, "POST", f"registry/{revision}/{action}").json()
 
 
-_DOCUMENT_STATUS = "^(|checking|processing|completed|error|repealed|old_version)$"
+_DOCUMENT_STATUS = "^(|applicable|not_applicable|informational|unknown)$"
 
 
 @router.get("/api/local/documents")
@@ -224,7 +224,7 @@ def local_documents(
     offset: int = Query(0, ge=0),
     status: str = Query("", pattern=_DOCUMENT_STATUS),
 ) -> dict:
-    """Возвращает страницу каталога с заданными фильтрами."""
+    """Возвращает страницу опубликованного каталога с фильтром по legal_status."""
     params: dict[str, int | str] = {"limit": limit, "offset": offset}
     if status:
         params["status"] = status
@@ -245,7 +245,7 @@ def local_search_documents(
     offset: int = Query(0, ge=0),
     status: str = Query("", pattern=_DOCUMENT_STATUS),
 ) -> dict:
-    """Ищет документы без передачи строки поиска в журнале URL."""
+    """Ищет опубликованные документы без передачи строки поиска в журнале URL."""
     params: dict[str, int | str] = {"limit": limit, "offset": offset}
     if status:
         params["status"] = status

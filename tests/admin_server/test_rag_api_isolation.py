@@ -338,7 +338,8 @@ def test_rag_api_app_postgres_least_privilege(monkeypatch: pytest.MonkeyPatch) -
 
     from src.admin.servers.app.db import database as app_database
     from src.admin.servers.shared.db.database import Base
-    from src.admin.servers.shared.db.models import AgentRequest, AuditLog, Document, SystemSetting
+    from src.admin.servers.shared.db.models import AgentRequest, AuditLog, SystemSetting
+    from src.admin.servers.shared.documents.registry import Registry
     from tests.helpers.pg_support import _connection
 
     dsn = os.environ["TEST_POSTGRES_DSN"]
@@ -372,6 +373,9 @@ def test_rag_api_app_postgres_least_privilege(monkeypatch: pytest.MonkeyPatch) -
             async with admin_engine.begin() as conn:
                 await conn.exec_driver_sql(f"SET LOCAL ROLE {roles['admin_app']}")
                 await conn.run_sync(Base.metadata.create_all)
+                await conn.exec_driver_sql("DROP TABLE IF EXISTS public.documents")
+                present = await conn.exec_driver_sql("SELECT to_regclass('public.documents')")
+                assert present.scalar() is None
 
                 class _RoleRewritingConn:
                     """Подставляет изолированное имя роли rag_api_app при выполнении grant_rag_api_access."""
@@ -380,28 +384,14 @@ def test_rag_api_app_postgres_least_privilege(monkeypatch: pytest.MonkeyPatch) -
                         """Выполняет выдачу прав из штатной функции для тестовой роли."""
                         await conn.exec_driver_sql(statement.replace("rag_api_app", roles["rag_api_app"]))
 
+                await app_database.grant_vector_access(_RoleRewritingConn())
                 await app_database.grant_rag_api_access(_RoleRewritingConn())
 
             now = datetime.now(UTC)
-            doc_text = "Тестовый текст нормативного документа."
-            doc_hash = hashlib.sha256(doc_text.encode("utf-8")).hexdigest()
             admin_session_factory = async_sessionmaker(admin_engine, class_=AsyncSession, expire_on_commit=False)
             async with admin_session_factory() as seed_session:
                 async with seed_session.begin():
                     await seed_session.execute(text(f"SET LOCAL ROLE {roles['admin_app']}"))
-                    seed_session.add(
-                        Document(
-                            filename="law.md",
-                            file_hash=doc_hash,
-                            system_name="law_01012026",
-                            short_name="law",
-                            agent_name="main",
-                            status="completed",
-                            message="ok",
-                            raw_content=doc_text,
-                            created_at=now,
-                        )
-                    )
                     seed_session.add(
                         AuditLog(
                             timestamp=now,
@@ -417,17 +407,34 @@ def test_rag_api_app_postgres_least_privilege(monkeypatch: pytest.MonkeyPatch) -
                     )
                     seed_session.add(SystemSetting(key="secret_flag", value="classified"))
 
-            # Проверка штатных PG-запросов rag-api: runtime_report и suggest_document.
             rag_session_factory = async_sessionmaker(admin_engine, class_=AsyncSession, expire_on_commit=False)
             async with rag_session_factory() as rag_session:
                 async with rag_session.begin():
                     await rag_session.execute(text(f"SET LOCAL ROLE {roles['rag_api_app']}"))
-                    doc_id = (
-                        await rag_session.execute(
-                            select(Document.id).where(Document.agent_name == "main").limit(1)
-                        )
+                    empty = (
+                        await rag_session.execute(text("SELECT 1 FROM document_registry.revisions LIMIT 1"))
+                    ).first()
+                    assert empty is None
+
+            key = bytes.fromhex("a" * 64)
+            with closing(psycopg2.connect(dsn, dbname=database_name)) as admin_db:
+                with admin_db, admin_db.cursor() as admin_cur:
+                    admin_cur.execute(f"SET ROLE {roles['admin_app']}")
+                registry = Registry(admin_db, key)
+                digest = hashlib.sha256(b"registry-original").hexdigest()
+                document_id, revision_id = str(uuid4()), str(uuid4())
+                registry.create_revision(
+                    document_id, revision_id, digest, "law.md", "txt",
+                    f"v2/{document_id}/original/{digest}", 18,
+                )
+
+            async with rag_session_factory() as rag_session:
+                async with rag_session.begin():
+                    await rag_session.execute(text(f"SET LOCAL ROLE {roles['rag_api_app']}"))
+                    present = (
+                        await rag_session.execute(text("SELECT 1 FROM document_registry.revisions LIMIT 1"))
                     ).scalar_one()
-                    assert isinstance(doc_id, int)
+                    assert present == 1
 
                     await rag_session.execute(select(func.pg_advisory_xact_lock(func.hashtext("rag-topic:115-ФЗ"))))
                     rag_session.add(
@@ -503,13 +510,6 @@ def test_rag_api_app_postgres_least_privilege(monkeypatch: pytest.MonkeyPatch) -
                         assert rag_cur.fetchone() is not None
 
                 denied_statements = (
-                    "SELECT raw_content FROM public.documents",
-                    "SELECT filename FROM public.documents",
-                    "SELECT message FROM public.documents",
-                    "INSERT INTO public.documents (filename, file_hash, agent_name, status) "
-                    "VALUES ('x.md', 'h', 'main', 'completed')",
-                    "UPDATE public.documents SET status = 'repealed'",
-                    "DELETE FROM public.documents",
                     "SELECT * FROM public.audit_logs",
                     "SELECT id FROM public.audit_logs",
                     "INSERT INTO public.audit_logs (actor, action, status, prev_hash, record_hash) "

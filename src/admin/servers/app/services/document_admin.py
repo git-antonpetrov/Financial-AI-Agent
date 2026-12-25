@@ -30,6 +30,7 @@ _REVIEW_WARNING_FLAGS = frozenset({"correction_uncertain", "ocr_uncertain"})
 _REVIEW_PENDING_STAGES = frozenset({"paddle", "deepseek", "qwen", "ocr"})
 _SENTENCE_ENDINGS = frozenset(".!?;")
 _MAX_REVIEW_FRAGMENT_LEN = 260
+_CATALOG_STATUSES = frozenset({"applicable", "not_applicable", "informational", "unknown"})
 
 
 @dataclass(frozen=True)
@@ -191,14 +192,8 @@ def overview(
             [*where_params, limit, offset],
         )
         rows = cur.fetchall()
-        active = set()
         ids = [row["generation_id"] for row in rows if row["act_id"]]
-        if ids:
-            cur.execute(
-                "SELECT DISTINCT ready_id FROM (" + APPLICABLE_SQL + " AND p.ready_id=ANY(%(ids)s::uuid[])) a",
-                {"day": datetime.now(_MOSCOW).date(), "ids": ids},
-            )
-            active = {row["ready_id"] for row in cur}
+        active = _active_generations(cur, ids)
     items = []
     for row in rows:
         rev = str(row["revision_id"])
@@ -209,11 +204,7 @@ def overview(
         elif status == "completed":
             stage = "publication"
         generation = row["generation_id"]
-        action = "unknown"
-        if row["act_id"]:
-            action = "applicable" if generation in active else "not_applicable"
-        elif row["informational"]:
-            action = "informational"
+        action = _legal_status(row["act_id"], generation, row["informational"], active)
         items.append(dict(
             revision_id=rev, filename=registry.original(rev).filename, status=status, stage=stage,
             publication="published" if generation else "unpublished", legal_status=action,
@@ -221,6 +212,113 @@ def overview(
         if preview:
             items[-1]["_generation"] = generation
     return {"total": total, "items": items}
+
+
+def _legal_status(act_id: object, generation: object, informational: object, active: set) -> str:
+    """Возвращает применимость поколения по акту, APPLICABLE_SQL и информационному профилю."""
+    if act_id:
+        return "applicable" if generation in active else "not_applicable"
+    if informational:
+        return "informational"
+    return "unknown"
+
+
+def _active_generations(cur: RealDictCursor, generation_ids: list) -> set:
+    """Находит поколения с применимым фрагментом на текущую дату по Москве."""
+    if not generation_ids:
+        return set()
+    cur.execute(
+        "SELECT DISTINCT ready_id FROM (" + APPLICABLE_SQL + " AND p.ready_id=ANY(%(ids)s::uuid[])) a",
+        {"day": datetime.now(_MOSCOW).date(), "ids": generation_ids},
+    )
+    return {row["ready_id"] for row in cur}
+
+
+def catalog(
+    registry: Registry,
+    limit: int,
+    offset: int,
+    status: str = "",
+    query: str = "",
+) -> dict:
+    """Возвращает страницу опубликованных редакций без текста документа.
+
+    В каталог входят только редакции с ready-поколением в ``publications``.
+    Фильтр ``status`` сравнивает ``legal_status``. Поиск без учёта регистра
+    смотрит расшифрованное имя файла, SHA-256 оригинала и имя либо код категории
+    опубликованного поколения.
+    """
+    if status and status not in _CATALOG_STATUSES:
+        raise ValueError("Недопустимый статус каталога")
+    needle = query.strip().casefold()
+    with registry.db, registry.db.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        cur.execute(
+            """SELECT r.revision_id, r.document_id, r.encrypted_filename, r.created_at, a.sha256,
+                      p.generation_id, p.published_at, l.act_id, sp.informational
+               FROM document_registry.revisions r
+               JOIN document_registry.artifacts a
+                 ON a.revision_id = r.revision_id AND a.kind = 'original'
+               JOIN LATERAL (
+                   SELECT g.generation_id, pub.published_at
+                   FROM document_registry.index_generations g
+                   JOIN document_registry.publications pub USING (generation_id, revision_id)
+                   WHERE g.revision_id = r.revision_id AND g.status = 'ready'
+                   ORDER BY g.ordinal DESC
+                   LIMIT 1
+               ) p ON true
+               LEFT JOIN document_registry.legal_records l ON l.generation_id = p.generation_id
+               LEFT JOIN document_registry.source_profiles sp ON sp.generation_id = p.generation_id"""
+        )
+        rows = cur.fetchall()
+        generation_ids = [row["generation_id"] for row in rows if row["act_id"]]
+        active = _active_generations(cur, generation_ids)
+        categories: dict[object, list[str]] = {}
+        published_ids = [row["generation_id"] for row in rows]
+        if published_ids:
+            cur.execute(
+                """SELECT sc.generation_id, c.code, c.name
+                   FROM document_registry.source_categories sc
+                   JOIN document_registry.categories c USING (category_id)
+                   WHERE sc.generation_id = ANY(%s::uuid[])""",
+                (published_ids,),
+            )
+            for item in cur:
+                labels = categories.setdefault(item["generation_id"], [])
+                if item["code"]:
+                    labels.append(item["code"])
+                if item["name"]:
+                    labels.append(item["name"])
+    matched = []
+    for row in rows:
+        legal_status = _legal_status(row["act_id"], row["generation_id"], row["informational"], active)
+        if status and legal_status != status:
+            continue
+        revision_id = str(row["revision_id"])
+        document_id = str(row["document_id"])
+        filename = registry.decrypt_filename(document_id, revision_id, row["encrypted_filename"])
+        file_hash = row["sha256"]
+        labels = categories.get(row["generation_id"], [])
+        if needle and not any(
+            needle in value.casefold()
+            for value in (filename, file_hash, *labels)
+            if isinstance(value, str)
+        ):
+            continue
+        matched.append(
+            dict(
+                revision_id=revision_id,
+                document_id=document_id,
+                filename=filename[:512],
+                file_hash=file_hash,
+                created_at=row["created_at"],
+                published_at=row["published_at"],
+                publication="published",
+                legal_status=legal_status,
+            )
+        )
+    matched.sort(key=lambda item: (item["published_at"], item["revision_id"]), reverse=True)
+    return {"total": len(matched), "items": matched[offset:offset + limit]}
 
 
 def _read_origins(

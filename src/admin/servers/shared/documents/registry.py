@@ -129,6 +129,11 @@ class Registry:
         nonce = os.urandom(12)
         return nonce + self.cipher.encrypt(nonce, value.encode(), aad.encode())
 
+    def decrypt_filename(self, document_id: object, revision_id: object, encrypted: bytes | memoryview) -> str:
+        """Расшифровывает имя файла, проверяя привязку AAD к документу и редакции."""
+        data = bytes(encrypted)
+        return self.cipher.decrypt(data[:12], data[12:], f"filename:{document_id}:{revision_id}".encode()).decode()
+
     def _read(self, cur: Cursor, revision_id: str) -> Revision | None:
         """Читает метаданные оригинала и проверяет привязку имени к редакции."""
         cur.execute(
@@ -141,8 +146,7 @@ class Registry:
         if not row:
             return None
         doc, rev, encrypted, actual_format, key, sha, size = row
-        data = bytes(encrypted)
-        filename = self.cipher.decrypt(data[:12], data[12:], f"filename:{doc}:{rev}".encode()).decode()
+        filename = self.decrypt_filename(doc, rev, encrypted)
         return Revision(str(doc), str(rev), sha, filename, actual_format, Artifact("original", key, sha, size))
 
     def create_revision(
