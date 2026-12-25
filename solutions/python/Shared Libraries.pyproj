@@ -58,6 +58,9 @@
     <Compile Include="..\..\src\common\storage\asyncpg_ssl.py">
       <Link>Storage\asyncpg_ssl.py</Link>
     </Compile>
+    <Compile Include="..\..\src\common\storage\pg_sync.py">
+      <Link>Storage\pg_sync.py</Link>
+    </Compile>
     <Compile Include="..\..\src\common\storage\redis_factory.py">
       <Link>Storage\redis_factory.py</Link>
     </Compile>

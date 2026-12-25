@@ -1,13 +1,13 @@
 """Открывает соединения с БД администратора для серверов приложения и поиска."""
 
 import os
-from typing import Any
 from urllib.parse import quote_plus
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 
 from src.common.storage.asyncpg_ssl import build_asyncpg_ssl, database_url_without_ssl_query
+from src.common.storage.pg_sync import connect_sync as _connect_sync
 
 POSTGRES_USER = os.getenv("POSTGRES_USER", "admin_app")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
@@ -64,34 +64,14 @@ def connect_sync(
     tcp_user_timeout_ms: int | None = 10000,
     sslrootcert: str | None = None,
 ):
-    """Открывает синхронное соединение psycopg2 с проверкой имени сервера PostgreSQL (TLS verify-full).
-
-    Аргументы:
-        host: Имя узла PostgreSQL (по умолчанию ``DB_HOST``).
-        dbname: Имя базы данных (по умолчанию ``POSTGRES_DB``).
-        user: Роль PostgreSQL (по умолчанию ``POSTGRES_USER``).
-        password: Пароль роли (по умолчанию ``POSTGRES_PASSWORD``).
-        connect_timeout: Таймаут установки TCP-соединения в секундах.
-        statement_timeout_ms: Ограничение времени выполнения одного SQL-запроса в миллисекундах.
-        tcp_user_timeout_ms: Таймаут подтверждения TCP-пакетов в миллисекундах.
-        sslrootcert: Путь к доверенному корневому сертификату (по умолчанию ``SSL_CERT_FILE``).
-
-    Возвращает:
-        Открытое соединение ``psycopg2.extensions.connection``.
-    """
-    import psycopg2
-
-    params: dict[str, Any] = {
-        "host": host if host is not None else os.getenv("DB_HOST", DB_HOST),
-        "dbname": dbname if dbname is not None else os.getenv("POSTGRES_DB", POSTGRES_DB),
-        "user": user if user is not None else os.getenv("POSTGRES_USER", POSTGRES_USER),
-        "password": password if password is not None else os.getenv("POSTGRES_PASSWORD", POSTGRES_PASSWORD),
-        "sslmode": "verify-full",
-        "sslrootcert": sslrootcert if sslrootcert is not None else os.getenv("SSL_CERT_FILE", "/certs/ca.crt"),
-        "connect_timeout": connect_timeout,
-    }
-    if tcp_user_timeout_ms is not None:
-        params["tcp_user_timeout"] = tcp_user_timeout_ms
-    if statement_timeout_ms is not None:
-        params["options"] = f"-c statement_timeout={statement_timeout_ms}"
-    return psycopg2.connect(**params)
+    """Открывает синхронное соединение psycopg2 с проверкой имени сервера PostgreSQL (TLS verify-full)."""
+    return _connect_sync(
+        host=host if host is not None else os.getenv("DB_HOST", DB_HOST),
+        dbname=dbname if dbname is not None else os.getenv("POSTGRES_DB", POSTGRES_DB),
+        user=user if user is not None else os.getenv("POSTGRES_USER", POSTGRES_USER),
+        password=password if password is not None else os.getenv("POSTGRES_PASSWORD", POSTGRES_PASSWORD),
+        connect_timeout=connect_timeout,
+        statement_timeout_ms=statement_timeout_ms,
+        tcp_user_timeout_ms=tcp_user_timeout_ms,
+        sslrootcert=sslrootcert,
+    )

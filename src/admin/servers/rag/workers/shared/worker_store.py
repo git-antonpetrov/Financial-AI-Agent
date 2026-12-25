@@ -5,7 +5,7 @@ import os
 from minio import Minio
 from psycopg2.extensions import connection
 
-from src.admin.servers.shared.db.database import connect_sync
+from src.common.storage.pg_sync import connect_sync
 from src.admin.servers.shared.documents.registry import Registry
 from src.admin.servers.shared.documents.store import DocumentStore
 from src.admin.servers.shared.security.encryption import resolve_encryption_key
